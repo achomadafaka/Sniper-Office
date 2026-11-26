@@ -67,8 +67,9 @@ separate kill condition in invalidation. For a machine-checkable stalk supply on
 cancel object. The host checks cancel first. Use the same shape for both: kind, value, within_min.
 price_below fires at or below a positive USD price; price_above fires at or above it. buyers_lead_5m
 uses a buys/sells multiple from 1 to 10 and needs at least three buys with buys strictly above sells
-times value. volume_up_1h uses a positive USD threshold and fires at or above it. within_min is
-1 to 60 minutes. A price_below trigger goes below current price; price_above and volume_up_1h
+times value. volume_up_1h uses a positive USD threshold and fires at or above it. The trigger's
+within_min (1 to 60 minutes) sets the stalk expiry. The host checks cancel throughout the stalk
+and ignores cancel.within_min. A price_below trigger goes below current price; price_above and volume_up_1h
 go above their current readings. Use supplied levels and readings only. If either condition cannot
 be expressed from the evidence, leave the machine fields out and keep the plain-text conditions.
 
