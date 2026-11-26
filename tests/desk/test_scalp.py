@@ -88,3 +88,16 @@ def test_missing_roster_seat_is_a_receipted_skip(tmp_path):
         _ticket(desk, 'fresh', NOW - 10)
         assert S.poll(conn, cfg, clock=lambda: NOW, order=_order(calls))[0]['reason'] == 'scalp_seat_missing'
     assert calls == []
+
+
+def test_unreadable_ticket_inputs_fail_closed(tmp_path):
+    cfg, desk = _setup(tmp_path)
+    calls = []
+    with closing(sqlite3.connect(':memory:')) as conn:
+        S.poll(conn, cfg, clock=lambda: NOW, order=_order(calls))
+        _ticket(desk, 'bad', NOW - 10)
+        with closing(sqlite3.connect(desk)) as d:
+            d.execute("UPDATE desk_tickets SET inputs_json='{truncated' WHERE ticket_id='bad'")
+            d.commit()
+        assert S.poll(conn, cfg, clock=lambda: NOW, order=_order(calls))[0]['reason'] == 'ticket_inputs_unreadable'
+    assert calls == []

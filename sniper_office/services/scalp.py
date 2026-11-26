@@ -35,12 +35,14 @@ def _seat(cfg, clock):
     return P._HostSeat(cfg, cfg['actor'], row[0], row[1], clock, None) if row else None
 
 
-def _scanner(raw):
+def _skip_source(raw):
+    """None for a scanner ticket; a skip reason otherwise. Unreadable inputs fail closed."""
     try:
         evidence = json.loads(raw).get('evidence') or {}
-        return not (evidence.get('source') in NOT_SCANNER or (evidence.get('discovery') or {}).get('source') in NOT_SCANNER)
+        copied = evidence.get('source') in NOT_SCANNER or (evidence.get('discovery') or {}).get('source') in NOT_SCANNER
     except (AttributeError, ValueError, TypeError):
-        return True
+        return 'ticket_inputs_unreadable'
+    return 'not_scanner_ticket' if copied else None
 
 
 def _entries_today(conn, now):
@@ -71,8 +73,9 @@ def poll(conn, cfg, *, clock=time.time, order=P.paper_order):
         at = P._stamp(stamp)
         age = None if at is None else now - at
         outcome, reason, detail = 'skipped', None, None
-        if not _scanner(raw):
-            reason = 'not_scanner_ticket'
+        reason = _skip_source(raw)
+        if reason:
+            pass
         elif age is None or not 0 <= age <= cfg['max_ticket_age_s']:
             reason = 'ticket_stale'
         elif CH.chain_of(network, network) not in cfg['networks']:
