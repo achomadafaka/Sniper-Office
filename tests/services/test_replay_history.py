@@ -34,3 +34,29 @@ def test_price_points_paginate_without_creating_candles(tmp_path):
         assert [row[0] for row in db.execute("SELECT at FROM outcome_prices ORDER BY at")] == [4, 8]
         assert db.execute("SELECT count(*) FROM bars").fetchone()[0] == 0
     assert "cursor=next%3F" in urls[1]
+
+
+def test_stock_history_honors_cache_and_only_keeps_completed_rows(tmp_path):
+    import json
+    from datetime import datetime, timezone
+    from sniper_office.services import replay_stocks
+
+    now = int(datetime(2026, 11, 25, 20, 50, tzinfo=timezone.utc).timestamp())
+    called = []
+
+    def fetch(cfg, endpoint, params, want):
+        called.append(dict(params))
+        rows = [] if "end_date" in params else [
+            ["2026-11-24 15:00:00", 10, 11, 9, 10, 100],
+            ["2026-11-25 15:49:00", 10, 11, 9, 10, 100],
+        ]
+        doc = {"state": "ok", "bar_timezone": "America/New_York", "rows": rows}
+        return {"content": [{"text": json.dumps(doc)}]}
+
+    with closing(H.writer(tmp_path / "history.db")) as db:
+        replay_stocks.collect(db, {}, ["SPY"], now, fetch=fetch, sleep=lambda _: None)
+        assert db.execute("SELECT n FROM stock_requests").fetchone()[0] == 8
+        replay_stocks.collect(db, {}, ["SPY"], now, fetch=fetch, sleep=lambda _: None)
+        assert len(called) == 8
+        assert [item.end for item in H.read_bars(db, "twelvedata", ["SPY"], "1m", 0, now)][-1] == now
+        assert len(list(H.read_bars(db, "twelvedata", ["SPY"], "5m", 0, now))) == 1

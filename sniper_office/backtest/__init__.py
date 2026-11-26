@@ -17,7 +17,7 @@ class Bar:
     volume: float
 
 
-def replay(bars, on_bar, fill, *, observe_open=None):
+def replay(bars, on_bar, fill, *, observe_open=None, on_boundary=None):
     """Deliver completed bars and fill pending orders at the next symbol open.
 
     Callbacks at a shared boundary see completed bars before opening fills.
@@ -48,3 +48,5 @@ def replay(bars, on_bar, fill, *, observe_open=None):
                 observe_open(at, bar.symbol, bar.open)
             if bar.symbol in pending:
                 fill(at, bar.symbol, bar.open, pending.pop(bar.symbol))
+        if on_boundary is not None:
+            on_boundary(at)

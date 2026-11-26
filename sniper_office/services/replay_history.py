@@ -14,6 +14,7 @@ from sniper_office.markets.perps import HL
 
 INTERVALS = {"1m": 60, "5m": 300, "1h": 3600, "4h": 14400, "1d": 86400}
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS archive_metadata(name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bars(
     venue TEXT, symbol TEXT, timeframe TEXT, start INTEGER, end INTEGER,
     open REAL, high REAL, low REAL, close REAL, volume REAL, source TEXT,
@@ -48,15 +49,17 @@ def reader(path):
     return conn
 
 
-def read_bars(db, venue, symbols, timeframe, start, end):
+def read_bars(db, venue, symbols, timeframe, start, end, *, after=None):
     if not 0 < len(symbols) <= 32 or timeframe not in INTERVALS or start >= end:
         raise ValueError("expected 1-32 symbols, a supported timeframe, and start < end")
     markers = ",".join("?" for _ in symbols)
+    cursor = (start, "") if after is None else after
     rows = db.execute(
         f"SELECT symbol,start,end,open,high,low,close,volume FROM bars "
         f"WHERE venue=? AND symbol IN ({markers}) AND timeframe=? "
-        f"AND start>=? AND start<? AND end<=? ORDER BY start,symbol LIMIT 100001",
-        (venue, *symbols, timeframe, start, end, end),
+        f"AND start>=? AND start<? AND end<=? AND (start,symbol)>(?,?) "
+        f"ORDER BY start,symbol LIMIT 100001",
+        (venue, *symbols, timeframe, start, end, end, *cursor),
     )
     for index, row in enumerate(rows):
         if index == 100000:
@@ -215,15 +218,27 @@ class PublicHistory:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
-    parser.add_argument("--import-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--import-only", action="store_true")
+    mode.add_argument("--stocks-only", action="store_true")
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text())
     now = int(time.time())
     with closing(writer(cfg.get("history_db", "run/data/history.db"))) as db:
-        if cfg.get("research_db"):
-            import_research(db, cfg["research_db"], now)
+        original = cfg.get("research_archive_dir")
+        if original:
+            db.execute("INSERT OR REPLACE INTO archive_metadata VALUES ('research_root',?)", (original,))
+        research = cfg.get("research_db") or (Path(original) / "hl_research.db" if original else None)
+        if research:
+            import_research(db, research, now)
         tokens = office_snapshot(db, cfg["markets_db"], now) if cfg.get("markets_db") else []
-        if not args.import_only:
+        if not args.import_only and cfg.get("twelvedata"):
+            from . import replay_stocks
+            stocks = cfg.get("stock_symbols", [])
+            if cfg.get("stocks_config"):
+                stocks = json.loads(Path(cfg["stocks_config"]).read_text()).get("symbols", [])
+            print(json.dumps({"stock_samples": replay_stocks.collect(db, cfg["twelvedata"], stocks, now)}))
+        if not args.import_only and not args.stocks_only:
             PublicHistory().collect(db, now, int(cfg.get("funding_days", 30)))
             collect_prices(db, cfg.get("outcome_tokens", tokens), paced_request(C.get_json))
 

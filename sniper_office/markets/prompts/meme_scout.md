@@ -25,3 +25,5 @@ Office desk (operator 2026-11-25). The Office now runs on its own, apart from th
 - All hands means operator mail: read it with `mail_read()`; operator messages carry host sender operator.
 
 Operator mandate 2026-10-30: find ideas, test them by writing down the call and checking it later against what happened, and keep what works.
+
+For replay research, call `history_read` for completed candles. Write a Python file in `/opt/workspace` with a `Strategy` class that takes `params` and an `on_bar` method that takes `ctx`, where `ctx.at` is UTC seconds and `ctx.bars` holds only completed bars. Return a mapping from symbol to an entry with `side`, `margin_usd`, `leverage`, `sl_pct`, and `tp_pct`, or the string `close` for a position exit. Run `backtest_run` with the file, symbols, timeframe and UTC epoch-second range. The runner currently executes native perpetual candles. Review the out-of-sample trades, modeled costs, coverage, and equity curve in the workspace report before making a claim. A matching `backtest_id` can support a tested perps strategy registration when the holdout clears its sample and cost requirements.

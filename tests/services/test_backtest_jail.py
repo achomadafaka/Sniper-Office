@@ -1,0 +1,37 @@
+import time
+
+import pytest
+
+from sniper_office.services.replay_jail import Jail, ReplayFailed
+
+
+def test_worker_has_no_network_or_host_history():
+    code = b"""
+import socket
+from pathlib import Path
+class Strategy:
+    def __init__(self, params): pass
+    def on_bar(self, ctx):
+        assert not Path('/home/bigpapi').exists()
+        assert not Path('/opt/history.db').exists()
+        try:
+            socket.socket().connect(('1.1.1.1', 443))
+        except OSError:
+            return {'A': 'close'}
+        raise AssertionError('network available')
+"""
+    with Jail(code, {}) as worker:
+        assert worker.on_bar(10, ()) == {"A": "close"}
+
+
+def test_worker_timeout_kills_run():
+    code = b"""
+class Strategy:
+    def __init__(self, params): pass
+    def on_bar(self, ctx):
+        while True: pass
+"""
+    start = time.monotonic()
+    with pytest.raises(ReplayFailed, match="time limit"), Jail(code, {}, timeout=0.6) as worker:
+        worker.on_bar(10, ())
+    assert time.monotonic() - start < 4

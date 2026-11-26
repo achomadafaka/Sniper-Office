@@ -1,5 +1,9 @@
 {
   "history_db": "/srv/office/run/data/history.db",
   "markets_db": "/srv/office/run/data/markets.db",
-  "funding_days": 30
+  "funding_days": 30,
+  "stocks_config": "/srv/office/run/config/markets_stocks.json",
+  "twelvedata": {
+    "env_file": "/srv/office/run/config/twelvedata.env"
+  }
 }

@@ -12,7 +12,7 @@ MIN_SETTLED = 10
 EVEN_BAND = 1.0        # mean result within this many percent of margin of zero is "even"
 DAILY_LIMIT = 5
 NONE_FITS = 'none fits'
-KEYS = ('name', 'book', 'thesis', 'entry', 'exit', 'fails_when', 'status', 'owner', 'min_n', 'kill_mean_lt', 'kill_winrate_lt', 'retired_at', 'retired_stats')
+KEYS = ('name', 'book', 'thesis', 'entry', 'exit', 'fails_when', 'status', 'owner', 'min_n', 'kill_mean_lt', 'kill_winrate_lt', 'retired_at', 'retired_stats', 'backtest_status', 'backtest_id')
 FIELDS = ('hypothesis', 'entry_rule', 'exit_rule', 'kill_criterion')
 STRATEGIES = json.loads((Path(__file__).parent / 'strategies.json').read_text())
 
@@ -21,7 +21,7 @@ def options(lane):
     return {sid: s['name'] for sid, s in STRATEGIES.items() if s['book'] == lane}
 
 
-def register(led, role, lane, raw, now=None):
+def register(led, role, lane, raw, now=None, *, scope=None):
     now = now or time.time()
     if any(not isinstance(raw.get(f), str) or not 1 <= len(raw[f].strip()) <= 600 for f in FIELDS):
         return dict(state='refused', reason='fields_required', rule='hypothesis, entry_rule, exit_rule, kill_criterion: 1 to 600 characters each')
@@ -37,12 +37,51 @@ def register(led, role, lane, raw, now=None):
     spec = {f: ' '.join(raw[f].split()) for f in FIELDS}
     sid = 'experiment-' + hashlib.sha256(json.dumps([role, lane, *(spec[f].casefold() for f in FIELDS)]).encode()).hexdigest()[:24]
     if led.execute('SELECT 1 FROM bk_strategies WHERE strategy_id=?', (sid,)).fetchone():
-        return dict(state='known', strategy_id=sid, note='already registered')
+        return dict(state='known', strategy_id=sid, note='already registered', **test_status(led, sid))
     if led.execute('SELECT COUNT(*) FROM bk_strategies WHERE owner_role=? AND created_at>=?', (role, now - now % 86400)).fetchone()[0] >= DAILY_LIMIT:
         return dict(state='refused', reason='daily_limit', limit=DAILY_LIMIT)
     led.execute('INSERT INTO bk_strategies(strategy_id,lane,owner_role,hypothesis,entry_rule,exit_rule,kill_criterion,expected_triggers_per_day,status,created_at,min_n,kill_mean_lt,kill_winrate_lt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (sid, lane, role, *(spec[f] for f in FIELDS), exp, 'testing', now, int(nums['min_n'] or MIN_SETTLED), nums['kill_mean_lt'], nums['kill_winrate_lt']))
-    return dict(state='registered', strategy_id=sid, status='testing', min_n=int(nums['min_n'] or MIN_SETTLED))
+    min_n = int(nums['min_n'] or MIN_SETTLED)
+    if receipt(led, role, lane, raw.get('backtest_id'), scope, min_n):
+        led.execute("INSERT OR IGNORE INTO bk_strategy_backtests VALUES (?,?)", (sid, raw['backtest_id']))
+    return dict(state='registered', strategy_id=sid, status='testing', min_n=min_n, **test_status(led, sid))
+
+
+def test_status(led, sid):
+    linked = led.execute("SELECT 1 FROM sqlite_master WHERE name='bk_strategy_backtests'").fetchone()
+    row = led.execute("SELECT backtest_id FROM bk_strategy_backtests WHERE strategy_id=?", (sid,)).fetchone() if linked else None
+    return dict(backtest_status="tested" if row else "untested", backtest_id=row[0] if row else None)
+
+
+def receipt(led, role, lane, identifier, scope, min_n):
+    from ..backtest.metrics import eligible
+    from ..services.replay_reports import LINK_SCHEMA
+
+    if not identifier or not isinstance(identifier, str) or not scope:
+        return False
+    if not led.execute("SELECT 1 FROM sqlite_master WHERE name='bk_backtests'").fetchone():
+        return False
+    row = led.execute("SELECT report FROM bk_backtests WHERE id=? AND role=? AND lane=? AND actor=? AND epoch=?",
+                      (identifier, role, lane, *scope)).fetchone()
+    if not row:
+        return False
+    doc = json.loads(row[0])
+    if not doc["coverage_complete"] or not eligible(doc["out_of_sample"], min_n):
+        return False
+    led.execute(LINK_SCHEMA)
+    return True
+
+
+def seat_registration(lane):
+    from . import common as C, tools as T
+
+    def register_seat(tools, _feed, ledger, _pol, role, now, **raw):
+        with C.txn(ledger):
+            doc = register(ledger, role, lane, raw, now, scope=(tools.actor, tools.epoch))
+        return T.out(doc, doc['state'] == 'refused')
+
+    return register_seat
 
 
 def usable(led, lane, sid):
@@ -89,7 +128,7 @@ def results(led, lane=None):
     rows = {}
     specs = {**STRATEGIES, **{r['strategy_id']: dict(name=r['hypothesis'][:60], book=r['lane'], status=r['status'], thesis=r['hypothesis'], entry=r['entry_rule'], exit=r['exit_rule'], fails_when=r['kill_criterion'],
                                                      owner=r['owner_role'], min_n=r['min_n'], kill_mean_lt=r['kill_mean_lt'], kill_winrate_lt=r['kill_winrate_lt'], retired_at=r['retired_at'],
-                                                     retired_stats=json.loads(r['stats_json']) if r['stats_json'] else None) for r in led.execute('SELECT * FROM bk_strategies')}}
+                                                     retired_stats=json.loads(r['stats_json']) if r['stats_json'] else None, **test_status(led, r['strategy_id'])) for r in led.execute('SELECT * FROM bk_strategies')}}
     for p in led.execute('SELECT * FROM bk_positions' + (' WHERE lane=?' if lane else ''), (lane,) if lane else ()).fetchall():
         sid = p['strategy_id'] or 'unclassified'
         if sid in rules.CATALOG and p['book_id'] != rules.BOOKS[p['lane']]:

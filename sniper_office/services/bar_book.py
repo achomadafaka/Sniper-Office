@@ -1,6 +1,7 @@
 """Adapt historical perpetual candle observations to the Office paper ledger."""
 
 from contextlib import closing
+import json
 
 from sniper_office.backtest import replay
 from sniper_office.markets import books as B, common as C
@@ -46,6 +47,9 @@ def run(bars, on_bar, *, terms, policy=None):
         def completed(at, bars):
             for bar in bars:
                 mark(at, bar.symbol, bar.close)
+            return on_bar(at, bars)
+
+        def sample(at):
             cash = ledger.execute("SELECT cash FROM bk_books WHERE book_id=?", (BOOK,)).fetchone()[0]
             open_positions = ledger.execute(positions_sql).fetchall()
             equity = cash
@@ -54,7 +58,6 @@ def run(bars, on_bar, *, terms, policy=None):
                 quote = B.quote(feed, "perps", pos["instrument"], at, {"quote_max_age_s": float("inf")})
                 equity += B.live(pos, quote, pol)["value"]
             curve.append({"at": at, "equity": equity, "open": len(open_positions)})
-            return on_bar(at, bars)
 
         def fill(at, symbol, price, order):
             if order == "close":
@@ -70,12 +73,20 @@ def run(bars, on_bar, *, terms, policy=None):
             else:
                 raise ValueError("order must be close or contain exactly the entry fields")
 
-        replay(bars, completed, fill, observe_open=mark)
+        replay(bars, completed, fill, observe_open=mark, on_boundary=sample)
         trades = [dict(row) for row in ledger.execute(
             "SELECT instrument,side,entry_at,entry_price,entry_fee,exit_at,exit_price,"
-            "exit_fee,exit_reason,margin,qty,funding_paid,realized FROM bk_positions "
+            "exit_fee,exit_reason,margin,qty,funding_paid,realized,proof_json FROM bk_positions "
             "WHERE status='closed' ORDER BY exit_at,rowid"
         )]
+        for trade in trades:
+            mid = json.loads(trade.pop("proof_json"))["mid"]
+            entry_cost = abs(mid - trade["entry_price"]) * trade["qty"]
+            # Reuse the paper engine inverse to recover the reference mark for a normal exit.
+            exit_factor = B.exit_price({"side": trade["side"], "lane": "perps"}, {"price": 1}, pol)
+            exit_cost = (abs(trade["exit_price"] / exit_factor - trade["exit_price"]) * trade["qty"]
+                         if trade["exit_reason"] != "liquidated" else 0)
+            trade["slippage_cost"] = entry_cost + exit_cost
         refusals = ledger.execute("SELECT count(*) FROM bk_events WHERE kind='refused'").fetchone()[0]
         return {"trades": trades, "equity_curve": curve, "refusals": refusals,
                 "price_model": "bar_open_close", "starting_cash": pol["start_cash"]}

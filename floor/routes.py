@@ -20,9 +20,10 @@ def _unknown(reason):
     return dict(state='unknown', reason=reason)
 
 
-def markets(markets_db, ledger_db, *, now, cfg=None, internal=False):
+def markets(markets_db, ledger_db, *, now, cfg=None, internal=False, epoch=None):
     """Every markets room payload in one read (sniper_office.markets.api, read-only connections): {state, as_of, rooms: {room: payload or {state: unknown, reason}}}. A missing database or table is unknown, never an empty success."""
     from sniper_office.markets import api as MA, books as MB, common as MC
+    from sniper_office.services.replay_reports import recent
     def open_ro(path):
         if not (path and Path(path).is_file()):
             return None, 'markets_db_missing'
@@ -37,7 +38,7 @@ def markets(markets_db, ledger_db, *, now, cfg=None, internal=False):
     pol = MB.policy(cfg)
     rooms = {}
     try:   # each room is gated on the databases it reads, and a failed room says why instead of looking empty
-        for name, needs, call in (('newsroom', 'fl', lambda: MA.newsroom(feed, led, now, pol)), ('situation', 'f', lambda: MA.situation(feed, now)), ('strategies', 'l', lambda: MA.strategy_lab(led)),
+        for name, needs, call in (('newsroom', 'fl', lambda: MA.newsroom(feed, led, now, pol)), ('situation', 'f', lambda: MA.situation(feed, now)), ('strategies', 'l', lambda: dict(MA.strategy_lab(led), backtests=recent(led, epoch))),
                                   ('paper_labs', 'fl', lambda: MA.paper_labs(feed, led, now, pol)), ('sports', 'f', lambda: MA.sports(feed, now, internal=internal)), ('explorer', 'fl', lambda: MA.explorer(feed, led, now)),
                                   ('memes', 'f', lambda: MA.meme_candidates(feed, now)), ('coach', 'l', lambda: MA.coach(led)), ('lab', 'l', lambda: MA.video_lab(led)), ('control', 'fl', lambda: MA.control(feed, led, now, pol))):
             missing = ('f' in needs and feed is None and feed_bad) or ('l' in needs and led is None and led_bad)
@@ -479,8 +480,10 @@ def routes(cfg, dbs):
         internal = ipaddress.ip_address(bind_host).is_loopback
     except ValueError:
         internal = bind_host == 'localhost'
+    from sniper_office.services.replay_reports import active_epoch
     gets = {'/api/office/tool-requests': lambda q, now: tool_requests(cfg['office_db'], now=now),
-            '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, internal=internal),
+            '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, internal=internal,
+                                                        epoch=active_epoch(cfg['office_db'])),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),
             '/api/office/services': lambda q, now: services(cfg['office_db'], dbs['j7'], now=now, guard_file=cfg.get('guard_file'), creator_dir=cfg.get('creator_dir'), clock_file=cfg.get('clock_file')),
             '/api/office/token-names': lambda q, now: dict(names=names.lookup(parse_ids(q.get('ids', [''])[0]), now) if names else {}, lookup=names is not None)}

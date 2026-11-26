@@ -312,6 +312,29 @@
       T('Feed', s.feeds, [['Feed', r => r.feed], ['Age', r => ageOf(r.age_s)], ['OK', r => feedState(r) === 'ok' ? 'yes' : feedState(r) === 'external' ? 'external block' : 'NO'], ['Detail', r => feedLabel(r) ?? short(r.detail, 100)]]),
     ].filter(Boolean);
   }
+  function backtestCurve(row) {
+    const equity = (row.equity_curve ?? []).map(point => point.equity).filter(Number.isFinite);
+    if (equity.length < 2) return 'Too few equity marks';
+    const low = Math.min(...equity), range = Math.max(...equity) - low || 1;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 120 32');
+    svg.setAttribute('width', '120');
+    svg.setAttribute('height', '32');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Out-of-sample equity curve');
+    const title = document.createElementNS(ns, 'title');
+    title.textContent = 'Out-of-sample equity curve';
+    svg.append(title);
+    const line = document.createElementNS(ns, 'polyline');
+    line.setAttribute('points', equity.map((v, i) => (2 + 116 * i / (equity.length - 1)) + ',' + (30 - 28 * (v - low) / range)).join(' '));
+    line.setAttribute('fill', 'none');
+    line.setAttribute('stroke', 'currentColor');
+    svg.append(line);
+    return svg;
+  }
+  window.OfficeBacktestCurve = backtestCurve;
+
   const strategyKey = r => r.book + ':' + r.strategy_id;
   function strategies(d) {
     const s = d.mk?.strategies;
@@ -321,7 +344,7 @@
       T('Strategies', s.strategies, [['Name', r => r.name ?? r.strategy_id], ['Lane', r => r.book],
         ['Owner', r => r.owner ? nameOf(r.owner) : null],
         ['Status', r => r.status === 'testing' && r.settled_n === 0 && r.open_n === 0 ? 'Registered, no entries' : r.status ?? (r.name ? 'Catalog' : null)],
-        ['Settled', r => r.settled_n], ['Wins', r => r.wins], ['Mean net return (% of margin)', r => pct(r.settled_mean_pct, 2)],
+        ['Backtest', r => r.backtest_status], ['Settled', r => r.settled_n], ['Wins', r => r.wins], ['Mean net return (% of margin)', r => pct(r.settled_mean_pct, 2)],
         ['Open', r => r.open_n], ['Verdict', r => r.verdict], ['Thesis', r => r.thesis], ['Entry rule', r => r.entry],
         ['Exit rule', r => r.exit], ['Fails when', r => r.fails_when], ['Automatic retirement', r => {
           const conditions = [];
@@ -329,6 +352,10 @@
           if (fin(r.kill_winrate_lt)) conditions.push('win rate < ' + pct(100 * r.kill_winrate_lt));
           return conditions.length ? 'After ' + r.min_n + ' closes: ' + conditions.join(' or ') : 'None configured';
         }]], 'No strategies in this ledger.', strategyKey),
+      T('Backtests', s.backtests?.state === 'known' ? s.backtests.rows : null,
+        [['Symbols', r => r.symbols.join(', ')], ['Owner', r => nameOf(r.role)],
+          ['Holdout trades', r => r.stats.n], ['Verdict', r => r.verdict], ['Equity', backtestCurve]],
+        'No backtests in this epoch.', r => r.id, s.backtests?.reason),
       T('By lane', lanes, [['Lane', ([k]) => k], ['Settled', ([, v]) => v.settled_n], ['Wins', ([, v]) => v.wins],
         ['Open', ([, v]) => v.open_n], ['Sum of net returns (% of margin)', ([, v]) => v.settled_n ? pct(v.settled_sum_pct, 2) : '—']], 'No lane totals yet.'),
     ];
