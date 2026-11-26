@@ -74,10 +74,12 @@ def entry_rules(n):
 _TEST_BOUNDS = dict(trailing_peak_pct=120, trailing_giveback_pp=50, liquidity_usd=4000,
                     thesis_change_6h_pct=-40, thesis_sells_per_buy=3)
 _VERSION = 'omo-48a86f9-test-bounds-v1'
+# Keep recognized versions and their evaluator semantics available for open positions.
+_BOUNDS_BY_VERSION = {_VERSION: _TEST_BOUNDS}
 
 
 def exit_profile(policy):
-    """Freeze the optional test-bounded profile at paper request time."""
+    """Freeze the optional profile. Office stop loss and max hold still apply."""
     cfg = policy.get('omo')
     if not isinstance(cfg, dict) or cfg.get('exit') is not True:
         return dict(enabled=False)
@@ -86,9 +88,11 @@ def exit_profile(policy):
 
 def evaluate_exit(profile, inputs):
     """Return (fraction, fired rule IDs, tranche); no partial positions in v1."""
-    if not profile or profile.get('enabled') is not True or profile.get('version') != _VERSION:
+    if not profile or profile.get('enabled') is not True:
         return 0, [], None
-    if any(profile.get(field) != value for field, value in _TEST_BOUNDS.items()):
+    version = profile.get('version')
+    bounds = _BOUNDS_BY_VERSION.get(version) if isinstance(version, str) else None
+    if bounds is None or any(profile.get(field) != value for field, value in bounds.items()):
         return 0, [], None
     peak = _number(inputs.get('peakPct'), signed=True)
     unrealized = _number(inputs.get('unrealizedPct'), signed=True)
@@ -103,6 +107,6 @@ def evaluate_exit(profile, inputs):
     if liquidity is not None and liquidity <= profile['liquidity_usd']:
         fired.append('exit_liquidity_break')
     if (change is not None and change <= profile['thesis_change_6h_pct']
-            and buys and sells is not None and sells >= buys * profile['thesis_sells_per_buy']):
+            and buys is not None and sells is not None and sells >= max(buys, 1) * profile['thesis_sells_per_buy']):
         fired.append('exit_thesis_invalidated')
     return int(bool(fired)), fired, None

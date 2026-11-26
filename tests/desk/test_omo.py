@@ -38,6 +38,7 @@ def test_zero_flow_is_unknown_and_24h_is_outside_newborn_window():
     ({'peakPct':120, 'unrealizedPct':70}, 'exit_trailing_stop'),
     ({'liquidityUsd':4000}, 'exit_liquidity_break'),
     ({'chg6h':-40, 'buys':100, 'sells':300}, 'exit_thesis_invalidated'),
+    ({'chg6h':-45, 'buys':0, 'sells':50}, 'exit_thesis_invalidated'),
 ])
 def test_full_exit_on_source_test_bounds_only_when_enabled(obs, reason):
     assert omo.evaluate_exit(omo.exit_profile({}), obs) == (0, [], None)
@@ -49,6 +50,6 @@ def test_full_exit_on_source_test_bounds_only_when_enabled(obs, reason):
 def test_subthreshold_peak_and_profit_alone_do_not_exit():
     profile = omo.exit_profile({'omo': {'exit': True}})
     for obs in ({'peakPct':40, 'unrealizedPct':-5}, {'unrealizedPct':150},
-                {'chg6h':-40, 'buys':0, 'sells':300},
+                {'chg6h':-40, 'buys':None, 'sells':300}, {'chg6h':-40, 'buys':0, 'sells':0},
                 {'liquidityUsd':4001}):
         assert omo.evaluate_exit(profile, obs) == (0, [], None)
