@@ -147,3 +147,51 @@ def register_panels(host):
     host.add_panel('markets_books', 'Paper books', books_panel)
     host.add_panel('markets_feeds', 'Market feeds', feeds_panel)
     host.add_panel('markets_stories', 'Story wire', stories_panel)
+
+
+def latest_ledger_archive(ledger_path):
+    """Find the reset timestamp and archived ledger path from the newest dated archive."""
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    ledger = Path(ledger_path)
+    archive_root = ledger.parent / 'archive'
+    candidates = []
+    for folder in archive_root.glob('epoch*-*'):
+        epoch, _, stamp = folder.name.partition('-')
+        if not epoch.removeprefix('epoch').isdigit():
+            continue
+        try:
+            started_at = datetime.strptime(stamp, '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            continue
+        candidates.append((started_at, folder / ledger.name))
+    return max(candidates, default=(None, None))
+
+
+def ledger_boundary(ledger_path):
+    """Read the newest dated reset archive as reference history."""
+    from contextlib import closing
+    from pathlib import Path
+    import sqlite3
+
+    unknown = dict(state='unknown', started_at=None, archive_path=None, history=None)
+    started_at, archive = latest_ledger_archive(ledger_path)
+    if archive is None:
+        return dict(unknown, reason='ledger_reset_archive_unknown')
+    boundary = dict(unknown, started_at=started_at, archive_path=archive.relative_to(Path(ledger_path).parent).as_posix())
+
+    queries = {
+        'calls': 'SELECT call_id,role,question,side,entry_ask,at FROM bk_calls WHERE at < ? ORDER BY at DESC, call_id LIMIT 60',
+        'closes': """SELECT pos_id,lane,instrument,label,side,realized,exit_reason,exit_at FROM bk_positions
+                     WHERE status='closed' AND exit_at < ? ORDER BY exit_at DESC, pos_id LIMIT 60""",
+        'reviews': 'SELECT id,by_role,review,priorities,at FROM bk_reviews WHERE at < ? ORDER BY at DESC, id DESC LIMIT 20',
+        'skills': 'SELECT id,skill,by_role,steps,why,at FROM bk_skills WHERE at < ? ORDER BY at DESC, id DESC LIMIT 60',
+        'explorer': 'SELECT id,role,topic,why_this,notebook,at FROM bk_explorer WHERE at < ? ORDER BY at DESC, id DESC LIMIT 30',
+    }
+    try:
+        with closing(C.ro(archive)) as archived:
+            history = {key: [dict(row) for row in archived.execute(sql, (started_at,))] for key, sql in queries.items()}
+    except (OSError, sqlite3.Error):
+        return dict(boundary, reason='ledger_archive_unreadable')
+    return dict(boundary, state='known', history=history)
