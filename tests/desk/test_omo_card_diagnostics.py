@@ -12,7 +12,7 @@ def test_omo_cycle_diagnostics_preserve_counts_and_show_each_advisory():
     start = script.index('  function omoCycleDiagnostics(')
     end = script.index('  function paintLatestOmoCycle(', start)
     js = """
-const el = (tag, text) => text;
+const el = (tag, text) => tag === 'details' ? {append(...rows) { this.rows = rows; }} : text;
 const clean = value => typeof value === 'string' ? value.trim() : '';
 const cycleRows = rows => Array.isArray(rows) ? rows : [];
 const cycleToken = row => row.symbol ?? row.mint;
@@ -28,7 +28,13 @@ const warnings = [
 const cycle = {id: 19, candidate_source_counts: {
   j7_armed: 2, j7_watch: 1, j7_tracked: 5, screen: 4, trigger: 2, scanner: 3
 }, verdicts: [{network: 'sol', mint: 'abc', symbol: 'COIN'}],
-orders: [{network: 'sol', mint: 'abc', rules: warnings}, {network: 'base', mint: 'def'}]};
+orders: [{network: 'sol', mint: 'abc', rules: warnings}, {network: 'base', mint: 'def'}],
+evidence_receipts: [
+  {network: 'sol', symbol: 'COIN', fomo_theses: {state: 'known', count: 0},
+   traders: 3, story_matches: 0, research: true, web: false, dossier: true},
+  {network: 'base', symbol: 'OTHER', fomo_theses: {state: 'refused', count: null, reason: 'rate limited'},
+   traders: null, story_matches: null, research: false, web: true, dossier: false}
+]};
 console.log(JSON.stringify([omoCycleDiagnostics(cycle), omoCycleDiagnostics({id: 18})]));
 """
     rendered, legacy = json.loads(subprocess.check_output(['node', '-e', js], text=True))
@@ -36,5 +42,10 @@ console.log(JSON.stringify([omoCycleDiagnostics(cycle), omoCycleDiagnostics({id:
         'Normal cycle 19 · Candidates: J7 armed 2 · J7 watch 1 · J7 tracked 5 · Screen 4 · Trigger 2 · Scanner 3',
         'COIN · Crowd heat 100/100 · Would block',
         'COIN · Crowd heat unknown · Would block',
+        {'rows': [
+            'Evidence by coin (2)',
+            'COIN · sol · FOMO theses 0 · Traders 3 · Story matches 0 · Included: Research, Dossier',
+            'OTHER · base · FOMO theses refused (rate limited) · Traders unknown · Story matches unknown · Included: Web',
+        ]},
     ]
     assert legacy == []

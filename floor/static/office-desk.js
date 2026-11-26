@@ -746,6 +746,23 @@
         details.push(el('span', cycleToken(coin) + ' · Crowd heat ' + heat + ' · Would block', 'od-pnl-note'));
       }
     }
+    const receipts = cycleRows(cycle?.evidence_receipts);
+    if (receipts.length) {
+      const disclosure = el('details');
+      const count = value => Number.isInteger(value) ? value : 'unknown';
+      disclosure.append(el('summary', 'Evidence by coin (' + receipts.length + ')'), ...receipts.map(row => {
+        const theses = row.fomo_theses;
+        const reason = clean(theses?.reason);
+        const fomo = theses?.state === 'known' ? count(theses.count) :
+          (theses?.state || 'unknown') + (reason ? ' (' + reason + ')' : '');
+        const included = [['research', 'Research'], ['web', 'Web'], ['dossier', 'Dossier']]
+          .filter(([key]) => row[key]).map(([, label]) => label);
+        return el('p', [cycleToken(row), clean(row.network), 'FOMO theses ' + fomo, 'Traders ' + count(row.traders),
+          'Story matches ' + count(row.story_matches), 'Included: ' + (included.join(', ') || 'none of Research, Web, Dossier')]
+          .filter(Boolean).join(' · '), 'od-pnl-note');
+      }));
+      details.push(disclosure);
+    }
     return details;
   }
   function paintLatestOmoCycle() {
