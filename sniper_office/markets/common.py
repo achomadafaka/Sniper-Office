@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS mk_story_places(news_id TEXT NOT NULL,code TEXT NOT N
 CREATE TABLE IF NOT EXISTS mk_sports_games(game_id TEXT PRIMARY KEY,league TEXT,start_ts REAL,home TEXT,away TEXT,state TEXT,home_imp REAL,away_imp REAL,fair_home REAL,odds_provider TEXT,
   home_score REAL,away_score REAL,source TEXT NOT NULL,fetched_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS mk_sports_lines(game_id TEXT PRIMARY KEY,fair_away REAL,fair_draw REAL,bookmaker_n INTEGER NOT NULL,
-  home_aliases TEXT NOT NULL,away_aliases TEXT NOT NULL,fetched_at REAL NOT NULL,bookmakers_json TEXT NOT NULL,changed_at REAL NOT NULL);
+  home_aliases TEXT NOT NULL,away_aliases TEXT NOT NULL,fetched_at REAL NOT NULL,bookmakers_json TEXT NOT NULL,changed_at REAL NOT NULL,observed_since REAL NOT NULL,min_bookmakers INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mk_pm_matchups(condition_id TEXT PRIMARY KEY,start_ts REAL NOT NULL,first_team TEXT NOT NULL,second_team TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS mk_feed_status(feed TEXT PRIMARY KEY,at REAL NOT NULL,ok INTEGER NOT NULL,detail TEXT);
 '''

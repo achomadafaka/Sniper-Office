@@ -13,12 +13,13 @@ from . import books as B, common as C
 ESPN = 'https://site.api.espn.com/apis/site/v2/sports/%s/scoreboard'
 LEAGUES = ('basketball/nba', 'football/nfl', 'baseball/mlb', 'hockey/nhl', 'soccer/eng.1')
 MIN_PROVIDER_GAP_S = 10
-DEFAULTS = dict(leagues=list(LEAGUES), interval_s=300, retention_days=10)
+DEFAULTS = dict(leagues=list(LEAGUES), interval_s=300, retention_days=10, min_bookmakers=2)
 EVENT_TZ = ZoneInfo('America/New_York')
 MAX_LINE_AGE_S = 120
 MAX_LINE_LAG_S = 30
 UNCHANGED_LINE_S = 300
 PM_MOVE_PP = 3
+LINE_METADATA = {'bookmakers_json': 'TEXT', 'changed_at': 'REAL', 'observed_since': 'REAL', 'min_bookmakers': 'INTEGER'}
 WIN = re.compile(r'Will (.+?) win on (\d{4}-\d{2}-\d{2})\?', re.I)
 DRAW = re.compile(r'Will (.+?) vs\.? (.+?) (?:end in a draw|draw)(?: on (\d{4}-\d{2}-\d{2}))?\?', re.I)
 CLUB_AFFIXES = {'fc', 'afc', 'cf', 'sc', 'sk', 'fk', 'rc', 'sfp'}
@@ -119,7 +120,16 @@ def tick(cfg, now, *, sleep=time.sleep, clock=time.monotonic):
     started = clock()
     cfg = {**DEFAULTS, **cfg}
     today = datetime.fromtimestamp(now, EVENT_TZ).date()
+    min_bookmakers = cfg['min_bookmakers']
+    if type(min_bookmakers) is not int or min_bookmakers < 1:
+        raise ValueError('min_bookmakers_must_be_positive_integer')
+    observation_gap = cfg['interval_s'] + max(0, len(cfg['leagues']) - 1)*MIN_PROVIDER_GAP_S + MAX_LINE_AGE_S
     with closing(C.connect(cfg['markets_db'], C.FEED_SCHEMA)) as feed:
+        with C.txn(feed):
+            columns = _line_columns(feed)
+            for column, kind in LINE_METADATA.items():
+                if column not in columns:
+                    feed.execute(f'ALTER TABLE mk_sports_lines ADD COLUMN {column} {kind}')
         n, errs = 0, []
         for i, league in enumerate(cfg['leagues']):
             if i:
@@ -133,17 +143,20 @@ def tick(cfg, now, *, sleep=time.sleep, clock=time.monotonic):
                 fetched_at = now + (clock() - started)
                 rows, lines = parse(doc, league, fetched_at)
                 with C.txn(feed):
-                    previous = {r[0]: (tuple(r[1:4]), r[4]) for r in feed.execute('''
-                        SELECT game_id,g.fair_home,l.fair_away,l.fair_draw,l.changed_at
+                    previous = {r[0]: (tuple(r[1:4]), r[4], r[5]) for r in feed.execute('''
+                        SELECT game_id,g.fair_home,l.fair_away,l.fair_draw,l.changed_at,l.observed_since
                         FROM mk_sports_games g JOIN mk_sports_lines l USING(game_id)
-                        WHERE g.league=? AND l.fetched_at BETWEEN ? AND ?''',
-                        (league, fetched_at-MAX_LINE_AGE_S, fetched_at))}
+                        WHERE g.league=? AND g.fair_home IS NOT NULL AND l.changed_at IS NOT NULL
+                        AND l.observed_since IS NOT NULL AND l.fetched_at BETWEEN ? AND ?''',
+                        (league, fetched_at-observation_gap, fetched_at))}
                     for i, (game, line) in enumerate(zip(rows, lines)):
                         fair = (game[8], line[1], line[2])
-                        prior, changed_at = previous.get(game[0], (None, fetched_at))
-                        lines[i] = (*line, changed_at if fair == prior else fetched_at)
+                        prior, changed_at, observed_since = previous.get(game[0], (None, fetched_at, fetched_at))
+                        lines[i] = (*line, changed_at if fair == prior else fetched_at, observed_since, min_bookmakers)
                     feed.executemany('INSERT OR REPLACE INTO mk_sports_games VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', rows)
-                    feed.executemany('INSERT OR REPLACE INTO mk_sports_lines VALUES(?,?,?,?,?,?,?,?,?)', lines)
+                    feed.executemany('''INSERT OR REPLACE INTO mk_sports_lines
+                        (game_id,fair_away,fair_draw,bookmaker_n,home_aliases,away_aliases,fetched_at,bookmakers_json,changed_at,observed_since,min_bookmakers)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?)''', lines)
                 n += len(rows)
             except Exception as exc:
                 errs.append('%s %s' % (league, type(exc).__name__))
@@ -159,10 +172,17 @@ def _has(feed, table):
     return feed.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
 
 
+def _line_columns(feed):
+    return {r[1] for r in feed.execute('PRAGMA table_info(mk_sports_lines)')}
+
+
 def comparison_status(feed):
-    if not _has(feed, 'mk_sports_lines'):
+    columns = _line_columns(feed)
+    if not columns:
         return dict(state='unknown', reason='bookmaker_lines_table_missing')
-    if not feed.execute('SELECT 1 FROM mk_sports_lines LIMIT 1').fetchone():
+    if not LINE_METADATA.keys() <= columns:
+        return dict(state='unknown', reason='bookmaker_lines_schema_old')
+    if not feed.execute('SELECT 1 FROM mk_sports_lines WHERE observed_since IS NOT NULL LIMIT 1').fetchone():
         return dict(state='unknown', reason='bookmaker_lines_not_collected')
     return dict(state='known')
 
@@ -170,11 +190,11 @@ def comparison_status(feed):
 def games(feed, now, league=None, limit=100):
     rows = [dict(r) for r in feed.execute('SELECT * FROM mk_sports_games WHERE fetched_at>? AND (? IS NULL OR league=?) ORDER BY start_ts LIMIT ?',
                                          (now - 3600, league, league, limit))]
-    if _has(feed, 'mk_sports_lines'):
+    if LINE_METADATA.keys() <= _line_columns(feed):
         lines = {r['game_id']: r for r in feed.execute('SELECT * FROM mk_sports_lines WHERE fetched_at>?', (now - 3600,))}
         for row in rows:
             ref = lines.get(row['game_id'])
-            if ref and ref['fetched_at'] == row['fetched_at']:
+            if ref and ref['bookmakers_json'] and ref['fetched_at'] == row['fetched_at']:
                 row.update({k: ref[k] for k in ('fair_away', 'fair_draw', 'bookmaker_n')})
                 row.update(line_changed_at=ref['changed_at'], bookmakers=json.loads(ref['bookmakers_json']))
     return rows
@@ -236,14 +256,14 @@ def _pm_move(feed, q, condition, changed_at, now):
 
 def edges(feed, now, max_age_s=MAX_LINE_AGE_S, *, pol=None, league=None, limit=100):
     """Prematch two-token comparisons. A de-vigged line is a model input, not a hedge."""
-    if not _has(feed, 'mk_sports_lines'):
+    if not LINE_METADATA.keys() <= _line_columns(feed):
         return []
     pol = B.policy(pol)
     by_team = defaultdict(list)
-    for r in feed.execute('''SELECT g.*,l.fair_away,l.fair_draw,l.bookmaker_n,l.home_aliases,l.away_aliases,l.changed_at,l.bookmakers_json
+    for r in feed.execute('''SELECT g.*,l.fair_away,l.fair_draw,l.bookmaker_n,l.home_aliases,l.away_aliases,l.changed_at,l.bookmakers_json,l.observed_since,l.min_bookmakers
                            FROM mk_sports_games g JOIN mk_sports_lines l USING(game_id)
                            WHERE g.state='pre' AND g.start_ts>? AND g.fetched_at BETWEEN ? AND ?
-                           AND l.fetched_at=g.fetched_at AND (? IS NULL OR g.league=?)''',
+                           AND l.fetched_at=g.fetched_at AND l.observed_since IS NOT NULL AND (? IS NULL OR g.league=?)''',
                           (now, now-max_age_s, now, league, league)):
         date = datetime.fromtimestamp(r['start_ts'], EVENT_TZ).date().isoformat()
         for side in ('home', 'away'):
@@ -267,8 +287,11 @@ def edges(feed, now, max_age_s=MAX_LINE_AGE_S, *, pol=None, league=None, limit=1
                       fair_home=g['fair_home'], fair_away=g['fair_away'], fair_draw=g['fair_draw'],
                       condition_id=m['condition_id'], question=m['question'], outcome=direction,
                       team=g[direction] if direction != 'draw' else 'Draw', provider=g['odds_provider'],
-                      bookmaker_n=g['bookmaker_n'], bookmakers=json.loads(g['bookmakers_json']), line_at=g['fetched_at'], line_age_s=now-g['fetched_at'],
+                      bookmaker_n=g['bookmaker_n'], min_bookmakers=g['min_bookmakers'], bookmakers=json.loads(g['bookmakers_json']), line_at=g['fetched_at'], line_age_s=now-g['fetched_at'],
                       line_changed_at=g['changed_at'], line_unchanged_s=now-g['changed_at'])
+        line_reasons = ['line_age_unknown'] if now-g['observed_since'] < UNCHANGED_LINE_S else []
+        if g['bookmaker_n'] == 1:
+            line_reasons.append('single_book')
         both = []
         for side, fair in [('YES', yes_fair), ('NO', 1-yes_fair)]:
             q = _quote_side(feed, m, side, now, pol)
@@ -280,9 +303,9 @@ def edges(feed, now, max_age_s=MAX_LINE_AGE_S, *, pol=None, league=None, limit=1
             if q['quote_at'] - g['fetched_at'] > MAX_LINE_LAG_S:
                 continue
             gross = fair-q['ask']
-            hurdle = 3*(q['fee']+q['spread'])
+            hurdle = 3*q['round_trip_cost']
             pm_move_pp = _pm_move(feed, q, m['condition_id'], g['changed_at'], now)
-            reasons = []
+            reasons = line_reasons.copy()
             if fair < .15 or fair > .85:
                 reasons.append('extreme_fair_probability')
             if pm_move_pp is not None and pm_move_pp > PM_MOVE_PP:
@@ -291,13 +314,14 @@ def edges(feed, now, max_age_s=MAX_LINE_AGE_S, *, pol=None, league=None, limit=1
             out.append(dict(common, **q, kind='model_comparison', fair=fair, gap_pp=(gross-q['fee'])*100,
                             gross_gap_pp=100*gross, cost_hurdle_pp=100*hurdle, low_trust=low_trust,
                             low_trust_reasons=reasons, pm_move_pp=pm_move_pp,
-                            qualifies=gross > hurdle and g['bookmaker_n'] >= 2 and not low_trust))
+                            qualifies=gross > hurdle and g['bookmaker_n'] >= g['min_bookmakers']
+                            and not any(reason != 'single_book' for reason in reasons)))
         if len(both) == 2 and abs(both[0]['quote_at']-both[1]['quote_at']) <= 5:
             cost = sum(q['ask']+q['fee'] for q in both)
             if cost < 1:
                 out.append(dict(common, kind='book_arb', side='BOTH', legs=both, ask=cost,
                                 ask_size=min(q['ask_size'] for q in both), quote_age_s=max(q['quote_age_s'] for q in both),
-                                gap_pp=(1-cost)*100, qualifies=False))
+                                gap_pp=(1-cost)*100, qualifies=False, low_trust=bool(line_reasons), low_trust_reasons=line_reasons))
     return sorted(out, key=lambda row: -row['gap_pp'])[:limit]
 
 

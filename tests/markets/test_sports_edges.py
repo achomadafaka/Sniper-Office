@@ -80,7 +80,9 @@ def test_consensus_hurdle_rails_low_trust_and_paired_cost(fake, dbs):
     long_comp['odds'][0]['homeTeamOdds'] = dict(moneyLine='+2000')
     long_comp['odds'].append(dict(long_comp['odds'][0], provider=dict(name='Book 2')))
     fake.routes = {sports.ESPN % 'soccer/uefa.europa': dict(events=[fixture, longshot])}
-    sports.tick(dict(markets_db=path/'feed.db', leagues=['soccer/uefa.europa']), NOW)
+    cfg = dict(markets_db=path/'feed.db', leagues=['soccer/uefa.europa'])
+    sports.tick(cfg, NOW-340)
+    sports.tick(cfg, NOW)
     market = 'Will Plzeň win on 2026-11-26?'
     add_market(feed, 'pass', market, yes=.32, no=.69)
     add_market(feed, 'hurdle', market, yes=.39, no=.61)
@@ -91,6 +93,7 @@ def test_consensus_hurdle_rails_low_trust_and_paired_cost(fake, dbs):
     feed.execute("UPDATE mk_pm_quotes SET bid=.32 WHERE token_id='spready'")
     edges = {(r['condition_id'], r['side']): r for r in sports.edges(feed, NOW+5)}
     assert edges['pass','YES']['qualifies'] and edges['pass','YES']['bookmaker_n'] == 2
+    assert edges['pass','YES']['cost_hurdle_pp'] == pytest.approx(300*edges['pass','YES']['round_trip_cost'])
     assert edges['hurdle','YES']['gap_pp'] > 0 and not edges['hurdle','YES']['qualifies']
     assert ('spread', 'YES') not in edges and ('price', 'YES') not in edges
     assert edges['low','YES']['low_trust'] and not edges['low','YES']['qualifies']
@@ -165,3 +168,50 @@ def test_missing_lines_and_one_request_per_ten_seconds(fake, dbs):
     sports.tick(dict(markets_db=path/'feed.db', leagues=leagues), NOW, sleep=sleeps.append, clock=lambda: 0)
     assert sleeps == [10]
     assert [url for url, _ in fake.calls] == [sports.ESPN % league + '?dates=20261126' for league in leagues]
+
+
+def test_legacy_sports_lines_migrate_and_first_observation_is_low_trust(fake, dbs):
+    feed, _, path = dbs
+    feed.executescript("""
+        DROP TABLE mk_sports_lines;
+        CREATE TABLE mk_sports_lines(game_id TEXT PRIMARY KEY, fair_away REAL, fair_draw REAL,
+          bookmaker_n INTEGER NOT NULL, home_aliases TEXT NOT NULL, away_aliases TEXT NOT NULL, fetched_at REAL NOT NULL);
+        INSERT INTO mk_sports_lines VALUES ('legacy',.3,.2,1,'[]','[]',1);
+    """)
+    assert api.sports(feed, NOW)['edges_status']['reason'] == 'bookmaker_lines_schema_old'
+    fixture = game()
+    odds = fixture['competitions'][0]['odds']
+    odds.append(dict(odds[0], provider=dict(name='Book 2')))
+    fake.routes = {sports.ESPN % 'soccer/uefa.europa': dict(events=[fixture])}
+    cfg = dict(markets_db=path/'feed.db', leagues=['soccer/uefa.europa'])
+    assert sports.tick(cfg, NOW, clock=lambda: 0) == 'games=1'
+    assert api.sports(feed, NOW)['edges_status']['state'] == 'known'
+    add_market(feed, 'm', 'Will Plzeň win on 2026-11-26?', yes=.32, no=.69)
+    edge = sports.edges(feed, NOW+5)[0]
+    assert edge['bookmaker_n'] == 2 and edge['gross_gap_pp'] > edge['cost_hurdle_pp']
+    assert 'line_age_unknown' in edge['low_trust_reasons'] and not edge['qualifies']
+    assert edge['pm_move_pp'] is None
+
+    sports.tick(cfg, NOW+340, clock=lambda: 0)
+    add_market(feed, 'later', 'Will Plzeň win on 2026-11-26?', yes=.32, no=.69, at=NOW+340)
+    edge = sports.edges(feed, NOW+345)[0]
+    assert edge['line_changed_at'] == NOW and edge['qualifies'] and edge['pm_move_pp'] is None
+
+
+def test_single_book_paper_override_preserves_warning_and_hard_vetoes(fake, dbs):
+    feed, _, path = dbs
+    fake.routes = {sports.ESPN % 'soccer/uefa.europa': dict(events=[game()])}
+    cfg = dict(markets_db=path/'feed.db', leagues=['soccer/uefa.europa'])
+    sports.tick(cfg, NOW-340, clock=lambda: 0)
+    sports.tick(cfg, NOW, clock=lambda: 0)
+    add_market(feed, 'paper', 'Will Plzeň win on 2026-11-26?', yes=.32, no=.69)
+    assert not sports.edges(feed, NOW+5)[0]['qualifies']
+    sports.tick(dict(cfg, min_bookmakers=1), NOW, clock=lambda: 0)
+    edge = sports.edges(feed, NOW+5)[0]
+    assert edge['qualifies'] and edge['low_trust_reasons'] == ['single_book']
+    assert edge['low_trust'] and edge['min_bookmakers'] == 1
+
+    sports.tick(dict(cfg, min_bookmakers=1), NOW+600, clock=lambda: 0)
+    add_market(feed, 'gap', 'Will Plzeň win on 2026-11-26?', yes=.32, no=.69, at=NOW+600)
+    edge = sports.edges(feed, NOW+605)[0]
+    assert not edge['qualifies'] and set(edge['low_trust_reasons']) == {'line_age_unknown', 'single_book'}
