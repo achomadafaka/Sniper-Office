@@ -425,9 +425,10 @@ def verdict(checks, cfg):
     cluster = checks.get('cluster') or {}
     if cluster.get('reason') != 'not_run_other_check_failed':   # the cluster check ran (it runs last, on a would-be PASS)
         funder = cluster.get('top_funder_pct')
-        if finite(funder) and funder > cfg.get('top_funder_kill_pct', 25.):
+        limit = cfg.get('top_funder_kill_pct')   # None: no funder kill (omo's exact J7/screen tickets)
+        if finite(funder) and finite(limit) and funder > limit:
             return 'SKIP', 'kill:cluster:top_funder_pct'
-        if cluster.get('status') != 'pass' and cfg.get('cluster_unresolved_kills', False):
+        if cluster.get('status') != 'pass' and cfg.get('cluster_unresolved_kills') is True:
             return 'SKIP', 'kill:cluster:unresolved'
     return 'PASS', 'pass'
 

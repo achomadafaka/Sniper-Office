@@ -88,7 +88,8 @@ class TicketWriter:
 
     def _solana(self, mint, pool, source, clock):
         cfg = dict(self._config('desk_feed'), desk_db=str(self.desk),
-                   omo_newborn_fade=self._omo_policy().get('omo_newborn_fade') is True)
+                   omo_newborn_fade=self._omo_policy().get('omo_newborn_fade') is True,
+                   holders_top10_kill_pct=60., top_funder_kill_pct=None)   # omo's exact tickets keep the pre-2026-11-26 rules; only scanner tickets got the tighter ones
         if self.cfg.get('cluster_watch_db'):
             cfg['cluster_watch_db'] = self.cfg['cluster_watch_db']
         collector = Feed(cfg, clock=clock)

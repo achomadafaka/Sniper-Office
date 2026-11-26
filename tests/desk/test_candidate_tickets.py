@@ -177,3 +177,31 @@ def test_exact_evm_ticket_honors_omo_advisories_but_keeps_danger_rails(tmp_path,
         target[key] = value
         assert omo.ticket_for_pair('elysium', mint, pool, 'omo_screen', NOW + i)[1:] == ('SKIP', outcome)
         target[key] = old
+
+
+def test_omo_exact_tickets_keep_the_old_top10_limit_and_no_funder_kill(rig, monkeypatch):
+    from sniper_office.desk import candidate_tickets as T
+
+    world, make, _, root = rig
+    world.whale = 55   # over the scanner's 50 % top10 limit, under the old 60 %
+    scanner = make()
+    scanner.cycle()
+    with closing(T.feed.open_db(scanner.cfg['desk_db'])) as db:
+        assert db.execute('SELECT verdict,reason FROM desk_tickets').fetchone() == ('SKIP', 'kill:holders:top10_concentrated')
+    config = root / 'desk_feed.json'
+    config.write_text(json.dumps(scanner.cfg))
+    seen = []
+
+    def feed(cfg, clock):
+        seen.append({k: cfg[k] for k in ('holders_top10_kill_pct', 'top_funder_kill_pct')})
+        active = make(desk_db=str(root / 'omo.db'), **seen[-1])
+        original = active.net.get
+        monkeypatch.setattr(active.net, 'get', lambda url, body=None:
+                            ({'pairs': [world.pair()]}, None) if '/latest/dex/pairs/' in url else original(url, body))
+        return active
+
+    monkeypatch.setattr(T, 'Feed', feed)
+    writer = T.TicketWriter(dict(desk_db=str(root / 'omo.db'), desk_feed_config=str(config)), clock=lambda: NOW)
+    _, verdict, reason = writer.ticket_for_pair('solana', MINT, POOL, 'omo_screen', NOW)
+    assert (verdict, reason) == ('PASS', 'pass')
+    assert seen == [dict(holders_top10_kill_pct=60., top_funder_kill_pct=None)]
