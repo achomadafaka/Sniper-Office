@@ -480,7 +480,7 @@ def routes(cfg, dbs):
     except ValueError:
         internal = bind_host == 'localhost'
     gets = {'/api/office/tool-requests': lambda q, now: tool_requests(cfg['office_db'], now=now),
-            '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, cfg=cfg, internal=internal),
+            '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, internal=internal),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),
             '/api/office/services': lambda q, now: services(cfg['office_db'], dbs['j7'], now=now, guard_file=cfg.get('guard_file'), creator_dir=cfg.get('creator_dir'), clock_file=cfg.get('clock_file')),
             '/api/office/token-names': lambda q, now: dict(names=names.lookup(parse_ids(q.get('ids', [''])[0]), now) if names else {}, lookup=names is not None)}
