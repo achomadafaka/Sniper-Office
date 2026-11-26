@@ -488,6 +488,13 @@ def routes(cfg, dbs):
 
     seal_store = dbs.get('seals') or seals.config_path(cfg, ledgers[0] if ledgers else cfg['office_db'])
 
+    def omo_book_read(query, now):
+        from sniper_office.services import omo_book
+        if not internal:
+            return omo_book.unknown(now, 'operator_view_only')
+        limit = int(query.get('limit', ['20'])[0])
+        return omo_book.read(ledgers[0] if ledgers else None, now, limit)
+
     def decision_proof(query, now):
         if not internal:
             return dict(state='unknown', reason='operator_view_only', rows=[], next_before=None)
@@ -619,6 +626,7 @@ def routes(cfg, dbs):
             '/api/office/decisions': decisions_read,
             '/api/office/position_series': position_series_read,
             '/api/office/omo-cycles': omo_cycles_read,
+            '/api/office/omo-book': omo_book_read,
             '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, internal=internal,
                                                         epoch=active_epoch(cfg['office_db'])),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),
