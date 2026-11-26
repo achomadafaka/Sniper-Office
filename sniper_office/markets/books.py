@@ -247,14 +247,33 @@ def open_stocks(led, feed, b, now, args, pol):
 OPEN = dict(polymarket=open_polymarket, perps=open_perps, stocks=open_stocks)
 
 
-def place(led, feed, book_id, lane, args, now, pol, actor=None, role=None):
+def place(led, feed, book_id, lane, args, now, pol, actor=None, role=None, *, rule_signal=None):
     """Open a position. Returns dict(state='filled', pos_id=...) or dict(state='refused', reason=...). One ledger transaction."""
     try:
         with C.txn(led):
             b = book(led, book_id, lane, actor, role, now, pol['start_cash'])
-            if pol['review_gate'] and not b['halted'] and (owed := unreviewed(led, b, role)):
+            from . import rule_signals as rules
+            rule_book = b['role'] == rules.OWNER and rules.BOOKS.get(lane) == book_id
+            sid = args.get('strategy')
+            catalog = sid in rules.CATALOG if isinstance(sid, str) else False
+            if rule_signal is not None and (not rule_book or not catalog or role != rules.OWNER):
+                raise Refused('rule_signal_scope')
+            if pol['review_gate'] and not rule_book and not b['halted'] and (owed := unreviewed(led, b, role)):
                 raise Refused('review_pending', unreviewed=owed, next='call lesson_add for each pos_id: pos_id, cause (what went wrong), change (what you will do differently); then order again')
-            return dict(state='filled', pos_id=OPEN[lane](led, feed, b, now, args, pol), book_id=book_id)
+            if catalog and led.execute("SELECT 1 FROM bk_positions WHERE book_id=? AND strategy_id=? AND status='open'", (book_id, sid)).fetchone():
+                raise Refused('strategy_position_open')
+            if rule_signal is not None:
+                claimed = led.execute('INSERT OR IGNORE INTO bk_rule_signals VALUES(?,?,?)',
+                                      (book_id, sid, rule_signal['bar_end']))
+                if claimed.rowcount != 1:
+                    raise Refused('rule_bar_already_filled')
+            pos_id = OPEN[lane](led, feed, b, now, args, pol)
+            if rule_signal is not None:
+                row = led.execute('SELECT proof_json FROM bk_positions WHERE pos_id=?', (pos_id,)).fetchone()
+                proof = json.loads(row[0])
+                proof['rule_signal'] = rule_signal
+                led.execute('UPDATE bk_positions SET proof_json=? WHERE pos_id=?', (json.dumps(proof), pos_id))
+            return dict(state='filled', pos_id=pos_id, book_id=book_id)
     except Refused as r:
         with C.txn(led):  # the order txn rolled back; the refusal is kept so a silent lane can be diagnosed
             event(led, book_id, None, now, 'refused', {'strategy': args.get('strategy'), **r.more, 'reason': r.reason, 'role': role})

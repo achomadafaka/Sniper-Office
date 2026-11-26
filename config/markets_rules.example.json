@@ -1,0 +1,9 @@
+{
+  "enabled": false,
+  "markets_db": "/srv/office/run/data/markets.db",
+  "ledger_db": "/srv/office/run/data/markets_ledger.db",
+  "symbols": ["SPY", "QQQ"],
+  "coins": ["BTC", "ETH", "SOL"],
+  "margin_usd": 20,
+  "interval_s": 30
+}

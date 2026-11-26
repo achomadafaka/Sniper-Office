@@ -6,6 +6,8 @@ import json
 import time
 from pathlib import Path
 
+from . import rule_signals as rules
+
 MIN_SETTLED = 10
 EVEN_BAND = 1.0        # mean result within this many percent of margin of zero is "even"
 DAILY_LIMIT = 5
@@ -56,7 +58,9 @@ def retire_check(led, sid, now):
     st = led.execute('SELECT status,min_n,kill_mean_lt,kill_winrate_lt FROM bk_strategies WHERE strategy_id=?', (sid,)).fetchone()
     if not st or st[0] in ('retired', 'killed') or (st[2] is None and st[3] is None):
         return None
-    r = [x[0] or 0.0 for x in led.execute("SELECT realized FROM bk_positions WHERE strategy_id=? AND status='closed'", (sid,))]
+    scope = (rules.BOOKS[rules.CATALOG[sid][1]],) if sid in rules.CATALOG else ()
+    sql = "SELECT realized FROM bk_positions WHERE strategy_id=? AND status='closed'"
+    r = [x[0] or 0.0 for x in led.execute(sql + (' AND book_id=?' if scope else ''), (sid, *scope))]
     if len(r) < (st[1] or MIN_SETTLED):
         return None
     stats = dict(n=len(r), mean_realized=sum(r) / len(r), winrate=sum(1 for x in r if x > 0) / len(r), kill_mean_lt=st[2], kill_winrate_lt=st[3])
@@ -88,6 +92,11 @@ def results(led, lane=None):
                                                      retired_stats=json.loads(r['stats_json']) if r['stats_json'] else None) for r in led.execute('SELECT * FROM bk_strategies')}}
     for p in led.execute('SELECT * FROM bk_positions' + (' WHERE lane=?' if lane else ''), (lane,) if lane else ()).fetchall():
         sid = p['strategy_id'] or 'unclassified'
+        if sid in rules.CATALOG and p['book_id'] != rules.BOOKS[p['lane']]:
+            original, sid = sid, sid + '@' + p['book_id']
+            specs[sid] = {**specs.get(original, {}), 'owner': p['book_id'], 'status': 'manual copy',
+                          'min_n': None, 'kill_mean_lt': None, 'fails_when': None, 'retired_at': None,
+                          'retired_stats': None}
         row = rows.setdefault(sid, dict(strategy_id=sid, **{k: specs.get(sid, {}).get(k) for k in KEYS}, settled=[], open=0))
         row['book'] = row['book'] or p['lane']
         if p['status'] == 'closed':

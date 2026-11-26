@@ -1,0 +1,129 @@
+from dataclasses import replace
+
+import pytest
+
+from sniper_office.markets import rule_runner as R
+from sniper_office.markets import rule_signals as S
+
+
+@pytest.mark.parametrize('family,positive,negative', [
+    ('opening_range', {'close': 103, 'previous': 100, 'upper': 102}, {'close': 101}),
+    ('vwap', {'close': 103, 'previous': 100, 'reference': 101, 'prior_reference': 101}, {'close': 100}),
+    ('ema', {'close': 103, 'previous': 100, 'reference': 101, 'prior_reference': 101, 'trend': 2}, {'trend': -1}),
+    ('rsi', {'close': 99, 'previous': 98, 'reference': 101, 'rsi2': 5}, {'rsi2': 40}),
+    ('donchian', {'close': 103, 'previous': 100, 'upper': 102}, {'close': 101}),
+    ('funding', {'close': 103, 'previous': 100, 'funding_apr': -.35}, {'funding_apr': -.10}),
+    ('gap_go', {'close': 103, 'previous': 102, 'opening': 102, 'prior_close': 100}, {'opening': 100}),
+    ('gap_fill', {'close': 98, 'previous': 97, 'opening': 97, 'prior_close': 100}, {'close': 101}),
+])
+def test_rules_fire_and_reject_both_directions(family, positive, negative):
+    f = S.Features(**positive)
+    assert S.fires(family, 'long', f)
+    assert not S.fires(family, 'long', replace(f, **negative))
+    prices = ('close', 'previous', 'upper', 'lower', 'reference', 'prior_reference', 'opening', 'prior_close')
+    mirror = {k: 200-getattr(f,k) for k in prices if getattr(f,k) is not None}
+    if 'upper' in mirror:
+        mirror['lower'] = mirror.pop('upper')
+    mirror.update(trend=-f.trend, rsi2=100-f.rsi2, funding_apr=-f.funding_apr)
+    assert S.fires(family, 'short', S.Features(**mirror))
+    assert not S.fires(family, 'short', f)
+
+
+def test_sampled_bars_exclude_future_and_forming_samples():
+    samples = [(1, 10), (50, 11), (250, 12), (301, 99), (350, 100), (650, 200)]
+    assert not R.sample_bars(samples[:3], 300, 300)
+    bars = R.sample_bars(samples, 300, 350)
+    assert [(b.end,b.high,b.close,b.n) for b in bars] == [(300,12,12,3)]
+
+
+def test_service_fills_current_quote_and_respects_rails(dbs):
+    import json
+    from conftest import put_perp
+    from sniper_office.markets import books as B
+
+    feed, led, tmp = dbs
+    end = 1800000000 // 3600 * 3600
+    sid = 'catalog-v1-perps-funding-3600-long'
+    cfg = dict(R.DEFAULTS, enabled=True, coins=['BTC'], symbols=[],
+               markets_db=str(tmp / 'feed.db'), ledger_db=str(tmp / 'ledger.db'))
+    funding = -.00005
+    for hour in range(15):
+        for minute in (0, 20, 59):
+            put_perp(feed, mid=100 + hour * .2 + minute / 60, funding=funding,
+                     at=end - (15-hour)*3600 + minute*60)
+    put_perp(feed, mid=104, funding=funding, at=end+1)
+    assert json.loads(R.tick(cfg, end+1))['strategies'][sid] == {'filled': 1}
+    pos = led.execute("SELECT * FROM bk_positions WHERE strategy_id=? AND book_id='perps-rules'", (sid,)).fetchone()
+    proof = json.loads(pos['proof_json'])
+    assert pos['margin'] == 20 and pos['leverage'] == 2
+    assert pos['entry_price'] == pytest.approx(104 * 1.0002)
+    assert pos['entry_fee'] == pytest.approx(40 * .00045)
+    assert pos['liq_price'] < pos['sl_price'] < pos['entry_price'] < pos['tp_price']
+    assert proof['rule_signal']['bar_end'] == end
+    assert proof['rule_signal']['features']['funding_apr'] == pytest.approx(funding * 8760)
+    assert json.loads(R.tick(cfg, end+2))['strategies'][sid] == {'position_open': 1}
+    args = dict(strategy=sid, coin='BTC', side='long', margin_usd=20, leverage=2, sl_pct=1, tp_pct=2,
+                thesis='Copy the catalog setup', disproof='One percent adverse move', exit_plan='Stop or target')
+    assert B.place(led, feed, 'perps-perps_trader', 'perps', args, end+2, B.policy(),
+                   role='perps_trader')['state'] == 'filled'
+    assert B.place(led, feed, 'perps-perps_trader', 'perps', args, end+2, B.policy(),
+                   role='perps_trader')['reason'] == 'strategy_position_open'
+    B.manual_exit(led, feed, pos['pos_id'], 'perps-rules', 'test_exit', end+2, B.policy())
+    assert led.execute('SELECT realized FROM bk_positions WHERE pos_id=?', (pos['pos_id'],)).fetchone()[0] < 0
+    assert json.loads(R.tick(cfg, end+3))['strategies'][sid] == {'bar_already_filled': 1}
+    for minute in (10, 30, 59):
+        put_perp(feed, mid=104+minute/50, funding=funding, at=end+minute*60)
+    put_perp(feed, mid=106, funding=funding, at=end+3601)
+    led.execute("UPDATE bk_books SET halted=1 WHERE book_id='perps-rules'")
+    assert json.loads(R.tick(cfg, end+3601))['strategies'][sid] == {'book_halted': 1}
+    led.execute("UPDATE bk_books SET halted=0 WHERE book_id='perps-rules'")
+    assert json.loads(R.tick(cfg, end+3601))['strategies'][sid] == {'filled': 1}
+
+
+def test_stock_minute_captures_only_closed_regular_bars():
+    from sniper_office.markets.stocks import minute_rows
+
+    quote = dict(symbol='SPY', regular_start=60, regular_end=300)
+    prices = dict(open=[100]*5, high=[102]*5, low=[99]*5, close=[101]*5, volume=[12]*5)
+    doc = {'chart': {'result': [{'timestamp': [0,60,120,180,240], 'indicators': {'quote': [prices]}}]}}
+    rows = list(minute_rows(doc, quote, 181))
+    assert [row[1] for row in rows] == [60, 120]
+    assert rows[0][7:] == (12, 181)
+
+
+def test_target_must_exceed_three_round_trips():
+    bar = S.Bar(0, 900, 100, 100.15, 99.99, 100.05, 20)
+    q = dict(price=100, funding=0, funding_h=1)
+    assert R.plan('ema', 'perps', 'long', [bar]*15, None, q, R.B.policy()) is None
+
+
+def test_stock_opening_range_fills_only_after_closed_trigger(dbs):
+    import json
+    from conftest import put_stock
+
+    feed, led, tmp = dbs
+    sid = 'catalog-v1-stocks-opening_range-300-long'
+    start = 1800000000
+    cfg = dict(enabled=True, coins=[], symbols=['SPY'], markets_db=str(tmp / 'feed.db'), ledger_db=str(tmp / 'ledger.db'))
+    def sample(at, price):
+        put_stock(feed, sym='SPY', price=price, at=at, start=start, end=start+23400)
+    for bar in range(16):
+        for sec, price in [(1, 100), (80, 100.7), (271, 100.2 if bar < 15 else 101.5)]:
+            sample(start+bar*300+sec, price)
+    sample(start+4801, 101.75)
+    assert json.loads(R.tick(cfg, start+1800))['strategies'][sid] != {'filled': 1}
+    assert json.loads(R.tick(cfg, start+4801))['strategies'][sid] == {'filled': 1}
+    pos = led.execute("SELECT * FROM bk_positions WHERE strategy_id=? AND book_id='stocks-rules'", (sid,)).fetchone()
+    assert pos['entry_price'] == pytest.approx(101.75 * 1.0002)
+    assert pos['liq_price'] < pos['sl_price'] < pos['entry_price'] < pos['tp_price']
+    assert pos['entry_fee'] == 0
+
+
+def test_formation_excludes_future_and_funding_after_the_signal(dbs):
+    from conftest import put_perp
+    feed, _, _ = dbs
+    for at, funding in ((3540, -.00005), (3601, .00007)):
+        put_perp(feed, at=at, funding=funding)
+    bars = [S.Bar(0, 1800, 100, 101, 99, 100, 10), S.Bar(1800, 3600, 100, 103, 99, 102, 10)]
+    data = R.signal_features(feed, 'funding', 'perps', 'BTC', bars, 1800)
+    assert data.funding_apr == pytest.approx(-.00005 * 8760)

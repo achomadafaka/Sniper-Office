@@ -5,7 +5,7 @@ from . import common as C
 
 HL = 'https://api.hyperliquid.xyz/info'
 BN = 'https://fapi.binance.com/fapi/v1/'
-DEFAULTS = dict(top_n=60, coins=['BTC', 'ETH', 'SOL'], venues=['hyperliquid'], retention_days=3, interval_s=30)
+DEFAULTS = dict(top_n=60, coins=['BTC', 'ETH', 'SOL'], venues=['hyperliquid'], retention_days=4, interval_s=30)
 
 
 def parse_hl(doc, now, top_n, coins, held=()):

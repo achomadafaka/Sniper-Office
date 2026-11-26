@@ -14,6 +14,36 @@ COLUMNS = ('name', 'close', 'change', 'gap', 'premarket_change', 'RSI', 'Recomme
 DEFAULTS = dict(symbols=list(CORE), screen=True, screen_extra=10, retention_days=7, gap_s=0.2, interval_s=60)
 
 
+MINUTES_SQL = """CREATE TABLE IF NOT EXISTS mk_stock_minutes(
+  symbol TEXT NOT NULL,started_at REAL NOT NULL,regular_start REAL NOT NULL,open REAL NOT NULL,
+  high REAL NOT NULL,low REAL NOT NULL,close REAL NOT NULL,volume REAL NOT NULL,fetched_at REAL NOT NULL,
+  PRIMARY KEY(symbol,started_at));
+"""
+
+
+def minute_rows(doc, quote, now):
+    """First observed completed Yahoo one-minute OHLCV bars in this regular session."""
+    start, end = quote['regular_start'], quote['regular_end']
+    if not start or not end:
+        return
+    try:
+        chart = doc['chart']['result'][0]
+        times = chart['timestamp']
+        data = chart['indicators']['quote'][0]
+        columns = [data[name] for name in ('open', 'high', 'low', 'close', 'volume')]
+        if not isinstance(times, list) or not all(isinstance(col, list) for col in columns):
+            return
+    except (TypeError, KeyError, IndexError):
+        return
+    for stamp, *values in zip(times, *columns):
+        at = C.num(stamp)
+        op, high, low, close, volume = map(C.num, values)
+        if (at is not None and start <= at and at + 60 <= min(now, end) and (at - start) % 60 == 0
+                and None not in (op, high, low, close, volume)
+                and 0 < low <= min(op, close) <= max(op, close) <= high and volume >= 0):
+            yield (quote['symbol'], at, start, op, high, low, close, volume, now)
+
+
 def parse_quote(doc, symbol, now):
     """A mk_stock_quotes row (dict) from a Yahoo chart answer, or None."""
     try:
@@ -50,6 +80,7 @@ def tick(cfg, now, sleep=None):
     sleep = sleep or time.sleep
     cfg = {**DEFAULTS, **cfg}
     feed = C.connect(cfg['markets_db'], C.FEED_SCHEMA)
+    feed.execute(MINUTES_SQL)
     symbols, rows_s, err = list(cfg['symbols']), [], None
     if cfg['screen']:
         try:
@@ -61,15 +92,18 @@ def tick(cfg, now, sleep=None):
     ok = 0
     for sym in dict.fromkeys(symbols):
         try:
-            q = parse_quote(C.get_json(YAHOO + urllib.parse.quote(sym) + '?interval=1m&range=1d&includePrePost=false'), sym, now)
+            doc = C.get_json(YAHOO + urllib.parse.quote(sym) + '?interval=1m&range=1d&includePrePost=false')
+            q = parse_quote(doc, sym, now)
         except Exception:
             q = None
         sleep(cfg['gap_s'])
         if q:
             cols = list(q)
             feed.execute('INSERT INTO mk_stock_quotes(%s) VALUES(%s)' % (','.join(cols), ','.join('?' * len(cols))), [q[c] for c in cols])
+            feed.executemany('INSERT OR IGNORE INTO mk_stock_minutes VALUES(?,?,?,?,?,?,?,?,?)', minute_rows(doc, q, now))
             ok += 1
     feed.execute('DELETE FROM mk_stock_quotes WHERE fetched_at<?', (now - 86400 * cfg['retention_days'],))
+    feed.execute('DELETE FROM mk_stock_minutes WHERE started_at<?', (now - 86400 * cfg['retention_days'],))
     feed.execute('DELETE FROM mk_stock_screen WHERE fetched_at<?', (now - 86400 * 2,))
     detail = 'quotes=%d of %d screen_rows=%d%s' % (ok, len(set(symbols)), len(rows_s), ' ' + err if err else '')
     C.status(feed, 'stocks', ok > 0, detail, now)
