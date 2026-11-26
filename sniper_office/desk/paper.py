@@ -746,8 +746,11 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
         if isinstance(o, dict) and o.get('gate') is True and type(o.get('since')) in (int, float) and (_now(tools) or tools.clock()) >= o['since']:   # omo's fixed entry rules, after the rug rails
             net = network_id or 'solana'
             reader = FR.reader_for_config(tools.cfg)   # host-computed crowd heat, read only after the rug rails passed; the seat never supplies it
-            heat, heat_at, heat_why = reader.score_for_order(mint, _now(tools) or tools.clock(), network=net) if reader is not None else (None, None, 'fomo_reader_unconfigured')
-            rug_seen = dict(rug_seen or {}, fomo=dict(score=heat, fetched_at=heat_at, reason=heat_why))
+            pipeline = isinstance(getattr(tools, 'host_detail', None), dict)   # the omo pipeline takes the original's crowd-heat arithmetic; seats keep the Office score
+            formula = 'omo-pipeline-crowdheat-v1' if pipeline else 'office-crowdheat'
+            read = (reader.score_for_pipeline if pipeline else reader.score_for_order) if reader is not None else None
+            heat, heat_at, heat_why = read(mint, _now(tools) or tools.clock(), network=net) if read is not None else (None, None, 'fomo_reader_unconfigured')
+            rug_seen = dict(rug_seen or {}, fomo=dict(score=heat, fetched_at=heat_at, reason=heat_why, formula=formula))
             inputs = dict((rug_seen or {}).get('omo') or {}, fomo=heat)
             defaulted = []
             if isinstance(getattr(tools, 'host_detail', None), dict):   # the omo pipeline follows the original: a missing input reads as 0 (no links as none), recorded as defaulted:<field>

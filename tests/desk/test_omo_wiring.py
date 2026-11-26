@@ -17,6 +17,10 @@ class Heat:
     def __init__(self, score=50., why=None):
         self.score, self.why, self.calls = score, why, []
 
+    def score_for_pipeline(self, mint, now, *, network='solana'):
+        self.calls.append(('pipeline', mint))
+        return (self.score, NOW - 5, None) if self.score is not None else (None, None, self.why)
+
     def score_for_order(self, mint, now, *, network='solana'):
         self.calls.append(mint)
         if network != 'solana' and self.score is not None:
@@ -190,7 +194,7 @@ def test_crowd_heat_is_host_computed_after_the_rug_rails_and_sealed(tmp_path, mo
     t = env(tmp_path, monkeypatch, ev, omo=dict(OMO, gate=True), heat=heat)
     d = j(P.paper_order(t, 'a', **PLAN))
     assert d['reason'] == 'omo_gate:crowd_heat' and heat.calls == ['mint_a']
-    assert json.loads(seals_rows(tmp_path)[0][1])['inputs']['rug']['fomo'] == dict(score=95., fetched_at=NOW - 5, reason=None)
+    assert json.loads(seals_rows(tmp_path)[0][1])['inputs']['rug']['fomo'] == dict(score=95., fetched_at=NOW - 5, reason=None, formula='office-crowdheat')
     (tmp_path / 'b').mkdir()
     t = env(tmp_path / 'b', monkeypatch, ev, omo=dict(OMO, gate=True), heat=Heat(None, 'fomo_unavailable'))
     d = j(P.paper_order(t, 'a', **PLAN))
@@ -328,3 +332,16 @@ def test_a_pipeline_order_is_refused_unless_rails_gate_and_seal_are_all_on(tmp_p
     d = P.host_order(dict(t.cfg, office_db=str(t.db_path)), t.actor, 'a', dict(thesis='x', invalidation='y'), 'cyc-3', clock=lambda: NOW)
     assert d['reason'] == 'pipeline_requires_omo_protocol'
     assert not sqlite3.connect(t.db_path).execute('SELECT 1 FROM desk_paper_requests').fetchall()
+
+
+def test_the_pipeline_uses_the_original_crowd_heat_formula_and_seats_the_office_one(tmp_path, monkeypatch):
+    ev = fresh(real('jacket'), 300)
+    ev['market']['listed_links'] = [dict(kind='social', url='https://x.com/a')]
+    heat = Heat(50.)
+    t = env(tmp_path, monkeypatch, ev, omo=dict(OMO, gate=True), heat=heat)
+    conn = sqlite3.connect(t.db_path)
+    conn.execute("UPDATE office_v2_roster SET role='omo'"); conn.commit(); conn.close()
+    assert P.host_order(dict(t.cfg, office_db=str(t.db_path)), t.actor, 'a', dict(thesis='x', invalidation='y'), 'cyc-5', clock=lambda: NOW)['state'] == 'queued'
+    assert heat.calls == [('pipeline', 'mint_a')]
+    fomo = json.loads(seals_rows(tmp_path)[0][1])['inputs']['rug']['fomo']
+    assert fomo['formula'] == 'omo-pipeline-crowdheat-v1' and fomo['score'] == 50.
