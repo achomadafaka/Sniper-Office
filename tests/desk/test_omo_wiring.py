@@ -95,7 +95,11 @@ def test_an_unsealed_request_after_since_is_refused_and_one_before_since_fills(t
     assert r.tick()['results'][0] == 'filled'
 
 
-def test_a_missing_store_defers_a_required_fill(tmp_path):
+def test_with_no_store_an_unlinked_request_is_refused_and_a_linked_one_waits(tmp_path):
     r = omo_rig(tmp_path)
     r.request()
+    assert r.tick()['results'][0] == 'refused' and r.q('SELECT reason FROM request_outcomes') == [('seal_missing',)]
+    (tmp_path / 'b').mkdir()
+    r = omo_rig(tmp_path / 'b')
+    r.request(seal=dict(version=SL.VERSION, sha256='0' * 64))
     assert r.tick()['results'][0] == 'deferred:seal_store_unavailable'

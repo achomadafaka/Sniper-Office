@@ -313,8 +313,20 @@ class Filler:
             return None
         required = req['at'] >= o['since']
         path = SL.config_path(self.cfg, self.cfg['ledger_db'])
-        if not Path(path).is_file():
-            status = dict(state='unavailable', reason='seal_store_unavailable') if required else dict(state='not_required')
+        if not Path(path).is_file():   # no store: a request with no link is answered now (missing), only one that claims a seal waits for the store
+            try:
+                detail = json.loads(req['detail_json'] or '{}')
+                link = detail.get('seal') if isinstance(detail, dict) else ValueError
+            except ValueError:
+                link = ValueError
+            if not required and link is None:
+                status = dict(state='not_required')
+            elif link is ValueError:
+                status = dict(state='tampered', reason='seal_mismatch:request')
+            elif link is None:
+                status = dict(state='missing', reason='seal_missing')
+            else:
+                status = dict(state='unavailable', reason='seal_store_unavailable')
         else:
             try:
                 with closing(SL.readonly(path)) as conn:
