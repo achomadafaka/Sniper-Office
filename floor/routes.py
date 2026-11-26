@@ -516,9 +516,41 @@ def routes(cfg, dbs):
             return dict(state='unknown', reason='pipeline_not_installed', **empty)
         path = dbs.get('omo_pipeline') or cfg.get('omo_pipeline_db') or str(Path(cfg['office_db']).with_name('omo_pipeline.db'))
         try:
-            return OP.recent(path, limit=limit, before_id=before)
+            doc = OP.recent(path, limit=limit, before_id=before)
         except Exception as exc:     # the floor's read must not fail over the pipeline store
             return dict(state='unknown', reason='pipeline_unreadable:' + type(exc).__name__, **empty)
+        doc['today'] = omo_day_totals(OP, path, now)
+        return doc
+
+    def omo_day_totals(OP, path, now):
+        """This UTC day's cycles, queued orders and model cost, paged through recent() so the badge does not stop at the page cap. Cost is partial
+        when a completed cycle has no recorded cost; the day is partial when the 20-page bound cut it."""
+        day = now - now % 86400
+        cycles = queued = 0
+        cost, missing, before, pages = 0.0, False, None, 0
+        try:
+            while pages < 20:
+                page = OP.recent(path, limit=50, before_id=before)
+                pages += 1
+                if page.get('state') != 'known':
+                    return dict(state='unknown', reason=page.get('reason'), day_start=day)
+                rows = page.get('cycles') or []
+                for c in rows:
+                    if (c.get('at') or 0) < day:
+                        return dict(state='known', day_start=day, cycles=cycles, orders_queued=queued, cost_usd=round(cost, 6), cost_state='partial' if missing else 'known')
+                    cycles += 1
+                    queued += sum(1 for o in c.get('orders') or [] if o.get('state') == 'queued')
+                    if isinstance(c.get('cost_usd'), (int, float)):
+                        cost += c['cost_usd']
+                    elif c.get('state') == 'completed':
+                        missing = True
+                before = page.get('next_before_id')
+                if before is None:
+                    break
+            cut = before is not None
+        except Exception as exc:
+            return dict(state='unknown', reason='pipeline_unreadable:' + type(exc).__name__, day_start=day)
+        return dict(state='partial' if cut else 'known', day_start=day, cycles=cycles, orders_queued=queued, cost_usd=round(cost, 6), cost_state='partial' if missing else 'known')
 
     def position_series_read(query, now):
         """One open or closed position's chart series: pos_<id> is a lane position (markets ledger), any other id a paper order (the paper ledgers). Read-only."""
