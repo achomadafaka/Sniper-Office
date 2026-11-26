@@ -310,7 +310,7 @@
     return [
       T('News-call lab', p.news_calls, CALL_COLS, 'No news call has been made yet.'),
       bookTable('Books (live)', p.books),
-      T('Strategy totals by lane', Object.entries(p.strategies ?? {}), [['Lane', ([k]) => k], ['Totals', ([, v]) => flat(v)]], 'No strategy results yet.'),
+      T('Strategy totals by lane', Object.entries(p.strategies ?? {}), [['Lane', ([k]) => k], ['Settled', ([, v]) => v?.settled_n], ['Wins', ([, v]) => v?.wins], ['Win rate', ([, v]) => v?.settled_n ? Math.round(100 * v.wins / v.settled_n) + '%' : '—'], ['Sum %', ([, v]) => v?.settled_n ? pct(v.settled_sum_pct, 2) : '—'], ['Open', ([, v]) => v?.open_n]], 'No strategy results yet.'),
       T('Post-count trackers', p.rule_markets?.trackers, [['Market window', r => r.title], ['Account', r => r.handle],
         ['Count so far', r => r.total], ['Pace at close', r => r.pace], ['Closes', r => when(r.end_ts)]], 'No active tracker windows.'),
       experiments,
