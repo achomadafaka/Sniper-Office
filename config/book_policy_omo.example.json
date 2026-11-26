@@ -1,0 +1,38 @@
+{
+  "label": "omo-1",
+  "evaluation": false,
+  "note": "Book omo-1 (omo seat): exits are omo's (omo.exit_profile, frozen per order). Office sl/tp/trail are off (0); the only Office exits are the catastrophe backstop at -50% (omo documents no catastrophe level and its hard stop is unported) and max_hold. No rail_bounds: the seat cannot set sl/tp/trail. Set omo.since to the publish epoch seconds.",
+  "policy": {
+    "enabled": true,
+    "clip_usd": 25.0,
+    "max_concurrent": 3,
+    "daily_loss_usd": 100.0,
+    "fill_model_version": "office-ps-paper-v1",
+    "slippage_bps": 50.0,
+    "fee_bps": 100.0,
+    "max_impact_bps": 1000.0,
+    "mark_max_age_s": 120.0,
+    "entry_timeout_s": 60.0,
+    "sl_pct": 0.0,
+    "tp_pct": 0.0,
+    "trail_pct": 0.0,
+    "catastrophe_pct": 50.0,
+    "max_hold_s": 3600.0,
+    "rug_rails": {
+      "top10_pct_max": 50.0,
+      "holders_min": 100,
+      "liquidity_usd_min": 20000.0,
+      "vol24h_mcap_max": 10.0,
+      "young_pool_s": 1800.0,
+      "young_pool_share_max": 80.0,
+      "young_pool_holders_exempt": 500,
+      "sheet_max_age_s": 120.0
+    },
+    "omo": {
+      "since": null,
+      "gate": true,
+      "seal": true,
+      "exit": true
+    }
+  }
+}

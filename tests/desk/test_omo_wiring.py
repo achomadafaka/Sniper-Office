@@ -135,3 +135,37 @@ def test_omo_exit_profile_is_frozen_at_order_time_and_closes_on_a_liquidity_brea
     r.market.liq = 3000.                                                         # at or under omo's 4000 USD liquidity floor (from the test bounds)
     r.tick(); r.tick()
     assert r.q('SELECT state,exit_reason FROM orders') in ([('closed', 'omo:exit_liquidity_break')],)
+
+
+def omo_book_rig(tmp_path, liq=100000.):
+    doc = json.loads((Path(__file__).parents[2] / 'config' / 'book_policy_omo.example.json').read_text())
+    doc['policy']['omo']['since'] = NOW + 10 ** 6                                  # seals not in this test: exits only
+    r = Rig(tmp_path)
+    Path(r.cfg['book_policy']).write_text(json.dumps(doc))
+    r.f, r.market.liq = r.start(), liq
+    return r, doc['policy']
+
+
+def test_the_omo_book_has_no_office_sl_tp_trail_only_the_catastrophe_backstop_and_max_hold(tmp_path):
+    r, pol = omo_book_rig(tmp_path)
+    seen = dict(top10_pct=8., holders=300., liquidity_usd=90000., vol24h_mcap=2., pool_age_s=4000., pool_share_pct=60., blacklisted=[], bundled_pct=None, at=NOW)
+    r.request(omo_exit=P.OMO.exit_profile(pol), rug=seen)
+    assert r.tick()['results'][0] == 'filled'
+    frozen = json.loads(r.q('SELECT policy_json FROM orders')[0][0])
+    assert (frozen['sl_pct'], frozen['tp_pct'], frozen['trail_pct'], frozen['catastrophe_pct']) == (0., 0., 0., 50.) and frozen['omo_exit']['enabled'] is True
+    r.market.price = 0.65                                                       # -35 %: an Office sl at 30 would have fired; here nothing does
+    r.tick()
+    assert r.q('SELECT state FROM orders') == [('open',)]
+    r.market.price = 3.0                                                        # +200 %: no Office tp
+    r.tick()
+    assert r.q('SELECT state FROM orders') == [('open',)]
+    r.market.price = 0.45                                                       # -55 %: the backstop
+    r.tick()
+    assert r.q('SELECT state,exit_reason FROM orders') == [('closed', 'catastrophe')]
+
+
+def test_the_omo_book_refuses_seat_rails(tmp_path, monkeypatch):
+    doc = json.loads((Path(__file__).parents[2] / 'config' / 'book_policy_omo.example.json').read_text())
+    t = env(tmp_path, monkeypatch, fresh(real('jacket'), 300), omo=dict(OMO, gate=False))
+    Path(t.cfg['book_policy']).write_text(json.dumps(dict(doc, policy=dict(doc['policy'], omo=dict(OMO, gate=False)))))
+    assert j(P.paper_order(t, 'a', sl_pct=20, **PLAN))['reason'] == 'rail_out_of_bounds:sl_pct'
