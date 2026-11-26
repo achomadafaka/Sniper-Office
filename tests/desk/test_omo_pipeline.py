@@ -1,4 +1,5 @@
 from contextlib import closing
+from datetime import datetime, timezone
 import json
 import sqlite3
 
@@ -381,7 +382,36 @@ def test_evidence_receipt_counts_what_reached_the_model():
                 market=dict(fomo_theses=dict(state='unknown', reason='outside_research_shortlist')),
                 story_matches=dict(state='unknown', reason='story_matches_unavailable'))
     a, b = evidence_receipts([full, bare], [dict(network='base', mint='0x' + 'ab' * 20, calls=[{}])])
+    a.pop('heat'), b.pop('heat')
     assert a == dict(symbol='A', network='base', mint=full['mint'], fomo_theses=dict(state='known', count=2, reason=None),
                      traders=1, story_matches=3, research=True, web=True, dossier=True)
     assert b['fomo_theses'] == dict(state='unknown', count=None, reason='outside_research_shortlist')
     assert (b['traders'], b['story_matches'], b['research'], b['web'], b['dossier']) == (None, None, False, False, False)
+
+
+def test_evidence_receipt_heat_block_pipeline_weighted_and_flow(tmp_path):
+    from sniper_office.services.omo_pipeline import evidence_receipts, trader_flow
+    from sniper_office.desk import fomo_reader as FR
+    now = 10_000
+    theses = [dict(author='a', position_size_usd=500, pnl_pct=10, time=datetime.fromtimestamp(now - 60, timezone.utc).isoformat()),
+              dict(author='b', position_size_usd=100, pnl_pct=-5, time=datetime.fromtimestamp(now - 600, timezone.utc).isoformat())]
+    hot = dict(symbol='H', network='base', mint='0x' + 'AA' * 20,
+               market=dict(fomo_theses=dict(state='known', theses=theses, thesis_total=12)))
+    cold = dict(symbol='C', network='solana', mint='So1ana' + 'x' * 30,
+                market=dict(fomo_theses=dict(state='unknown', reason='rate_limited')))
+    j7 = tmp_path / 'j7.db'
+    with closing(sqlite3.connect(j7)) as conn, conn:
+        conn.execute('CREATE TABLE j7_signals(chain TEXT, token TEXT, side TEXT, usd REAL, recv_at REAL)')
+        conn.executemany('INSERT INTO j7_signals VALUES(?,?,?,?,?)', [
+            ('base', '0x' + 'aa' * 20, 'buy', 50.0, now - 100), ('base', '0x' + 'aa' * 20, 'buy', None, now - 200),
+            ('base', '0x' + 'aa' * 20, 'sell', 30.0, now - 300), ('base', '0x' + 'aa' * 20, 'buy', 99.0, now - 4000),
+            ('base', '0x' + 'aa' * 20, 'thesis', 1.0, now - 10), ('base', '0x' + 'aa' * 20, 'buy', 7.0, now + 5)])
+    h, c = evidence_receipts([hot, cold], [], now, trader_flow(str(j7), [hot, cold], now))
+    weighted = FR.heat_score(FR.heat_inputs(theses, now))
+    assert weighted is not None
+    assert h['heat'] == dict(pipeline=100, weighted=weighted, reason=None,
+                             flow_60m=dict(buys=2, buy_usd=50.0, sells=1, sell_usd=30.0, reason=None))
+    assert c['heat'] == dict(pipeline=None, weighted=None, reason='rate_limited',
+                             flow_60m=dict(buys=0, buy_usd=0.0, sells=0, sell_usd=0.0, reason=None))
+    missing = evidence_receipts([hot], [], now, trader_flow(str(tmp_path / 'none.db'), [hot], now))[0]['heat']
+    assert missing['flow_60m'] == dict(buys=None, buy_usd=None, sells=None, sell_usd=None, reason='j7_unavailable')

@@ -17,6 +17,7 @@ import time
 
 from .omo_prompt import SYSTEM
 from . import omo_dossiers, omo_events, omo_misses, omo_stalks
+from ..desk import fomo_reader as FR
 
 BOOK = 'omo-1'
 MODEL = 'claude-opus-5-5'
@@ -198,14 +199,59 @@ def _known_count(block, key):
     return len(block.get(key) or [])
 
 
-def evidence_receipts(candidates, dossiers):
-    """Per candidate: which evidence actually reached the model this cycle."""
+FLOW_WINDOW_S = 3600
+
+
+def _heat(theses, now):
+    """Pipeline (omo-pipeline-crowdheat-v1) and weighted (fomo_reader.heat_score) heat from the same board read."""
+    if theses.get('state') != 'known':
+        reason = theses.get('reason') or 'fomo_theses_absent'
+        return dict(pipeline=None, weighted=None, reason=reason)
+    rows = theses.get('theses') or []
+    total = theses.get('thesis_total')
+    total = total if type(total) is int else len(rows)
+    weighted = FR.heat_score(FR.heat_inputs(rows, now))
+    return dict(pipeline=min(100, 20 + 8 * total), weighted=weighted,
+                reason=None if weighted is not None else 'weighted_inputs_incomplete')
+
+
+def trader_flow(j7_db, candidates, now):
+    """Followed-trader buys and sells per (network, mint) in the FLOW_WINDOW_S before now; None when unreadable."""
+    if not j7_db:
+        return None
+    keys = {(row['network'], _flow_key(row['mint'])) for row in candidates}
+    flow = {key: dict(buys=0, buy_usd=0.0, sells=0, sell_usd=0.0) for key in keys}
+    try:
+        with closing(sqlite3.connect(f'file:{j7_db}?mode=ro', uri=True, timeout=5)) as conn:
+            for chain, token, side, usd in conn.execute(
+                    """SELECT chain,token,side,usd FROM j7_signals
+                       WHERE recv_at>? AND recv_at<=? AND side IN ('buy','sell')""", (now - FLOW_WINDOW_S, now)):
+                block = flow.get((chain, _flow_key(token)))
+                if block is not None:
+                    side = 'buy' if side == 'buy' else 'sell'
+                    block[side + 's'] += 1
+                    block[side + '_usd'] += usd if isinstance(usd, (int, float)) and math.isfinite(usd) else 0.0
+    except (OSError, sqlite3.Error):
+        return None
+    return flow
+
+
+def _flow_key(mint):
+    return mint.lower() if isinstance(mint, str) and mint.startswith('0x') else mint
+
+
+def evidence_receipts(candidates, dossiers, now=None, flow=None):
+    """Per candidate: which evidence actually reached the model this cycle, and heat computed at decision time."""
     with_dossier = {(d['network'], d['mint']) for d in dossiers}
     receipts = []
     for row in candidates:
         theses = (row.get('market') or {}).get('fomo_theses')
         theses = theses if isinstance(theses, dict) else {}
         traders = row.get('traders')
+        heat = _heat(theses, now) if now is not None else dict(pipeline=None, weighted=None, reason='clock_unavailable')
+        block = None if flow is None else flow.get((row['network'], _flow_key(row['mint'])))
+        heat['flow_60m'] = (dict(block, reason=None) if block is not None else
+                            dict(buys=None, buy_usd=None, sells=None, sell_usd=None, reason='j7_unavailable'))
         receipts.append(dict(
             symbol=row.get('symbol'), network=row['network'], mint=row['mint'],
             fomo_theses=dict(state=theses.get('state', 'absent'), count=_known_count(theses, 'theses'),
@@ -213,11 +259,11 @@ def evidence_receipts(candidates, dossiers):
             traders=len(traders) if isinstance(traders, list) else None,
             story_matches=_known_count(row.get('story_matches'), 'items'),
             research=bool(row.get('research')), web=bool(row.get('web')),
-            dossier=omo_dossiers._identity(row) in with_dossier))
+            dossier=omo_dossiers._identity(row) in with_dossier, heat=heat))
     return receipts
 
 
-def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False):
+def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, j7_db=None):
     now = clock()
     conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_dossiers.SCHEMA)
     omo_dossiers.sync(conn, now)
@@ -262,7 +308,8 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         ]
         doc['thinking_at'] = clock()
         package['coin_dossiers'] = omo_dossiers.read(conn, candidates, doc['thinking_at'])
-        doc['evidence_receipts'] = evidence_receipts(candidates, package['coin_dossiers'])
+        doc['evidence_receipts'] = evidence_receipts(candidates, package['coin_dossiers'], doc['thinking_at'],
+                                                     trader_flow(j7_db, candidates, doc['thinking_at']))
         _save(conn, doc)
         if failure := _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             doc.update(state='unknown', reason=failure)
@@ -354,7 +401,8 @@ def main():
                 stalk_row = omo_stalks.due(conn, now)
                 if full_look_first(triggers, stalk_row, now, poll):
                     report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers),
-                                   reason=runtime.reason, place=runtime.place, triggers=triggers)
+                                   reason=runtime.reason, place=runtime.place, triggers=triggers,
+                                   j7_db=runtime.paper.get('j7_db'))
                 elif stalk_row:
                     trigger = dict(kind='stalk', stalk_id=stalk_row['id'], network=stalk_row['network'],
                                    mint=stalk_row['mint'], pool=stalk_row['pool'], symbol=stalk_row['symbol'])
