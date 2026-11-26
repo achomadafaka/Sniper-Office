@@ -151,3 +151,23 @@ def test_rules_capacity_override_is_book_and_owner_scoped(dbs):
         assert B.entry_policy(rules_book, base)['max_open'] == 28
         assert not B.entry_policy(rules_book, base)['review_gate']
         assert B.entry_policy(seat_book, base) == base
+
+
+def test_perps_current_closed_bar_outlives_fill_quote_window(dbs):
+    import json
+    from conftest import put_perp
+
+    feed, _, tmp = dbs
+    end = 1800000000
+    sid = 'catalog-v1-perps-funding-3600-long'
+    cfg = dict(enabled=True, coins=['BTC'], symbols=[], markets_db=str(tmp / 'feed.db'), ledger_db=str(tmp / 'ledger.db'))
+    for hour in range(15):
+        for minute in (0, 20, 59):
+            put_perp(feed, mid=100 + hour * .2 + minute / 60, funding=-.00005,
+                     at=end - (15-hour)*3600 + minute*60)
+    put_perp(feed, mid=104, funding=-.00005, at=end+140)
+    row = json.loads(R.tick(cfg, end+150))['strategies'][sid]
+    assert row == {'filled': 1}
+    assert R.signal_bar_current('perps', end, end+3599, 3600, R.B.policy())
+    assert not R.signal_bar_current('perps', end, end+3600, 3600, R.B.policy())
+    assert not R.signal_bar_current('stocks', end, end+181, 3600, R.B.policy())

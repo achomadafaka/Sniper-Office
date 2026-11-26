@@ -185,6 +185,13 @@ def book_block(led, book_id, lane, margin, leverage, stop, quote, pol):
     return None
 
 
+def signal_bar_current(lane, bar_end, now, seconds, pol):
+    """Perps signals last until the next bar close. Stock entry windows stay short."""
+    age = now - bar_end
+    return (0 <= age < seconds if lane == 'perps'
+            else 0 <= age <= min(seconds, pol['stock_quote_max_age_s']))
+
+
 def evaluate(feed, led, cfg, now):
     pol = B.policy(cfg)
     with C.txn(led):
@@ -218,7 +225,7 @@ def evaluate(feed, led, cfg, now):
                 continue
             bar = bars[-1]
             if (lane == 'stocks' and bar.session != q['start']
-                    or not 0 <= now-bar.end <= min(seconds, pol['stock_quote_max_age_s' if lane == 'stocks' else 'quote_max_age_s'])
+                    or not signal_bar_current(lane, bar.end, now, seconds, pol)
                     or q['at'] < bar.end):
                 outcome['closed_bar_stale_or_session_mismatch'] += 1
                 continue
@@ -248,7 +255,7 @@ def evaluate(feed, led, cfg, now):
                         thesis=f'{thesis}. Estimated round-trip cost {costs:.4g}% of notional.',
                         disproof='The price reaches the ATR stop or the host time stop.', exit_plan=S.EXIT,
                         **{'symbol' if lane == 'stocks' else 'coin': instrument})
-            proof = dict(bar_end=bar.end, timeframe_s=seconds, samples=bar.n,
+            proof = dict(bar_end=bar.end, signal_age_s=now-bar.end, timeframe_s=seconds, samples=bar.n,
                          bar_source='provider_minute_ohlcv' if bar.volume is not None else 'sampled_quotes',
                          sampled_atr_bars=sum(b.volume is None for b in bars[-15:]), atr=S.atr(bars), cost_pct=costs, features=asdict(features))
             result = B.place(led, feed, book_id, lane, args, now, pol, role=S.OWNER, rule_signal=proof)
