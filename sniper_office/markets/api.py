@@ -16,14 +16,16 @@ def feeds(feed, now):
     return [dict(feed=r['feed'], age_s=_age(now, r['at']), ok=bool(r['ok']), detail=r['detail']) for r in feed.execute('SELECT * FROM mk_feed_status ORDER BY feed')]
 
 
-def wire(feed, now, n=25, room=None):
-    """Newest stories (duplicates folded), each with its real routes ('other' is "no rule matched", not a route). A room filter applies before the limit."""
+def wire(feed, now, n=25, room=None, rooms=None):
+    """Newest stories (duplicates folded), each with its real routes ('other' is "no rule matched", not a route). room or rooms filter applies before the limit, and rooms also trims each story's routes to them."""
+    keep = (room,) if room else tuple(rooms) if rooms else None
     sql, args = 'SELECT * FROM mk_news WHERE dup_of IS NULL', ()
-    if room:
-        sql, args = sql + " AND news_id IN (SELECT news_id FROM mk_routes WHERE room=? AND room!='other')", (room,)
+    if keep:
+        sql, args = sql + " AND news_id IN (SELECT news_id FROM mk_routes WHERE room IN (%s) AND room!='other')" % ','.join('?' * len(keep)), keep
     out = []
     for r in feed.execute(sql + ' ORDER BY fetched_at DESC LIMIT ?', args + (n,)).fetchall():
-        routes = [dict(room=x['room'], score=x['score'], why=x['reason'], classifier=x['classifier'], meme=x['meme_name'], ticker=x['meme_ticker']) for x in feed.execute("SELECT * FROM mk_routes WHERE news_id=? AND room!='other'", (r['news_id'],))]
+        routes = [dict(room=x['room'], score=x['score'], why=x['reason'], classifier=x['classifier'], meme=x['meme_name'], ticker=x['meme_ticker']) for x in feed.execute("SELECT * FROM mk_routes WHERE news_id=? AND room!='other'", (r['news_id'],))
+                  if not rooms or x['room'] in rooms]
         out.append(dict(news_id=r['news_id'], source=r['source'], title=r['title'], url=r['url'], published=r['published'], fetched_at=r['fetched_at'], age_s=_age(now, r['fetched_at']), routes=routes,
                         also_from=[x[0] for x in feed.execute('SELECT source FROM mk_news WHERE dup_of=?', (r['news_id'],))]))
     return out
@@ -40,7 +42,7 @@ def newsroom(feed, led, now, pol, wire_n=25):
     debates = {}
     for d in led.execute('SELECT * FROM bk_debates ORDER BY id DESC LIMIT 200'):
         debates.setdefault(d['news_id'], []).append(dict(role=d['role'], stance=d['stance'], text=d['text'], at=d['at']))
-    return dict(as_of=now, wire=wire(feed, now, wire_n), calls=calls, news_calls=T.call_scores(feed, led, now)[:40], debates=debates, memes=meme_candidates(feed, now), feeds=feeds(feed, now),
+    return dict(as_of=now, wire=wire(feed, now, wire_n, rooms=R.LIVE_ROOMS), calls=calls, news_calls=T.call_scores(feed, led, now)[:40], debates=debates, memes=meme_candidates(feed, now), feeds=feeds(feed, now),
                 sources=[dict(source=r[0], age_s=_age(now, r[1]), n_24h=r[2]) for r in feed.execute('SELECT source,MAX(fetched_at),SUM(fetched_at>?) FROM mk_news GROUP BY source ORDER BY MAX(fetched_at)', (now - 86400,))],
                 room_counts={r[0]: r[1] for r in feed.execute("SELECT room,COUNT(*) FROM mk_routes r JOIN mk_news n USING(news_id) WHERE n.fetched_at>? AND room!='other' GROUP BY room", (now - 86400,))})
 

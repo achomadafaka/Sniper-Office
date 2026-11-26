@@ -399,8 +399,8 @@ def story_read(tools, feed, led, pol, role, now, news_id):
 
 @guarded
 def story_route(tools, feed, led, pol, role, now, news_id, room, note, score=70, meme_name=None, meme_ticker=None):
-    if room not in R.ROOMS or not str(note or '').strip():
-        return refused('room_or_note_missing', rooms=list(R.ROOMS))
+    if room not in R.LIVE_ROOMS + ('other',) or not str(note or '').strip():
+        return refused('room_or_note_missing', rooms=list(R.LIVE_ROOMS + ('other',)), note='only live rooms take new routes; other means no live room')
     if not feed.execute('SELECT 1 FROM mk_news WHERE news_id=?', (news_id,)).fetchone():
         return unknown('story_unknown')
     name = (meme_name or '').strip()[:40] or None

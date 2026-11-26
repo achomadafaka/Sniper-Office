@@ -193,8 +193,9 @@ def test_story_tools(dbs):
     assert not call('story_route', t, news_id='n2', room='memes', note='The clip has a visual hook.',
                     meme_name='Zoo Break', meme_ticker='$zoo')[1]
     assert api.meme_candidates(feed, NOW)[0]['ticker'] == 'ZOO'
-    assert call('story_route', t, news_id='n3', room='crypto', note='mentions a token')[0]['classifier'] == 'seat:newsdesk'
-    assert [s['news_id'] for s in call('story_list', t, room='crypto')[0]['stories']] == ['n3']
+    assert call('story_route', t, news_id='n3', room='crypto', note='mentions a token')[0]['reason'] == 'room_or_note_missing'       # crypto is no longer a live room
+    assert call('story_route', t, news_id='n3', room='perps', note='mentions a token')[0]['classifier'] == 'seat:newsdesk'
+    assert 'n3' in [s['news_id'] for s in call('story_list', t, room='perps')[0]['stories']]
     assert call('story_route', t, news_id='n3', room='crypto', note='')[1] and call('story_route', t, news_id='zz', room='crypto', note='x')[1]
     assert call('story_place', t, news_id='n0', codes=['IR', 'XX'])[0]['placed'] == ['IR'] and call('story_place', t, news_id='n0', codes=['XX'])[1]
     call('story_debate', t, news_id='n0', text='bull case', stance='for')

@@ -7,6 +7,7 @@ import math
 import re
 
 ROOMS = ('stocks', 'crypto', 'memes', 'polymarket', 'perps', 'sports', 'other')
+LIVE_ROOMS = ('perps', 'stocks', 'memes')   # operator 2026-11-26: only these rooms trade; the classifier still scores all, only live rooms are stored for new stories
 KEYWORDS = {
     'stocks': 'earnings|shares|stock|stocks|nasdaq|s&p|dow jones|wall street|ipo|analyst|upgrade|downgrade|guidance|revenue|profit|buyback|dividend|merger|acquisition|acquire|layoffs|nvidia|apple|tesla|microsoft|amazon|alphabet|google|netflix|amd|intel|boeing|jpmorgan|goldman|walmart|disney|sec filing',
     'crypto': 'bitcoin|btc|ethereum|ether|crypto|cryptocurrency|stablecoin|solana|binance|coinbase|tether|ripple|xrp|blockchain|altcoin|defi|token|dogecoin|crypto etf|on-chain',
@@ -128,7 +129,9 @@ def classify(item, market_rows=(), hook=None):
 def store(feed, news_id, item, result, now, classifier='rules'):
     """Write the routes and places of one classified story. Idempotent per (news_id, room, classifier)."""
     meme = result.get('meme') or {}
-    for room, v in result['rooms'].items():
+    live = {r: v for r, v in result['rooms'].items() if r in LIVE_ROOMS}
+    rooms = live or {'other': dict(score=10.0, reason='no live room: ' + (', '.join(sorted(result['rooms'])) or 'no rule matched'))}
+    for room, v in rooms.items():
         feed.execute('INSERT OR IGNORE INTO mk_routes(news_id,room,score,reason,classifier,markets_json,meme_name,meme_ticker,routed_at) VALUES(?,?,?,?,?,?,?,?,?)',
                      (news_id, room, v['score'], v['reason'] + (' | hook ' + result['hook_error'] if result.get('hook_error') else ''), classifier,
                       json.dumps(result.get('markets') or []) if room == 'polymarket' else None, meme.get('name') if room == 'memes' else None, meme.get('ticker') if room == 'memes' else None, now))

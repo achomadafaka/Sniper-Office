@@ -203,8 +203,8 @@ def test_news_tick_ingests_routes_dedups_and_polls_on_schedule(fake, dbs):
     cfg = dict(markets_db=str(tmp / 'feed.db'), feeds=feeds)
     assert NW.tick(cfg, NOW) == 'feeds_ok=2 feeds_error=2 new_stories=3'
     assert feed.execute('SELECT COUNT(*) FROM mk_news').fetchone()[0] == 3
-    assert {r['room'] for r in feed.execute("SELECT room FROM mk_routes r JOIN mk_news n USING(news_id) WHERE n.title LIKE 'Bitcoin%'")} >= {'crypto'}
-    assert {r['room'] for r in feed.execute("SELECT room FROM mk_routes r JOIN mk_news n USING(news_id) WHERE n.title LIKE 'Fed%'")} >= {'perps', 'polymarket'}     # macro, and overlaps the open Fed market
+    assert {r['room'] for r in feed.execute("SELECT room FROM mk_routes r JOIN mk_news n USING(news_id) WHERE n.title LIKE 'Bitcoin%'")} == {'perps'}      # crypto is not a live room since 2026-11-26: a crypto mover routes to perps
+    assert {r['room'] for r in feed.execute("SELECT room FROM mk_routes r JOIN mk_news n USING(news_id) WHERE n.title LIKE 'Fed%'")} == {'perps'}     # macro; the open-market overlap no longer stores a polymarket route (retired room)
     hippo = feed.execute("SELECT * FROM mk_routes WHERE room='memes'").fetchone()
     assert hippo['meme_name'] == 'Hippo Escapes' and hippo['meme_ticker'] is None
     errs = [r['error'] for r in feed.execute("SELECT error FROM mk_news_polls WHERE status='error'")]

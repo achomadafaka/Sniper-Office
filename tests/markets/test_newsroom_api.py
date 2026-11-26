@@ -30,3 +30,23 @@ def test_situation_counts_places_over_the_window_not_the_page(tmp_path):
     assert len(s['stories']) == 10 and s['placed_total'] == 30
     assert s['places'][0]['code'] == 'CN' and s['places'][0]['n'] == 30
     assert all('other' not in x['rooms'] for x in s['stories'])
+
+
+def test_new_stories_route_only_to_live_rooms_and_the_newsroom_wire_lists_only_those(tmp_path):
+    # Operator 2026-11-26: Polymarket, sports and debate rooms are retired; stories go to perps, stocks and memes only. Stored history stays.
+    from sniper_office.markets import router as R
+    db = feed(tmp_path, n=0)
+    res = R.classify(dict(source='politico', title='Senate vote on tariffs and the Fed rate cut'))
+    assert 'polymarket' in res['rooms'] and 'perps' in res['rooms']             # the classifier still scores every room
+    R.store(db, 'n1', dict(source='politico', title='t'), res, NOW)
+    R.store(db, 'n2', dict(source='espn_top', title='t'), R.classify(dict(source='espn_top', title='NBA finals tonight')), NOW)
+    for nid, at in (('n1', NOW - 10), ('n2', NOW - 5)):
+        db.execute("INSERT INTO mk_news(news_id,source,title,fetched_at) VALUES(?,?,?,?)", (nid, 's', 't', at))
+    db.execute("INSERT INTO mk_news(news_id,source,title,fetched_at) VALUES('old','s','history',?)", (NOW - 20,))
+    db.execute("INSERT INTO mk_routes(news_id,room,score,classifier,routed_at) VALUES('old','polymarket',80,'rules',?)", (NOW,))
+    db.commit()
+    rooms = {r[0] for r in db.execute("SELECT room FROM mk_routes WHERE news_id IN ('n1','n2')")}
+    assert rooms == {'perps', 'other'}                                             # n2 had only sports: stored as no live room
+    assert tuple(db.execute("SELECT room FROM mk_routes WHERE news_id='old'").fetchone()) == ('polymarket',)     # history kept
+    w = A.wire(db, NOW, n=5, rooms=R.LIVE_ROOMS)
+    assert [s['news_id'] for s in w] == ['n1'] and [r['room'] for r in w[0]['routes']] == ['perps']

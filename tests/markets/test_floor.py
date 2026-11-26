@@ -70,7 +70,7 @@ def test_markets_route_carries_every_room_and_says_unknown_when_the_database_is_
     assert status == 200 and doc['state'] == 'known' and set(doc['rooms']) == {'newsroom', 'situation', 'strategies', 'paper_labs', 'sports', 'explorer', 'memes', 'meme_story_leads', 'coach', 'lab', 'control', 'board'}
     assert all(r.get('state') != 'unknown' for r in doc['rooms'].values() if isinstance(r, dict)), {k: v for k, v in doc['rooms'].items() if isinstance(v, dict) and v.get('state') == 'unknown'}
     wire = doc['rooms']['newsroom']['wire']
-    assert {w['news_id'] for w in wire} == {'n0', 'n1', 'n2', 'n3'} and doc['rooms']['situation']['stories'] and doc['rooms']['sports']['games'][0]['home'] == 'Celtics'
+    assert {w['news_id'] for w in wire} == {'n0', 'n1', 'n2'} and doc['rooms']['situation']['stories'] and doc['rooms']['sports']['games'][0]['home'] == 'Celtics'
     assert {b['lane'] for b in doc['rooms']['paper_labs']['books']} == {'polymarket', 'perps', 'stocks'} and doc['rooms']['coach']['lessons'] and doc['rooms']['lab']['rules']
     (fx['dir'] / 'markets.db').unlink()
     status, doc = get(fx, '/api/office/markets')
