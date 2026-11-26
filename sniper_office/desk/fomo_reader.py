@@ -22,6 +22,7 @@
 """Authorized, read-only FOMO thesis data adapted from omo 48a86f9."""
 
 import base64
+import fcntl
 from contextlib import closing
 from datetime import datetime
 from functools import lru_cache
@@ -108,6 +109,28 @@ def rotate_secret(path, previous, token):
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
+
+
+def open_budget(secret_path):
+    path = Path(secret_path).with_name(Path(secret_path).name + '.rate')
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    stream = os.fdopen(fd, 'r+', encoding='ascii')
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 64:
+            raise ValueError('rate_file_invalid')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, ValueError):
+        stream.close()
+        raise
+    return stream
+
+
+def set_budget(stream, deadline):
+    stream.seek(0)
+    stream.write(str(deadline) + '\n')
+    stream.truncate()
+    stream.flush()
 
 
 def numeric(value):
@@ -269,53 +292,73 @@ class Reader:
             wall_now = self.clock()
             if hit is not None and 0 <= wall_now - hit['fetched_at'] < 60:
                 return hit
-            elapsed = self.timer()
-            if elapsed < self.next_read:
-                return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(self.next_read - elapsed))
-            self.next_read = elapsed + 10
             try:
-                previous, refresh = read_secret(self.secret_path)
-                access, rotated = self.session(wall_now, previous, refresh)
+                with open_budget(self.secret_path) as budget:
+                    deadline = float(budget.read().strip() or 0)
+                    if not math.isfinite(deadline) or deadline < 0:
+                        return dict(state='unknown', reason='rate_budget_unavailable')
+                    remaining = deadline - self.clock()
+                    if remaining > 0:
+                        return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(remaining))
+                    return self._read_uncached(mint, budget, wall_now)
+            except BlockingIOError:
+                return dict(state='unknown', reason='rate_limited', retry_after_s=10)
             except (OSError, ValueError):
-                return dict(state='unknown', reason='session_unavailable')
-            if not access:
-                return dict(state='unknown', reason='session_unavailable')
-            params = urlencode(dict(tokenAddress=mint, networkId=CHAIN, limit=10, threshold=0))
-            self.next_read = self.timer() + 10
-            status, data = self.request(THESES + '?' + params,
-                                        {'authorization': 'Bearer ' + access, 'accept': 'application/json',
-                                         'user-agent': BROWSER_UA,
-                                         'origin': 'https://fomo.family', 'x-supported-chains': str(CHAIN)})
-            if status == 429:
-                self.next_read = self.timer() + 60
-            if status == 401:
-                self.access_token = None
-            envelope = data.get('responseObject') if isinstance(data, dict) else None
-            items = envelope.get('items') if isinstance(envelope, dict) else None
-            if status != 200 or not isinstance(items, list):
-                return dict(state='unknown', reason='thesis_feed_unavailable')
-            rows = []
-            for item in items[:10]:
-                if not isinstance(item, dict) or item.get('tokenAddress') != mint:
-                    continue
-                trade, comment = item.get('authorTrade'), item.get('comment')
-                trade = trade if isinstance(trade, dict) else {}
-                comment = comment if isinstance(comment, dict) else {}
-                private = (access, refresh, rotated)
-                pnl_field = 'percentageRealizedPnl' if trade.get('closedAt') else 'percentageUnrealizedPnl'
-                rows.append(dict(author=_text(item.get('userHandle') or item.get('displayName'), 100, private),
-                                 text=_text(comment.get('comment'), 400, private),
-                                 time=_text(item.get('createdAt'), 48, private), position_size_usd=numeric(trade.get('usdValue')),
-                                 unrealized_pnl_usd=numeric(trade.get('unrealizedPnlUsd')),
-                                 realized_pnl_usd=numeric(trade.get('realizedPnlUsd')), pnl_pct=numeric(trade.get(pnl_field))))
-            if items and not rows:
-                return dict(state='unknown', reason='mint_unverified')
-            out = dict(state='known', mint=mint, fetched_at=self.clock(), theses=rows,
-                       limited=len(items) >= 10 or len(rows) != len(items), note='Provider-reported position and thesis data.')
-            if len(self.cache) >= 64 and mint not in self.cache:
-                self.cache.pop(next(iter(self.cache)))
-            self.cache[mint] = out
-            return out
+                return dict(state='unknown', reason='rate_budget_unavailable')
+
+    def _read_uncached(self, mint, budget, wall_now):
+        elapsed = self.timer()
+        if elapsed < self.next_read:
+            return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(self.next_read - elapsed))
+        self.next_read = elapsed + 10
+        set_budget(budget, self.clock() + 10)
+        try:
+            previous, refresh = read_secret(self.secret_path)
+            access, rotated = self.session(wall_now, previous, refresh)
+            if self.next_read - self.timer() > 10:
+                set_budget(budget, self.clock() + 60)
+        except (OSError, ValueError):
+            return dict(state='unknown', reason='session_unavailable')
+        if not access:
+            return dict(state='unknown', reason='session_unavailable')
+        params = urlencode(dict(tokenAddress=mint, networkId=CHAIN, limit=10, threshold=0))
+        self.next_read = self.timer() + 10
+        set_budget(budget, self.clock() + 10)
+        status, data = self.request(THESES + '?' + params,
+                                    {'authorization': 'Bearer ' + access, 'accept': 'application/json',
+                                     'user-agent': BROWSER_UA,
+                                     'origin': 'https://fomo.family', 'x-supported-chains': str(CHAIN)})
+        if status == 429:
+            self.next_read = self.timer() + 60
+            set_budget(budget, self.clock() + 60)
+        if status == 401:
+            self.access_token = None
+        envelope = data.get('responseObject') if isinstance(data, dict) else None
+        items = envelope.get('items') if isinstance(envelope, dict) else None
+        if status != 200 or not isinstance(items, list):
+            return dict(state='unknown', reason='thesis_feed_unavailable')
+        rows = []
+        for item in items[:10]:
+            if not isinstance(item, dict) or item.get('tokenAddress') != mint:
+                continue
+            trade, comment = item.get('authorTrade'), item.get('comment')
+            trade = trade if isinstance(trade, dict) else {}
+            comment = comment if isinstance(comment, dict) else {}
+            private = (access, refresh, rotated)
+            pnl_field = 'percentageRealizedPnl' if trade.get('closedAt') else 'percentageUnrealizedPnl'
+            rows.append(dict(author=_text(item.get('userHandle') or item.get('displayName'), 100, private),
+                             text=_text(comment.get('comment'), 400, private),
+                             time=_text(item.get('createdAt'), 48, private), position_size_usd=numeric(trade.get('usdValue')),
+                             unrealized_pnl_usd=numeric(trade.get('unrealizedPnlUsd')),
+                             realized_pnl_usd=numeric(trade.get('realizedPnlUsd')), pnl_pct=numeric(trade.get(pnl_field))))
+        if items and not rows:
+            return dict(state='unknown', reason='mint_unverified')
+        out = dict(state='known', mint=mint, fetched_at=self.clock(), theses=rows,
+                   limited=len(items) >= 10 or len(rows) != len(items), note='Provider-reported position and thesis data.')
+        if len(self.cache) >= 64 and mint not in self.cache:
+            self.cache.pop(next(iter(self.cache)))
+        self.cache[mint] = out
+        return out
 
 
 @lru_cache(maxsize=8)
@@ -324,12 +367,14 @@ def _reader(secret_path, seal_path):
 
 
 def reader_for_config(cfg):
-    if cfg.get('role') != 'scout' or not cfg.get('fomo_env') or not cfg.get('desk_db'):
+    if cfg.get('role') not in ('scout', 'omo') or not cfg.get('fomo_env') or not cfg.get('desk_db'):
         return None
     return _reader(Path(cfg['fomo_env']).absolute(), seals.config_path(cfg, cfg['desk_db']).absolute())
 
 
 def register(host):
+    if host.cfg.get('role') != 'scout':
+        return
     reader = reader_for_config(host.cfg)
     if reader is None:
         return

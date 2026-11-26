@@ -26,6 +26,8 @@ def test_host_only_and_opt_in(tmp_path):
     cfg = dict(plugins=['sniper_office.desk.fomo_reader'], desk_db=str(tmp_path / 'desk.db'),
                fomo_env=str(tmp_path / 'fomo.env'))
     assert not load(dict(cfg, role='researcher')).tools
+    assert not load(dict(cfg, role='omo')).tools
+    assert F.reader_for_config(dict(cfg, role='omo')) is F.reader_for_config(dict(cfg, role='scout'))
     assert not load(dict(cfg, role='scout', fomo_env=None)).tools
     assert set(load(dict(cfg, role='scout')).tools) == {'fomo_theses', 'fomo_heat_inputs'}
 
@@ -127,3 +129,25 @@ def test_host_score_shares_cache_without_requiring_a_prior_seal(tmp_path):
     assert r.read(MINT, ACTOR, EPOCH, AT)['reason'] == 'rug_evidence_unavailable'
     add_seal(store)
     assert r.read(MINT, ACTOR, EPOCH, AT)['theses'][0]['pnl_pct'] == 10 and len(calls) == 2
+
+
+def test_readers_sharing_a_credential_share_the_http_budget(tmp_path):
+    store = tmp_path / 'seals.db'
+    env = secret(tmp_path)
+    calls = []
+    now = [AT]
+
+    def request(url, headers, body=None):
+        calls.append(url)
+        if url == F.SESSIONS:
+            return 200, dict(token='test-access')
+        return 200, {'responseObject': {'items': []}}
+
+    first, second = [F.Reader(env, store, request=request, clock=lambda: now[0], timer=lambda: now[0])
+                     for _ in range(2)]
+    assert first.score_for_order(MINT, AT) == (0, AT, None)
+    assert second.score_for_order(OTHER, AT) == (None, None, 'rate_limited')
+    assert len(calls) == 2
+    now[0] += 10
+    assert second.score_for_order(OTHER, now[0]) == (0, AT+10, None)
+    assert len(calls) == 4
