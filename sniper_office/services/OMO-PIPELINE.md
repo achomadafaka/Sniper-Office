@@ -11,3 +11,5 @@ The host polls every 30 seconds by default for a new armed/watch J7 buy, accepte
 Sources are the vendored `pipeline.server.ts` and `omo-brain.server.ts` at `48a86f9`. The MIT notice is in `omo_prompt.py`.
 
 The review journals passes, interrupted cycles, and order refusals. It records exact-pool USD observations at +15m, +1h, and +4h, within 120 seconds after each target. Missing observations stay unknown. A marked gain above 50% enters the next cycle's memory for up to 24 hours with its recorded decision reason.
+
+The Opus input package is capped at 24 KiB of UTF-8 JSON. The cycle row records the input byte count and the provider quota receipt, including on an absolute-ceiling refusal.

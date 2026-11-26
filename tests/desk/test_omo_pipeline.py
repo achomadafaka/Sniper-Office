@@ -213,3 +213,33 @@ def test_startup_aborts_interrupted_cycles_and_preserves_completed_history(tmp_p
     for row in (latest, older):
         assert (row['state'], row['reason'], row['completed_at']) == ('aborted', 'service_restarted', 1000)
     assert completed == dict(id=1, at=1, state='completed', fomo=30)
+
+
+def test_opus_prompt_bounds_large_evidence_and_preserves_candidate_ids_and_miss_notes():
+    from sniper_office.services import omo_runtime as R
+
+    note = dict(topic='miss:base:known', note='Cycle 15: DEMI refusal (ceiling). Observed +80%.')
+    candidates = [dict(symbol='X', network='base', mint=f'0x{i:040x}', pool=f'0x{i+99:040x}', model_symbol=f'X{i}',
+                       source='j7', market=dict(liquidity_usd=15000, price_usd=.12,
+                                               fomo_theses=dict(theses=[dict(text='かな' * 3000)] * 8)),
+                       web=dict(results=[dict(text='鮮' * 4000)] * 15))
+                  for i in range(22)]
+    package = dict(candidates=candidates, book=dict(book_id='omo-1'), remember=[note],
+                   prior_verdicts=[dict(reason='large' * 3000)] * 22)
+    text = R.bounded_prompt(package)
+    assert len(text.encode()) <= R.PROMPT_BYTES
+    document = json.loads(text)
+    assert [c['mint'] for c in document['candidates']] == [c['mint'] for c in candidates]
+    assert all(c['market']['price_usd'] == .12 for c in document['candidates'])
+    assert document['remember'][0] == note
+
+
+def test_ceiling_refusal_keeps_usage_on_the_public_cycle_row(tmp_path):
+    path = tmp_path / 'journal.db'
+    usage = dict(charged_tokens=48581, absolute_ceiling=48000, counters=dict(output_tokens=6685))
+    with closing(sqlite3.connect(path)) as conn:
+        P.cycle(conn, gather=lambda now: dict(candidates=[]), place=None, clock=lambda: 1000,
+                reason=lambda *_: dict(reason='absolute_ceiling_breach', model_usage=usage))
+    row, = P.recent(path)['cycles']
+    assert row['reason'] == 'absolute_ceiling_breach'
+    assert row['model_usage'] == usage

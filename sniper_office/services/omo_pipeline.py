@@ -148,6 +148,8 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
         _save(conn, doc)
         reply = reason(SYSTEM, package)
         doc['cost_usd'] = _number(reply.get('cost_usd'), 0, 10_000)
+        if 'model_usage' in reply:
+            doc['model_usage'] = reply['model_usage']
         if reply.get('reason'):
             doc.update(state='unknown', reason=reply['reason'])
         else:

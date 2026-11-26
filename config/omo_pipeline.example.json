@@ -21,7 +21,7 @@
     "uncapped": false,
     "wakes_per_hour": 20,
     "per_wake_max": 32000,
-    "absolute_ceiling": 48000,
+    "absolute_ceiling": 64000,
     "sdk_version": "use-installed-pinned-version",
     "usage_scope": "per_wake",
     "wake_deadline_s": 75,

@@ -2,6 +2,7 @@
 from contextlib import closing
 import json
 import logging
+import math
 from pathlib import Path
 import re
 import sqlite3
@@ -21,7 +22,78 @@ from .omo_pipeline import BOOK, MODEL
 SYMBOL = re.compile(r'[^\w$.-]', re.UNICODE)
 ACTOR = re.compile(r'[a-zA-Z0-9_-]{1,48}\Z')
 SCREEN_MAX = 16
+PROMPT_BYTES = 24 * 1024
 LOG = logging.getLogger(__name__)
+
+
+def _compact(value, depth=0):
+    if isinstance(value, str):
+        return value[:500]
+    if isinstance(value, list):
+        return [_compact(item, depth + 1) for item in value[:8]] if depth < 7 else []
+    if isinstance(value, dict):
+        return {k[:100]: _compact(v, depth + 1) for k, v in value.items()} if depth < 7 else {}
+    return None if isinstance(value, float) and not math.isfinite(value) else value
+
+
+def bounded_prompt(package):
+    """Keep every verdict identity and admit optional evidence under a UTF-8 budget."""
+    encode = lambda doc: json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    raw = package['candidates']
+    keys = ('symbol', 'model_symbol', 'network', 'mint', 'pool', 'source', 'ticket_id', 'signal_id',
+            'boosted', 'age_h', 'vol1h', 'vol24h', 'buys1h', 'sells1h', 'chg1h', 'chg6h')
+    price_keys = ('state', 'reason', 'market_fetched_at', 'price_usd', 'liquidity_usd', 'market_cap_usd', 'fdv_usd')
+    book = package.get('book') or {}
+    out = {key: package[key] for key in ('at', 'book_id', 'on_break', 'notes') if key in package}
+    out['candidates'] = [_compact({key: row[key] for key in keys if key in row}) for row in raw]
+    for target, row in zip(out['candidates'], raw):
+        market = row.get('market') or {}
+        target['market'] = _compact({key: market[key] for key in price_keys if key in market})
+    out['book'] = _compact({key: value for key, value in book.items() if key != 'positions'})
+    out['evidence_bounded'] = True
+    if len(encode(out).encode()) > PROMPT_BYTES:
+        raise ValueError('required_omo_package_too_large')
+
+    def add(target, key, value):
+        target[key] = _compact(value)
+        if len(encode(out).encode()) > PROMPT_BYTES:
+            del target[key]
+            return False
+        return True
+
+    for key in ('triggers', 'remember', 'fills'):
+        if key in package:
+            values = package[key]
+            if isinstance(values, list):
+                # Retain the newest notes first, including the outcomes prepended by the review.
+                if not add(out, key, []):
+                    continue
+                for value in values[:32]:
+                    out[key].append(_compact(value))
+                    if len(encode(out).encode()) > PROMPT_BYTES:
+                        out[key].pop()
+                        break
+            else:
+                add(out, key, values)
+    if 'positions' in book:
+        add(out['book'], 'positions', book['positions'])
+    for field in ('flow', 'run_up_pct', 'omo_inputs', 'listed_links', 'crowd_heat'):
+        for target, row in zip(out['candidates'], raw):
+            market = row.get('market') or {}
+            if field in market:
+                add(target['market'], field, market[field])
+    for key in ('copy_signals', 'prior_verdicts'):
+        if key in package:
+            add(out, key, package[key])
+    for target, row in zip(out['candidates'], raw):
+        market = row.get('market') or {}
+        if 'fomo_theses' in market:
+            add(target['market'], 'fomo_theses', market['fomo_theses'])
+    for field in ('research', 'story_matches', 'web'):
+        for target, row in zip(out['candidates'], raw):
+            if field in row:
+                add(target, field, row[field])
+    return encode(out)
 
 
 def _decoded(result):
@@ -305,8 +377,11 @@ class Runtime:
         cfg = self.model_cfg
         wake_id = uuid.uuid4().hex
         unit = T.UNIT_PREFIX + f'{self.actor}-{wake_id[:12]}'
-        request = dict(model=MODEL, system=system, deadline_s=self.deadline,
-                       prompt=json.dumps(package, ensure_ascii=True))
+        try:
+            prompt = bounded_prompt(package)
+        except (TypeError, ValueError):
+            return dict(reason='model_package_budget_exceeded')
+        request = dict(model=MODEL, system=system, deadline_s=self.deadline, prompt=prompt)
         argv = B.unit_args(unit, runtime_s=self.deadline + 15) + B.harness_args(
             self.actor, cfg['state_dir'], bridge=self.bridge, host_sock=False)
         argv += ['/opt/runtime/bin/python3', T.RELEASE + 'services/omo_model_child.py']
@@ -327,8 +402,14 @@ class Runtime:
                                 ended_at=time.time(), per_wake_max=cfg['per_wake_max'],
                                 absolute_ceiling=cfg['absolute_ceiling'], usage_scope=seat_host.scope_for(reply, cfg),
                                 sdk_version=reply.get('sdk_version'), model=MODEL, uncapped=cfg.get('uncapped') is True)
+        usage = dict(charged_tokens=receipt.get('used'), absolute_ceiling=cfg['absolute_ceiling'],
+                     counters=receipt.get('counters'), receipt_id=wake_id, prompt_bytes=len(prompt.encode()))
         if receipt.get('reason'):
-            return dict(reason=reply.get('reason') or receipt['reason'], cost_usd=reply.get('cost_usd'))
+            if receipt['reason'] == 'absolute_ceiling_breach':
+                LOG.warning('omo_absolute_ceiling_breach used=%s ceiling=%s prompt_bytes=%s receipt=%s',
+                            usage['charged_tokens'], usage['absolute_ceiling'], usage['prompt_bytes'], wake_id)
+            return dict(reason=reply.get('reason') or receipt['reason'], cost_usd=reply.get('cost_usd'), model_usage=usage)
+        reply['model_usage'] = usage
         return reply
 
     def place(self, candidate, verdict, cycle_id):
