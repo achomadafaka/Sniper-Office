@@ -496,6 +496,10 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     try:
         with closing(ro(path)) as conn:
             ticket = conn.execute("SELECT network_id,mint,pool FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT 1", (ticket_id,)).fetchone()
+        j7 = path_of(tools, 'j7_db')   # a seat with both dbs (scout) also orders J7 copy tickets
+        if ticket is None and j7 is not None and j7 != path:
+            with closing(ro(j7)) as conn:
+                ticket = conn.execute("SELECT network_id,mint,pool FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT 1", (ticket_id,)).fetchone()
     except (OSError, sqlite3.Error):
         return unknown('desk_unreadable')
     if ticket is None:
