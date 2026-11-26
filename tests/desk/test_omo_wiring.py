@@ -42,7 +42,7 @@ def test_an_omo_book_seals_the_queued_order_before_the_insert(tmp_path, monkeypa
     assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
     (row,) = sqlite3.connect(t.db_path).execute("SELECT request_id,kind,epoch_id,actor_id,at,ticket_id,network_id,mint,pool,order_id,reason,detail_json FROM desk_paper_requests").fetchall()
     req = dict(zip(('request_id', 'kind', 'epoch_id', 'actor_id', 'at', 'ticket_id', 'network_id', 'mint', 'pool', 'order_id', 'reason', 'detail_json'), row))
-    assert set(json.loads(req['detail_json'])['seal']) == {'version', 'sha256'}
+    assert set(json.loads(req['detail_json'])['seal']) == {'version', 'sha256'} and json.loads(req['detail_json'])['book_id'] == P.book_id(t)
     with SL.readonly(tmp_path / 'seals.db') as c:
         assert SL.verify_request(c, req)['state'] == 'verified'
     doc = json.loads(seals_rows(tmp_path)[0][1])
@@ -55,7 +55,7 @@ def test_an_omo_refusal_is_sealed_and_nothing_is_queued(tmp_path, monkeypatch):
     assert d['reason'] == 'rug_rail:holders' and d['sealed'] is True
     assert not sqlite3.connect(t.db_path).execute('SELECT 1 FROM desk_paper_requests').fetchall()
     doc = json.loads(seals_rows(tmp_path)[0][1])
-    assert doc['verdict'] == 'refused' and doc['outcome_reason'] == 'rug_rail:holders' and doc['inputs']['rug']['holders'] == 300
+    assert doc['verdict'] == 'refused' and doc['outcome_reason'] == 'rug_rail:holders' and doc['inputs']['rug']['holders'] == 300 and doc['request']['detail']['book_id'] == P.book_id(t)
 
 
 def test_a_seal_store_failure_queues_nothing_and_a_book_without_omo_is_unsealed(tmp_path, monkeypatch):

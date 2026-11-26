@@ -184,7 +184,7 @@ def test_book_policy_read_shows_the_frozen_exit_policy_to_any_seat(tmp_path, mon
     assert j(P.book_policy_read(seat(tmp_path, monkeypatch, role='researcher', cfg=cfg)))['reason'] == 'book_policy_unreadable'
 
 
-def test_a_ticket_holder_count_older_than_90_s_is_refetched_and_bsc_uses_its_own_counter(tmp_path, monkeypatch):
+def test_a_ticket_holder_count_older_than_90_s_is_refetched_and_evm_chains_use_the_network_counter(tmp_path, monkeypatch):
     ev = fresh(real('yaranaika'), 600)
     ev['checks']['holders']['holder_count_at'] = NOW - 120
     t, _ = env(tmp_path, monkeypatch, ev, rug={})
@@ -197,9 +197,9 @@ def test_a_ticket_holder_count_older_than_90_s_is_refetched_and_bsc_uses_its_own
                book_policy=write_json(tmp_path / 'b' / 'bp.json', dict(policy=dict(rug_rails={}))))
     t = seat(tmp_path / 'b', monkeypatch, role='scout', cfg=cfg)
     monkeypatch.setattr(P.CW, 'count_for_order', lambda *a: pytest.fail('solana counter used for bsc'))
-    monkeypatch.setattr(P.CW, 'bsc_count_for_order', lambda mint, pool, path, now: (None, 'holder_observation_missing_or_stale'))
+    monkeypatch.setattr(P.CW, 'evm_count_for_order', lambda net, mint, pool, path, now: (None, 'holder_observation_missing_or_stale'))
     assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'rug_check_unknown:holders'
-    monkeypatch.setattr(P.CW, 'bsc_count_for_order', lambda mint, pool, path, now: (55, None) if (mint, pool) == ('mint_a', 'pool_a') else pytest.fail('wrong coin'))
+    monkeypatch.setattr(P.CW, 'evm_count_for_order', lambda net, mint, pool, path, now: (55, None) if (net, mint, pool) == ('bsc', 'mint_a', 'pool_a') else pytest.fail('wrong coin'))
     d = j(P.paper_order(t, 'a', **PLAN))
     assert d['reason'] == 'rug_rail:holders' and d['value'] == 55              # the bsc counter, never the solana one
 

@@ -509,6 +509,8 @@ def _queued(tools, kind, seal=None, **fields):
     """Insert one paper request. seal=(gate_results, inputs): the decision is sealed (seals.persist) before the insert and linked as detail.seal; a store failure inserts nothing."""
     request_id, at = uuid.uuid4().hex, tools.clock()
     detail = json.loads(json.dumps(fields.get('detail') or {}, default=str))   # the exact JSON form the row will hold, so the seal covers what is stored
+    if kind == 'order':
+        detail['book_id'] = book_id(tools)   # the host's book for this seat, inside the seal: a proof view filters on it, not on the epoch
     if seal is not None:
         try:
             detail['seal'] = SL.persist(SL.config_path(tools.cfg, path_of(tools, 'desk_db') or '.'), _request(tools, kind, request_id, at, fields, detail), seal[0], seal[1])
@@ -524,7 +526,7 @@ def _queued(tools, kind, seal=None, **fields):
 def _seal_refusal(tools, why, more, gate_results, inputs, **fields):
     """An omo book's pre-queue refusal, sealed as verdict refused with the rules and numbers it saw; nothing is queued. A store failure does not change the answer: it is already a no."""
     try:
-        SL.persist(SL.config_path(tools.cfg, path_of(tools, 'desk_db') or '.'), _request(tools, 'order', uuid.uuid4().hex, tools.clock(), fields, json.loads(json.dumps(fields.get('detail') or {}, default=str))),
+        SL.persist(SL.config_path(tools.cfg, path_of(tools, 'desk_db') or '.'), _request(tools, 'order', uuid.uuid4().hex, tools.clock(), fields, dict(json.loads(json.dumps(fields.get('detail') or {}, default=str)), book_id=book_id(tools))),
                    gate_results, inputs, verdict='refused', outcome_reason=why)
         return refused(why, **more, sealed=True)
     except (OSError, sqlite3.Error, ValueError):
@@ -586,9 +588,9 @@ def _rug_gate(tools, rails, inputs_json, chain, mint, pool, advisory=()):
         if not (type(seen_at) in (int, float) and 0 <= now - seen_at <= HOLDER_COUNT_MAX_AGE_S):
             holders['holder_count'] = None   # a count is usable only while fresh (observed within 90 s)
         net = chain or 'solana'
-        if r.get('holders_min') is not None and holders['holder_count'] is None and net in ('solana', 'bsc'):   # other chains: unknown until their own counter exists
-            if net == 'bsc':   # the watcher's local cache, itself held to the same 90 s
-                count, why = CW.bsc_count_for_order(mint, pool, store, now)
+        if r.get('holders_min') is not None and holders['holder_count'] is None:
+            if net != 'solana':   # the network watcher's local cache (EVM chains, bsc included), held to the same 90 s; a chain it does not count stays unknown
+                count, why = CW.evm_count_for_order(net, mint, pool, store, now)
             else:
                 program = ((evidence.get('checks') or {}).get('token_safety') or {}).get('owner_program')
                 count, why = CW.count_for_order(mint, program, store)
