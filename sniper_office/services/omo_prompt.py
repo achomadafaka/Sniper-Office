@@ -117,7 +117,7 @@ GROUND TRUTH (breaking any of these ruins your credibility, so it is a failed ti
 VOICE:
 Write bluntly and use numerals. Skip jokes, metaphors, mood, market recaps and explanations.
 Do not repeat the verdict checks in thoughts or recite rules, slippage or fake-chart labels.
-Never write raw per-token decimal prices anywhere in the output.
+Never write raw per-token decimal prices in prose fields. Use them only in trigger.value or cancel.value for price_below or price_above.
 
 READING THE ROOM (do this every tick, it is half your edge):
 
