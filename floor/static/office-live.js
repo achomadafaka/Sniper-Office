@@ -342,11 +342,17 @@
   }
   const rowsOf = (d, name) => d.sources?.[name]?.state === 'known' ? d.sources[name].rows : null;
   const xhandle = a => a ? '@' + String(a).replace(/^@/, '').slice(0, 30) : null;
+  function memeWhy(row) {
+    if (!row.why_full || row.why_full === row.why) return row.why;
+    const details = el('details');
+    details.append(el('summary', row.why), el('p', row.why_full));
+    return details;
+  }
   function memes(d) {
     const m = d.mk?.memes;
     const guesses = rowsOf(d, 'narrative_guesses');
     return [
-      m ? T('Meme candidates (from routed stories)', m, [['When', r => ageOf(r.age_s)], ['Name', r => r.name], ['Ticker', r => r.ticker ? '$' + r.ticker : null], ['Score', r => r.score], ['Story', r => short(r.title, 140)], ['Why', r => short(r.why, 100)], ['Proposed by', r => r.proposed_by]], 'No story has been proposed as a meme.', r => r.news_id) : noMarkets(d, 'memes'),
+      m ? T('Top 5 meme candidates', m, [['When', r => ageOf(r.age_s)], ['Name', r => r.name], ['Ticker', r => r.ticker ? '$' + r.ticker : null], ['Score', r => r.score], ['Story', r => short(r.title, 140)], ['Why', memeWhy], ['Basis', r => r.proposed_by?.startsWith('seat:') ? 'Seat reviewed' : 'Headline rule']], 'No story has been proposed as a meme.', r => r.news_id) : noMarkets(d, 'memes'),
       hasSeat(d, 'narrative') ? T('Narrative guesses', guesses, [['Known', r => when(r.known_at)], ['Cohort', r => r.cohort], ['Source', r => r.source], ['Theme', r => r.theme_id], ['Confidence', r => r.confidence], ['Tickers', r => (json(r.ticker_candidates_json) ?? []).slice(0, 5).join(', ')], ['Names', r => (json(r.name_candidates_json) ?? []).slice(0, 4).join(', ')], ['Rationale', r => short(r.rationale, 200)]], 'No narrative guess recorded.', null, 'no narrative database.') : null,
       hasSeat(d, 'narrative') ? T('Launch matches', rowsOf(d, 'narrative_matches'), [['Matched', r => when(r.matched_at)], ['Coin', r => N.node(r.network_id, r.mint, r.symbol)], ['Kind', r => r.match_kind], ['Source', r => r.source], ['Guess', r => short(r.guess_id, 14)]], 'No launch has been matched against a guess.', null, 'no narrative database.') : null,
       T('X mentions', rowsOf(d, 'x_mentions'), [['Seen', r => when(r.seen_at)], ['Author', r => xhandle(r.author)], ['Coin', r => r.mint ? N.node(r.network_id, r.mint, r.ticker) : r.ticker ? '$' + r.ticker : null], ['How', r => r.method], ['Post', r => short(r.text, 260)]], 'No X mention recorded.', null, 'no X database (start office-ui with --x-db).'),

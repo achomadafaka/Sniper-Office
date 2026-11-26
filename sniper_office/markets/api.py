@@ -2,6 +2,7 @@
 Shapes are in docs/MARKETS.md. `panels(host)` also adds three operator-page panels through host.add_panel when the host config names markets_db and markets_ledger_db.
 Write actions (for the UI's token-gated POST path): book_halt, operator_say."""
 import json
+import re
 
 from . import operator_notes
 from . import books as B, common as C, router as R, sports as SP, strategies as ST, tools as T
@@ -44,9 +45,43 @@ def newsroom(feed, led, now, pol, wire_n=25):
                 room_counts={r[0]: r[1] for r in feed.execute("SELECT room,COUNT(*) FROM mk_routes r JOIN mk_news n USING(news_id) WHERE n.fetched_at>? AND room!='other' GROUP BY room", (now - 86400,))})
 
 
-def meme_candidates(feed, now, n=20):
-    return [dict(news_id=r['news_id'], title=r['title'], source=r['source'], score=r['score'], name=r['meme_name'], ticker=r['meme_ticker'], why=r['reason'], age_s=_age(now, r['fetched_at']), proposed_by=r['classifier'])
-            for r in feed.execute("SELECT r.*,n.title,n.source,n.fetched_at FROM mk_routes r JOIN mk_news n USING(news_id) WHERE r.room='memes' ORDER BY n.fetched_at DESC LIMIT ?", (n,))]
+def _meme_why(note):
+    sentence = re.split(r'[.!?]\s+', ' '.join(note.split()), maxsplit=1)[0]
+    if (not sentence or len(sentence) > 140
+            or re.search(r'\b(?:publisher|fetch(?:ed)?|page)\s*[:=]?\s*\d|\d{9,}|'
+                         r'\b[0-9a-f]{12,}\b|\b[A-Za-z0-9]{25,}\b|https?://', sentence, re.I)):
+        return 'A seat marked this story as a meme candidate.'
+    return sentence.rstrip('.!?') + '.'
+
+
+def meme_candidates(feed, now, n=5):
+    """Rank distinct stories by the latest seat verdict, falling back to validated rules."""
+    rows = feed.execute("""
+        SELECT r.*, n.title, n.source, n.fetched_at
+        FROM mk_routes r JOIN mk_news n USING(news_id)
+        WHERE r.room='memes' AND n.dup_of IS NULL
+        ORDER BY r.classifier LIKE 'seat:%' DESC, r.routed_at DESC, r.id DESC
+    """)
+    candidates, seen = [], set()
+    for row in rows:
+        news_id = row['news_id']
+        if news_id in seen:
+            continue
+        seen.add(news_id)
+        seat = row['classifier'].startswith('seat:')
+        note = row['reason']
+        if seat and (row['score'] <= 20 or re.search(r"\bnot (?:a |an )?meme\b", note, re.I)):
+            continue
+        rule = R.meme_proposal(row['title'], row['source'])
+        name = ((row['meme_name'] or '').strip() if seat else '') or (rule['name'] if rule else '')
+        if not name:
+            continue
+        candidates.append(dict(news_id=news_id, title=row['title'], source=row['source'],
+                               score=row['score'] if seat else rule['score'], name=name,
+                               ticker=row['meme_ticker'] if seat else None,
+                               why=_meme_why(note) if seat else rule['why'], why_full=note,
+                               age_s=_age(now, row['fetched_at']), proposed_by=row['classifier']))
+    return sorted(candidates, key=lambda row: (-row['score'], row['age_s'], row['news_id']))[:n]
 
 
 def situation(feed, now, since_s=86400, n=150):

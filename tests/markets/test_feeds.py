@@ -206,7 +206,7 @@ def test_news_tick_ingests_routes_dedups_and_polls_on_schedule(fake, dbs):
     assert {r['room'] for r in feed.execute("SELECT room FROM mk_routes r JOIN mk_news n USING(news_id) WHERE n.title LIKE 'Bitcoin%'")} >= {'crypto'}
     assert {r['room'] for r in feed.execute("SELECT room FROM mk_routes r JOIN mk_news n USING(news_id) WHERE n.title LIKE 'Fed%'")} >= {'perps', 'polymarket'}     # macro, and overlaps the open Fed market
     hippo = feed.execute("SELECT * FROM mk_routes WHERE room='memes'").fetchone()
-    assert hippo['meme_name'] and hippo['meme_ticker']
+    assert hippo['meme_name'] == 'Hippo Escapes' and hippo['meme_ticker'] is None
     errs = [r['error'] for r in feed.execute("SELECT error FROM mk_news_polls WHERE status='error'")]
     assert any('boom' in e for e in errs) and any('url_refused' in e for e in errs)
     n_calls = len(fake.calls)
