@@ -9,7 +9,7 @@ from test_desk_plugin import NOW, call, seat, write_json  # noqa: E402
 
 from sniper_office.desk import filler as F, paper as P  # noqa: E402
 
-MINT, POOL, ACTOR = 'MintAAAA1111', 'PoolBBBB2222', 'ag_judge'
+MINT, POOL, ACTOR = 'MintAAAA1111' * 2, 'PoolBBBB2222' * 2, 'ag_judge'
 POLICY = dict(clip_usd=25., max_concurrent=3, daily_loss_usd=100., sl_pct=30., tp_pct=100., trail_pct=20., catastrophe_pct=60., max_hold_s=3600., entry_timeout_s=60., slippage_bps=50., fee_bps=100.)
 
 
