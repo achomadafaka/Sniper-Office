@@ -50,6 +50,15 @@ def test_read_mail_is_once(tools):
     assert json.loads(_call(tools,'mail_read')['content'][0]['text'])==[]
 
 
+def test_mail_sent_reads_back_this_seats_own_sent_mail_newest_first_and_only_its_own(tools):
+    _call(tools,'mail_send',to='reviewer',text='first')
+    _call(tools,'mail_send',to='reviewer',text='second')
+    conn=_db(tools);E.operator_dm(conn,to_actor_id='head',client_id='client-0002',text='not mine',now=1.);conn.close()
+    sent=json.loads(_call(tools,'mail_sent',n=5)['content'][0]['text'])
+    assert [m['text'] for m in sent]==['second','first'] and all(m['message_id'] and m['to'] for m in sent)
+    assert len(json.loads(_call(tools,'mail_sent',n=1)['content'][0]['text']))==1
+
+
 def test_unknown_tool_and_bad_args_are_typed(tools):
     assert _call(tools,'read_env')['content'][0]['text']=='unknown_tool'
     assert _call(tools,'sleep',until_s='x',reason='r')['isError']

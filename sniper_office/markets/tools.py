@@ -346,7 +346,9 @@ def office_books(tools, feed, led, pol, role, now, recent=5):
         last = led.execute("SELECT instrument,label,side,strategy_id,entry_at,exit_at,realized,exit_reason FROM bk_positions WHERE book_id=? AND status='closed' ORDER BY exit_at DESC LIMIT ?", (b['book_id'], n)).fetchall()
         books.append(dict(book_id=b['book_id'], lane=b['lane'], role=b['role'], start_cash=b['start_cash'], cash=b['cash'], open=agg[0] or 0, closed=agg[1] or 0,
                           realized=round(agg[2], 4) if agg[2] is not None else None, wins=agg[3] or 0, latest_closes=[dict(r) for r in last]))
-    return out(dict(state='known' if books else 'unknown', books=books, note='Realized PnL after fees. A handful of closes is too few to judge a strategy.'))
+    note = 'Realized PnL after fees. A handful of closes is too few to judge a strategy.' if books else \
+        'No lane book exists in this ledger yet: a book is created on its first fill. Known and empty, not an outage. Coin desk books are in book_view and results_view.'
+    return out(dict(state='known', books=books, note=note))
 
 
 @guarded

@@ -147,6 +147,15 @@ def test_results_and_book_view_read_the_ledger_and_stay_honest_about_equity(tmp_
     assert call(bad, 'results_view')[1] == dict(state='unknown', reason='ledger_unreadable')
 
 
+def test_results_view_labels_archived_ledgers_so_old_closes_never_read_as_current(tmp_path, monkeypatch):
+    # Head read October archive closes as if current: every row now names its ledger and the current count is explicit.
+    cur = ledger(tmp_path / 'cur.db')
+    old = ledger(tmp_path / 'explore.db', ORDERS[:1])
+    t = seat(tmp_path, monkeypatch, cfg=dict(ledger_db=cur, results_ledgers=[cur, old]))
+    doc = call(t, 'results_view')[1]
+    assert [i['ledger'] for i in doc['items']] == ['archive:explore'] and doc['current_closed_n'] == 0 and doc['by_ledger'] == {'current': 0, 'archive:explore': 1}
+
+
 def test_paper_order_checks_then_records_a_queued_request_and_never_claims_a_fill(tmp_path, monkeypatch):
     cfg = dict(desk_db=desk(tmp_path / 'd.db', [ticket('a', 5), ticket('b', 5)]), ledger_db=ledger(tmp_path / 'l.db', ORDERS), book_policy=write_json(tmp_path / 'bp.json', dict(policy=dict(rail_bounds=dict(sl_pct=[10, 40])))))
     t = seat(tmp_path, monkeypatch, cfg=cfg)

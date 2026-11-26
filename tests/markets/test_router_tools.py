@@ -346,6 +346,12 @@ def test_pm_trackers_tool(dbs):
     assert d['windows'][0]['hourly'] == [['b', 7]] and d['windows'][0]['hours_left'] == 2.0 and d['windows'][1]['total'] == 410 and 'pace' not in d['windows'][1]
 
 
+def test_office_books_with_no_book_yet_is_known_and_empty_not_unknown(dbs):
+    feed, led, tmp = dbs
+    d, err = call('office_books', FakeTools(tmp))
+    assert not err and d['state'] == 'known' and d['books'] == [] and 'first fill' in d['note']
+
+
 def test_office_books_reads_every_book(dbs):
     feed, led, tmp = dbs
     led.execute("INSERT INTO bk_books(book_id,lane,actor_id,role,start_cash,cash,created_at,halted) VALUES('b1','perps','a','perps_trader',1000,997,1,0)")

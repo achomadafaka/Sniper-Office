@@ -307,13 +307,16 @@ def results_view(tools):
     paths = ledger_paths(tools)
     if not paths:
         return unknown('ledger_config_unknown')
-    rows = []
+    rows, current, by_ledger = [], path_of(tools, 'ledger_db'), {}
     try:
         for path in paths:
+            label = 'current' if current and Path(path).resolve() == Path(current).resolve() else 'archive:' + Path(path).stem   # epoch ids are reused across resets: the file says which era a row is from
             with closing(ro(path)) as conn:
                 conn.row_factory = sqlite3.Row
-                rows += [dict(r) for r in conn.execute("SELECT order_id,epoch_id,mint,state,reason,exit_reason,requested_at,filled_at,closed_at,spend_usd,exit_usd,costs_usd,exit_fill_kind FROM orders "
-                                                       "WHERE state IN ('closed','censored') ORDER BY requested_at DESC LIMIT ?", (RESULTS_MAX + 1,))]
+                got = [dict(r, ledger=label) for r in conn.execute("SELECT order_id,epoch_id,mint,state,reason,exit_reason,requested_at,filled_at,closed_at,spend_usd,exit_usd,costs_usd,exit_fill_kind FROM orders "
+                                                                   "WHERE state IN ('closed','censored') ORDER BY requested_at DESC LIMIT ?", (RESULTS_MAX + 1,))]
+                by_ledger[label] = by_ledger.get(label, 0) + conn.execute("SELECT COUNT(*) FROM orders WHERE state IN ('closed','censored')").fetchone()[0]
+                rows += got
     except (OSError, sqlite3.Error):
         return unknown('ledger_unreadable')   # never an empty list: that reads as no results
     rows.sort(key=lambda r: r['requested_at'], reverse=True)
@@ -322,7 +325,7 @@ def results_view(tools):
     digest = hashlib.sha256(json.dumps(items, sort_keys=True, default=str).encode()).hexdigest()
     with closing(own(tools)) as conn, conn:   # what was shown, counted per distinct result set, before the seat sees it
         conn.execute('INSERT INTO desk_results_reads VALUES(?,?,?,?,?,?,1) ON CONFLICT(epoch_id,actor_id,sha256) DO UPDATE SET last_at=excluded.last_at,reads=reads+1', (tools.epoch, tools.actor, digest, at, at, len(items)))
-    return out(dict(state='known', results_asof=at, truncated=len(rows) > RESULTS_MAX, items=items, results_sha256=digest,
+    return out(dict(state='known', results_asof=at, truncated=len(rows) > RESULTS_MAX, items=items, results_sha256=digest, current_closed_n=by_ledger.get('current'), by_ledger=by_ledger,
                     note='modelled paper fills; no landing proof; small samples do not show skill; exit_fill_kind estimated_terminal is priced on an estimate, upper-biased, not outcome evidence'))
 
 
