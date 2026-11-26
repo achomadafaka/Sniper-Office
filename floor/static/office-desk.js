@@ -971,13 +971,11 @@
       address.append(copy);
       details.append(address);
     }
-    for (const [label, href] of [['Open source', trace.url], ['DexScreener', trace.dexscreener_url]]) {
+    for (const [label, href] of [['Open on FOMO', trace.url]]) {
       if (typeof href !== 'string') continue;
       try {
         const url = new URL(href);
-        const allowed = label === 'DexScreener'
-          ? url.origin === 'https://dexscreener.com' && !url.username && !url.password
-          : url.protocol === 'https:' || url.protocol === 'http:';
+        const allowed = url.origin === 'https://fomo.family' && !url.username && !url.password;
         if (!allowed) continue;
         const link = el('a', label);
         link.href = url.href;
@@ -1500,7 +1498,7 @@
       const pass = /^(pass|passed|allow|accepted)$/i.test(row.verdict ?? '');
       const skip = /^(skip|skipped|refused|fail|failed|reject|rejected)$/i.test(row.verdict ?? '');
       const name = window.OfficeNames.text(row.network_id, row.mint, row.symbol);
-      const href = row.link ?? row.dexscreener_url ?? row.fomo_url;
+      const href = row.fomo_url ?? row.link ?? row.dexscreener_url;
       const at = row.at ?? (typeof row.ts === 'string' ? Date.parse(row.ts) / 1000 : row.ts);
       return floorLine(displayLink(name, href), liveChip(row.network_id || 'Chain unavailable'),
         liveChip(pass ? 'PASS' : skip ? 'SKIP' : humanValue(row.verdict) || 'Awaiting verdict', pass ? 'good' : skip ? 'bad' : ''),

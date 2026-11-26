@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import sqlite3
 
+from . import chains as CH
+
 LIMIT = 200
 
 
@@ -95,7 +97,7 @@ def _tickets(desk_db, merged, now, limit):
         rows.append(dict(ticket_id=tid, network_id=net, mint=mint, pool=pool, verdict=verdict, reason=reason, at=at,
                          liquidity_usd=n.get('liquidity_usd'), pool_share_pct=round(n['pool_share_pct'], 2) if n.get('pool_share_pct') is not None else None,
                          holder_count=int(n['holders']) if n.get('holders') is not None else None, holder_count_at=holders.get('fetched_at') if n.get('holders') is not None and isinstance(holders.get('fetched_at'), (int, float)) else None,
-                         link='https://dexscreener.com/%s/%s' % (net, pool or mint) if net and (pool or mint) else None,
+                         link=CH.fomo_url(net, mint) or ('https://dexscreener.com/%s/%s' % (net, pool or mint) if net and (pool or mint) else None),
                          decision=d.get('decision'), decision_reason=d.get('reason'), order_state=d.get('order_state')))
     return dict(state='known', rows=rows, limited=len(raw) > limit)
 

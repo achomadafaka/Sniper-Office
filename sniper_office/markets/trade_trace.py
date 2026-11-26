@@ -2,6 +2,8 @@
 from contextlib import ExitStack, closing
 import json
 import re
+
+from ..desk import chains as CH
 import sqlite3
 
 from .common import ro
@@ -114,8 +116,8 @@ def enrich_orders(rows, office_path, ticket_path, j7_path):
             network, mint = order.get('network_id'), order.get('mint')
             if order.get('state') not in ('open', 'closed') or not isinstance(network, str) or not isinstance(mint, str):
                 continue
-            url = None
-            if re.fullmatch(r'[a-z][a-z0-9-]{0,39}', network) and re.fullmatch(r'[A-Za-z0-9]{1,128}', mint):
+            url = CH.fomo_url(network, mint)   # FOMO's own chain slug (bsc -> bnb)
+            if url is None and re.fullmatch(r'[a-z][a-z0-9-]{0,39}', network) and re.fullmatch(r'[A-Za-z0-9]{1,128}', mint):
                 url = f'https://fomo.family/tokens/{network}/{mint}'
             request = _entry(office, order)
             ticket, reason, detail = request if request is not None else (None, order.get('reason'), None)
@@ -125,8 +127,3 @@ def enrich_orders(rows, office_path, ticket_path, j7_path):
                                   disproof=_text(plan.get('disproof')), exit_plan=_text(plan.get('exit_plan')),
                                   sl_pct=_number(rails.get('sl_pct')), tp_pct=_number(rails.get('tp_pct')),
                                   trigger=_trigger(desk, j7, ticket, order))
-            if network == 'bsc' and url is not None:
-                pool = order.get('pool')
-                pair = pool if isinstance(pool, str) and re.fullmatch(r'0x[0-9a-fA-F]{40}', pool) else mint
-                if re.fullmatch(r'0x[0-9a-fA-F]{40}', pair):
-                    order['trace']['dexscreener_url'] = f'https://dexscreener.com/bsc/{pair}'
