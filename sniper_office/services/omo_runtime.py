@@ -1,9 +1,11 @@
 """Office adapters for the paper Omo pipeline. Model output has no tool access."""
 from contextlib import closing
 import json
+import logging
 from pathlib import Path
 import re
 import sqlite3
+import threading
 import time
 from types import SimpleNamespace
 import uuid
@@ -19,6 +21,7 @@ from .omo_pipeline import BOOK, MODEL
 SYMBOL = re.compile(r'[^\w$.-]', re.UNICODE)
 ACTOR = re.compile(r'[a-zA-Z0-9_-]{1,48}\Z')
 SCREEN_MAX = 16
+LOG = logging.getLogger(__name__)
 
 
 def _decoded(result):
@@ -138,6 +141,8 @@ class Runtime:
         self.clock = clock
         self.paper = json.loads(Path(cfg['paper_seat_config']).read_text())
         self.model_cfg = dict(cfg['model_seat'], family='claude')
+        self.model_cfg.setdefault('account_poller', True)
+        self.model_cfg.setdefault('account_poll_s', 240)
         self.actor = self.model_cfg['actor']
         self.paper_actor = self.paper['actor']
         if (not ACTOR.fullmatch(self.actor) or self.actor == self.paper_actor
@@ -164,7 +169,6 @@ class Runtime:
         host = plugins.load(self.model_cfg)
         proxies = seat_main.start_proxies(self.model_cfg, self.seat, host)
         if host.deny_host_sources:
-            import threading
             self.deny_refresher = seat_main.DenyRefresher(host, proxies)
             threading.Thread(target=self.deny_refresher.run, daemon=True).start()
         else:
@@ -173,6 +177,13 @@ class Runtime:
         with closing(sqlite3.connect(self.model_cfg['quota_db'], timeout=5)) as quota:
             Q.ensure_schema(quota)
             seat_host.ensure_schema(quota)
+            if self.model_cfg['account_poller']:
+                try:
+                    seat_main.poll_account(self.model_cfg, quota, host, now=self.clock)
+                except (OSError, ValueError, sqlite3.Error):
+                    LOG.warning('initial_account_poll_failed')
+        if self.model_cfg['account_poller']:
+            threading.Thread(target=seat_main.poll_loop, args=(self.model_cfg, host), daemon=True).start()
 
     def _seat(self):
         with closing(P.ro(self.paper['office_db'])) as conn:

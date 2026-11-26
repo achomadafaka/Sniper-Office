@@ -116,3 +116,37 @@ def test_golden_cycle_gates_seals_and_queues_to_the_paper_book(tmp_path, monkeyp
     assert seal['request']['detail']['book_id'] == 'omo-1'
     assert seal['request']['detail']['pipeline'] == dict(cycle_id=str(report['id']), model=P.MODEL, model_fomo=99)
     assert next(rule for rule in seal['gate_results'] if rule['id'] == 'crowd_heat')['pass']
+
+
+@pytest.mark.parametrize('enabled', [None, False])
+def test_pipeline_owns_the_claude_snapshot_when_seats_are_paused(tmp_path, monkeypatch, enabled):
+    from sniper_office.services import omo_runtime as R
+
+    paper = tmp_path / 'paper.json'
+    paper.write_text(json.dumps(dict(actor='old-omo', role='omo', ledger_epoch='omo-1')))
+    cfg = dict(actor='pipeline', account_alias='claude-main', claude_credentials='fixture-path',
+               quota_db=tmp_path / 'quota.db', account_max_age_s=300)
+    if enabled is not None:
+        cfg['account_poller'] = enabled
+    now = 1800000000
+    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=cfg), clock=lambda: now)
+    monkeypatch.setattr(R.seat_main, 'prepare', lambda cfg: tmp_path)
+    monkeypatch.setattr(R.seat_main, 'start_proxies', lambda *args: ())
+    monkeypatch.setattr(R.search_broker, 'from_config', lambda cfg: None)
+    calls, threads = [], []
+
+    def poll(path):
+        calls.append(path)
+        return dict(five_hour=dict(utilization=10, resets_at=now + 600),
+                    seven_day=dict(utilization=25, resets_at=now + 3600)), None
+
+    monkeypatch.setattr(R.seat_main.quota_read, 'poll_claude', poll)
+    monkeypatch.setattr('threading.Thread', lambda **kw: type('Thread', (), {'start': lambda self: threads.append(kw)})())
+    runtime.start()
+
+    with closing(sqlite3.connect(cfg['quota_db'])) as conn:
+        guard = R.Q.account_guard(conn, account_alias='claude-main', now=now, max_age_s=300)
+    assert guard['allowed'] is (enabled is None)
+    assert calls == (['fixture-path'] if enabled is None else [])
+    assert [thread['target'] for thread in threads] == ([R.seat_main.poll_loop] if enabled is None else [])
+    assert runtime.model_cfg['account_poll_s'] < cfg['account_max_age_s']
