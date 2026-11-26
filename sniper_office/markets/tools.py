@@ -280,16 +280,22 @@ def _mmss(sec):
 
 
 def _fetch_captions(vid, folder):
-    """English captions (uploaded, else automatic) of one public YouTube video via yt-dlp on the host: no download of the video itself. None when a caption file was written, else the reason."""
+    """English captions of one public YouTube video via yt-dlp on the host, no video download. None when a caption file was written, else the reason.
+    Uploaded English captions first; else the original-language automatic track 'en-orig'. Never a machine translation: with automatic captions on, 'en' can mean
+    'translate another language's automatic track to English' (tlang=en), which YouTube rate-limits with 429."""
     import subprocess, sys
-    try:
-        done = subprocess.run([sys.executable, '-m', 'yt_dlp', '--skip-download', '--write-subs', '--write-auto-subs', '--sub-langs', 'en,en-orig,en-US,en-GB', '--sub-format', 'json3',
-                        '--no-playlist', '-o', str(folder / '%(id)s'), '--', 'https://www.youtube.com/watch?v=' + vid], capture_output=True, text=True, timeout=90, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return 'fetch_failed'
-    if any(folder.glob(vid + '.*.json3')):
-        return None
-    return 'rate_limited' if '429' in done.stderr else 'no_english_captions' if 'no subtitles' in done.stdout + done.stderr else 'fetch_failed'
+    base = [sys.executable, '-m', 'yt_dlp', '--skip-download', '--sub-format', 'json3', '--no-playlist', '-o', str(folder / '%(id)s')]
+    url = ['--', 'https://www.youtube.com/watch?v=' + vid]
+    err = ''
+    for mode, langs in (('--write-subs', 'en,en-US,en-GB'), ('--write-auto-subs', 'en-orig')):
+        try:
+            done = subprocess.run(base + [mode, '--sub-langs', langs] + url, capture_output=True, text=True, timeout=90, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return 'fetch_failed'
+        if any(folder.glob(vid + '.*.json3')):
+            return None
+        err += (done.stdout or '') + (done.stderr or '')
+    return 'rate_limited' if '429' in err else 'no_english_captions' if 'no subtitles' in err or 'no automatic captions' in err.lower() else 'fetch_failed'
 
 
 def video_transcript(tools, video_id, offset=0):

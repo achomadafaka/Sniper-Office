@@ -464,3 +464,25 @@ def test_strategy_results_retains_registered_summary_and_open_counts(dbs):
     assert not err
     row = doc['strategy']
     assert (row['owner'], row['min_n'], row['kill_mean_lt'], row['open_n'], row['settled_n']) == ('perps_trader', 20, 0, 1, 0)
+
+
+def test_captions_never_ask_for_a_machine_translation(tmp_path, monkeypatch):
+    # 0Hgw5sI1puo: with auto subs on, 'en' meant a translation of its Ukrainian auto track (lang=uk&tlang=en), which YouTube answers 429.
+    # The English original is 'en-orig'. Uploaded English first; then only the original automatic track.
+    import subprocess
+    calls = []
+
+    def run(argv, **k):
+        calls.append(argv)
+        if '--write-auto-subs' in argv:
+            (tmp_path / 'vid00000000.en-orig.json3').write_text('{}')
+        return subprocess.CompletedProcess(argv, 0, '', '')
+    monkeypatch.setattr(subprocess, 'run', run)
+    assert T._fetch_captions('vid00000000', tmp_path) is None
+    manual, auto = calls
+    assert '--write-subs' in manual and '--write-auto-subs' not in manual
+    assert '--write-auto-subs' in auto and '--write-subs' not in auto and auto[auto.index('--sub-langs') + 1] == 'en-orig'
+    calls.clear(); (tmp_path / 'vid00000000.en-orig.json3').unlink()
+    (tmp_path / 'x').mkdir()
+    monkeypatch.setattr(subprocess, 'run', lambda argv, **k: calls.append(argv) or (tmp_path / 'x' / 'vid00000000.en.json3').write_text('{}') or subprocess.CompletedProcess(argv, 0, '', ''))
+    assert T._fetch_captions('vid00000000', tmp_path / 'x') is None and len(calls) == 1          # uploaded captions found: no automatic request
