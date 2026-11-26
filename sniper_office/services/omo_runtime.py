@@ -15,7 +15,7 @@ from .. import seat_tools as T
 from ..desk import chains as CH, copydesk, market, paper as P, watch
 from ..markets import common as C
 from ..supervisor import run_child
-from . import omo_screen
+from . import omo_misses, omo_screen
 from .omo_pipeline import BOOK, MODEL
 
 SYMBOL = re.compile(r'[^\w$.-]', re.UNICODE)
@@ -210,6 +210,10 @@ class Runtime:
     def poll_events(self, queue, now):
         queue.local(self.cfg, self.paper, now)
         queue.dex(market.net().get, self.networks, now)
+
+    def sample_reviews(self, conn, now):
+        paths = dict.fromkeys(self.paper[key] for key in ('ticks_db', 'j7_db', 'desk_db') if self.paper.get(key))
+        omo_misses.sample(conn, paths, now, market.read_pair)
 
     def gather(self, now):
         seat = self._seat()

@@ -14,7 +14,7 @@ import sqlite3
 import time
 
 from .omo_prompt import SYSTEM
-from . import omo_events
+from . import omo_events, omo_misses
 
 BOOK = 'omo-1'
 MODEL = 'claude-opus-5-5'
@@ -116,7 +116,7 @@ def abort_interrupted(conn, now):
 
 def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
     now = clock()
-    conn.executescript(SCHEMA)
+    conn.executescript(SCHEMA + omo_misses.SCHEMA)
     history = [json.loads(row[0]) for row in conn.execute('SELECT payload FROM cycles ORDER BY id DESC LIMIT 30')]
     memory = [dict(topic=topic, note=note) for topic, note in conn.execute(
         'SELECT topic,note FROM memory ORDER BY cycle_id DESC, rowid DESC LIMIT 20')]
@@ -133,10 +133,17 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
         package = gather(now)
         candidates = package['candidates']
         doc['screen_count'] = len(candidates)
-        package.update(at=now, book_id=BOOK, on_break=on_break, remember=memory, triggers=list(triggers),
+        package.update(at=now, book_id=BOOK, on_break=on_break, remember=omo_misses.memories(conn, now) + memory,
+                       triggers=list(triggers),
                        prior_verdicts=[dict(at=p['at'], verdicts=p['verdicts']) for p in history[:3]])
         doc['candidates_preview'] = [{key: _text(candidate.get(key), cap) for key, cap in PREVIEW_FIELDS}
                                      for candidate in candidates[:PREVIEW_LIMIT]]
+        doc['candidate_observations'] = [
+            dict(symbol=row['symbol'], network=row['network'], mint=row['mint'], pool=row.get('pool'),
+                 price_at=(row.get('market') or {}).get('market_fetched_at'),
+                 price_usd=(row.get('market') or {}).get('price_usd'))
+            for row in candidates
+        ]
         doc['thinking_at'] = clock()
         _save(conn, doc)
         reply = reason(SYSTEM, package)
@@ -205,7 +212,7 @@ def main():
         if type(poll) is not int or not 10 <= poll <= 60:
             raise ValueError('invalid_event_poll_interval')
         with closing(sqlite3.connect(path, timeout=5)) as conn:
-            conn.executescript(SCHEMA)
+            conn.executescript(SCHEMA + omo_misses.SCHEMA)
             now = time.time()
             abort_interrupted(conn, now)
             runtime.rotation = conn.execute('SELECT COALESCE(MAX(id),0) FROM cycles').fetchone()[0]
@@ -214,6 +221,9 @@ def main():
             runtime.start()
             while True:
                 start = time.monotonic()
+                now = time.time()
+                omo_misses.sync(conn, now)
+                runtime.sample_reviews(conn, now)
                 runtime.poll_events(queue, time.time())
                 if triggers := queue.due(time.time(), interval):
                     report = cycle(conn, gather=runtime.gather, reason=runtime.reason, place=runtime.place, triggers=triggers)

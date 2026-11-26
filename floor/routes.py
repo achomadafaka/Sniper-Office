@@ -495,6 +495,28 @@ def routes(cfg, dbs):
         limit = int(query.get('limit', ['20'])[0])
         return omo_book.read(ledgers[0] if ledgers else None, now, limit)
 
+    def omo_misses_read(query, now):
+        from sniper_office.services import omo_misses
+        empty = dict(book_id='omo-1', misses=[], next_before_id=None)
+        if not internal:
+            return dict(state='unknown', reason='operator_view_only', **empty)
+        try:
+            limit = query.get('limit', ['20'])
+            before = query.get('before_id', [None])
+            if len(limit) != 1 or len(before) != 1:
+                raise ValueError
+            limit = int(limit[0])
+            before = int(before[0]) if before[0] is not None else None
+            if not 1 <= limit <= 50 or (before is not None and not 0 < before < 2**63):
+                raise ValueError
+        except (ValueError, TypeError, IndexError):
+            return dict(state='unknown', reason='paging_invalid', **empty)
+        path = dbs.get('omo_pipeline') or cfg.get('omo_pipeline_db') or str(Path(cfg['office_db']).with_name('omo_pipeline.db'))
+        try:
+            return omo_misses.recent(path, limit=limit, before_id=before)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            return dict(state='unknown', reason='pipeline_unreadable:' + type(exc).__name__, **empty)
+
     def decision_proof(query, now):
         if not internal:
             return dict(state='unknown', reason='operator_view_only', rows=[], next_before=None)
@@ -627,6 +649,7 @@ def routes(cfg, dbs):
             '/api/office/position_series': position_series_read,
             '/api/office/omo-cycles': omo_cycles_read,
             '/api/office/omo-book': omo_book_read,
+            '/api/office/omo-misses': omo_misses_read,
             '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, internal=internal,
                                                         epoch=active_epoch(cfg['office_db'])),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),

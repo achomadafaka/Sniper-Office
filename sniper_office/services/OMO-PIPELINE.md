@@ -9,3 +9,5 @@ Use `config/omo_pipeline.example.json` with the installed service. Keep the Omo 
 The host polls every 30 seconds by default for a new armed/watch J7 buy, accepted story match, or token from DexScreener's latest boosts/profiles that passes the upstream screen. It establishes a baseline on first startup and batches new events for 60 seconds. Events and cycle claims survive restarts. `interval_s` is an optional heartbeat and defaults off. Cycles never overlap. The filler continues managing exits independently. On startup the journal marks any interrupted cycle `aborted` with reason `service_restarted`. The journal does not replay old model decisions after restart.
 
 Sources are the vendored `pipeline.server.ts` and `omo-brain.server.ts` at `48a86f9`. The MIT notice is in `omo_prompt.py`.
+
+The review journals passes, interrupted cycles, and order refusals. It records exact-pool USD observations at +15m, +1h, and +4h, within 120 seconds after each target. Missing observations stay unknown. A marked gain above 50% enters the next cycle's memory for up to 24 hours with its recorded decision reason.
