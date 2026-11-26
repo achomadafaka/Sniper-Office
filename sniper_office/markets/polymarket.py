@@ -15,7 +15,7 @@ BOOKS = 'https://clob.polymarket.com/books'
 XTRACKER = 'https://xtracker.polymarket.com/api/'
 SPORTS_TAGS = ('nfl', 'soccer')
 DEFAULTS = dict(top_n=40, min_volume24h=2000.0, max_spread=0.06, min_days_to_end=0.125, pm_fee_rate=0.05, gap_s=0.35, retention_days=7, interval_s=60, pages=1,
-                event_tags=SPORTS_TAGS, tag_pages=3, tag_top_n=120, sports_top_n=60, tag_min_volume24h=100.0, trackers=(), tracker_history_days=60, tracker_every_s=300)
+                event_tags=SPORTS_TAGS, tag_pages=8, tag_top_n=120, sports_top_n=60, tag_min_volume24h=100.0, trackers=(), tracker_history_days=60, tracker_every_s=300)
 
 
 def _end(text):
@@ -96,7 +96,7 @@ def _tagged(cfg, now, feed, have):
         selected = sports if is_sports else rows
         for i in range(max(1, int(cfg['tag_pages']))):
             try:
-                evs = C.get_json('%s?%s' % (EVENTS, urllib.parse.urlencode(dict(tag_slug=tag, closed='false', end_date_min=stamp, order='endDate' if is_sports else 'volume24hr', ascending='true' if is_sports else 'false', limit=10, offset=10 * i))))
+                evs = C.get_json('%s?%s' % (EVENTS, urllib.parse.urlencode(dict(tag_slug=tag, closed='false', end_date_min=stamp, order='endDate' if is_sports else 'volume24hr', ascending='true' if is_sports else 'false', limit=4, offset=4 * i))))   # ponytail: 4 events per page keeps NFL pages under MAX_BODY; raise tag_pages for more
             except Exception as exc:
                 C.status(feed, 'polymarket_tags', False, '%s %s: %s' % (tag, type(exc).__name__, str(exc)[:100]), now)
                 break
