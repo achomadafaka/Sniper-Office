@@ -98,6 +98,24 @@ def _skips(seat, now, window_s, n):
     return sorted(keep, key=lambda r: P._stamp(r[3]) or 0, reverse=True)[:n]
 
 
+def _early_wake(seat, now):
+    """Config early_watch_wakes: a PASS ticket the early-watch collector promoted (reason early_watch_confirmed) wakes the seat at once, ahead of
+    normal tickets and with no rate limit, once per ticket, with a fresh sheet of its exact pair."""
+    if seat.cfg.get('early_watch_wakes') is not True or seat.cfg.get('role') is None:
+        return None
+    rows, _, bad = P._stored_tickets(seat, now, 200, all_verdicts=True)
+    if bad or not rows:
+        return None
+    hits = sorted([r for r in rows if len(r) > 8 and r[7] == 'PASS' and r[8] == 'early_watch_confirmed' and not _done(seat, 'ticket', r[0]) and not _done(seat, 'early', r[0])],
+                  key=lambda r: P._stamp(r[3]) or 0, reverse=True)
+    if not hits:
+        return None
+    r = hits[0]
+    _mark(seat, 'early', r[0], now)      # its own kind: an early wake does not hold back the ticket rate limit
+    return dict(type='early_watch', urgent=True, prompt='Early-watch confirmed ticket %s (mint %s, %d s old) passed after the early-watch recheck. Read it with sheet_read ticket_id=%s. %s' % (
+        r[0], r[1], round(now - (P._stamp(r[3]) or now)), r[0], _fresh(seat, r[5], r[1], r[2], now)))
+
+
 def _cycle_wake(seat, now):
     """Config cycle_wake_s: every that many seconds, the newest passing tickets (cycle_tickets, default 3, inside cycle_window_s, default 900) with a fresh sheet each.
     No passing ticket in the window: no wake."""
@@ -129,7 +147,7 @@ def _ticket_wake(seat, now):
     last = seat.office.execute("SELECT max(at) FROM desk_wakes WHERE actor_id=? AND kind='ticket'", (seat.actor,)).fetchone()[0]
     if last is not None and now - last < gap:
         return None
-    fresh = [r for r in _passing(seat, now, cfg.get('ticket_wake_max_age_s')) if not _done(seat, 'ticket', r[0])]
+    fresh = [r for r in _passing(seat, now, cfg.get('ticket_wake_max_age_s')) if not _done(seat, 'ticket', r[0]) and not _done(seat, 'early', r[0])]
     if not fresh:
         return None
     for r in fresh:   # one wake covers every new ticket now visible: the rate limit would otherwise leave a backlog of wakes
@@ -211,7 +229,7 @@ def source(seat, urgent):
         return None   # no trusted clock: no wake rather than a wrong age
     hurry = seat.cfg.get('ticket_wake_urgent') is True     # a seat that trades fresh coins takes new tickets ahead of everything but alerts
     if urgent:
-        return _alert_wake(seat, now) or (_ticket_wake(seat, now) if hurry else None)
+        return _alert_wake(seat, now) or _early_wake(seat, now) or (_ticket_wake(seat, now) if hurry else None)
     return _close_wake(seat, now) or (None if hurry else _ticket_wake(seat, now)) or _cycle_wake(seat, now)
 
 

@@ -215,3 +215,22 @@ def test_the_cycle_adds_the_newest_skips_whose_only_kill_is_the_mcap_band_or_unv
     assert 'ticket_id=p1' in p and 'ticket_id=m1' in p and 'ticket_id=u1' in p and 'kill:mcap:mcap_safety' in p and 'rug_check_unknown:top10' in p
     assert 'ticket_id=m2' not in p and 'ticket_id=h1' not in p and 'ticket_id=m3' not in p      # a second kill, another kill, outside the window
     assert calls == ['mint_p1', 'mint_m1', 'mint_u1']
+
+
+def test_an_early_watch_confirmed_pass_wakes_first_once_with_a_fresh_sheet(tmp_path, monkeypatch):
+    calls = []
+    _sheet(monkeypatch, calls)
+    path = desk(tmp_path / 'd.db', [ticket('plain', 20)])
+    c = sqlite3.connect(path)
+    c.execute("INSERT INTO desk_tickets(ticket_id,network_id,mint,pool,stage,verdict,reason,ts,inputs_json) VALUES('early','solana','mint_early','pool_early','hard_filter','PASS','early_watch_confirmed',?,?)",
+              (time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(NOW - 40)), json.dumps(dict(evidence=dict(checks={})))))
+    c.commit(); c.close()
+    s = FakeSeat(tmp_path, role='omo', desk_db=path, early_watch_wakes=True, ticket_wake_urgent=True, ticket_wake_min_s=60)
+    got = WK.source(s, True)
+    assert got['type'] == 'early_watch' and got['urgent'] is True and 'ticket_id=early' in got['prompt'] and calls == ['mint_early']
+    nxt = WK.source(s, True)
+    assert nxt['type'] == 'new_ticket' and 'ticket_id=plain' in nxt['prompt'] and 'ticket_id=early' not in nxt['prompt']    # the early ticket counts as handed over
+    s.now += 61
+    assert WK.source(s, True) is None
+    off = FakeSeat(tmp_path / 'o' if (tmp_path / 'o').mkdir() is None else None, role='omo', desk_db=path)
+    assert (WK.source(off, True) or {}).get('type') != 'early_watch'
