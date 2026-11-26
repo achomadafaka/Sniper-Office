@@ -30,6 +30,7 @@ READS = frozenset({'eth_chainId', 'eth_blockNumber', 'eth_getCode', 'eth_getLogs
 RECHECK_S = 45
 MAX_POOL_AGE_S = 86400
 NETWORK_GAP_S = 30
+ELYSIUM_REPLAY_MAX = 144000  # About eight hours at the observed 0.2 s block time.
 ATTEMPTS = """CREATE TABLE IF NOT EXISTS network_feed_attempts(
     network TEXT NOT NULL, pool TEXT NOT NULL, at REAL NOT NULL, passed INTEGER NOT NULL,
     PRIMARY KEY(network,pool)
@@ -54,7 +55,8 @@ class Network:
                     or url.path not in ('', '/') or url.query or url.fragment
                     or type(self.chain_id) is not int or self.chain_id <= 0):
                 raise ValueError('public_keyless_rpc_required')
-        if not 1 <= self.replay_blocks <= 3200 or not 1 <= self.confirmations <= 256:
+        cap = ELYSIUM_REPLAY_MAX if self.id == 'elysium' and self.chain_id == 99901 else 3200
+        if not 1 <= self.replay_blocks <= cap or not 1 <= self.confirmations <= 256:
             raise ValueError('invalid_replay_bounds')
 
 
@@ -122,8 +124,11 @@ def read_holders(spec, mint, pool, now):
                 raise ValueError('holder_history_outside_bound')
             # A 32-byte pool ID has no independent ERC-20 balance.
             account = pool if EVM_ADDRESS.fullmatch(pool) else None
+            # Elysium supports wide exact-address log ranges. holder_snapshot
+            # still enforces MAX_TRANSFERS before consuming any logs.
+            page_blocks = max(640, spec.replay_blocks) if spec.id == 'elysium' and spec.chain_id == 99901 else 640
             return holder_snapshot(rpc, mint, account, start, through, now,
-                                   network=spec.id, max_span=spec.replay_blocks, page_blocks=640)
+                                   network=spec.id, max_span=spec.replay_blocks, page_blocks=page_blocks)
         except (ValueError, OSError):
             return dict(status='unknown', reason='holder_rpc_or_history_unavailable', source=source)
 

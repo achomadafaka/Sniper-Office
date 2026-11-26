@@ -3,7 +3,7 @@
   "clock_file": "run/data/clock_offset.json",
   "book_policy": "run/config/book_policy_omo.json",
   "networks": [
-    {"id": "elysium", "gecko": "elysium", "chain_id": 99901, "rpc_url": "https://rpc.elysium.kinetiq.xyz", "replay_blocks": 3200, "confirmations": 64},
+    {"id": "elysium", "gecko": "elysium", "chain_id": 99901, "rpc_url": "https://rpc.elysium.kinetiq.xyz", "replay_blocks": 144000, "confirmations": 64},
     {"id": "base", "gecko": "base", "chain_id": 8453, "rpc_url": "https://mainnet.base.org"},
     {"id": "ethereum", "gecko": "eth", "chain_id": 1, "rpc_url": "https://ethereum-rpc.publicnode.com"},
     {"id": "bsc", "gecko": "bsc", "chain_id": 56, "rpc_url": "https://bsc-rpc.publicnode.com"},

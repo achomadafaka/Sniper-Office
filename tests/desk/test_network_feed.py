@@ -112,3 +112,40 @@ def test_omo_can_read_exact_network_cluster_without_rpc(tmp_path, monkeypatch):
     assert doc['cluster']['reason'] == 'network_cluster_not_observed'
     monkeypatch.setattr(desk.P, 'role_of', lambda tools: 'head')
     assert desk.cluster_check(tools, MINT, POOL, network='base')['isError']
+
+
+def test_elysium_replays_hours_in_one_bounded_transfer_read(monkeypatch):
+    import pytest
+    from sniper_office.desk import bsc_feed as B, network_feed as N
+
+    logs = []
+    calls = []
+    through = 500000 - 64
+
+    class Rpc:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
+        def __call__(self, method, params):
+            calls.append((method, params))
+            return {'eth_chainId': hex(99901), 'eth_blockNumber': hex(500000),
+                    'eth_getCode': '0x', 'eth_getLogs': logs, 'eth_call': '0x' + f'{100:064x}'}[method]
+
+    spec = N.Network('elysium', 'elysium', 99901, 'https://rpc.elysium.kinetiq.xyz', 144000, 64)
+    monkeypatch.setattr(N, 'ResearchRpc', Rpc)
+    monkeypatch.setattr(N.time, 'sleep', lambda _: None)
+    logs.append(dict(address=MINT, blockNumber=hex(through - 50000), logIndex='0x0',
+                     blockHash='0x'+'1'*64, transactionHash='0x'+'2'*64,
+                     topics=[B.TRANSFER, '0x'+'0'*64, '0x'+'0'*24+'3'*40], data='0x'+f'{100:064x}'))
+    result = N.read_holders(spec, MINT, POOL, NOW)
+    assert result['status'] == 'known' and result['top10_pct'] == 100
+    assert [p[0] for m, p in calls if m == 'eth_getLogs'] == [
+        dict(address=MINT, topics=[B.TRANSFER], fromBlock=hex(through-143999), toBlock=hex(through))]
+    logs[:] = logs * (B.MAX_TRANSFERS + 1)
+    assert N.read_holders(spec, MINT, POOL, NOW)['reason'] == 'holder_log_budget'
+    for name, chain, blocks in [('base', 8453, 3201), ('elysium', 1, 3201), ('elysium', 99901, 144001)]:
+        with pytest.raises(ValueError, match='invalid_replay_bounds'):
+            N.Network(name, name, chain, replay_blocks=blocks)
