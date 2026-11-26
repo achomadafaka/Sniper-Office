@@ -309,3 +309,22 @@ def test_cash_and_already_held_read_the_live_book(tmp_path, monkeypatch):
     rules = {r['id']: r for r in d['rules']}
     assert d['reason'] == 'omo_gate:cash_available' and rules['cash_available']['detail'] == 'cash 10.00, ticket 25.00'
     assert rules['already_held'] == {'id': 'already_held', 'pass': False, 'detail': 'size already on'}
+
+
+@pytest.mark.parametrize('edit', [dict(omo=dict(OMO, gate=False)), dict(omo=dict(gate=True, seal=False, since=NOW - 3600)), dict(omo=dict(OMO, gate=True, since=NOW + 3600)), dict(rug_rails=None), dict(omo=None)])
+def test_a_pipeline_order_is_refused_unless_rails_gate_and_seal_are_all_on(tmp_path, monkeypatch, edit):
+    ev = fresh(real('jacket'), 300)
+    ev['market']['listed_links'] = [dict(kind='social', url='https://x.com/a')]
+    t = env(tmp_path, monkeypatch, ev, omo=dict(OMO, gate=True), heat=Heat(50.))
+    pol = json.loads(Path(t.cfg['book_policy']).read_text())
+    for k, v in edit.items():
+        if v is None:
+            pol['policy'].pop(k, None)
+        else:
+            pol['policy'][k] = v
+    Path(t.cfg['book_policy']).write_text(json.dumps(pol))
+    conn = sqlite3.connect(t.db_path)
+    conn.execute("UPDATE office_v2_roster SET role='omo'"); conn.commit(); conn.close()
+    d = P.host_order(dict(t.cfg, office_db=str(t.db_path)), t.actor, 'a', dict(thesis='x', invalidation='y'), 'cyc-3', clock=lambda: NOW)
+    assert d['reason'] == 'pipeline_requires_omo_protocol'
+    assert not sqlite3.connect(t.db_path).execute('SELECT 1 FROM desk_paper_requests').fetchall()

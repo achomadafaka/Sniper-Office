@@ -726,6 +726,10 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     if path_of(tools, 'book_policy') and policy is None:
         return unknown('book_policy_unknown')
     sealed = omo_active(policy, _now(tools) or tools.clock())
+    if isinstance(getattr(tools, 'host_detail', None), dict):   # a pipeline order needs the whole protocol in this same policy read: rug rails, the omo gate and an active seal
+        o = (policy or {}).get('omo')
+        if not (isinstance(rug, dict) and sealed and isinstance(o, dict) and o.get('gate') is True):
+            return refused('pipeline_requires_omo_protocol', rug_rails=isinstance(rug, dict), seal=sealed, gate=isinstance(o, dict) and o.get('gate') is True)
     gate_results = []
     if isinstance(rug, dict):   # hard rails, configured per book (book_policy.json rug_rails); absent means this book has none
         advisory = policy.get('rug_rails_advisory') if isinstance(policy.get('rug_rails_advisory'), list) else ()
