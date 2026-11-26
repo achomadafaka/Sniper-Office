@@ -100,73 +100,106 @@
   function seatState(row) {
     if (row.status === 'working') return 'Working';
     if (row.status === 'sleeping') return Number.isFinite(row.sleep_until) ? 'Sleeping until ' + localClock(row.sleep_until) : 'Sleeping';
-    if (row.status === 'parked') return 'Parked · ' + (clean(row.parked_reason) || 'Reason unavailable');
-    return row.status === 'idle' ? 'Between turns' : 'State unknown';
+    if (row.status === 'parked') return 'Parked';
+    return '';
   }
-  function actionLine(row) {
-    const thought = clean(row.thought);
+  const sentences = new Intl.Segmenter('en', {granularity: 'sentence'});
+  const statement = text => text && (/[.!?]$/.test(text) ? text : text + '.');
+  function actionOptions(row, thought) {
+    const options = [...sentences.segment(thought)].map(part => part.segment.trim()).filter(Boolean);
+    const useful = options.find(sentence => sentence.length >= 16) ?? options[0];
     const tool = clean(row.current_tool);
-    if (row.status === 'working') return [tool ? toolLabel(tool) : '', thought].filter(Boolean).join(' · ') || 'Work started; action unavailable.';
-    return thought || 'No recent action recorded.';
-  }
-  const expandedEvidence = new Set();
-  function excerpt(text, key, className) {
-    if (text.length < 36) return el('p', text, className);
-    const details = el('details', null, 'od-seat-excerpt');
-    details.open = expandedEvidence.has(key);
-    details.append(el('summary', text, className), el('p', text));
-    details.addEventListener('toggle', () => {
-      if (details.open) expandedEvidence.add(key);
-      else expandedEvidence.delete(key);
-    });
-    return details;
-  }
-  function evidenceLine(label, evidence, key, type, available = true) {
-    const item = el('div', null, 'od-seat-evidence');
-    const text = clean(evidence?.text);
-    const at = evidence?.at;
-    item.append(el('span', label, 'od-card-label'),
-      excerpt(text || (evidence || !available ? 'Unavailable' : 'None recorded'), key));
-    if (type || Number.isFinite(at)) {
-      const meta = el('span', null, 'od-seat-meta');
-      if (type) meta.append(el('span', type, 'od-output-badge'));
-      if (Number.isFinite(at)) meta.append(clock(at));
-      item.append(meta);
+    if (!useful && !tool && !seatState(row)) {
+      const at = data.seats?.[row.role]?.last_at ?? row.last_output?.at;
+      return [Number.isFinite(at) ? 'Idle since ' + localClock(at) : 'No activity since restart'];
     }
-    return item;
+    return [...new Set([
+      statement(useful?.split(/;\s/)[0]), useful, statement(useful?.split(/:\s/)[0]),
+      statement(tool ? toolLabel(tool) : ''), ...options.slice(1),
+      thought ? 'Recorded a work update.' : '',
+    ].filter(Boolean))];
+  }
+  let activityLines = [];
+  function fitActions() {
+    for (const [line, options] of activityLines) {
+      // Prefer a full thought, then a complete shorter sentence. Never clip the action.
+      const height = 2 * parseFloat(getComputedStyle(line).lineHeight);
+      for (const text of options) {
+        line.textContent = text;
+        if (line.scrollHeight <= height + 1) break;
+      }
+    }
   }
   const outputNames = {order: 'Paper order', call: 'Paper call', news_call: 'Paper call', brief: 'Brief', strategy: 'Strategy', review: 'Review', loss_review: 'Loss review'};
-  function progress(row) {
+  function seatTarget(row) {
     const today = row.today ?? {};
     const target = row.assignment?.target;
     const unit = clean(target?.what);
-    const targetKey = /^(paper )?orders?$/i.test(unit) ? 'orders'
+    if (!Number.isInteger(target?.count) || !unit) return null;
+    const key = /^(paper )?orders?$/i.test(unit) ? 'orders'
       : /^(work )?outputs?$/i.test(unit) ? 'outputs'
       : /^(mails?|messages?)$/i.test(unit) ? 'mails'
       : ({calls: 'news_call', briefs: 'brief', strategies: 'strategy', reviews: 'review'})[unit.toLowerCase()];
-    const count = today[targetKey] ?? today.by_kind?.[targetKey];
-    const noBook = today.orders === null && data.desk_now?.coverage?.markets_ledger === 'known';
-    const panel = el('div', null, 'od-seat-progress');
-    const counters = Object.entries({orders: 'order', outputs: 'output'})
-      .filter(([key]) => Number.isInteger(today[key]))
-      .map(([key, word]) => today[key] + ' ' + (today[key] === 1 ? word : key));
-    if (noBook && ['scout', 'pm_trader', 'perps_trader', 'stocks_trader'].includes(row.role)) counters.unshift('No paper book yet');
-    panel.append(el('span', 'Today (UTC)', 'od-card-label'), el('p', counters.join(' · ') || 'Counts unavailable'));
-    const targeted = Number.isInteger(target?.count) && unit;
-    if (targeted) {
-      const wording = Number.isInteger(count) ? count + ' of ' + target.count + ' ' + unit
-        : 'Target: ' + target.count + ' ' + unit + (targetKey === 'orders' && noBook ? ' · no paper book yet' : ' · progress unavailable');
-      const due = Number.isFinite(target.due) ? localClock(target.due) : clean(target.due);
-      panel.append(el('p', due ? wording + ' by ' + due : wording, 'od-seat-target'));
-      if (Number.isInteger(count) && target.count > 0) {
-        const bar = el('progress');
-        bar.max = target.count;
-        bar.value = count;
-        bar.setAttribute('aria-label', wording);
-        panel.append(bar);
-      }
-    } else panel.append(el('span', row.assignment ? 'No countable target' : 'No Head target recorded', 'od-seat-target'));
+    const count = today[key] ?? today.by_kind?.[key];
+    const wording = Number.isInteger(count) ? count + ' of ' + target.count + ' ' + unit : 'Target: ' + target.count + ' ' + unit;
+    const panel = el('div', null, 'od-seat-target');
+    panel.append(el('span', wording));
+    if (Number.isInteger(count) && target.count > 0) {
+      const bar = el('progress');
+      bar.max = target.count;
+      bar.value = count;
+      bar.setAttribute('aria-label', wording);
+      panel.append(bar);
+    }
     return panel;
+  }
+  function seatBadges(row) {
+    const badges = el('div', null, 'od-seat-meta');
+    const output = row.last_output;
+    const type = outputNames[output?.kind];
+    if (type) {
+      const badge = el('span', type, 'od-output-badge');
+      if (Number.isFinite(output.at)) badge.append(' ', clock(output.at));
+      badges.append(badge);
+    }
+    const counts = Object.entries({orders: 'order', outputs: 'output'})
+      .filter(([key]) => Number.isInteger(row.today?.[key]))
+      .map(([key, word]) => row.today[key] + ' ' + (row.today[key] === 1 ? word : key));
+    if (counts.length) badges.append(el('span', counts.join(' · ') + ' today', 'od-output-badge'));
+    return badges;
+  }
+  const seatDialog = el('dialog', null, 'od-seat-dialog');
+  seatDialog.setAttribute('aria-labelledby', 'od-seat-dialog-title');
+  root.append(seatDialog);
+  function showSeat(row, thought) {
+    const title = el('h2', seatName(row.role));
+    title.id = 'od-seat-dialog-title';
+    const closeButton = el('button', 'Close');
+    closeButton.type = 'button';
+    closeButton.addEventListener('click', () => seatDialog.close());
+    const heading = el('header');
+    heading.append(title, closeButton);
+    seatDialog.replaceChildren(heading);
+    const entries = [
+      ['Current tool', row.current_tool ? toolLabel(clean(row.current_tool)) : ''],
+      [row.status === 'working' ? 'Current action' : 'Last action', thought, row.thought_at],
+      ['Why parked', clean(row.parked_reason)],
+      ['From Head', clean(row.assignment?.text), row.assignment?.at],
+      [outputNames[row.last_output?.kind] ?? 'Last output', clean(row.last_output?.text), row.last_output?.at],
+      ['Target due', clean(row.assignment?.target?.due)],
+    ];
+    for (const [label, text, at] of entries) {
+      if (!text) continue;
+      const item = el('section');
+      const line = el('h3', label);
+      if (Number.isFinite(at)) line.append(' ', clock(at));
+      item.append(line, el('p', text));
+      seatDialog.append(item);
+    }
+    seatDialog.addEventListener('close', () => {
+      seats.querySelector(`[data-desk-seat="${CSS.escape(row.role)}"] .od-seat-more`)?.focus();
+    }, {once: true});
+    seatDialog.showModal();
   }
   const avatarLabels = {head: 'H', pm_trader: 'PM', perps_trader: 'PX'};
   const seatOrder = ['head', 'scout', 'pm_trader', 'perps_trader', 'newsdesk', 'researcher', 'coach'];
@@ -174,6 +207,7 @@
     const view = data.desk_now;
     const grid = el('div', null, 'od-seat-cards');
     const ranked = role => (seatOrder.indexOf(role) + 1 || seatOrder.length + 1);
+    activityLines = [];
     for (const row of [...(view?.seats ?? [])].sort((a, b) => ranked(a.role) - ranked(b.role))) {
       const name = seatName(row.role);
       const card = el('article', null, 'od-seat-card');
@@ -183,22 +217,35 @@
       const avatar = el('span', avatarLabels[row.role] ?? name[0], 'od-seat-avatar');
       avatar.setAttribute('aria-hidden', 'true');
       const identity = el('div');
-      const state = el('p', seatState(row), 'od-seat-state');
-      identity.append(el('h3', name), state);
+      identity.append(el('h3', name));
+      const state = seatState(row);
+      if (state) identity.append(el('p', state, 'od-seat-state'));
       top.append(avatar, identity);
-      const action = actionLine(row);
-      const actionText = excerpt(action, row.role + ':action', 'od-seat-action');
-      const label = row.status === 'working' ? 'Current action' : 'Last action';
-      const activity = el('div', null, 'od-seat-evidence');
-      activity.append(el('span', label, 'od-card-label'), actionText);
-      if (Number.isFinite(row.thought_at)) activity.append(clock(row.thought_at));
-      const output = row.last_output;
-      card.append(top, activity, evidenceLine('Head assignment', row.assignment, row.role + ':assignment', null, view.state !== 'limited'),
-        evidenceLine('Last output', output, row.role + ':output', outputNames[output?.kind], view.state !== 'limited'
-          && view.coverage?.markets_ledger !== 'unavailable'), progress(row));
+      const thought = clean(row.thought);
+      if (thought || row.current_tool || row.assignment?.text || row.last_output?.text || row.parked_reason) {
+        const more = el('button', 'Details', 'od-seat-more');
+        more.type = 'button';
+        more.setAttribute('aria-label', 'Details for ' + name);
+        more.addEventListener('click', () => showSeat(row, thought));
+        top.append(more);
+      }
+      card.append(top);
+      const options = actionOptions(row, thought);
+      if (options.length) {
+        const action = el('p', options[0], 'od-seat-action');
+        activityLines.push([action, options]);
+        card.append(action);
+      }
+      const badges = seatBadges(row);
+      const target = seatTarget(row);
+      const footer = el('div', null, 'od-seat-footer');
+      if (badges.children.length) footer.append(badges);
+      if (target) footer.append(target);
+      if (footer.children.length) card.append(footer);
       grid.append(card);
     }
     seats.replaceChildren(el('h1', 'Desk now'), grid);
+    fitActions();
     if (!grid.children.length) seats.append(el('p', failed ? 'Desk data unavailable.' : 'Waiting for seat activity.'));
     if (view?.state === 'limited') seats.append(el('p', 'Assignments and output counts are temporarily unavailable.', 'od-paused'));
     if (view?.paused?.length) seats.append(el('p', 'Paused: ' + view.paused.map(seatName).join(', '), 'od-paused'));
@@ -327,13 +374,21 @@
       button.dataset.room = room.id;
       button.addEventListener('click', () => open(room.id, button));
       const boards = window.OfficeFloor.boards(room.id, data);
-      const preferred = {decision: ['Head directions', 'Open now'], memes: ['Candidates', 'X mentions']};
-      const labels = preferred[room.id];
-      if (labels) {
-        const panels = [...boards.children];
-        boards.replaceChildren(...labels.map(label => panels.find(panel => panel.dataset.furniture === label)).filter(Boolean));
+      const preferred = {decision: 'Head directions', memes: 'Candidates'};
+      const panels = [...boards.children];
+      for (const panel of panels) {
+        for (const line of panel.querySelectorAll('.vo-board-lines p')) {
+          const text = line.textContent.trim();
+          if (/^(nothing recorded yet|unknown)$/i.test(text)) line.remove();
+          else {
+            line.textContent = text.replace(/(?:^|\s+)\S*…(?=\s|$)/g, '').trim();
+            if (!line.textContent) line.remove();
+          }
+        }
       }
-      for (const panel of [...boards.children].slice(2)) panel.remove();
+      const populated = panels.filter(panel => panel.querySelector('.od-figure, .vo-board-lines p'));
+      const selected = populated.find(panel => panel.dataset.furniture === preferred[room.id]) ?? populated[0];
+      boards.replaceChildren(...(selected ? [selected] : []));
       const stations = el('div', null, 'od-floor-stations');
       const everyone = (room.seats ?? []).filter(seat => activeRoles().has(seat));
       stations.style.setProperty('--ol-cols', String(Math.max(everyone.length, 1)));
@@ -341,6 +396,8 @@
         if (window.OfficeFloor) {
           const station = window.OfficeFloor.station(seat, data.seats?.[seat], index,
             room.id === 'debate' ? data.cases?.[0]?.seats?.[seat]?.probability_yes : null, live, data.health?.seats?.[seat]);
+          const display = {head: 'Head', perps_trader: 'Perps'}[seat];
+          if (display) station.querySelector('.vo-agent-name').textContent = display;
           const badge = askBadge([seat]);
           if (badge) station.append(badge);
           stations.append(station);
@@ -415,7 +472,8 @@
       const live = (data.desk?.heartbeat_at ?? 0) > Date.now() / 1000 - 900;
       person.append(window.OfficeFloor.station(seat, reading, index, null, live, data.health?.seats?.[seat]));
       const said = el('p', null, 'od-scene-said');
-      said.append(el('strong', window.OfficeFloor.seatName(seat)), document.createTextNode(' ' + (reading?.last_action ? String(reading.last_action).replaceAll('_', ' ') : 'Nothing recorded yet')));
+      said.append(el('strong', window.OfficeFloor.seatName(seat)));
+      if (reading?.last_action) said.append(' ' + String(reading.last_action).replaceAll('_', ' '));
       person.append(said);
       const badge = askBadge([seat]);
       if (badge) said.append(' ', badge);
@@ -653,7 +711,8 @@
   });
   window.addEventListener('hashchange', followHash);
   new ResizeObserver(() => window.OfficeFloor.fitBoards(grid)).observe(grid);
-  document.fonts.ready.then(() => window.OfficeFloor.fitBoards(grid));
+  new ResizeObserver(fitActions).observe(seats);
+  document.fonts.ready.then(() => { window.OfficeFloor.fitBoards(grid); fitActions(); });
   render();
   followHash();
   refresh();
