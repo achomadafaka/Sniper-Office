@@ -317,11 +317,11 @@ class Reader:
         return score, at, 'heat_inputs_incomplete' if score is None else None
 
     def score_for_pipeline(self, mint, now, *, network='solana'):
-        """omo-pipeline-crowdheat-v1: upstream 20 + 8 × (sample count + board total), capped at 100."""
+        """omo-pipeline-crowdheat-v1: upstream 20 + 8 × board total, capped at 100."""
         data = self.theses_for_order(mint, now, network=network)
         if data['state'] != 'known':
             return None, None, data['reason']
-        written = len(data['theses']) + data['thesis_total']
+        written = data['thesis_total']
         return min(100, 20 + written * 8), data['fetched_at'], None
 
     def _read_after_rug_pass(self, mint, network):
