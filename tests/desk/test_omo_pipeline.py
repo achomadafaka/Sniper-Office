@@ -359,3 +359,18 @@ def test_due_heartbeat_runs_a_full_look_even_with_an_overdue_stalk():
     assert not full_look_first([dict(kind='j7', event_key='k')], overdue, 1000, 30)
     assert full_look_first([dict(kind='j7', event_key='k')], None, 1000, 30)
     assert not full_look_first([], overdue, 1000, 30)
+
+
+def test_evidence_receipt_counts_what_reached_the_model():
+    from sniper_office.services.omo_pipeline import evidence_receipts
+    full = dict(symbol='A', network='base', mint='0x' + 'AB' * 20,
+                market=dict(fomo_theses=dict(state='known', theses=[{}, {}])),
+                traders=[{}], story_matches=dict(state='known', items=[{}, {}, {}]), research={'x': 1}, web=[{}])
+    bare = dict(symbol='B', network='base', mint='0x' + 'cd' * 20,
+                market=dict(fomo_theses=dict(state='unknown', reason='outside_research_shortlist')),
+                story_matches=dict(state='unknown', reason='story_matches_unavailable'))
+    a, b = evidence_receipts([full, bare], [dict(network='base', mint='0x' + 'ab' * 20, calls=[{}])])
+    assert a == dict(symbol='A', network='base', mint=full['mint'], fomo_theses=dict(state='known', count=2, reason=None),
+                     traders=1, story_matches=3, research=True, web=True, dossier=True)
+    assert b['fomo_theses'] == dict(state='unknown', count=None, reason='outside_research_shortlist')
+    assert (b['traders'], b['story_matches'], b['research'], b['web'], b['dossier']) == (None, None, False, False, False)

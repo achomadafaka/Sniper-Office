@@ -191,6 +191,32 @@ def abort_interrupted(conn, now):
                              WHERE json_extract(payload, '$.state')='running'""", (now,)).rowcount
 
 
+def _known_count(block, key):
+    """Count of known items, None when the source was unknown, refused or absent."""
+    if not isinstance(block, dict) or block.get('state') != 'known':
+        return None
+    return len(block.get(key) or [])
+
+
+def evidence_receipts(candidates, dossiers):
+    """Per candidate: which evidence actually reached the model this cycle."""
+    with_dossier = {(d['network'], d['mint']) for d in dossiers}
+    receipts = []
+    for row in candidates:
+        theses = (row.get('market') or {}).get('fomo_theses')
+        theses = theses if isinstance(theses, dict) else {}
+        traders = row.get('traders')
+        receipts.append(dict(
+            symbol=row.get('symbol'), network=row['network'], mint=row['mint'],
+            fomo_theses=dict(state=theses.get('state', 'absent'), count=_known_count(theses, 'theses'),
+                             reason=theses.get('reason')),
+            traders=len(traders) if isinstance(traders, list) else None,
+            story_matches=_known_count(row.get('story_matches'), 'items'),
+            research=bool(row.get('research')), web=bool(row.get('web')),
+            dossier=omo_dossiers._identity(row) in with_dossier))
+    return receipts
+
+
 def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False):
     now = clock()
     conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_dossiers.SCHEMA)
@@ -236,6 +262,7 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         ]
         doc['thinking_at'] = clock()
         package['coin_dossiers'] = omo_dossiers.read(conn, candidates, doc['thinking_at'])
+        doc['evidence_receipts'] = evidence_receipts(candidates, package['coin_dossiers'])
         _save(conn, doc)
         if failure := _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             doc.update(state='unknown', reason=failure)
