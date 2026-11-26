@@ -263,13 +263,17 @@ def test_wallet_only_top10_at_the_limit_kills_and_the_limit_is_configurable(rig)
     feed = make()
     feed.cycle()
     assert verdict_of(feed)[0] == ('SKIP', 'kill:holders:top10_concentrated')
-    world.whale = 59
+    world.whale = 49
     feed = make(desk_db=str(rig[3] / 'b.db'))
     feed.cycle()
     assert verdict_of(feed)[0] == ('PASS', 'pass')
-    feed = make(desk_db=str(rig[3] / 'c.db'), holders_top10_kill_pct=50.)
+    world.whale = 55   # default limit is 50 (operator 2026-11-26); a seat-set 60 lets it through
+    feed = make(desk_db=str(rig[3] / 'c.db'))
     feed.cycle()
     assert verdict_of(feed)[0] == ('SKIP', 'kill:holders:top10_concentrated')
+    feed = make(desk_db=str(rig[3] / 'd.db'), holders_top10_kill_pct=60.)
+    feed.cycle()
+    assert verdict_of(feed)[0] == ('PASS', 'pass')
 
 
 def test_program_owned_and_burned_balances_are_not_holders_but_stay_in_the_pool_figure(rig):
@@ -347,3 +351,20 @@ def test_a_clean_book_passes_and_an_unresolvable_one_is_unknown_without_blocking
 def test_the_cluster_rpc_methods_are_read_only_and_the_known_funder_file_ships():
     assert {'getSignaturesForAddress', 'getTransaction'} <= set(F.RPC_METHODS) and not any(m.startswith(('send', 'request', 'simulate')) for m in F.RPC_METHODS)
     assert RC.KNOWN_FUNDERS_PATH.is_file()
+
+
+def test_hard_filter_kills_unresolved_cluster_and_top_funder_after_cluster_ran():
+    from sniper_office.desk import feed as F
+    ok = lambda **kw: dict(status='pass', reason='ok', **kw)
+    base = {n: ok() for n in ('market_data', 'token_safety', 'liquidity', 'mcap', 'chart', 'holders')}
+    base['sell_probe'] = ok(round_trip_loss_pct=2.5)
+    cfg = dict(F.DEFAULTS)
+    run = lambda cluster, **c: F.verdict(dict(base, cluster=cluster), dict(cfg, **c))
+    assert run(dict(status='unknown', reason='not_run_other_check_failed')) == ('PASS', 'pass')   # first pass, before the cluster check
+    unresolved = dict(status='unknown', reason='cluster_unknown_unresolved', coverage='incomplete', top_funder_pct=10.)
+    assert run(unresolved) == ('PASS', 'pass')   # off by default: the cluster check rarely completes
+    assert run(unresolved, cluster_unresolved_kills=True) == ('SKIP', 'kill:cluster:unresolved')
+    assert run(dict(unresolved, top_funder_pct=None)) == ('PASS', 'pass')   # funder unknown stays a pass
+    assert run(dict(status='pass', reason='resolved', top_funder_pct=36.5)) == ('SKIP', 'kill:cluster:top_funder_pct')
+    assert run(dict(status='pass', reason='resolved', top_funder_pct=25.)) == ('PASS', 'pass')
+    assert F.DEFAULTS['holders_top10_kill_pct'] == 50. and F.DEFAULTS['top_funder_kill_pct'] == 25.

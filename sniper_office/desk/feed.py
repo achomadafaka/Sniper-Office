@@ -8,7 +8,7 @@ config research_env_file, key MEMECOIN_RESEARCH_HELIUS_RPC_URL) is used for six 
 
 Every check row carries value, source, provider, fetched_at and the provider's claim. A check whose data is unknown is recorded status 'unknown' with a reason, never assumed to pass.
 Verdict, ported from the source project's hard filter (hf2 + intake bounds): a kill on any check => SKIP; an unknown MANDATORY check (market_data, token_safety, sell_probe, liquidity,
-mcap) or an unknown required-collected check (chart, holders) => SKIP; otherwise PASS. Unknown soft checks (lp, cluster, dump_group) never refuse; a kill from any of them does. lp and cluster are ported in rugcheck.py (cluster runs last, only when every other check passes).
+mcap) or an unknown required-collected check (chart, holders) => SKIP; otherwise PASS. Unknown soft checks (lp, dump_group) never refuse; a kill from any of them does. Once the cluster check has run, a top funder over top_funder_kill_pct (25) is a kill (an unresolved cluster too, only with cluster_unresolved_kills, off by default); top10 kills at holders_top10_kill_pct (50). lp and cluster are ported in rugcheck.py (cluster runs last, only when every other check passes).
 Dropped, because they need the source project's private tape: dump_group, mayhem flag, 60 s chart prints, pumpswap pool-math sell probe (replaced by a public route quote round trip)."""
 import argparse
 from contextlib import closing
@@ -40,7 +40,7 @@ HOSTS = {'api.dexscreener.com': 'dexscreener', 'api.geckoterminal.com': 'geckote
 RPC_METHODS = ('getAccountInfo', 'getMultipleAccounts', 'getTokenLargestAccounts', 'getTokenSupply', 'getSignaturesForAddress', 'getTransaction')
 MAX_BODY = 2_000_000
 DEFAULTS = dict(desk_db='desk.db', interval_s=60., max_new_per_cycle=15, retry_unknown_s=300., retention_days=7., max_rows=20000, probe_sol=0.1,
-                mcap_safety=[5000., 50_000_000.], liq_min_quote_sol=10., round_trip_loss_pct_max=8., max_pair_age_s=86400., min_prints_m5=2, holders_top10_kill_pct=60., cluster_deadline_s=12., cluster_workers=8, min_interval_s=dict(dexscreener=1., geckoterminal=2.5, jupiter=1.2, rpc=0.2, honeypot=2.5))
+                mcap_safety=[5000., 50_000_000.], liq_min_quote_sol=10., round_trip_loss_pct_max=8., max_pair_age_s=86400., min_prints_m5=2, holders_top10_kill_pct=50., top_funder_kill_pct=25., cluster_unresolved_kills=False, cluster_deadline_s=12., cluster_workers=8, min_interval_s=dict(dexscreener=1., geckoterminal=2.5, jupiter=1.2, rpc=0.2, honeypot=2.5))
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS desk_tickets(id INTEGER PRIMARY KEY, ticket_id TEXT NOT NULL, network_id TEXT NOT NULL, mint TEXT NOT NULL, pool TEXT, stage TEXT NOT NULL, verdict TEXT NOT NULL,
   reason TEXT NOT NULL, ts TEXT NOT NULL, inputs_json TEXT NOT NULL, UNIQUE(ticket_id, stage));
@@ -422,6 +422,13 @@ def verdict(checks, cfg):
         return 'SKIP', 'unknown:sell_probe:round_trip_loss_pct'
     if loss > cfg['round_trip_loss_pct_max']:
         return 'SKIP', 'kill:sell_probe:round_trip_loss_pct'
+    cluster = checks.get('cluster') or {}
+    if cluster.get('reason') != 'not_run_other_check_failed':   # the cluster check ran (it runs last, on a would-be PASS)
+        funder = cluster.get('top_funder_pct')
+        if finite(funder) and funder > cfg.get('top_funder_kill_pct', 25.):
+            return 'SKIP', 'kill:cluster:top_funder_pct'
+        if cluster.get('status') != 'pass' and cfg.get('cluster_unresolved_kills', False):
+            return 'SKIP', 'kill:cluster:unresolved'
     return 'PASS', 'pass'
 
 
