@@ -113,10 +113,15 @@ def intrabar_price(pos, bar, pol):
     adverse_px = B.exit_price(pos, {"price": adverse}, pol)
     favorable_px = B.exit_price(pos, {"price": favorable}, pol)
     mult = B.exit_price(pos, {"price": 1}, pol)
-    if (adverse_px <= pos["liq_price"] if long else adverse_px >= pos["liq_price"]):
+    stop, liquidation = pos["sl_price"], pos["liq_price"]
+    stop_touched = adverse_px <= stop if long else adverse_px >= stop
+    liquidation_touched = adverse_px <= liquidation if long else adverse_px >= liquidation
+    entry = pos["entry_price"]
+    stop_first = liquidation < stop < entry if long else entry < stop < liquidation
+    if stop_touched and (stop_first or not liquidation_touched):
+        return nextafter(stop / mult, -inf if long else inf)
+    if liquidation_touched:
         return adverse
-    if (adverse_px <= pos["sl_price"] if long else adverse_px >= pos["sl_price"]):
-        return nextafter(pos["sl_price"] / mult, -inf if long else inf)
     if (favorable_px >= pos["tp_price"] if long else favorable_px <= pos["tp_price"]):
         return nextafter(pos["tp_price"] / mult, inf if long else -inf)
     return None
