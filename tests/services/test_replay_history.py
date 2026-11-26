@@ -99,3 +99,23 @@ def test_price_timeout_skips_token_and_keeps_others(tmp_path, capsys):
         assert [r[0] for r in db.execute("SELECT token FROM outcome_prices")] == ["good"]
         assert H.collect_prices(db, ["bad"], request) == 1
     assert '"token": "bad"' in capsys.readouterr().out
+
+
+def test_office_snapshot_bars_do_not_stop_the_native_backfill(tmp_path):
+    # Recent Office candles must not count as history already fetched.
+    now = 100 * 3600
+    calls = []
+
+    class Fake(H.PublicHistory):
+        def request(self, payload):
+            if payload["type"] == "meta":
+                return {"universe": [{"name": "BTC", "maxLeverage": 40}]}
+            if payload["type"] == "candleSnapshot":
+                calls.append((payload["req"]["interval"], payload["req"]["startTime"] // 1000))
+            return []
+
+    with closing(H.writer(tmp_path / "history.db")) as db:
+        db.execute("INSERT INTO bars VALUES ('hyperliquid','BTC','1h',?,?,1,1,1,1,1,'office:mk_perp_candles')",
+                   (now - 3600, now))
+        Fake(get_json=None).collect(db, now, 0)
+    assert ("1h", 0) in calls

@@ -214,7 +214,8 @@ class PublicHistory:
                 if timeframe == "1d":
                     continue
                 previous = db.execute(
-                    "SELECT max(end) FROM bars WHERE venue='hyperliquid' AND symbol=? AND timeframe=?",
+                    "SELECT max(end) FROM bars WHERE venue='hyperliquid' AND symbol=? AND timeframe=? "
+                    "AND source='hyperliquid:candleSnapshot'",
                     (symbol, timeframe),
                 ).fetchone()[0]
                 start = max(previous or 0, now - 5000 * step)
