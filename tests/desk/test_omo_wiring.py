@@ -197,3 +197,16 @@ def test_crowd_heat_is_host_computed_after_the_rug_rails_and_sealed(tmp_path, mo
     heat = Heat(50.)
     t = env(tmp_path / 'c', monkeypatch, ev, omo=dict(OMO, gate=True), rug=dict(holders_min=500), heat=heat)
     assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'rug_rail:holders' and heat.calls == []     # never read before the rug rails pass
+
+
+def test_crowd_heat_is_not_applicable_on_a_chain_fomo_does_not_cover(tmp_path, monkeypatch):
+    ev = fresh(real('jacket'), 300)
+    ev['market']['listed_links'] = [dict(kind='social', url='https://x.com/a')]
+    monkeypatch.setattr(P.CW, 'entry_checks', lambda *a: dict(blacklist=dict(hits=[]), bundle=dict(bundled_pct=None)))
+    monkeypatch.setattr(P.FR, 'reader_for_config', lambda cfg: pytest.fail('fomo read for bsc'))
+    rows = [('a', 'bsc', 'mint_a', 'pool_a', '2027-01-15T08:00:00+00:00', json.dumps(dict(evidence=ev)))]
+    pol = dict(omo=dict(OMO, gate=True), rug_rails=dict(holders_min=None))
+    t = seat(tmp_path, monkeypatch, role='scout', cfg=dict(desk_db=desk(tmp_path / 'd.db', rows), ledger_db=ledger(tmp_path / 'l.db', []), book_policy=write_json(tmp_path / 'bp.json', dict(policy=pol))))
+    assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
+    heat = next(r for r in json.loads(seals_rows(tmp_path)[0][1])['gate_results'] if r['id'] == 'crowd_heat')
+    assert heat['pass'] is True and heat['detail'] == 'not_applicable:bsc'
