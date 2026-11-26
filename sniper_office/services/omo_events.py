@@ -1,0 +1,152 @@
+"""Durable input detection for the paper Omo reasoning cycle."""
+from contextlib import closing
+import json
+import sqlite3
+from urllib.parse import quote
+
+from ..desk import chains as CH
+from ..markets import common as C
+from . import omo_screen as S
+
+DEBOUNCE_S = 60
+SCHEMA = '''
+CREATE TABLE IF NOT EXISTS omo_event_state(key TEXT PRIMARY KEY, value REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS omo_events(
+    kind TEXT NOT NULL, event_key TEXT NOT NULL, seen_at REAL NOT NULL, payload TEXT NOT NULL,
+    status TEXT NOT NULL, PRIMARY KEY(kind,event_key)
+);
+CREATE INDEX IF NOT EXISTS omo_events_pending ON omo_events(status,seen_at);
+'''
+DEX_SOURCES = {'latest_boosts': '/token-boosts/latest/v1', 'latest_profiles': '/token-profiles/latest/v1'}
+
+
+class Queue:
+    def __init__(self, conn, now):
+        self.conn = conn
+        conn.executescript(SCHEMA)
+        with conn:
+            conn.execute("INSERT OR IGNORE INTO omo_event_state VALUES('started',?)", (now,))
+        self.started = self._state('started')
+
+    def _state(self, key):
+        row = self.conn.execute('SELECT value FROM omo_event_state WHERE key=?', (key,)).fetchone()
+        return row[0] if row else None
+
+    def _insert(self, kind, key, payload, now, status):
+        self.conn.execute('INSERT OR IGNORE INTO omo_events VALUES(?,?,?,?,?)',
+                          (kind, key, now, json.dumps(payload), status))
+
+    def record(self, kind, key, payload, now):
+        with self.conn:
+            self._insert(kind, key, payload, now, 'pending')
+
+    def due(self, now, heartbeat):
+        rows = self.conn.execute('''SELECT kind,event_key,seen_at,payload FROM omo_events
+                                  WHERE status='pending' ORDER BY seen_at,rowid LIMIT 64''').fetchall()
+        last = self._state('last_cycle')
+        if rows:
+            earliest = max(rows[0][2], last if last is not None else rows[0][2])
+            if now - earliest < DEBOUNCE_S:
+                return []
+            return [dict(json.loads(payload), kind=kind, event_key=key, seen_at=seen)
+                    for kind, key, seen, payload in rows]
+        if heartbeat and now - (last if last is not None else self.started) >= heartbeat:
+            return [dict(kind='heartbeat')]
+        return []
+
+    def local(self, cfg, paper, now):
+        cut = max(self.started, now - 3600)
+        for key, path, read in (('j7', paper.get('j7_db'), _buys), ('story', cfg.get('narrative_db'), _stories)):
+            if not path:
+                continue
+            try:
+                with closing(C.ro(path)) as source:
+                    events = read(source, cut, now)
+                with self.conn:
+                    for event_key, payload in events:
+                        self._insert(key, event_key, payload, now, 'pending')
+            except (OSError, sqlite3.Error):
+                # An unavailable source does not mark anything seen.
+                continue
+
+    def dex(self, get, networks, now):
+        polls = {}
+        for name, endpoint in DEX_SOURCES.items():
+            rows, _ = get(S.BASE + endpoint)
+            if isinstance(rows, list):
+                polls[name] = S._tokens(rows, 30, networks)
+        with self.conn:
+            for name, tokens in sorted(polls.items(), key=lambda item: self._state(item[0]) is not None):
+                priming = self._state(name) is None
+                for (chain, key_mint), mint in tokens.items():
+                    self._insert('dex', _dex_key(chain, key_mint), dict(network=chain, mint=mint),
+                                 now, 'ignored' if priming else 'checking')
+                if priming:
+                    self.conn.execute('INSERT INTO omo_event_state VALUES(?,?)', (name, now))
+            self.conn.execute("UPDATE omo_events SET status='ignored' WHERE status='checking' AND seen_at<?",
+                              (now - 900,))
+
+        checks = self.conn.execute("""SELECT event_key,payload FROM omo_events WHERE status='checking'
+                                     ORDER BY seen_at,event_key LIMIT 25""").fetchall()
+        if not checks:
+            return
+        tokens = {json.loads(payload)['mint'] for _, payload in checks}
+        addresses = ','.join(quote(token, safe='') for token in sorted(tokens))
+        doc, _ = get(f'{S.BASE}/latest/dex/tokens/{addresses}')
+        if not isinstance(doc, dict) or not isinstance(doc.get('pairs'), list):
+            return
+        passed = {}
+        checked = set()
+        for pair in S._pairs(doc):
+            network = pair.get('chainId')
+            base = pair.get('baseToken')
+            mint = base.get('address') if isinstance(base, dict) else None
+            if network not in networks or not CH.valid_address(mint):
+                continue
+            key = _dex_key(network, mint)
+            checked.add(key)
+            candidate = S.candidate(pair, now, set())
+            if candidate and (key not in passed or candidate['liquidity_usd'] > passed[key]['liquidity_usd']):
+                passed[key] = candidate
+        with self.conn:
+            for key, payload in checks:
+                match = passed.get(key)
+                if match:
+                    useful = dict(json.loads(payload), pool=match['pool'], symbol=match['symbol'])
+                    self.conn.execute("""UPDATE omo_events SET seen_at=?,payload=?,status='pending'
+                                         WHERE kind='dex' AND event_key=?""", (now, json.dumps(useful), key))
+                elif key in checked:
+                    self.conn.execute("UPDATE omo_events SET status='ignored' WHERE kind='dex' AND event_key=?", (key,))
+
+
+def _dex_key(network, mint):
+    return json.dumps(S._identity(network, mint), separators=(',', ':'))
+
+
+def _buys(conn, cut, now):
+    rows = conn.execute("""SELECT s.signal_id,s.chain,s.token,s.symbol,s.recv_at
+                            FROM j7_signals s JOIN desk_tickets t ON t.ticket_id=s.ticket_id
+                            WHERE s.side='buy' AND s.recv_at BETWEEN ? AND ?
+                              AND t.stage='hard_filter' AND t.verdict='PASS'
+                              AND json_extract(CASE WHEN json_valid(t.inputs_json) THEN t.inputs_json END,
+                                               '$.evidence.trader.tier') IN ('armed','watch')
+                            ORDER BY s.recv_at LIMIT 1000""", (cut, now)).fetchall()
+    return [(sid, dict(network=chain, mint=mint, symbol=symbol, at=at)) for sid, chain, mint, symbol, at in rows]
+
+
+def _stories(conn, cut, now):
+    rows = conn.execute("""SELECT m.network_id,m.mint,m.guess_id,m.matched_at,g.run_id
+                            FROM matches m LEFT JOIN guesses g USING(guess_id)
+                            WHERE m.source='story' AND m.guesser_state='ok'
+                              AND m.match_kind IN ('exact','fuzzy','theme_only') AND m.matched_at BETWEEN ? AND ?
+                            ORDER BY m.matched_at LIMIT 1000""", (cut, now)).fetchall()
+    return [(json.dumps((network, mint, guess)), dict(network=network, mint=mint, news_id=news_id, at=at))
+            for network, mint, guess, at, news_id in rows]
+
+
+def consume(conn, triggers, at):
+    """Commit alongside the cycle row so a crash leaves either both or neither."""
+    conn.executemany("UPDATE omo_events SET status='done' WHERE kind=? AND event_key=?",
+                     [(trigger['kind'], trigger['event_key']) for trigger in triggers if 'event_key' in trigger])
+    conn.execute("""INSERT INTO omo_event_state VALUES('last_cycle',?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (at,))

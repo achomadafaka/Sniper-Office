@@ -139,6 +139,7 @@ class Runtime:
     def __init__(self, cfg, *, clock=time.time):
         self.cfg = cfg
         self.clock = clock
+        self.rotation = 0
         self.paper = json.loads(Path(cfg['paper_seat_config']).read_text())
         self.model_cfg = dict(cfg['model_seat'], family='claude')
         self.model_cfg.setdefault('account_poller', True)
@@ -206,10 +207,15 @@ class Runtime:
                 T.stop_unit(unit, B.office_uid())
         return self.broker.search(query, fetch)
 
+    def poll_events(self, queue, now):
+        queue.local(self.cfg, self.paper, now)
+        queue.dex(market.net().get, self.networks, now)
+
     def gather(self, now):
         seat = self._seat()
         get = market.net().get
-        rotation = int(now // self.cfg.get('interval_s', 180))
+        rotation = self.rotation
+        self.rotation += 1
         candidates = omo_screen.scan(get, now, rotation, self.networks)[:self.screen_max]
         signals = _copy_signals(self.paper, now)
         seen = {omo_screen._identity(row['network'], row['mint']) for row in candidates}

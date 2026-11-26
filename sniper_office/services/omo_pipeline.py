@@ -14,6 +14,7 @@ import sqlite3
 import time
 
 from .omo_prompt import SYSTEM
+from . import omo_events
 
 BOOK = 'omo-1'
 MODEL = 'claude-opus-5-5'
@@ -103,7 +104,7 @@ def _save(conn, doc):
         conn.execute('UPDATE cycles SET payload=? WHERE id=?', (_json(doc), doc['id']))
 
 
-def cycle(conn, *, gather, reason, place, clock=time.time):
+def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
     now = clock()
     conn.executescript(SCHEMA)
     history = [json.loads(row[0]) for row in conn.execute('SELECT payload FROM cycles ORDER BY id DESC LIMIT 30')]
@@ -113,13 +114,15 @@ def cycle(conn, *, gather, reason, place, clock=time.time):
     with conn:
         doc = dict(id=conn.execute('INSERT INTO cycles(at,payload) VALUES(?,?)', (now, '{}')).lastrowid,
                    at=now, completed_at=None, state='running', model=MODEL, screen_count=0,
-                   verdicts=[], orders=[], cost_usd=None)
-        _save(conn, doc)
+                   verdicts=[], orders=[], cost_usd=None, triggers=list(triggers))
+        conn.execute('UPDATE cycles SET payload=? WHERE id=?', (_json(doc), doc['id']))
+        if triggers:
+            omo_events.consume(conn, triggers, now)
     try:
         package = gather(now)
         candidates = package['candidates']
         doc['screen_count'] = len(candidates)
-        package.update(at=now, book_id=BOOK, on_break=on_break, remember=memory,
+        package.update(at=now, book_id=BOOK, on_break=on_break, remember=memory, triggers=list(triggers),
                        prior_verdicts=[dict(at=p['at'], verdicts=p['verdicts']) for p in history[:3]])
         reply = reason(SYSTEM, package)
         doc['cost_usd'] = _number(reply.get('cost_usd'), 0, 10_000)
@@ -169,7 +172,7 @@ def main():
     from . import omo_runtime
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', required=True)
-    parser.add_argument('--once', action='store_true')
+    parser.add_argument('--once', action='store_true', help='poll once and run a cycle only if due')
     parser.add_argument('--stop-children', action='store_true')
     args = parser.parse_args()
     cfg = json.loads(Path(args.config).read_text())
@@ -180,18 +183,26 @@ def main():
         if args.stop_children:
             runtime.stop()
             return
-        runtime.start()
-        interval = cfg.get('interval_s', 180)
-        if type(interval) is not int or not 30 <= interval <= 3600:
+        interval = cfg.get('interval_s')
+        if interval is not None and (type(interval) is not int or interval != 0 and not 60 <= interval <= 3600):
             raise ValueError('invalid_cycle_interval')
+        poll = cfg.get('event_poll_s', 30)
+        if type(poll) is not int or not 10 <= poll <= 60:
+            raise ValueError('invalid_event_poll_interval')
+        runtime.start()
         with closing(sqlite3.connect(path, timeout=5)) as conn:
+            conn.executescript(SCHEMA)
+            runtime.rotation = conn.execute('SELECT COALESCE(MAX(id),0) FROM cycles').fetchone()[0]
+            queue = omo_events.Queue(conn, time.time())
             while True:
                 start = time.monotonic()
-                report = cycle(conn, gather=runtime.gather, reason=runtime.reason, place=runtime.place)
-                print(_json({key: report[key] for key in ('id', 'state', 'screen_count', 'model')}), flush=True)
+                runtime.poll_events(queue, time.time())
+                if triggers := queue.due(time.time(), interval):
+                    report = cycle(conn, gather=runtime.gather, reason=runtime.reason, place=runtime.place, triggers=triggers)
+                    print(_json({key: report[key] for key in ('id', 'state', 'screen_count', 'model')}), flush=True)
                 if args.once:
                     return
-                time.sleep(max(1, interval - (time.monotonic() - start)))
+                time.sleep(max(1, poll - (time.monotonic() - start)))
 
 
 if __name__ == '__main__':
