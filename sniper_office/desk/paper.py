@@ -139,7 +139,7 @@ def _stored_tickets(tools, now, limit):
     window = tools.cfg.get('feed_window_s', 3600)
     try:
         with closing(ro(path)) as conn:
-            rows = conn.execute("SELECT ticket_id,mint,pool,ts,substr(inputs_json,1,65536) FROM desk_tickets WHERE stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            rows = conn.execute("SELECT ticket_id,mint,pool,ts,substr(inputs_json,1,65536),network_id FROM desk_tickets WHERE stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
             recent = conn.execute("SELECT verdict,reason,ts FROM desk_tickets WHERE stage='hard_filter' ORDER BY id DESC LIMIT 2000").fetchall()
             try:
                 seen = conn.execute('SELECT max(first_seen) FROM feed_seen').fetchone()[0]
@@ -188,9 +188,9 @@ def feed_list(tools, include_hidden=False):
         row = conn.execute('SELECT seq,rules_json FROM desk_feed_filters WHERE epoch_id=? AND actor_id=? ORDER BY seq DESC LIMIT 1', (tools.epoch, tools.actor)).fetchone()
         rules = json.loads(row[1]) if row else []
         items, hidden = [], 0
-        for ticket_id, mint, pool, ts, blob in rows[:FEED_MAX * 2]:
+        for ticket_id, mint, pool, ts, blob, network_id in rows[:FEED_MAX * 2]:
             checks = _checks(blob)
-            item = dict(ticket_id=ticket_id, mint=mint, pool=pool, known_at=_stamp(ts), age_s=round(now - (_stamp(ts) or now)),
+            item = dict(ticket_id=ticket_id, network_id=network_id or 'solana', mint=mint, pool=pool, known_at=_stamp(ts), age_s=round(now - (_stamp(ts) or now)),
                         facts={k: checks.get(a, {}).get(b) if isinstance(checks.get(a), dict) else None for k, (a, b) in FEED_FACTS.items()})
             rule = next((r for r in rules if rule_hides(r, checks)), None)
             if rule is not None:
@@ -288,7 +288,7 @@ def sheet_read(tools, ticket_id):
         evidence = None
     if not isinstance(evidence, dict):
         return unknown('ticket_evidence_unreadable', ticket_id=ticket_id)
-    doc = dict(ticket_id=ticket_id, mint=row[0], pool=row[1], hard_filter=dict(verdict=row[2], reason=row[3], at=row[4]), **_sheet(tools, evidence, row))
+    doc = dict(ticket_id=ticket_id, network_id=row[6] or 'solana', mint=row[0], pool=row[1], hard_filter=dict(verdict=row[2], reason=row[3], at=row[4]), **_sheet(tools, evidence, row))
     doc['evidence'] = evidence
     text = json.dumps(doc, default=str, separators=(',', ':'))
     if len(text) > MAX_SHEET:

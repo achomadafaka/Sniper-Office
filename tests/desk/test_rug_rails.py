@@ -198,3 +198,10 @@ def test_a_ticket_holder_count_older_than_90_s_is_refetched_and_other_chains_are
     t = seat(tmp_path / 'b', monkeypatch, role='scout', cfg=cfg)
     monkeypatch.setattr(P.CW, 'count_for_order', lambda *a: pytest.fail('solana counter used for bsc'))
     assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'rug_check_unknown:holders'
+
+
+def test_feed_list_and_sheet_read_name_the_ticket_network(tmp_path, monkeypatch):
+    rows = [('b', 'bsc', '0xmint', '0xpool', '2027-01-15T07:59:50+00:00', json.dumps(dict(evidence=dict(checks={}))))]
+    t = seat(tmp_path, monkeypatch, role='scout', cfg=dict(desk_db=desk(tmp_path / 'd.db', rows), sheet_live=False))
+    assert [i['network_id'] for i in j(P.feed_list(t))['items']] == ['bsc']
+    assert json.loads(P.sheet_read(t, 'b')['content'][0]['text'])['network_id'] == 'bsc'
