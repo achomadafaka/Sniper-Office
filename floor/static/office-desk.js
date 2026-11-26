@@ -113,9 +113,10 @@
       const reading = (item.dataset.floorAgeLabel ?? '') + age(Number(item.dataset.floorAt));
       if (item.textContent !== reading) item.textContent = reading;
     }
-    for (const item of root.querySelectorAll('[data-watch-until]')) {
-      const remaining = Math.max(0, Math.ceil((Number(item.dataset.watchUntil) - now / 1000) / 60));
-      const reading = remaining ? Math.floor(remaining / 60) + 'h ' + remaining % 60 + 'm left' : 'Watch ended';
+    for (const item of root.querySelectorAll('[data-watch-until], [data-stalk-until]')) {
+      const remaining = Math.max(0, Math.ceil((Number(item.dataset.stalkUntil ?? item.dataset.watchUntil) - now / 1000) / 60));
+      const reading = remaining ? Math.floor(remaining / 60) + 'h ' + remaining % 60 + 'm left'
+        : item.dataset.stalkUntil ? 'Stalk expired' : 'Watch ended';
       if (item.textContent !== reading) item.textContent = reading;
     }
     for (const item of root.querySelectorAll('[data-held-since]')) {
@@ -571,7 +572,7 @@
     } catch {}
     return entry;
   }
-  let latestOmoCycle, completedOmoCycle, omoToday, readingOmoCycle = false;
+  let latestOmoCycle, completedOmoCycle, omoToday, activeStalks, readingOmoCycle = false;
   const cycleRows = rows => Array.isArray(rows) ? rows : [];
   const cycleState = cycle => ({completed: 'Completed', running: 'Running', aborted: 'Aborted'})[cycle.state] ?? 'Unavailable';
   const cycleCost = cycle => Number.isFinite(cycle.cost_usd) ? amount(cycle.cost_usd, 6) : 'Cost unavailable';
@@ -707,11 +708,31 @@
     if (page?.state !== 'known' || page.book_id !== 'omo-1' || !Array.isArray(page.cycles)) throw new Error('Omo cycles unavailable');
     return page;
   }
+  function stalkSummary(rows, now) {
+    const active = cycleRows(rows).filter(row => Number.isFinite(row?.expires_at) && row.expires_at > now);
+    if (!active.length) return null;
+    const list = el('span', null, 'od-omo-latest-cycle');
+    list.append(el('span', 'Active stalks (' + active.length + ')'));
+    for (const row of active) {
+      const time = el('span');
+      time.dataset.stalkUntil = row.expires_at;
+      const record = el('span', null, 'od-pnl-note');
+      const check = [humanValue(row.last_status), clean(row.last_reason)].filter(Boolean).join(' · ');
+      record.append(el('strong', [cycleToken(row), clean(row.network)].filter(Boolean).join(' · ')), ' · ', time,
+        el('span', 'Entry ' + (clean(row.entry) || 'condition unavailable'), 'od-pnl-note'),
+        el('span', row.last_status || row.last_reason ? 'Last check ' + check : 'Awaiting first check', 'od-pnl-note'),
+        floorTime(row.last_checked_at));
+      list.append(record);
+    }
+    return list;
+  }
   function paintLatestOmoCycle() {
     for (const slot of pnl.querySelectorAll('.od-omo-latest-cycle')) {
       const cycle = latestOmoCycle;
+      const stalks = stalkSummary(activeStalks, Date.now() / 1000);
       if (!cycle) {
         slot.textContent = cycle === null ? 'No pipeline cycles recorded' : 'Pipeline cycle unavailable';
+        if (stalks) slot.append(stalks);
         continue;
       }
       const completed = completedOmoCycle;
@@ -735,6 +756,7 @@
       );
       slot.querySelector('.od-omo-verdicts').append(...choices);
       for (const legacy of slot.parentElement.querySelectorAll('[data-legacy-omo]')) legacy.remove();
+      if (stalks) slot.append(stalks);
     }
   }
   async function refreshOmoCycle() {
@@ -745,9 +767,11 @@
       latestOmoCycle = page.cycles[0] ?? null;
       completedOmoCycle = page.latest_completed ?? page.cycles.find(cycle => cycle.state === 'completed') ?? completedOmoCycle;
       omoToday = page.today;
+      activeStalks = page.active_stalks;
     } catch {
       latestOmoCycle = undefined;
       omoToday = undefined;
+      activeStalks = undefined;
     } finally {
       readingOmoCycle = false;
       paintLatestOmoCycle();
