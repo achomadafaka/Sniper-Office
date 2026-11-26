@@ -410,6 +410,51 @@ def _since(query):
     return float(raw) if raw else None
 
 
+TOOL_REQUEST_DISPOSITIONS = Path(__file__).resolve().parent.parent / 'config' / 'tool_request_dispositions.json'
+TOOL_REQUEST_LIMIT = 500
+
+
+def tool_requests(office_db, *, now):
+    """Recent seat requests joined to the Toolsmith's explicit dispositions by event ID."""
+    try:
+        manifest = json.loads(TOOL_REQUEST_DISPOSITIONS.read_text())
+    except (OSError, UnicodeError):
+        return dict(_unknown('dispositions_unavailable'), as_of=now)
+    except ValueError:
+        return dict(_unknown('dispositions_invalid'), as_of=now)
+    if not isinstance(manifest, dict):
+        return dict(_unknown('dispositions_invalid'), as_of=now)
+    for item in manifest.values():
+        if not isinstance(item, dict):
+            return dict(_unknown('dispositions_invalid'), as_of=now)
+        state, reason, tool = (item.get(field) for field in ('state', 'reason', 'tool_name'))
+        if (state not in ('building', 'shipped', 'refused') or not isinstance(reason, str)
+                or (state == 'refused' and not reason.strip())
+                or (tool is not None and (not isinstance(tool, str) or not tool.strip()))
+                or (state == 'shipped' and tool is None)):
+            return dict(_unknown('dispositions_invalid'), as_of=now)
+    try:
+        with V._ro(office_db) as conn:
+            events = conn.execute(
+                '''SELECT e.event_id,r.role,e.corrected_at,e.text,e.refs_json
+                   FROM office_v2_events e LEFT JOIN office_v2_roster r ON r.actor_id=e.actor_id
+                   WHERE e.kind='request' AND e.corrected_at BETWEEN 0 AND ?
+                   ORDER BY e.seq DESC LIMIT ?''',
+                (now, TOOL_REQUEST_LIMIT + 1),
+            ).fetchall()
+    except (sqlite3.Error, OSError):
+        return dict(_unknown('requests_unavailable'), as_of=now)
+    items = []
+    for event_id, role, at, text, refs_json in events[:TOOL_REQUEST_LIMIT]:
+        refs = V._refs(refs_json)
+        disposition = manifest.get(event_id, {})
+        items.append(dict(id=event_id, role=role, at=at, text=V._title(text, 2000), kind=V._title(refs.get('kind'), 64),
+                          why=V._title(refs.get('why'), 500), state=disposition.get('state', 'new'),
+                          reason=V._title(disposition.get('reason'), 500), tool_name=V._title(disposition.get('tool_name'), 100) or None))
+    return dict(state='known', as_of=now, limited=len(events) > TOOL_REQUEST_LIMIT, items=items)
+
+
+
 def routes(cfg, dbs):
     """(gets, posts): gets maps a path to fn(query, now) -> doc; posts maps a path to (exact body keys, fn(body, now) -> doc). A ValueError from a function is a 400 to the caller."""
     ledgers = cfg.get('ledgers') or ()
@@ -425,7 +470,8 @@ def routes(cfg, dbs):
             raise ValueError('say_body')
         return say(dbs['markets_ledger'], cfg['office_db'], body['to_role'], body['text'], now=now)
 
-    gets = {'/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now),
+    gets = {'/api/office/tool-requests': lambda q, now: tool_requests(cfg['office_db'], now=now),
+            '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),
             '/api/office/services': lambda q, now: services(cfg['office_db'], dbs['j7'], now=now, guard_file=cfg.get('guard_file'), creator_dir=cfg.get('creator_dir'), clock_file=cfg.get('clock_file')),
             '/api/office/token-names': lambda q, now: dict(names=names.lookup(parse_ids(q.get('ids', [''])[0]), now) if names else {}, lookup=names is not None)}

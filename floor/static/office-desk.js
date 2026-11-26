@@ -262,6 +262,52 @@
     return badge;
   }
 
+  let toolRequests = null, readingTools = false;
+  async function refreshToolRequests() {
+    if (active !== 'control' || readingTools) return;
+    readingTools = true;
+    try {
+      const response = await fetch('/api/office/tool-requests', {cache: 'no-store', signal: AbortSignal.timeout(2500)});
+      toolRequests = response.ok ? await response.json() : {state: 'unknown'};
+    } catch {
+      toolRequests = {state: 'unknown'};
+    } finally {
+      readingTools = false;
+      if (active === 'control') render();
+    }
+  }
+  function toolRequestsPanel() {
+    const panel = el('section');
+    panel.dataset.itemId = 'tools-requests';
+    panel.append(el('h3', 'Tools / Requests'));
+    const queue = toolRequests;
+    if (queue?.state !== 'known' || !Array.isArray(queue.items)) {
+      const reasons = {
+        dispositions_unavailable: 'The tool status file is unavailable.',
+        dispositions_invalid: 'The tool status file could not be read.',
+        requests_unavailable: 'The seat request log is unavailable.',
+      };
+      panel.append(el('p', queue ? reasons[queue.reason] ?? 'The tool request queue is unavailable.' : 'Reading requests…'));
+      return panel;
+    }
+    const summary = el('p', (queue.limited ? 'Latest ' : '') + queue.items.length + (queue.items.length === 1 ? ' request · updated ' : ' requests · updated '));
+    summary.append(clock(queue.as_of));
+    panel.append(summary);
+    if (!queue.items.length) return panel;
+    const labels = {new: 'New', building: 'Building', shipped: 'Shipped', refused: 'Refused'};
+    panel.append(el('p', 'Shipped means the approved host source landed.'));
+    const table = window.OfficeDetail.table('Request queue', ['Requested', 'Seat', 'Kind', 'Request', 'State', 'Decision', 'Tool'],
+      queue.items, row => {
+        const request = el('div');
+        request.append(el('p', clean(row.text)));
+        if (row.why) request.append(el('p', 'Why: ' + clean(row.why)));
+        return [clock(row.at), row.role ? seatName(row.role) : null, clean(row.kind).replaceAll('_', ' '),
+          request, labels[row.state], clean(row.reason), row.state === 'shipped' && row.tool_name ? el('code', row.tool_name) : null];
+      }, row => row.id);
+    panel.append(table);
+    return panel;
+  }
+
   function operatorChatPanel() {
     if (!operatorChat) return null;
     const panel = el('section');
@@ -515,6 +561,7 @@
     const view = detail.querySelector('.od-detail-scroll');
     const content = roomContent(room, 'detail');
     if (active === 'control') {
+      content.prepend(toolRequestsPanel());
       const chat = operatorChatPanel();
       if (chat) content.append(chat);
     }
@@ -596,6 +643,7 @@
     renderDetail();
     window.scrollTo(0, 0);
     back.focus({preventScroll: true});
+    if (id === 'control') refreshToolRequests();
     if (itemId != null) {
       const target = [...detail.querySelectorAll('[data-item-id]')].find(node => node.dataset.itemId === String(itemId));
       target?.scrollIntoView({block: 'nearest'});
@@ -702,6 +750,7 @@
       busy = false;
       render();
       if (firstRead && !active && location.hash) followHash();
+      if (active === 'control') refreshToolRequests();
       incoming.clear();
       changedRooms.clear();
     }
