@@ -29,21 +29,20 @@
   }
   const header = el('header', null, 'od-header');
   const grid = el('section', null, 'od-grid od-floor');
-  const seats = el('section', null, 'od-desk-now');
   const feed = el('div', null, 'od-feed');
   const floor = el('section', null, 'od-floor-view');
   const activity = el('details', null, 'od-floor-activity');
   activity.append(el('summary', 'Recent activity'), feed);
   floor.append(el('h2', 'Office floor'), grid, activity);
   const pnl = el('section', null, 'od-desk-pnl');
-  const records = el('section', null, 'od-desk-records');
   const body = el('div', null, 'od-body');
-  const detail = el('section', null, 'od-detail');
-  body.append(pnl, seats, floor, records, detail);
-  root.append(header, body);
-  detail.hidden = true;
+  const detail = el('dialog', null, 'od-detail od-game-drawer');
+  detail.setAttribute('aria-label', 'Room details');
+  body.append(pnl, floor);
+  root.append(header, body, detail);
+  detail.addEventListener('cancel', event => { event.preventDefault(); close(); });
   grid.setAttribute('aria-label', 'Office rooms');
-  let data = {}, failed = false, active = null, opener = null, busy = false, roomScroll = 0;
+  let data = {}, failed = false, active = null, opener = null, busy = false;
   let seen = null, incoming = new Set(), changedRooms = new Set();
   const eventKey = event => JSON.stringify([event.kind, event.room, event.item_id, event.at]);
   const placeholders = [
@@ -88,7 +87,21 @@
     status.classList.toggle('od-snapshot-stale', failed || (Number.isFinite(asOf) && Date.now() / 1000 - asOf > 45));
     const control = el('a', 'Control', 'od-control-link');
     control.href = '#room=control';
-    header.replaceChildren(identity, status, control);
+    const time = el('time', null, 'od-game-clock');
+    const paused = el('div', null, 'od-game-paused');
+    if (data.desk_now?.paused?.length) {
+      paused.append(el('span', 'Paused'));
+      for (const role of data.desk_now.paused) {
+        const name = seatName(role);
+        const avatar = el('span', name.split(/\s+/).slice(0, 2).map(part => part[0].toUpperCase()).join(''), 'od-paused-avatar');
+        avatar.title = name;
+        avatar.setAttribute('aria-label', name + ', paused');
+        avatar.setAttribute('role', 'img');
+        paused.append(avatar);
+      }
+    }
+    header.replaceChildren(identity, time, status, paused, control);
+    tickGameClock();
     window.OfficeLive?.header(data);
   }
   function localClock(at) {
@@ -98,6 +111,17 @@
     const settings = {hour: 'numeric', minute: '2-digit'};
     if (date.toDateString() !== local.toDateString()) Object.assign(settings, {month: 'short', day: 'numeric'});
     return date.toLocaleString(undefined, settings);
+  }
+  function tickGameClock() {
+    const display = header.querySelector('.od-game-clock');
+    const now = Date.now();
+    if (display) display.textContent = new Date(now).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit', second: '2-digit'});
+    for (const item of grid.querySelectorAll('[data-sleep-until]')) {
+      const seconds = Math.max(0, Math.ceil(Number(item.dataset.sleepUntil) - now / 1000));
+      item.textContent = seconds === 0 ? 'Sleep ended' : seconds >= 3600
+        ? 'Sleeping · ' + Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm'
+        : 'Sleeping · ' + Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's';
+    }
   }
   function seatState(row) {
     if (row.status === 'working') return 'Working';
@@ -118,14 +142,15 @@
     return [...new Set([
       statement(useful?.split(/;\s/)[0]), useful, statement(useful?.split(/:\s/)[0]),
       statement(tool ? toolLabel(tool) : ''), ...options.slice(1),
-      thought ? 'Recorded a work update.' : '',
+      thought ? 'Work recorded.' : '',
     ].filter(Boolean))];
   }
   let activityLines = [];
   function fitActions() {
     for (const [line, options] of activityLines) {
       // Prefer a full thought, then a complete shorter sentence. Never clip the action.
-      const height = 2 * parseFloat(getComputedStyle(line).lineHeight);
+      const style = getComputedStyle(line);
+      const height = 2 * parseFloat(style.lineHeight) + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
       for (const text of options) {
         line.textContent = text;
         if (line.scrollHeight <= height + 1) break;
@@ -148,11 +173,16 @@
       : shortUnit ? 'Target: ' + target.count + ' ' + shortUnit : 'Target from Head';
     const panel = el('div', null, 'od-seat-target');
     panel.append(el('span', wording));
-    if (Number.isInteger(count) && target.count > 0) {
-      const bar = el('progress');
-      bar.max = target.count;
-      bar.value = count;
-      bar.setAttribute('aria-label', wording);
+    if (target.count > 0) {
+      const bar = el('span', null, 'od-target-pips');
+      bar.setAttribute('role', 'progressbar');
+      const measured = Number.isInteger(count);
+      bar.setAttribute('aria-label', measured ? wording : 'Head target recorded, progress unavailable');
+      bar.setAttribute('aria-valuemax', String(target.count));
+      if (measured) bar.setAttribute('aria-valuenow', String(Math.min(count, target.count)));
+      const n = Math.min(8, target.count);
+      for (let i = 0; i < n; i++) bar.append(el('i', null,
+        !measured ? 'od-pip-unknown' : i < Math.floor(n * count / target.count) ? 'od-pip-done' : ''));
       panel.append(bar);
     }
     return panel;
@@ -172,21 +202,29 @@
     if (counts.length) badges.append(el('span', counts.join(' · ') + ' today', 'od-output-badge'));
     return badges;
   }
-  const seatDialog = el('dialog', null, 'od-seat-dialog');
+  const seatDialog = el('dialog', null, 'od-seat-dialog od-game-drawer');
   seatDialog.setAttribute('aria-labelledby', 'od-seat-dialog-title');
   root.append(seatDialog);
-  function showSeat(row, thought) {
-    const title = el('h2', seatName(row.role));
+  function drawer(titleText, findTrigger) {
+    const title = el('h2', titleText);
     title.id = 'od-seat-dialog-title';
     const closeButton = el('button', 'Close');
     closeButton.type = 'button';
     closeButton.addEventListener('click', () => seatDialog.close());
     const heading = el('header');
     heading.append(title, closeButton);
-    seatDialog.replaceChildren(heading);
+    const panel = el('div', null, 'od-drawer-content');
+    seatDialog.replaceChildren(heading, panel);
+    seatDialog.addEventListener('close', () => findTrigger()?.focus({preventScroll: true}), {once: true});
+    seatDialog.showModal();
+    closeButton.focus();
+    return panel;
+  }
+  function showSeat(row) {
+    const panel = drawer(seatName(row.role), () => grid.querySelector(`[data-station="${CSS.escape(row.role)}"] .od-figure-hit`));
     const entries = [
       ['Current tool', row.current_tool ? toolLabel(clean(row.current_tool)) : ''],
-      [row.status === 'working' ? 'Current action' : 'Last action', thought, row.thought_at],
+      [row.status === 'working' ? 'Current action' : 'Last action', clean(row.thought), row.thought_at],
       ['Why parked', clean(row.parked_reason)],
       ['From Head', clean(row.assignment?.text), row.assignment?.at],
       [outputNames[row.last_output?.kind] ?? 'Last output', clean(row.last_output?.text), row.last_output?.at],
@@ -199,61 +237,20 @@
       const line = el('h3', label);
       if (Number.isFinite(at)) line.append(' ', clock(at));
       item.append(line, el('p', text));
-      seatDialog.append(item);
+      panel.append(item);
     }
-    seatDialog.addEventListener('close', () => {
-      seats.querySelector(`[data-desk-seat="${CSS.escape(row.role)}"] .od-seat-more`)?.focus();
-    }, {once: true});
-    seatDialog.showModal();
-  }
-  const avatarLabels = {head: 'H', pm_trader: 'PM', perps_trader: 'PX'};
-  const seatOrder = ['head', 'scout', 'pm_trader', 'perps_trader', 'newsdesk', 'researcher', 'coach'];
-  function renderSeats() {
-    const view = data.desk_now;
-    const grid = el('div', null, 'od-seat-cards');
-    const ranked = role => (seatOrder.indexOf(role) + 1 || seatOrder.length + 1);
-    activityLines = [];
-    for (const row of [...(view?.seats ?? [])].sort((a, b) => ranked(a.role) - ranked(b.role))) {
-      const name = seatName(row.role);
-      const card = el('article', null, 'od-seat-card');
-      card.dataset.deskSeat = row.role;
-      card.dataset.state = row.status ?? 'unknown';
-      const top = el('div', null, 'od-seat-card-top');
-      const avatar = el('span', avatarLabels[row.role] ?? name[0], 'od-seat-avatar');
-      avatar.setAttribute('aria-hidden', 'true');
-      const identity = el('div');
-      identity.append(el('h3', name));
-      const state = seatState(row);
-      if (state) identity.append(el('p', state, 'od-seat-state'));
-      top.append(avatar, identity);
-      const thought = clean(row.thought);
-      if (thought || row.current_tool || row.assignment?.text || row.last_output?.text || row.parked_reason) {
-        const more = el('button', 'Details', 'od-seat-more');
-        more.type = 'button';
-        more.setAttribute('aria-label', 'Details for ' + name);
-        more.addEventListener('click', () => showSeat(row, thought));
-        top.append(more);
+    const calls = (data.activity ?? []).filter(event => event.kind === 'tool' && event.seat === row.role).slice(0, 10);
+    if (calls.length) {
+      const list = el('ul', null, 'od-drawer-tools');
+      for (const call of calls) {
+        const item = el('li', clean(call.title).replaceAll('_', ' ') + ' · ');
+        item.append(clock(call.at));
+        list.append(item);
       }
-      card.append(top);
-      const options = actionOptions(row, thought);
-      if (options.length) {
-        const action = el('p', options[0], 'od-seat-action');
-        activityLines.push([action, options]);
-        card.append(action);
-      }
-      const badges = seatBadges(row);
-      const target = seatTarget(row);
-      const footer = el('div', null, 'od-seat-footer');
-      if (badges.children.length) footer.append(badges);
-      if (target) footer.append(target);
-      if (footer.children.length) card.append(footer);
-      grid.append(card);
+      const section = el('section');
+      section.append(el('h3', 'Recent tool calls'), list);
+      panel.append(section);
     }
-    seats.replaceChildren(el('h1', 'Desk now'), grid);
-    fitActions();
-    if (!grid.children.length) seats.append(el('p', failed ? 'Desk data unavailable.' : 'Waiting for seat activity.'));
-    if (view?.state === 'limited') seats.append(el('p', 'Assignments and output counts are temporarily unavailable.', 'od-paused'));
-    if (view?.paused?.length) seats.append(el('p', 'Paused: ' + view.paused.map(seatName).join(', '), 'od-paused'));
   }
   const laneBooks = {polymarket: ['PM paper', 'pm_trader'], perps: ['Perps paper', 'perps_trader']};
   const paperStartUsd = 1000; // default start_cash for the floor's markets policy
@@ -280,9 +277,9 @@
     return {id: row.order_id, label: window.OfficeNames.text(row.network_id, row.mint, row.ticker), book, side: 'Long',
       entry: price(row.entry_price_usd), mark: price(row.mark_price), markAt: row.mark_at, unrealized: mark,
       pct: Number.isFinite(mark) && row.spend_usd > 0 ? 100 * mark / row.spend_usd : null, opened: row.filled_at,
-      closed: row.closed_at, net: closed, strategy: row.strategy_id};
+      closed: row.closed_at, net: closed, strategy: row.strategy_id, coin: row};
   }
-  function paperBooks() {
+  function paperBooks(includeCopy = false) {
     const books = [];
     const labs = data.mk?.paper_labs;
     for (const [lane, [title, role]] of Object.entries(laneBooks)) {
@@ -291,26 +288,30 @@
       const orders = data.desk_now?.seats.find(seat => seat.role === role)?.today?.orders;
       if (!sameLane.length) {
         const empty = Array.isArray(labs?.books);
-        books.push({title, start: empty ? paperStartUsd : null, equity: empty ? paperStartUsd : null,
-          realized: empty ? 0 : null, unrealized: empty ? 0 : null, orders: empty ? 0 : null,
+        books.push({title, lane, start: empty ? paperStartUsd : null, equity: empty ? paperStartUsd : null,
+          realized: empty ? 0 : null, today: empty ? 0 : null, unrealized: empty ? 0 : null, orders: empty ? 0 : null,
           open: [], closes: [], empty, known: empty});
         continue;
       }
       for (const book of sameLane) {
         const label = sameLane.length === 1 ? title : title + ' · ' + book.book_id;
-        books.push({title: label, start: book.start_cash, equity: book.equity, realized: book.realized_total,
+        books.push({title: label, start: book.start_cash, equity: book.equity, realized: book.realized_total, today: book.realized_today, lane,
           unrealized: book.unrealized_total, orders: sameLane.length === 1 ? orders : null, known: true,
           open: (book.open ?? []).map(row => marketPosition(row, label)),
           closes: (book.closed_recent ?? []).map(row => marketPosition(row, label))});
       }
     }
     const coin = data.sources?.orders;
-    const starts = (data.floor?.capital ?? []).filter(row => activeRoles().has('scout')
-      && row.kind === 'initial' && row.book_id === data.office?.epoch);
-    if (activeRoles().has('scout') && !starts.length) books.push({title: 'Coin desk paper', open: [], closes: [], known: false});
-    for (const start of starts) {
-      const title = starts.length === 1 ? 'Coin desk paper' : 'Coin desk · ' + start._source;
+    const starts = (data.floor?.capital ?? []).filter(row => row.kind === 'initial');
+    const current = starts.filter(row => activeRoles().has('scout') && row.book_id === data.office?.epoch);
+    if (activeRoles().has('scout') && !current.length) books.push({title: 'Coin desk paper', open: [], closes: [], known: false});
+    const copies = includeCopy ? starts.filter(row => row.book_id !== data.office?.epoch
+      && (window.OfficeLive?.state().books ?? []).some(book => book.book_id === row.book_id)) : [];
+    for (const start of [...current, ...copies]) {
       const rows = (coin?.rows ?? []).filter(row => row.book_id === start.book_id && row._source === start._source);
+      if (copies.includes(start) && !rows.some(row => row.state === 'open' || row.state === 'closed')) continue;
+      const title = copies.includes(start) ? 'J7 copy paper · ' + start.book_id
+        : current.length === 1 ? 'Coin desk paper' : 'Coin desk · ' + start._source;
       const open = rows.filter(row => row.state === 'open').map(row => coinPosition(row, title));
       const closes = rows.filter(row => row.state === 'closed').map(row => coinPosition(row, title));
       const flows = data.floor.capital.filter(row => row.book_id === start.book_id && row._source === start._source);
@@ -323,7 +324,7 @@
       const dayStart = data.desk_now?.day_start;
       const orders = complete && Number.isFinite(dayStart) ? rows.filter(row => row.filled_at >= dayStart).length : null;
       books.push({title, start: start.usd, equity: priced ? capital + realized + unrealized : null,
-        realized, unrealized, orders, open, closes, empty: complete && !rows.length, known: complete,
+        realized, today: complete && Number.isFinite(dayStart) ? add(closes.filter(row => row.closed >= dayStart), 'net') : null, unrealized, orders, open, closes, empty: complete && !rows.length, known: complete,
         chartCapital: flows.length === 1 ? start.usd : null,
         olderMark: open.length ? Math.min(...open.map(row => row.markAt ?? Infinity)) : null});
     }
@@ -357,28 +358,30 @@
     return svg;
   }
   function pnlCard(book) {
-    const card = el('article', null, 'od-pnl-card');
-    const top = el('div', null, 'od-pnl-card-top');
-    const title = el('div');
-    title.append(el('h3', book.title + ' · Equity'), el('strong', amount(book.equity) ?? 'Equity unavailable', 'od-pnl-equity'));
+    const card = el('button', null, 'od-pnl-card');
+    card.type = 'button';
+    card.dataset.bookDrawer = book.title;
+    card.setAttribute('aria-label', book.title + ', positions and closes');
+    card.addEventListener('click', () => {
+      const panel = drawer(book.title, () => [...pnl.querySelectorAll('[data-book-drawer]')].find(node => node.dataset.bookDrawer === book.title));
+      renderBookRecords([book], panel, book.lane);
+    });
+    const top = el('span', null, 'od-pnl-card-top');
+    const title = el('span');
+    title.append(el('span', book.title + ' · Equity', 'od-pnl-label'), el('strong', amount(book.equity) ?? 'Unavailable', 'od-pnl-equity'));
     top.append(title);
     const chart = equityChart(book);
     if (chart) top.append(chart);
-    const metrics = el('dl', null, 'od-pnl-metrics');
-    const fields = [['Realized', amount(book.realized)], ['Unrealized', amount(book.unrealized)],
-      ['Open', book.known ? book.open.length : null], ['Orders today (UTC)', book.orders]];
-    for (const [name, reading] of fields) {
-      const item = el('div');
-      item.append(el('dt', name), el('dd', reading ?? '—'));
-      metrics.append(item);
+    const metrics = el('span', null, 'od-pnl-metrics');
+    for (const [label, value] of [['Realized today (UTC)', amount(book.today)], ['Open', book.known ? book.open.length : null], ['Orders today', book.orders]]) {
+      const metric = el('span', label);
+      const reading = el('strong', value ?? '—');
+      if (label.startsWith('Realized') && book.today) reading.className = book.today > 0 ? 'od-pnl-gain' : 'od-pnl-loss';
+      metric.append(reading);
+      metrics.append(metric);
     }
     card.append(top, metrics);
-    if (book.empty) card.append(el('p', 'No trades yet.', 'od-pnl-note'));
-    else if (Number.isFinite(book.olderMark)) {
-      const freshness = el('p', 'Oldest open mark ', 'od-pnl-note');
-      freshness.append(clock(book.olderMark));
-      card.append(freshness);
-    }
+    if (book.empty) card.append(el('span', 'No trades yet', 'od-pnl-note'));
     return card;
   }
   function deskTable(title, empty, columns, rows, values, key) {
@@ -386,14 +389,74 @@
       : window.OfficeDetail.section(title, el('p', empty));
   }
   function renderPnl() {
-    if (!window.OfficeDetail?.table) return;
     const books = paperBooks();
-    const title = el('div', null, 'od-pnl-heading');
-    title.append(el('h2', 'Desk P&L'), el('p', 'Paper books · USD'));
     const tiles = el('div', null, 'od-pnl-cards');
     tiles.append(...books.map(pnlCard));
-    pnl.replaceChildren(title, tiles);
-    if (!books.length) pnl.append(el('p', 'Waiting for the paper ledgers.'));
+    const buttons = el('div', null, 'od-hud-actions');
+    const journal = el('button', 'Trades & strategies');
+    journal.type = 'button';
+    journal.dataset.gameJournal = 'true';
+    journal.addEventListener('click', () => renderBookRecords(paperBooks(true),
+      drawer('Paper desk', () => pnl.querySelector('[data-game-journal]'))));
+    buttons.append(journal);
+    pnl.replaceChildren(tiles, buttons);
+    if (!books.length) pnl.prepend(el('p', 'Waiting for the paper ledgers.'));
+  }
+  function coinTrace(row) {
+    if (!row.coin) return null;
+    const coin = row.coin;
+    const trace = coin.trace ?? {};
+    const details = el('details', null, 'od-coin-trace');
+    details.append(el('summary', 'Coin details'));
+    if (typeof coin.mint === 'string' && coin.mint) {
+      const address = el('div', null, 'od-coin-address');
+      const short = coin.mint.length > 13 ? coin.mint.slice(0, 6) + '…' + coin.mint.slice(-4) : coin.mint;
+      address.append(el('code', short));
+      const copy = el('button', 'Copy address');
+      copy.type = 'button';
+      copy.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(coin.mint); copy.textContent = 'Copied'; }
+        catch { copy.textContent = 'Copy unavailable'; }
+      });
+      address.append(copy);
+      details.append(address);
+    }
+    if (typeof trace.url === 'string') {
+      try {
+        const url = new URL(trace.url);
+        if (url.protocol === 'https:' || url.protocol === 'http:') {
+          const link = el('a', 'Open source');
+          link.href = url.href;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          details.append(link);
+        }
+      } catch {}
+    }
+    const trigger = trace.trigger;
+    const part = (label, value) => Number.isFinite(value) ? value + ' ' + label : '';
+    const ticket = trigger?.ticket_id ? 'Stored ticket ' + trigger.ticket_id : '';
+    const cause = trigger?.kind === 'ticket' ? [ticket, part('SOL reserve', trigger.reserve_sol),
+      part('% pool share', trigger.share_pct), part('buys in 5m', trigger.buys), part('sells in 5m', trigger.sells), part('s old', trigger.age_s)]
+      : trigger?.kind === 'j7' ? [ticket, trigger.handle, trigger.side, amount(trigger.usd), trigger.signal_id ? 'Signal ' + trigger.signal_id : null] : [ticket];
+    const exits = {tp: 'Take profit', stop: 'Stop loss', trail: 'Trailing stop', catastrophe: 'Catastrophe rail'};
+    const fills = {priced_at_trigger_fetch: 'Priced at trigger quote'};
+    const exit = coin.exit_reason?.startsWith('requested:') ? 'Manual: ' + coin.exit_reason.slice(10).trim()
+      : exits[coin.exit_reason] ?? clean(coin.exit_reason).replaceAll('_', ' ');
+    const priceBasis = fills[coin.exit_fill_kind] ?? clean(coin.exit_fill_kind).replaceAll('_', ' ');
+    const entries = [['Trigger', cause.filter(Boolean).join(' · ')], ['Entry reason', trace.reason], ['Thesis', trace.thesis],
+      ['Disproof', trace.disproof], ['Exit plan', trace.exit_plan],
+      ['Rails', [part('% stop', trace.sl_pct), part('% target', trace.tp_pct)].filter(Boolean).join(' · ')],
+      ['Exit', [exit, priceBasis].filter(Boolean).join(' · ')]];
+    for (const [label, value] of entries) if (value) details.append(el('p', label + ': ' + String(value).trim()));
+    return details;
+  }
+  function renderBookRecords(books, records, lane) {
+    records.classList.add('od-desk-records');
+    if (books.length === 1) {
+      const book = books[0];
+      records.append(el('p', 'Realized ' + (amount(book.realized) ?? 'unavailable') + ' · Unrealized ' + (amount(book.unrealized) ?? 'unavailable')));
+    }
     const ordered = field => books.flatMap(book => book[field]);
     const strategies = data.mk?.strategies?.strategies;
     const strategyNames = new Map((strategies ?? []).map(row => [row.strategy_id, row.name]));
@@ -406,18 +469,18 @@
       if (Number.isFinite(row.markAt)) node.append(' · ', clock(row.markAt));
       return node;
     };
-    records.replaceChildren(
+    records.append(
       deskTable('Open positions', complete ? 'No open paper positions.' : 'Open positions are unavailable for one or more books.',
-        ['Book', 'Instrument', 'Side', 'Entry', 'Mark', 'Unrealized (USD)', 'Unrealized (%)', 'Opened', 'Strategy'],
+        ['Book', 'Instrument', 'Side', 'Entry', 'Mark', 'Unrealized (USD)', 'Unrealized (%)', 'Opened', 'Strategy', 'Trace'],
         opens, row => [row.book, row.label, row.side, row.entry, mark(row), amount(row.unrealized), returnPct(row.pct),
-          clock(row.opened), strategyNames.get(row.strategy) ?? row.strategy], row => row.id),
+          clock(row.opened), strategyNames.get(row.strategy) ?? row.strategy, coinTrace(row)], row => row.id),
       deskTable('Recent closes', complete ? 'No paper closes in the current ledger.' : 'Close history is unavailable for one or more books.',
-        ['Book', 'Instrument', 'Side', 'Entry', 'Exit', 'Realized (USD)', 'Closed', 'Strategy'], closes,
+        ['Book', 'Instrument', 'Side', 'Entry', 'Exit', 'Realized (USD)', 'Closed', 'Strategy', 'Trace'], closes,
         row => [row.book, row.label, row.side, row.entry, row.exit, amount(row.net), clock(row.closed),
-          strategyNames.get(row.strategy) ?? row.strategy], row => row.id),
+          strategyNames.get(row.strategy) ?? row.strategy, coinTrace(row)], row => row.id),
       deskTable('Strategies', Array.isArray(strategies) ? 'No strategies recorded.' : 'Strategy results unavailable.',
         ['Name', 'Lane', 'Owner', 'Status', 'Settled trades', 'Open trades', 'Win rate', 'Sum of net returns (% of margin)'],
-        strategies?.filter(row => !row.owner || activeRoles().has(row.owner)).filter(row => row.book !== 'stocks')
+        strategies?.filter(row => !row.owner || activeRoles().has(row.owner)).filter(row => row.book !== 'stocks' && (!lane || row.book === lane))
           .sort((a, b) => Number(Boolean(b.owner)) - Number(Boolean(a.owner))),
         row => [row.name ?? row.strategy_id, row.book, row.owner ? seatName(row.owner) : null, row.status ?? 'Catalog',
           row.settled_n, row.open_n, row.settled_n > 0 ? returnPct(100 * row.wins / row.settled_n) : 'Unscored',
@@ -586,11 +649,83 @@
   }
   const seatHome = {head: 'decision', scout: 'memes', pm_trader: 'trading', perps_trader: 'trading',
     newsdesk: 'newsroom', researcher: 'research', coach: 'coach'};
+  function taskRoom(row) {
+    if (row.status !== 'working') return seatHome[row.role];
+    const tool = row.current_tool ?? '';
+    if (/^(pm_|perp_|stock_|paper_|book_view|results_view|office_books)/.test(tool)) return 'trading';
+    if (/^story_|^news_/.test(tool)) return 'newsroom';
+    if (/^explorer_|^wallet_/.test(tool)) return 'explorer';
+    if (/^review_|^lesson_|^skill_/.test(tool)) return 'coach';
+    if (tool === 'browse' || tool === 'web_search') return row.role === 'newsdesk' ? 'newsroom' : 'research';
+    return seatHome[row.role];
+  }
+  const latestFills = new Map();
+  function showFill(row, station) {
+    const fill = row.last_output;
+    if (fill?.kind !== 'order' || !Number.isFinite(fill.at)) return;
+    const previous = latestFills.get(row.role);
+    latestFills.set(row.role, fill.at);
+    if ((previous == null && Date.now() / 1000 - fill.at > 25) || previous >= fill.at
+        || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const coin = el('span', '● Fill', 'od-fill-burst');
+    coin.setAttribute('aria-hidden', 'true');
+    station.append(coin);
+    coin.addEventListener('animationend', () => coin.remove(), {once: true});
+  }
+  function figureAt(row, index, live, previous) {
+    const wrap = el('div', null, 'od-game-figure');
+    wrap.dataset.state = row.status || 'idle';
+    wrap.append(seatBadges(row));
+    const target = seatTarget(row);
+    if (target) wrap.append(target);
+    const station = window.OfficeFloor.station(row.role, data.seats?.[row.role], index, null, live, data.health?.seats?.[row.role]);
+    station.querySelector('.vo-seat-bubble')?.remove();
+    const figureName = station.querySelector('.vo-agent-name');
+    figureName.textContent = {head: 'Head', perps_trader: 'Perps'}[row.role] ?? seatName(row.role);
+    const state = station.querySelector('.vo-agent-status');
+    state.textContent = seatState(row) || 'Idle';
+    if (row.status === 'sleeping' && Number.isFinite(row.sleep_until)) state.dataset.sleepUntil = row.sleep_until;
+    const hit = el('button', null, 'od-figure-hit');
+    hit.type = 'button';
+    hit.setAttribute('aria-label', 'Details for ' + seatName(row.role));
+    hit.addEventListener('click', event => { event.stopPropagation(); showSeat(row); });
+    station.append(hit);
+    wrap.append(station);
+    const options = actionOptions(row, clean(row.thought));
+    if (options.length) {
+      const bubble = el('p', options[0], 'od-game-speech');
+      activityLines.push([bubble, options]);
+      wrap.append(bubble);
+    }
+    showFill(row, station);
+    if (previous && !matchMedia('(prefers-reduced-motion: reduce)').matches) requestAnimationFrame(() => {
+      if (!station.isConnected) return;
+      const rect = station.getBoundingClientRect();
+      const x = previous.left - rect.left, y = previous.top - rect.top;
+      if (Math.abs(x) + Math.abs(y) < 10) return;
+      station.animate([{transform: `translate(${x}px,${y}px)`, zIndex: 5},
+        {transform: `translate(${x / 2}px,${y / 2 - 7}px)`, zIndex: 5}, {transform: 'translate(0,0)', zIndex: 5}],
+        {duration: Math.min(760, 270 + Math.hypot(x, y) / 2), easing: 'ease-out'});
+    });
+    return wrap;
+  }
   function renderGrid() {
     const focused = document.activeElement?.dataset.room;
+    const focusedSeat = document.activeElement?.classList.contains('od-figure-hit')
+      ? document.activeElement.closest('[data-station]')?.dataset.station : null;
     const lag = Date.now() / 1000 - data.desk?.heartbeat_at;
     const live = !failed && data.desk?.state === 'running' && lag >= 0 && lag <= 900;
-    grid.replaceChildren(...[...rooms.values()].filter(staffed).sort((a, b) => a.order - b.order).map(room => {
+    const previous = new Map([...grid.querySelectorAll('[data-station]')].map(node => [node.dataset.station, node.getBoundingClientRect()]));
+    const stage = [...rooms.values()].filter(staffed).sort((a, b) => a.order - b.order);
+    const locations = new Map(stage.map(room => [room.id, []]));
+    for (const row of data.desk_now?.seats ?? []) {
+      const choices = [taskRoom(row), seatHome[row.role], ...stage.filter(room => room.seats.includes(row.role)).map(room => room.id), ...locations.keys()];
+      const room = choices.find(id => locations.has(id) && locations.get(id).length < 2);
+      if (room) locations.get(room).push(row);
+    }
+    activityLines = [];
+
+    grid.replaceChildren(...stage.map(room => {
       const tile = el('article', null, 'od-tile od-floor-room');
       tile.dataset.tile = room.id;
       if (changedRooms.has(room.id)) tile.classList.add('od-new-event');
@@ -615,23 +750,9 @@
       const selected = populated.find(panel => panel.dataset.furniture === preferred[room.id]) ?? populated[0];
       boards.replaceChildren(...(selected ? [selected] : []));
       const stations = el('div', null, 'od-floor-stations');
-      const everyone = (room.seats ?? []).filter(seat => activeRoles().has(seat) && seatHome[seat] === room.id);
+      const everyone = locations.get(room.id);
       stations.style.setProperty('--ol-cols', String(Math.max(everyone.length, 1)));
-      for (const [index, seat] of everyone.entries()) {
-        if (window.OfficeFloor) {
-          const station = window.OfficeFloor.station(seat, data.seats?.[seat], index,
-            room.id === 'debate' ? data.cases?.[0]?.seats?.[seat]?.probability_yes : null, live, data.health?.seats?.[seat]);
-          const display = {head: 'Head', perps_trader: 'Perps'}[seat];
-          if (display) station.querySelector('.vo-agent-name').textContent = display;
-          const reading = data.desk_now?.seats.find(row => row.role === seat);
-          const tool = clean(reading?.current_tool);
-          station.querySelector('.vo-seat-bubble')?.remove();
-          if (reading?.status === 'working' && tool) station.append(el('span', toolLabel(tool), 'vo-seat-bubble'));
-          const badge = askBadge([seat]);
-          if (badge) station.append(badge);
-          stations.append(station);
-        }
-      }
+      for (const [index, row] of everyone.entries()) stations.append(figureAt(row, index, live, previous.get(row.role)));
       if (room.id === 'situation') {
         const map = roomContent(room, 'summary');
         const board = el('div', null, 'od-floor-board vo-situation-wall');
@@ -651,14 +772,25 @@
       });
       return tile;
     }));
+    fitActions();
+    tickGameClock();
     window.OfficeFloor.fitBoards(grid);
     if (live && incoming.size) {
       const fresh = data.activity.filter(event => canOpen(event.room) && (!event.seat || activeRoles().has(event.seat)) && incoming.has(eventKey(event)));
       const replay = [...['story', 'mail', 'tool'].flatMap(kind => fresh.filter(event => event.kind === kind).slice(0, 1)),
         ...fresh.filter(event => !['story', 'mail', 'tool'].includes(event.kind)).slice(0, 2)];
+      if (fresh.some(event => event.kind === 'story') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const newsroom = grid.querySelector('[data-tile="newsroom"]');
+        const card = el('span', 'New story', 'od-story-drop');
+        if (newsroom) {
+          newsroom.append(card);
+          card.addEventListener('animationend', () => card.remove(), {once: true});
+        }
+      }
       window.OfficeFloor.replay(grid, replay.map(event => event.kind === 'tool' && event.seat
-        ? {...event, room: seatHome[event.seat] ?? event.room, title: toolLabel(clean(event.title) || 'tool')} : event));
+        ? {...event, room: [...locations].find(([, rows]) => rows.some(row => row.role === event.seat))?.[0] ?? event.room, title: toolLabel(clean(event.title) || 'tool')} : event));
     }
+    if (focusedSeat) grid.querySelector(`[data-station="${CSS.escape(focusedSeat)}"] .od-figure-hit`)?.focus({preventScroll: true});
     if (focused) grid.querySelector(`[data-room="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
   }
   const feedLabels = {
@@ -690,30 +822,6 @@
     feed.scrollTop = scroll;
   }
   const chosenTab = new Map(), expandedTables = new Map();
-  function scene(room) {
-    const box = el('div', null, 'od-scene');
-    box.setAttribute('role', 'region');
-    box.setAttribute('aria-label', room.title + ' room');
-    if (room.id === 'situation') {
-      // the room's own detail draws the one map (with its story list); a second, compact copy here showed the world twice
-    } else if (window.OfficeFloor) box.append(window.OfficeFloor.boards(room.id, data));
-    const people = el('div', null, 'od-scene-people');
-    for (const [index, seat] of (room.seats ?? []).filter(role => activeRoles().has(role)).entries()) {
-      if (!window.OfficeFloor) break;
-      const reading = data.seats?.[seat], person = el('div', null, 'od-scene-person');
-      const live = (data.desk?.heartbeat_at ?? 0) > Date.now() / 1000 - 900;
-      person.append(window.OfficeFloor.station(seat, reading, index, null, live, data.health?.seats?.[seat]));
-      const said = el('p', null, 'od-scene-said');
-      said.append(el('strong', window.OfficeFloor.seatName(seat)));
-      if (reading?.last_action) said.append(' ' + String(reading.last_action).replaceAll('_', ' '));
-      person.append(said);
-      const badge = askBadge([seat]);
-      if (badge) said.append(' ', badge);
-      people.append(person);
-    }
-    if (people.children.length) box.append(people);
-    return box;
-  }
   const rowLimit = 10;
   function showMore(container, rows, reveal = rowLimit, onChange = () => {}) {
     const more = el('button', null, 'od-show-all');
@@ -753,7 +861,7 @@
     }
     const sections = [...content.children].filter(node => node.tagName === 'SECTION' && node.querySelector(':scope > h3'));
     const body = el('div', null, 'od-room-body');
-    view.replaceChildren(scene(room), body);
+    view.replaceChildren(body);
     const rest = [...content.children].filter(node => !sections.includes(node) && node.textContent.trim());
     const diagnostics = sections.filter(node => diagnostic.test(node.querySelector(':scope > h3').textContent));
     if (diagnostics.length) {
@@ -809,7 +917,6 @@
   }
   function open(id, trigger, itemId, syncHash = true) {
     if (!canOpen(id)) return;
-    if (!active) roomScroll = window.scrollY;
     opener = trigger;
     if (syncHash) {
       const params = new URLSearchParams({room: id});
@@ -817,17 +924,15 @@
       history.pushState(null, '', '#' + params);
     }
     active = id;
-    const back = el('button', 'Back to Desk now');
+    const back = el('button', 'Close');
     back.type = 'button';
     back.addEventListener('click', () => close());
     const bar = el('div', null, 'od-detail-bar');
     bar.append(back, el('h2', rooms.get(id).title));
     chosenTab.delete(id);
     detail.replaceChildren(bar, el('div', null, 'od-detail-scroll'));
-    floor.hidden = seats.hidden = pnl.hidden = records.hidden = true;
-    detail.hidden = false;
     renderDetail();
-    window.scrollTo(0, 0);
+    if (!detail.open) detail.showModal();
     back.focus({preventScroll: true});
     if (id === 'control') refreshToolRequests();
     if (itemId != null) {
@@ -840,14 +945,8 @@
     if (syncHash) history.pushState(null, '', location.pathname + location.search);
     const id = active;
     active = null;
-    detail.hidden = true;
-    floor.hidden = seats.hidden = pnl.hidden = records.hidden = false;
-    renderPnl();
-    renderSeats();
-    renderGrid();
-    renderFeed();
+    detail.close();
     (opener?.isConnected ? opener : grid.querySelector(`[data-room="${CSS.escape(id)}"]`))?.focus({preventScroll: true});
-    window.scrollTo(0, roomScroll);
     opener = null;
   }
   function followHash() {
@@ -858,9 +957,11 @@
   }
   function render() {
     renderHeader();
+    renderPnl();
+    renderGrid();
+    renderFeed();
     if (active && !canOpen(active)) close(false);
     if (active) {
-      renderFeed();
       const view = detail.querySelector('.od-detail-scroll');
       const scroll = view.scrollTop;
       const selection = document.activeElement;
@@ -876,11 +977,6 @@
           [...view.querySelectorAll('[data-item-id]')].find(node => node.dataset.itemId === item)?.scrollIntoView({block: 'nearest'});
         }
       }
-    } else {
-      renderPnl();
-      renderSeats();
-      renderGrid();
-      renderFeed();
     }
   }
   async function adaptDesk(response) {
@@ -948,10 +1044,11 @@
   });
   window.addEventListener('hashchange', followHash);
   new ResizeObserver(() => window.OfficeFloor.fitBoards(grid)).observe(grid);
-  new ResizeObserver(fitActions).observe(seats);
+  new ResizeObserver(fitActions).observe(grid);
   document.fonts.ready.then(() => { window.OfficeFloor.fitBoards(grid); fitActions(); });
   render();
   followHash();
   refresh();
   setInterval(refresh, 15000);
+  setInterval(tickGameClock, 1000);
 })();
