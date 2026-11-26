@@ -88,8 +88,14 @@ def _trigger(desk, j7, ticket_id, order):
     age = _number(market.get('pair_age_s'))
     if age is None:
         age = _number(_object(checks.get('chart')).get('age_s'))
-    return dict(kind='ticket', ticket_id=ticket_id, reserve_sol=reserve, share_pct=_pool_share(market, checks),
-                buys=_number(flow.get('buys_m5')), sells=_number(flow.get('sells_m5')), age_s=age)
+    trigger = dict(kind='ticket', ticket_id=ticket_id, reserve_sol=reserve, share_pct=_pool_share(market, checks),
+                   buys=_number(flow.get('buys_m5')), sells=_number(flow.get('sells_m5')), age_s=age)
+    if order.get('network_id') == 'bsc':
+        reserves = _object(market.get('reserves'))
+        if str(reserves.get('quote_token', '')).lower() == '0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c':
+            trigger['reserve_bnb'] = _number(reserves.get('quote'))
+        trigger['share_pct'] = _number(_object(checks.get('holders')).get('pool_share_pct'))
+    return trigger
 
 
 def enrich_orders(rows, office_path, ticket_path, j7_path):
@@ -119,3 +125,8 @@ def enrich_orders(rows, office_path, ticket_path, j7_path):
                                   disproof=_text(plan.get('disproof')), exit_plan=_text(plan.get('exit_plan')),
                                   sl_pct=_number(rails.get('sl_pct')), tp_pct=_number(rails.get('tp_pct')),
                                   trigger=_trigger(desk, j7, ticket, order))
+            if network == 'bsc' and url is not None:
+                pool = order.get('pool')
+                pair = pool if isinstance(pool, str) and re.fullmatch(r'0x[0-9a-fA-F]{40}', pool) else mint
+                if re.fullmatch(r'0x[0-9a-fA-F]{40}', pair):
+                    order['trace']['dexscreener_url'] = f'https://dexscreener.com/bsc/{pair}'

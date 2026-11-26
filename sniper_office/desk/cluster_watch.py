@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS blacklist(
     PRIMARY KEY(kind,address,reason)
 );
 CREATE INDEX IF NOT EXISTS blacklist_address ON blacklist(address);
+CREATE TABLE IF NOT EXISTS bsc_identity(
+    mint TEXT NOT NULL, pool TEXT NOT NULL, creator TEXT NOT NULL, wallets TEXT NOT NULL,
+    holders INTEGER, holder_at REAL, at REAL NOT NULL, PRIMARY KEY(mint,pool)
+);
 """
 
 
@@ -154,8 +158,55 @@ def report(path, mint, pool, now):
 
 
 def entry_checks(path, network, mint, pool, now):
+    if network == 'bsc':
+        return dict(blacklist=dict(hits=bsc_hits(path, mint, pool, now)), bundle=dict(bundled_pct=None))
     doc = report(path, mint, pool, now) if network == 'solana' else {}
     return dict(blacklist=dict(hits=doc.get('blacklist_hits', [])), bundle=dict(bundled_pct=doc.get('bundled_pct')))
+
+
+def record_bsc_identity(conn, mint, pool, state, now):
+    with conn:
+        conn.execute("""INSERT INTO bsc_identity VALUES(?,?,?,?,?,?,?)
+            ON CONFLICT(mint,pool) DO UPDATE SET creator=excluded.creator,at=excluded.at,
+                wallets=CASE WHEN excluded.holders IS NULL THEN bsc_identity.wallets ELSE excluded.wallets END,
+                holders=coalesce(excluded.holders,bsc_identity.holders),
+                holder_at=CASE WHEN excluded.holders IS NULL THEN bsc_identity.holder_at ELSE excluded.holder_at END
+            WHERE excluded.at>=bsc_identity.at""",
+            (mint, pool or '', state['creator'], json.dumps(state['wallets']), state['holders'], state['holder_at'], now))
+
+
+def bsc_hits(path, mint, pool, now):
+    if not isinstance(mint, str):
+        return []
+    try:
+        with closing(_ro(path)) as conn:
+            identities = set()
+            for stored_pool, creator, wallets in conn.execute('SELECT pool,creator,wallets FROM bsc_identity WHERE mint=? AND at<=?',
+                                                               (mint.lower(), now)):
+                identities.add(creator)
+                if isinstance(pool, str) and stored_pool == pool.lower():
+                    identities.update(json.loads(wallets))
+            hits = []
+            for addr in sorted(identities):
+                hits += [dict(kind=k,address=addr,reason=r,at=t) for k,r,t in conn.execute(
+                    'SELECT kind,reason,at FROM blacklist WHERE lower(address)=? AND at<=? ORDER BY kind,at', (addr,now))]
+            return hits
+    except (OSError, sqlite3.Error, ValueError):
+        return []
+
+
+def bsc_count_for_order(mint, pool, path, now):
+    if not isinstance(mint, str) or not isinstance(pool, str):
+        return None, 'holder_observation_missing'
+    try:
+        with closing(_ro(path)) as conn:
+            hit = conn.execute('SELECT holders,holder_at FROM bsc_identity WHERE mint=? AND pool=?',
+                               (mint.lower(), pool.lower())).fetchone()
+            if hit and type(hit[0]) is int and hit[1] is not None and 0 <= now - hit[1] <= HOLDER_TTL:
+                return hit[0], None
+    except (OSError, sqlite3.Error):
+        pass
+    return None, 'holder_observation_missing_or_stale'
 
 
 class PublicChain(C.ChainData):
