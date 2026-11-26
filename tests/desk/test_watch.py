@@ -9,10 +9,10 @@ from sniper_office.desk import watch
 def test_watch_registration_is_limited_to_omo():
     config = dict(plugins=['sniper_office.desk'])
     omo = plugins.load(dict(config, role='omo'))
-    assert {'watch_add', 'watch_list'} <= omo.tools.keys()
+    assert {'watch_add', 'watch_list', 'fresh_sheet'} <= omo.tools.keys()
     assert watch.source in omo.wake_sources
     scout = plugins.load(dict(config, role='scout'))
-    assert {'watch_add', 'watch_list'}.isdisjoint(scout.tools)
+    assert {'watch_add', 'watch_list', 'fresh_sheet'}.isdisjoint(scout.tools)
     assert watch.source not in scout.wake_sources
 
 
@@ -38,7 +38,7 @@ def test_watch_reschedules_caps_and_wakes_with_fresh_sheet(tmp_path, monkeypatch
     calls = []
     def fresh(seat, network, mint, at):
         calls.append((network, mint, at))
-        return dict(liquidity_usd=50000, holders=None)
+        return dict(liquidity_usd=50000, holders=None, listed_links=['https://example.com/untrusted'])
     monkeypatch.setattr(watch, 'sheet', fresh)
     with sqlite3.connect(path, isolation_level=None) as office:
         seat = SimpleNamespace(actor='seat', cfg=cfg, state=dict(incarnation=2), office=office, clock=tools.clock)
@@ -60,7 +60,8 @@ def test_watch_sheet_reads_candidate_heat_only_after_rails_pass(monkeypatch):
     mint, pool = '0x' + 'a' * 40, '0x' + 'b' * 40
     market = dict(pair=pool, liquidity_usd=50000, pair_created_at_ms=10000,
                   volume_usd=dict(h24=90000), market_cap_usd=100000,
-                  txns=dict(h1=dict(buys=20, sells=10)))
+                  txns=dict(h1=dict(buys=20, sells=10)),
+                  listed_links=[dict(kind='social', url='https://x.com/project')])
     monkeypatch.setattr(watch.M, 'read_pair', lambda **kwargs: (market, 1000, None))
     monkeypatch.setattr(watch, '_recent_holders', lambda *args: dict(top10_pct=25, top10_incl_pool_pct=42))
     monkeypatch.setattr(watch.CW, 'evm_count_for_order', lambda *args: (200, None))
@@ -77,7 +78,26 @@ def test_watch_sheet_reads_candidate_heat_only_after_rails_pass(monkeypatch):
     doc = watch.sheet(seat, 'base', mint, 1000)
     assert doc['holders'] == 200 and doc['top10_pct'] == 25 and doc['pool_share_pct'] == 17
     assert doc['flow']['txns']['h1'] == dict(buys=20, sells=10)
+    assert doc['omo_inputs']['socials'] == ['https://x.com/project']
+    assert doc['market_fetched_at'] == 1000
     assert doc['crowd_heat'] == dict(score=60, fetched_at=1000, reason=None)
     market['liquidity_usd'] = None
     assert watch.sheet(seat, 'base', mint, 1000)['crowd_heat']['reason'] == 'rug_check_unknown:liquidity_usd'
     assert calls == [(mint, 1000, 'base')]
+
+
+def test_fresh_sheet_tool_refreshes_the_exact_pair_and_keeps_observation_time(monkeypatch):
+    mint, pool = '0x' + 'a' * 40, '0x' + 'b' * 40
+    calls = []
+    monkeypatch.setattr(watch.P, 'role_of', lambda tools: 'omo')
+    monkeypatch.setattr(watch.P, '_now', lambda tools: 1000)
+
+    def fresh(seat, network, mint, now, *, pool):
+        calls.append((network, mint, now, pool))
+        return dict(state='observed', market_fetched_at=1001, holder_count_at=940)
+
+    monkeypatch.setattr(watch, 'sheet', fresh)
+    doc = watch.fresh_sheet(object(), mint, '8453', pool=pool)
+    assert doc == dict(state='observed', market_fetched_at=1001, holder_count_at=940)
+    assert calls == [('base', mint, 1000, pool)]
+    assert watch.fresh_sheet(object(), mint, 'base', pool='bad')['reason'] == 'bad_network_mint_or_pool'
