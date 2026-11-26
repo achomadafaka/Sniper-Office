@@ -103,16 +103,21 @@
     for (const extra of [...feed.querySelectorAll('.od-feed-item')].slice(60)) extra.remove();
   }
 
+  const hasSeat = (d, role) => Array.isArray(d.desk_now?.seats)
+    ? d.desk_now.seats.some(seat => seat.role === role) : Boolean(d.seats?.[role]);
+  const traderRole = {polymarket: 'pm_trader', perps: 'perps_trader', stocks: 'stocks_trader'};
+  const staffedLane = (d, lane) => hasSeat(d, traderRole[lane]);
+  const staffedBooks = d => (d.mk?.paper_labs?.books ?? []).filter(book => staffedLane(d, book.lane));
+
   // ---- totals across the books (the header strip and the Books table)
   function bookRows(d) {
     const rows = [];
-    const copy = (S.books ?? [])[0];
-    for (const b of S.books ?? []) rows.push({key: 'book:' + b.book_id, book: b.book_id, lane: 'memecoins (J7 copy)', seat: 'copy_desk', equity: b.equity_usd, realized: b.realized_usd, unrealized: b.unrealized_usd, open: b.open_n, unpriced: b.unpriced_n, live: true});
-    for (const [, book] of (d.floor?.book_list ?? []).filter(([k]) => k.startsWith('book:')).map(([k, label]) => [k, label])) {
+    for (const b of hasSeat(d, 'copy_desk') ? S.books ?? [] : []) rows.push({key: 'book:' + b.book_id, book: b.book_id, lane: 'memecoins (J7 copy)', seat: 'copy_desk', equity: b.equity_usd, realized: b.realized_usd, unrealized: b.unrealized_usd, open: b.open_n, unpriced: b.unpriced_n, live: true});
+    for (const [, book] of (hasSeat(d, 'judge') || hasSeat(d, 'judge_gpt') ? d.floor?.book_list ?? [] : []).filter(([key]) => key.startsWith('book:'))) {
       const sum = d['book:' + book]?.summary;
       if (sum && !rows.some(r => r.book === book)) rows.push({key: 'ledger:' + book, book, lane: 'memecoins (judges)', realized: sum.net_usd, unrealized: null, open: sum.open, closed: sum.scored, wins: sum.wins, judge: true});
     }
-    for (const b of d.mk?.paper_labs?.books ?? []) rows.push({key: 'mk:' + b.book_id, book: b.book_id, lane: b.lane, equity: b.equity, cash: b.cash, realized: b.realized_total, unrealized: b.unrealized_total, open: (b.open ?? []).length, closed: b.closed_n, wins: b.wins, halted: b.halted, start: b.start_cash});
+    for (const b of staffedBooks(d)) rows.push({key: 'mk:' + b.book_id, book: b.book_id, lane: b.lane, equity: b.equity, cash: b.cash, realized: b.realized_total, unrealized: b.unrealized_total, open: (b.open ?? []).length, closed: b.closed_n, wins: b.wins, halted: b.halted, start: b.start_cash});
     return rows;
   }
   function totals(d) {
@@ -241,7 +246,14 @@
   const cell = v => v == null || v === '' ? null : v;
   const when = at => fin(at) ? time(at) : null;
   const json = v => { try { return typeof v === 'string' ? JSON.parse(v) : v; } catch { return null; } };
-  const flat = v => v == null ? null : typeof v === 'object' ? short(JSON.stringify(v), 160) : v;
+  const flat = v => Array.isArray(v) ? v.filter(item => typeof item === 'string').join(', ')
+    : typeof v === 'number' || typeof v === 'string' ? v : null;
+  function eventDetail(row) {
+    const detail = json(row.detail_json);
+    if (typeof detail?.reason === 'string') return short(human(detail.reason), 140);
+    if (row.kind === 'strategy_retired') return 'Automatic retirement after ' + (detail?.n ?? 'an unknown number of') + ' closes';
+    return typeof detail?.instrument === 'string' ? detail.instrument : null;
+  }
 
   // ---- rooms
   const noMarkets = (d, key) => section('Markets', el('p', 'Unknown: ' + (d.mkUnknown?.[key] ?? d.mk?.[key]?.reason
@@ -335,8 +347,8 @@
     const guesses = rowsOf(d, 'narrative_guesses');
     return [
       m ? T('Meme candidates (from routed stories)', m, [['When', r => ageOf(r.age_s)], ['Name', r => r.name], ['Ticker', r => r.ticker ? '$' + r.ticker : null], ['Score', r => r.score], ['Story', r => short(r.title, 140)], ['Why', r => short(r.why, 100)], ['Proposed by', r => r.proposed_by]], 'No story has been proposed as a meme.', r => r.news_id) : noMarkets(d, 'memes'),
-      T('Narrative guesses', guesses, [['Known', r => when(r.known_at)], ['Cohort', r => r.cohort], ['Source', r => r.source], ['Theme', r => r.theme_id], ['Confidence', r => r.confidence], ['Tickers', r => (json(r.ticker_candidates_json) ?? []).slice(0, 5).join(', ')], ['Names', r => (json(r.name_candidates_json) ?? []).slice(0, 4).join(', ')], ['Rationale', r => short(r.rationale, 200)]], 'No narrative guess recorded.', null, 'no narrative database (start office-ui with --narrative-db).'),
-      T('Launch matches', rowsOf(d, 'narrative_matches'), [['Matched', r => when(r.matched_at)], ['Coin', r => N.node(r.network_id, r.mint, r.symbol)], ['Kind', r => r.match_kind], ['Source', r => r.source], ['Guess', r => short(r.guess_id, 14)]], 'No launch has been matched against a guess.', null, 'no narrative database.'),
+      hasSeat(d, 'narrative') ? T('Narrative guesses', guesses, [['Known', r => when(r.known_at)], ['Cohort', r => r.cohort], ['Source', r => r.source], ['Theme', r => r.theme_id], ['Confidence', r => r.confidence], ['Tickers', r => (json(r.ticker_candidates_json) ?? []).slice(0, 5).join(', ')], ['Names', r => (json(r.name_candidates_json) ?? []).slice(0, 4).join(', ')], ['Rationale', r => short(r.rationale, 200)]], 'No narrative guess recorded.', null, 'no narrative database.') : null,
+      hasSeat(d, 'narrative') ? T('Launch matches', rowsOf(d, 'narrative_matches'), [['Matched', r => when(r.matched_at)], ['Coin', r => N.node(r.network_id, r.mint, r.symbol)], ['Kind', r => r.match_kind], ['Source', r => r.source], ['Guess', r => short(r.guess_id, 14)]], 'No launch has been matched against a guess.', null, 'no narrative database.') : null,
       T('X mentions', rowsOf(d, 'x_mentions'), [['Seen', r => when(r.seen_at)], ['Author', r => xhandle(r.author)], ['Coin', r => r.mint ? N.node(r.network_id, r.mint, r.ticker) : r.ticker ? '$' + r.ticker : null], ['How', r => r.method], ['Post', r => short(r.text, 260)]], 'No X mention recorded.', null, 'no X database (start office-ui with --x-db).'),
     ];
   }
@@ -347,8 +359,9 @@
     return [
       T('Lessons and loss reviews', c.lessons, [['When', r => when(r.at)], ['For', r => nameOf(r.role)], ['By', r => nameOf(r.by_role)], ['Position', r => r.pos_id], ['Cause', r => short(r.cause, 300)], ['Change', r => short(r.change, 300)], ['Lesson', r => short(r.lesson, 400)]], 'No lesson recorded yet.'),
       T('Coin desk loss reviews', rowsOf(d, 'order_reviews'), [['When', r => when(r.at)], ['By', r => nameOf(r.role)], ['Order', r => short(r.order_id, 12)], ['Cause', r => short(r.cause, 300)], ['Change', r => short(r.change, 300)]], 'No coin desk loss reviewed yet.'),
-      T('Strategies retired by their kill rule', c.retired ?? [], [['When', r => when(r.retired_at)], ['Lane', r => r.lane], ['Strategy', r => r.strategy_id], ['Stats', r => short(r.stats_json, 300)]], 'No strategy retired yet.'),
-      T('Halts and retirements', c.halts ?? [], [['When', r => when(r.at)], ['Book', r => r.book_id], ['Event', r => r.kind], ['Detail', r => short(r.detail_json, 300)]], 'No halt or retirement yet.'),
+      T('Strategies retired by their kill rule', c.retired ?? [], [['When', r => when(r.retired_at)], ['Lane', r => r.lane], ['Strategy', r => r.strategy_id], ['Closes', r => json(r.stats_json)?.n], ['Mean net per close (USD)', r => usd(json(r.stats_json)?.mean_realized)],
+        ['Win rate', r => { const rate = json(r.stats_json)?.winrate; return fin(rate) ? pct(100 * rate) : null; }]], 'No strategy retired yet.'),
+      T('Halts and retirements', c.halts ?? [], [['When', r => when(r.at)], ['Book', r => r.book_id], ['Event', r => r.kind], ['Detail', eventDetail]], 'No halt or retirement yet.'),
       T('Skills (every version, newest first)', c.skills, [['When', r => when(r.at)], ['Skill', r => r.skill], ['By', r => nameOf(r.by_role)], ['Steps', r => short(r.steps, 400)], ['Why', r => short(r.why, 200)]], 'No skill saved yet.', r => 'skill-' + r.id),
       T('Reviews', c.reviews, [['When', r => when(r.at)], ['By', r => nameOf(r.by_role)], ['Review', r => short(r.review, 500)], ['Priorities', r => short(r.priorities, 300)]], 'No coach review yet.'),
       section('Skills registered', el('p', names.length ? names.join(' · ') : 'none')),
@@ -441,7 +454,7 @@
       c ? T('Timed jobs (markets)', c.jobs, [['Job', r => r.name], ['Every', r => r.every_s + ' s']], 'No jobs.') : null,
       c ? section('Universe', line(Object.entries(c.universe ?? {}).map(([k, v]) => human(k) + ' ' + v).join(' · '))) : null,
       haltPanel(d),
-      c ? T('Book events', c.events, [['When', r => when(r.at)], ['Book', r => r.book_id], ['Kind', r => r.kind], ['Detail', r => short(r.detail_json, 160)]], 'No event yet.') : null,
+      c ? T('Book events', c.events, [['When', r => when(r.at)], ['Book', r => r.book_id], ['Kind', r => r.kind], ['Detail', eventDetail]], 'No event yet.') : null,
       c ? T('Operator notes', c.operator_chat, [['When', r => when(r.at)], ['From', r => r.sender],
         ['To', r => r.to_role ?? 'All seats'], ['Text', r => short(r.text, 300)],
         ['Delivery', r => r.delivery === 'delivered' ? 'Delivered (' + r.delivered_n + '/' + r.recipient_n + ')'
@@ -519,20 +532,29 @@
       ['Net', r => r.state === 'closed' && fin(r.exit_usd) ? colored(usd(r.exit_usd - r.spend_usd - (r.costs_usd ?? 0)), r.exit_usd - r.spend_usd - (r.costs_usd ?? 0)) : null], ['Why', r => human(r.exit_reason ?? r.reason)]], 'The copy desk has placed no order yet.', r => r.order_id);
   };
   function trading(d) {
-    return [booksSection(d), copyBook(d), j7Signals(d), section('Copy desk · orders', copyFills(d)), laneSection(d, 'polymarket', 'Polymarket'), laneSection(d, 'perps', 'Perps'), laneSection(d, 'stocks', 'Stocks')];
+    return [booksSection(d),
+      ...Object.keys(traderRole).filter(lane => staffedLane(d, lane))
+        .map(lane => laneSection(d, lane, {polymarket: 'Polymarket', perps: 'Perps', stocks: 'Stocks'}[lane])),
+      ...(hasSeat(d, 'copy_desk') ? [copyBook(d), j7Signals(d), section('Copy desk · orders', copyFills(d))] : [])];
   }
 
-  function ledgerArchive(id, boundary) {
+  function ledgerArchive(id, d) {
+    const boundary = d.ledgerBoundary;
     if (!boundary || !['control', 'trading', 'coach', 'strategies', 'explorer', 'paper-labs'].includes(id)) return [];
-    const stamp = fin(boundary.started_at) ? new Date(boundary.started_at * 1000).toISOString() : null;
-    const parts = [stamp ? 'Current markets ledger since ' + stamp : 'Current markets ledger start unknown'];
-    if (boundary.archive_path) parts.push('Archive: ' + boundary.archive_path);
-    if (boundary.archive_path && !boundary.history) parts.push('History unavailable');
-    const sections = [section('Ledger boundary', el('p', parts.join(' · ')))];
     const history = boundary.history;
+    const date = fin(boundary.started_at) ? new Date(boundary.started_at * 1000) : null;
+    const sameDay = date?.toDateString() === new Date().toDateString();
+    const timeOptions = {hour: 'numeric', minute: '2-digit'};
+    const stamp = date?.toLocaleString(undefined, sameDay ? timeOptions : {...timeOptions, month: 'short', day: 'numeric'});
+    const text = stamp ? 'Paper trading records restarted at ' + stamp + (sameDay ? ' today.' : '.')
+      : 'The paper trading reset time is unavailable.';
+    const hasHistory = history && ['trading', 'coach', 'explorer', 'paper-labs'].includes(id);
+    const note = hasHistory ? ' Earlier records are marked “Before reset”.'
+      : boundary.archive_path && !history ? ' Earlier records are unavailable.' : '';
+    const sections = [section('Paper trading reset', el('p', text + note))];
     if (!history) return sections;
-    const archive = ' · archived before reset';
-    if (id === 'trading') sections.push(T('Closed positions' + archive, history.closes,
+    const archive = ' · Before reset';
+    if (id === 'trading') sections.push(T('Closed positions' + archive, history.closes?.filter(row => staffedLane(d, row.lane)),
       [['Closed', r => when(r.exit_at)], ['Lane', r => r.lane], ['Instrument', r => r.label ?? r.instrument],
         ['Net', r => usd(r.realized)]], 'No archived closes.', r => r.pos_id));
     if (id === 'coach') sections.push(
@@ -561,7 +583,7 @@
         const original = base.detail(d);
         const rest = original?.tagName === 'DIV' ? [...original.children].filter(n => !(id === 'trading' && /^(Stocks|Perps)$/.test(n.querySelector?.('h3')?.textContent ?? ''))) : [];
         const box = block();
-        box.append(...ledgerArchive(id, d.ledgerBoundary), ...mine, ...rest);
+        box.append(...ledgerArchive(id, d), ...mine, ...rest);
         return box;
       }});
     }
@@ -575,8 +597,12 @@
   Object.assign(F, {
     trading: d => [
       ['All books', 'screen', () => { const t = totals(d); return {figure: figure(t.total == null ? null : usd(t.total), 'PnL, realized and unrealized', t.total), lines: t.rows.slice(0, 4).map(r => [r.book, usd((r.realized ?? 0) + (r.unrealized ?? 0)), r.open != null ? r.open + ' open' : null].filter(Boolean).join(' · '))}; }],
-      ['Copy desk', 'screen', () => { const b = (S.books ?? [])[0]; return b ? {figure: figure(usd(b.total_usd), 'total, ' + b.open_n + ' open', b.total_usd), lines: [(S.signals ?? []).filter(s => s.side === 'buy').slice(0, 2).map(sigLine)].flat()} : []; }],
-      ['Markets books', 'paper', () => (d.mk?.paper_labs?.books ?? []).map(b => [b.lane, usd((b.realized_total ?? 0) + (b.unrealized_total ?? 0)), (b.open ?? []).length + ' open'].join(' · '))],
+      ...(hasSeat(d, 'copy_desk') ? [['Copy desk', 'screen', () => {
+        const b = S.books?.[0];
+        return b ? {figure: figure(usd(b.total_usd), 'total, ' + b.open_n + ' open', b.total_usd),
+          lines: (S.signals ?? []).filter(s => s.side === 'buy').slice(0, 2).map(sigLine)} : [];
+      }]] : []),
+      ['Markets books', 'paper', () => staffedBooks(d).map(b => [b.lane, usd((b.realized_total ?? 0) + (b.unrealized_total ?? 0)), (b.open ?? []).length + ' open'].join(' · '))],
     ],
     newsroom: [
       ['Latest stories', 'paper', d => (Array.isArray(d.mk?.newsroom?.wire) ? d.mk.newsroom.wire.slice(0, 4) : []).map(w => short(w.title, 52) + ' · ' + (ageOf(w.age_s) ?? ''))],
