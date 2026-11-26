@@ -498,6 +498,24 @@ def routes(cfg, dbs):
                           before=int(before) if before is not None else None, limit=int(limit),
                           book_id=None if book == 'all' else book)
 
+    def position_series_read(query, now):
+        """One open or closed position's chart series: pos_<id> is a lane position (markets ledger), any other id a paper order (the paper ledgers). Read-only."""
+        ids = query.get('pos_id') or []
+        if len(ids) != 1 or not isinstance(ids[0], str) or not re.fullmatch(r'[A-Za-z0-9_]{1,80}', ids[0]):
+            return dict(state='unknown', reason='pos_id_invalid')
+        pid = ids[0]
+        if not pid.startswith('pos_'):
+            from sniper_office.desk import position_series as DPS
+            return DPS.coin(ledgers, pid, now=now)
+        from sniper_office.markets import books as MB, common as MC, position_series as PS
+        led_path, feed_path = dbs.get('markets_ledger'), dbs.get('markets')
+        if not (led_path and Path(led_path).is_file()):
+            return dict(state='unknown', reason='markets_ledger_missing')
+        if not (feed_path and Path(feed_path).is_file()):
+            return dict(state='unknown', reason='markets_db_missing')
+        with closing(MC.ro(led_path)) as led, closing(MC.ro(feed_path)) as feed:
+            return PS.lane(feed, led, pid, now=now, pol=MB.policy())     # the same default policy the markets read values with
+
     def decisions_read(query, now):
         """Coin-desk decisions by ticket and the J7 copy stream joined to them (sniper_office.desk.decisions), read-only."""
         from sniper_office.desk import decisions as DC
@@ -523,6 +541,7 @@ def routes(cfg, dbs):
     gets = {'/api/office/tool-requests': lambda q, now: tool_requests(cfg['office_db'], now=now),
             '/api/office/proof': decision_proof,
             '/api/office/decisions': decisions_read,
+            '/api/office/position_series': position_series_read,
             '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, internal=internal,
                                                         epoch=active_epoch(cfg['office_db'])),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),
