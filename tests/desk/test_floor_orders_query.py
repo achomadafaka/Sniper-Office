@@ -3,7 +3,7 @@ def test_the_floor_orders_query_keeps_open_orders_ahead_of_capped_history(tmp_pa
     import json, sqlite3
     from pathlib import Path
     from sniper_office.desk import filler as FL
-    q = json.loads((Path(__file__).resolve().parents[1] / 'floor/sources.json').read_text())['queries']['orders']
+    q = json.loads((Path(__file__).resolve().parents[2] / 'floor/sources.json').read_text())['queries']['orders']
     led = tmp_path / 'l.db'
     c = FL.open_ledger(led)
     c.execute("INSERT INTO orders(order_id,book_id,epoch_id,mint,state,requested_at) VALUES('old_open','b','e','m0','open',1)")
