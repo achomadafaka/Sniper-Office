@@ -45,6 +45,20 @@ def _skip_source(raw):
     return 'not_scanner_ticket' if copied else None
 
 
+def _requested(cfg, seat, network, mint):
+    """The scalp seat's existing order request for this coin, or None (checked before the age rule so a crash replay
+    receipts the order that exists instead of a stale skip)."""
+    if seat is None:
+        return None
+    try:
+        with closing(P.ro(cfg['office_db'])) as conn:
+            row = conn.execute("SELECT request_id FROM desk_paper_requests WHERE kind='order' AND epoch_id=? AND actor_id=? AND network_id IS ? AND mint=? LIMIT 1",
+                               (seat.epoch, seat.actor, network, mint)).fetchone()
+    except sqlite3.OperationalError:   # no request table yet: nothing ordered
+        return None
+    return row[0] if row else None
+
+
 def _entries_today(conn, now):
     midnight = datetime.fromtimestamp(now, timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     return conn.execute("SELECT COUNT(*) FROM scalp_receipts WHERE outcome='queued' AND at>=?", (midnight,)).fetchone()[0]
@@ -74,8 +88,11 @@ def poll(conn, cfg, *, clock=time.time, order=P.paper_order):
         age = None if at is None else now - at
         outcome, reason, detail = 'skipped', None, None
         reason = _skip_source(raw)
+        prior = None if reason else _requested(cfg, seat, network, mint)
         if reason:
             pass
+        elif prior:
+            outcome, reason, detail = 'duplicate', 'coin_already_requested', dict(request_id=prior)
         elif age is None or not 0 <= age <= cfg['max_ticket_age_s']:
             reason = 'ticket_stale'
         elif CH.chain_of(network, network) not in cfg['networks']:

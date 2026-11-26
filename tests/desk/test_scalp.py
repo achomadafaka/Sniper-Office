@@ -101,3 +101,42 @@ def test_unreadable_ticket_inputs_fail_closed(tmp_path):
             d.commit()
         assert S.poll(conn, cfg, clock=lambda: NOW, order=_order(calls))[0]['reason'] == 'ticket_inputs_unreadable'
     assert calls == []
+
+
+def test_crash_replay_receipts_the_existing_request_not_a_stale_skip(tmp_path):
+    cfg, desk = _setup(tmp_path)
+    calls = []
+    with closing(sqlite3.connect(':memory:')) as conn:
+        S.poll(conn, cfg, clock=lambda: NOW, order=_order(calls))
+        _ticket(desk, 'fresh', NOW - 500)   # came back after downtime: ticket is past max age
+        with closing(sqlite3.connect(cfg['office_db'])) as office:   # the order was queued before the crash
+            office.execute('CREATE TABLE desk_paper_requests(request_id TEXT, kind TEXT, epoch_id TEXT, actor_id TEXT, network_id TEXT, mint TEXT)')
+            office.execute("INSERT INTO desk_paper_requests VALUES('r-fresh','order','office-v2','sc','solana',?)", (MINT,))
+            office.commit()
+        got, = S.poll(conn, cfg, clock=lambda: NOW, order=_order(calls))
+        assert (got['outcome'], got['reason']) == ('duplicate', 'coin_already_requested')
+        with closing(sqlite3.connect(cfg['office_db'])) as office:
+            assert office.execute('SELECT COUNT(*) FROM desk_paper_requests').fetchone()[0] == 1
+    assert calls == []
+
+
+def test_replay_against_real_paper_db_leaves_one_request_row(tmp_path):
+    cfg, desk = _setup(tmp_path)
+    policy = tmp_path / 'policy.json'
+    policy.write_text(json.dumps(dict(policy=dict(enabled=True, clip_usd=10.0, max_concurrent=5, sl_pct=15.0, tp_pct=20.0, max_hold_s=3600.0))))
+    cfg.update(book_policy=str(policy), ledger_epoch='scalp-1', review_gate=False)
+    with closing(sqlite3.connect(':memory:')) as conn:
+        S.poll(conn, cfg, clock=lambda: NOW)
+        _ticket(desk, 'fresh', NOW - 10)
+        first, = S.poll(conn, cfg, clock=lambda: NOW)
+        assert first['outcome'] == 'queued'
+        with conn:   # crash before the receipt committed: rewind the cursor and drop the receipt
+            conn.execute("UPDATE scalp_state SET v=0 WHERE k='last_row'")
+            conn.execute('DELETE FROM scalp_receipts')
+        replay, = S.poll(conn, cfg, clock=lambda: NOW + 600)   # back after the ticket went stale
+        assert (replay['outcome'], replay['reason']) == ('duplicate', 'coin_already_requested')
+        seat = S._seat(cfg, lambda: NOW)
+        direct = json.loads(P.paper_order(seat, 'fresh', 'again', thesis='t', disproof='d', exit_plan='e')['content'][0]['text'])
+        assert direct['state'] == 'duplicate'
+    with closing(sqlite3.connect(cfg['office_db'])) as office:
+        assert office.execute("SELECT COUNT(*) FROM desk_paper_requests WHERE kind='order'").fetchone()[0] == 1
