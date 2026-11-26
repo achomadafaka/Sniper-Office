@@ -541,6 +541,8 @@ def _queued(tools, kind, seal=None, **fields):
     detail = json.loads(json.dumps(fields.get('detail') or {}, default=str))   # the exact JSON form the row will hold, so the seal covers what is stored
     if kind == 'order':
         detail['book_id'] = book_id(tools)   # the host's book for this seat, inside the seal: a proof view filters on it, not on the epoch
+        if isinstance(getattr(tools, 'host_detail', None), dict):   # set only by host_order (the omo pipeline), never by a seat's tool call
+            detail['pipeline'] = tools.host_detail
     if seal is not None:
         try:
             detail['seal'] = SL.persist(SL.config_path(tools.cfg, path_of(tools, 'desk_db') or '.'), _request(tools, kind, request_id, at, fields, detail), seal[0], seal[1])
@@ -779,3 +781,29 @@ def paper_exit(tools, order_id, reason):
     except sqlite3.IntegrityError:
         return refused('exit_already_requested')
     return out(dict(state='queued', request_id=request_id, order_id=order_id, filled=False, note=NOT_FILLED))
+
+
+class _HostSeat:
+    """The omo pipeline's stand-in for a seat's tools: the omo seat's config and roster row, the host clock. host_detail rides into the sealed request."""
+    def __init__(self, cfg, actor, epoch, incarnation, clock, host_detail):
+        self.cfg, self.actor, self.epoch, self.incarnation, self.clock, self.db_path, self.host_detail = cfg, actor, epoch, incarnation, clock, cfg['office_db'], host_detail
+
+
+def host_order(cfg, actor, ticket_id, verdict, cycle_id, *, clock=None):
+    """The omo pipeline's one order path (host side): paper_order for the omo seat's roster row, so every rail, the omo gate, crowd heat (host-read), the seal and the
+    queue are the seat path's own. The model's verdict supplies the plan text only; its fomo number is recorded as commentary (pipeline.model_fomo) and never gates.
+    Returns paper_order's result dict."""
+    import time as _time
+    if not isinstance(cycle_id, str) or not cycle_id or len(cycle_id) > 128 or not isinstance(verdict, dict):
+        raise ValueError('bad_arguments')
+    with closing(sqlite3.connect(cfg['office_db'], timeout=5)) as conn:
+        row = conn.execute('SELECT role,epoch_id,sealed,incarnation FROM office_v2_roster WHERE actor_id=?', (actor,)).fetchone()
+    if row is None or row[0] != 'omo' or row[2]:
+        return dict(state='refused', reason='pipeline_seat_not_omo')
+    fomo = verdict.get('fomo')
+    seat = _HostSeat(cfg, actor, row[1], row[3], clock or _time.time,
+                     dict(cycle_id=cycle_id, model=str(verdict.get('model') or '')[:64] or None, model_fomo=fomo if type(fomo) in (int, float) else None))
+    line = lambda k, d: (str(verdict.get(k) or '').strip().replace('\n', ' ') or d)[:400]
+    doc = paper_order(seat, ticket_id, ('omo pipeline ' + cycle_id)[:160], thesis=line('thesis', 'omo verdict buying'), disproof=line('invalidation', 'omo invalidation not stated'),
+                      exit_plan='omo exit profile (frozen at order); Office catastrophe backstop and max hold')
+    return json.loads(doc['content'][0]['text'])

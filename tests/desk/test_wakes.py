@@ -234,3 +234,11 @@ def test_an_early_watch_confirmed_pass_wakes_first_once_with_a_fresh_sheet(tmp_p
     assert WK.source(s, True) is None
     off = FakeSeat(tmp_path / 'o' if (tmp_path / 'o').mkdir() is None else None, role='omo', desk_db=path)
     assert (WK.source(off, True) or {}).get('type') != 'early_watch'
+
+
+def test_a_watch_ticket_is_never_a_cycle_skip_even_with_only_an_mcap_kill():
+    blob = json.dumps(dict(evidence=dict(checks=dict(mcap=dict(status='kill')))))
+    row = lambda verdict, reason: ('t', 'm', 'p', 'ts', blob, 'solana', 1, verdict, reason)
+    assert WK._worth_a_look(row('SKIP', 'kill:mcap:mcap_safety')) is True
+    assert WK._worth_a_look(row('WATCH', 'kill:mcap:mcap_safety')) is False
+    assert WK._worth_a_look(row('WATCH', 'unknown:top10')) is False and WK._worth_a_look(row('SKIP', 'unknown:top10')) is True

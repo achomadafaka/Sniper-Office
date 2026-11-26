@@ -264,3 +264,22 @@ def test_omo_presence_on_a_live_reread_uses_the_presence_helper_and_unknown_is_n
     assert d['reason'] == 'omo_gate:public_presence' and next(r for r in d['rules'] if r['id'] == 'public_presence')['detail'] == 'unknown'
     d, _ = run('empty', dict(listed_links=[], presence_state='known', presence_sources={}))
     assert d['reason'] == 'omo_gate:public_presence' and next(r for r in d['rules'] if r['id'] == 'public_presence')['detail'] != 'unknown'
+
+
+def test_the_pipeline_orders_through_paper_order_with_the_cycle_sealed_and_model_fomo_only_as_commentary(tmp_path, monkeypatch):
+    ev = fresh(real('jacket'), 300)
+    ev['market']['listed_links'] = [dict(kind='social', url='https://x.com/a')]
+    t = env(tmp_path, monkeypatch, ev, omo=dict(OMO, gate=True), heat=Heat(50.))
+    conn = sqlite3.connect(t.db_path)
+    conn.execute("UPDATE office_v2_roster SET role='omo'"); conn.commit(); conn.close()
+    cfg = dict(t.cfg, office_db=str(t.db_path))
+    d = P.host_order(cfg, t.actor, 'a', dict(thesis='breakout with buyers', invalidation='loses the pool', fomo=99, model='claude-opus-5-5'), 'cyc-1', clock=lambda: NOW)
+    assert d['state'] == 'queued', d
+    detail = json.loads(sqlite3.connect(t.db_path).execute('SELECT detail_json FROM desk_paper_requests').fetchone()[0])
+    assert detail['pipeline'] == dict(cycle_id='cyc-1', model='claude-opus-5-5', model_fomo=99) and detail['plan']['thesis'] == 'breakout with buyers'
+    doc = json.loads(seals_rows(tmp_path)[0][1])
+    assert doc['request']['detail']['pipeline']['cycle_id'] == 'cyc-1'
+    assert next(g for g in doc['gate_results'] if g['id'] == 'crowd_heat')['pass'] is True   # host heat 50 gates; the model's 99 (out of range) does not
+    conn = sqlite3.connect(t.db_path)
+    conn.execute("UPDATE office_v2_roster SET role='scout'"); conn.commit(); conn.close()
+    assert P.host_order(cfg, t.actor, 'a', dict(thesis='x'), 'cyc-2', clock=lambda: NOW)['reason'] == 'pipeline_seat_not_omo'

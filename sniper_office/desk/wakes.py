@@ -80,7 +80,7 @@ def _passing(seat, now, max_age_s):
 def _worth_a_look(row):
     """A scanner SKIP the trading seat should still see: its data was unverified, or the only kill in its original evidence is the mcap band."""
     verdict, reason = row[7], row[8] or ''
-    if verdict == 'PASS':
+    if verdict != 'SKIP':     # PASS has its own wakes; WATCH wakes only when the early-watch collector promotes it
         return False
     if P.ticket_status(verdict, reason) == 'unverified':
         return True
