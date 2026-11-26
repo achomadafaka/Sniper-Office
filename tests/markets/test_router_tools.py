@@ -358,3 +358,40 @@ def test_office_books_reads_every_book(dbs):
     led.execute("INSERT INTO bk_positions(pos_id,book_id,lane,instrument,side,qty,entry_price,entry_at,leverage,margin,notional,status,realized,exit_at,exit_reason) VALUES('p1','b1','perps','hl:BTC','long',1,1,1,2,50,100,'closed',-2.5,5,'stop_loss')")
     d, err = call('office_books', FakeTools(tmp))
     assert not err and d['books'][0]['realized'] == -2.5 and d['books'][0]['latest_closes'][0]['exit_reason'] == 'stop_loss' and d['books'][0]['wins'] == 0
+
+
+def test_perp_bars_are_closed_hyperliquid_candles_oldest_first_with_costs_and_unknown_when_the_venue_fails(dbs, fake):
+    # The researcher asked for 201+ contiguous completed BTC perp bars per interval for rule back-tests.
+    feed, led, tmp = dbs
+    span = 300
+    start = int(NOW) // span * span - 300 * span
+    candles = [dict(t=(start + i * span) * 1000, T=(start + (i + 1) * span) * 1000 - 1, s='BTC', i='5m', o='1', h='2', l='0.5', c='1.5', v='3', n=4) for i in range(301)]   # the last one is still open
+    fake.routes['https://api.hyperliquid.xyz/info'] = ('candleSnapshot', candles)
+    d, err = call('perp_bars', FakeTools(tmp), coin='BTC', interval='5m', n=250)
+    assert not err and d['state'] == 'known' and d['bar_timezone'] == 'UTC' and d['columns'] == ['start_ts', 'open', 'high', 'low', 'close', 'volume', 'trades']
+    assert len(d['rows']) == 250 and d['rows'][-1][0] == start + 299 * span and d['rows'][0][0] < d['rows'][-1][0] and d['contiguous'] is True
+    assert d['costs']['fee_bps'] is not None and 'funding' in d['costs']['note']
+    assert call('perp_bars', FakeTools(tmp), coin='BTC', interval='7m')[0]['reason'] == 'interval_unsupported'
+    fake.routes['https://api.hyperliquid.xyz/info'] = ('candleSnapshot', OSError('down'))
+    assert call('perp_bars', FakeTools(tmp), coin='BTC', interval='1h')[0]['state'] == 'unknown'
+
+
+def test_video_transcript_pages_timestamped_caption_lines_and_refuses_bad_ids(dbs, monkeypatch):
+    # The researcher could only see a video's title and description, not the spoken rule text.
+    feed, led, tmp = dbs
+    events = [dict(tStartMs=0, dDurationMs=9e6)] + [dict(tStartMs=i * 4000, segs=[dict(utf8='rule %d says buy when RSI under 30' % i)]) for i in range(2000)]
+    runs = []
+
+    def fake_run(vid, folder):
+        runs.append(vid)
+        (folder / (vid + '.en.json3')).write_text(json.dumps(dict(events=events)))
+        return None
+    monkeypatch.setattr(T, '_fetch_captions', fake_run)
+    d, err = call('video_transcript', FakeTools(tmp), video_id='sm4CHgiNiog')
+    assert not err and d['state'] == 'known' and d['lines'][0] == '[00:00] rule 0 says buy when RSI under 30' and d['total_lines'] == 2000 and d['next_offset']
+    d2, _ = call('video_transcript', FakeTools(tmp), video_id='sm4CHgiNiog', offset=d['next_offset'])
+    assert d2['lines'][0].startswith('[%s]' % T._mmss(d['next_offset'] * 4)) and runs == ['sm4CHgiNiog']          # cached: fetched once
+    assert call('video_transcript', FakeTools(tmp), video_id='../etc/passwd')[0]['reason'] == 'video_id_invalid'
+    monkeypatch.setattr(T, '_fetch_captions', lambda vid, folder: 'rate_limited')
+    d = call('video_transcript', FakeTools(tmp), video_id='CSXghGU-YPg')[0]
+    assert d['reason'] == 'rate_limited' and d['retry_after_s'] == 900
