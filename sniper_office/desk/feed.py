@@ -27,6 +27,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from . import chains as CH
+from . import omo as OMO
 from . import rugcheck as RC
 from .rugcheck import check
 
@@ -295,13 +296,26 @@ def market_checks(pair, now, cfg, at):
         checks['chart'] = check('unknown', 'age_or_activity_unknown', src, at, pair_created_at_ms=created)
     else:
         age = now - created / 1000.
-        old = age > cfg['max_pair_age_s']
+        use_omo_age = cfg.get('omo_newborn_fade') is True
+        price_change = pair.get('priceChange')
+        change = num(price_change.get('h1')) if use_omo_age and isinstance(price_change, dict) else None
+        fade = use_omo_age and OMO.newborn_fading(age / 3600, change or 0.)
+        max_age = None if use_omo_age else cfg['max_pair_age_s']
+        old = max_age is not None and age > max_age
         b5, s5 = num(txns.get('buys')), num(txns.get('sells'))
         prints = None if b5 is None or s5 is None else b5 + s5   # a missing count is unknown, never 0 (a provider 0 stays 0)
         # Sniper's chart rule: fewer than 2 recent prints is an unknown chart (chart_60s_prints_lt_2), never a pass; here the window is the provider's m5 count
         quiet = prints is not None and prints < cfg['min_prints_m5']
-        checks['chart'] = check('unknown' if prints is None else 'kill' if old else 'unknown' if quiet else 'pass', 'm5_txns_missing' if prints is None else 'pair_too_old' if old else 'chart_prints_lt_2' if quiet else 'age_and_activity_present', src, at, age_s=round(age), max_age_s=cfg['max_pair_age_s'],
+        status, reason = (
+            ('kill', 'not_newborn_fade') if fade else
+            ('unknown', 'm5_txns_missing') if prints is None else
+            ('kill', 'pair_too_old') if old else
+            ('unknown', 'chart_prints_lt_2') if quiet else ('pass', 'age_and_activity_present')
+        )
+        checks['chart'] = check(status, reason, src, at, age_s=round(age), max_age_s=max_age,
                                 txns_m5=txns, prints_m5=prints, min_prints_m5=cfg['min_prints_m5'])
+        if use_omo_age:
+            checks['chart']['chg1h_pct'] = change
     buys, sells = (num(txns.get(k)) if isinstance(txns, dict) else None for k in ('buys', 'sells'))
     if buys is not None and sells is not None and buys >= 20 and sells == 0:
         checks['flow'] = check('kill', 'buys_without_sells', src, at, buys_m5=buys, sells_m5=sells)
@@ -486,7 +500,8 @@ class Feed:
         evidence = dict(network_id='solana', mint=mint, pool=pool, known_at=datetime.fromtimestamp(claim['fetched_at'], timezone.utc).isoformat(), checks=checks,
                         market=market,
                         discovery=dict(source=source, **claim), policy=dict(round_trip_loss_pct_max=self.cfg['round_trip_loss_pct_max'], liq_min_quote_sol=self.cfg['liq_min_quote_sol'], mcap_safety=self.cfg['mcap_safety'],
-                                                                         max_pair_age_s=self.cfg['max_pair_age_s'], probe_sol=self.cfg['probe_sol']))
+                                                                         max_pair_age_s=None if self.cfg.get('omo_newborn_fade') is True else self.cfg['max_pair_age_s'],
+                                                                         probe_sol=self.cfg['probe_sol']))
         ticket_id = 'office:feed:' + hashlib.sha256(('solana:%s:%s' % (mint, pool)).encode()).hexdigest()[:32]
         return dict(ticket_id=ticket_id, network_id='solana', mint=mint, pool=pool, verdict=v, reason=reason,
                     ts=datetime.fromtimestamp(now, timezone.utc).isoformat(),

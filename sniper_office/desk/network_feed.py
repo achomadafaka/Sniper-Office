@@ -153,7 +153,7 @@ class Scanner:
             written += self.observe(spec, mint, pool, created, key, refresh=bool(previous and previous[1]))
         return written
 
-    def evaluate(self, spec, mint, pool, *, source='geckoterminal:new_pools', created=None, refresh=False):
+    def evaluate(self, spec, mint, pool, *, source='geckoterminal:new_pools', created=None, refresh=False, advisory=()):
         snap, fetched, why = self.pair_reader(mint=mint, pool=pool, chain=spec.id)
         now = self.clock()
         holders = dict(status='unknown', reason='market_data_or_liquidity_unavailable')
@@ -195,7 +195,10 @@ class Scanner:
             if self.metadata_net is not None and not refresh:
                 evidence['checks']['sell_probe'] = evm_sell.probe(self.metadata_net, spec.id, mint, pool, self.clock())
             numbers = dict(rugrails.rug_numbers(evidence, market_cut, now), network=spec.id)
-            hit = rugrails.rug_refusal(self.rails, numbers)
+            notes = []
+            hit = rugrails.rug_refusal(self.rails, numbers, advisory, notes if advisory else None)
+            if notes:
+                evidence['would_block'] = notes
             reason = hit[0] if hit else None
             if (evidence['checks'].get('sell_probe') or {}).get('status') == 'kill':
                 reason = 'kill:sell_probe:simulated_sell_blocked'

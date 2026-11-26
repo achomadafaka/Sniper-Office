@@ -81,8 +81,14 @@ class TicketWriter:
         row = db.execute("SELECT verdict,reason FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter'", (rid,)).fetchone()
         return (rid, *row) if row is not None else None
 
+    def _omo_policy(self):
+        if self.cfg.get('ledger_epoch') == 'omo-1' and self.cfg.get('book_policy'):
+            return common.load_config(Path(self.cfg['book_policy']))['policy']
+        return {}
+
     def _solana(self, mint, pool, source, clock):
-        cfg = dict(self._config('desk_feed'), desk_db=str(self.desk))
+        cfg = dict(self._config('desk_feed'), desk_db=str(self.desk),
+                   omo_newborn_fade=self._omo_policy().get('omo_newborn_fade') is True)
         if self.cfg.get('cluster_watch_db'):
             cfg['cluster_watch_db'] = self.cfg['cluster_watch_db']
         collector = Feed(cfg, clock=clock)
@@ -107,4 +113,6 @@ class TicketWriter:
         _proofs.CLOCK_FILE = self.cfg.get('clock_file') or cfg.get('clock_file')
         scanner = network_feed.Scanner(db, watch_path, rails=policy['policy']['rug_rails'],
                                        clock=clock, metadata_net=market.net())
-        return scanner.evaluate(spec, mint, pool, source=source)
+        advisory = self._omo_policy().get('rug_rails_advisory')
+        return scanner.evaluate(spec, mint, pool, source=source,
+                                advisory=tuple(key for key in advisory if isinstance(key, str)) if isinstance(advisory, list) else ())

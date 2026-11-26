@@ -44,13 +44,17 @@ def _rule(rule_id, passed, detail):
     return dict(id=rule_id, **{'pass': passed is True}, detail='unknown' if passed is None else detail)
 
 
+def newborn_fading(age_hours, change_1h_pct):
+    return 0 < age_hours < 24 and change_1h_pct < -15
+
+
 def entry_rules(n):
     """Market-evidence gate results in source order. Missing fields refuse."""
     liquidity = _number(n.get('liquidity_usd'))
     volume = _number(n.get('vol1h_usd'))
     buys = _number(n.get('buys1h'))
     sells = _number(n.get('sells1h'))
-    age = _number(n.get('age_h'))
+    age = _number(n.get('age_h'), signed=True)
     change = _number(n.get('chg1h_pct'), signed=True)
     heat = _number(n.get('fomo'))
     heat = heat if heat is not None and heat <= 100 else None
@@ -65,7 +69,7 @@ def entry_rules(n):
               f'1h volume USD {volume} (minimum 8000)'),
         _rule('buy_pressure', None if buys is None or sells is None or not (buys or sells) else buys > sells,
               f'1h buys {buys}, sells {sells}'),
-        _rule('not_newborn_fade', None if age is None or change is None else not (age < 24 and change < -15),
+        _rule('not_newborn_fade', None if age is None or change is None else not newborn_fading(age, change),
               f'age {age}h, 1h price change {change}%'),
         _rule('public_presence', bool(socials or site) if presence_known else None,
               'provider lists public links' if socials or site else 'provider lists no public links'),

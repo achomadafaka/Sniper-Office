@@ -92,3 +92,88 @@ def test_evm_writer_runs_network_filter_before_recording_pass(tmp_path, monkeypa
     rid, verdict, reason = writer.ticket_for_pair('base', mint, pool, 'omo_screen', NOW)
     assert rid and (verdict, reason) == ('SKIP', 'rug_rail:liquidity_usd')
     assert observed == [dict(mint=mint, pool=pool, chain='base')]
+
+
+def test_only_opted_in_omo_book_replaces_the_age_kill(rig, monkeypatch):
+    from sniper_office.desk import candidate_tickets as T
+
+    world, make, _, root = rig
+    original = make()
+    config = root / 'desk_feed.json'
+    config.write_text(json.dumps(original.cfg))
+    original.db.close()
+    book = root / 'book_policy_omo.json'
+    book.write_text(json.dumps(dict(policy=dict(omo_newborn_fade=True))))
+    change = [-40]
+    original_pair = world.pair
+    monkeypatch.setattr(world, 'pair', lambda: dict(original_pair(), priceChange={'h1': change[0]}))
+
+    def collector(cfg, clock):
+        active = make(**cfg)
+        get = active.net.get
+        monkeypatch.setattr(active.net, 'get', lambda url, body=None:
+                            ({'pairs': [world.pair()]}, None) if '/latest/dex/pairs/' in url else get(url, body))
+        return active
+
+    monkeypatch.setattr(T, 'Feed', collector)
+    cfg = dict(desk_db=original.cfg['desk_db'], desk_feed_config=str(config), book_policy=str(book))
+    omo = T.TicketWriter(dict(cfg, ledger_epoch='omo-1'), clock=lambda: NOW)
+    other = T.TicketWriter(dict(cfg, ledger_epoch='default'), clock=lambda: NOW)
+    world.created_ms = (NOW - 383 * 3600) * 1000
+    assert omo.ticket_for_pair('solana', MINT, POOL, 'omo_screen', NOW)[1:] == ('PASS', 'pass')
+    assert other.ticket_for_pair('solana', MINT, POOL, 'omo_screen', NOW + 1)[1:] == ('SKIP', 'kill:chart:pair_too_old')
+    world.created_ms = (NOW - 2 * 3600) * 1000
+    assert omo.ticket_for_pair('solana', MINT, POOL, 'omo_screen', NOW + 2)[1:] == ('SKIP', 'kill:chart:not_newborn_fade')
+    change[0] = -15
+    assert omo.ticket_for_pair('solana', MINT, POOL, 'omo_screen', NOW + 3)[1:] == ('PASS', 'pass')
+    change[0] = -40
+    world.created_ms = (NOW + 4 - 24 * 3600) * 1000
+    assert omo.ticket_for_pair('solana', MINT, POOL, 'omo_screen', NOW + 4)[1:] == ('PASS', 'pass')
+
+
+def test_exact_evm_ticket_honors_omo_advisories_but_keeps_danger_rails(tmp_path, monkeypatch):
+    from sniper_office.desk import candidate_tickets as T
+
+    mint, pool = '0x' + '1' * 40, '0x' + '2' * 40
+    config = tmp_path / 'network_feed.json'
+    book = tmp_path / 'book_policy_omo.json'
+    book.write_text(json.dumps(dict(policy=dict(
+        rug_rails=dict(bundled_pct_max=30, round_trip_loss_pct_max=8, liquidity_usd_min=15000),
+        rug_rails_advisory=['top10_pct_max', 'holders_min', 'bundled_pct_max', 'round_trip_loss_pct_max',
+                            'liquidity_usd_min', 'blacklist']))))
+    config.write_text(json.dumps(dict(book_policy=str(book), networks=[dict(id='elysium', gecko='elysium')])))
+    snap = dict(pair=pool, price_usd=.01, liquidity_usd=30000, market_cap_usd=80000,
+                volume_usd=dict(h24=60000), pair_created_at_ms=(NOW - 3600) * 1000)
+    stored = dict(blacklist=dict(hits=[]), bundle=dict(bundled_pct=5))
+    sale = dict(status='pass', round_trip_loss_pct=2)
+    scanner = T.network_feed.Scanner
+    monkeypatch.setattr(T.network_feed, 'Scanner', lambda *a, **kw: scanner(
+        *a, pair_reader=lambda **args: (snap, NOW, None),
+        holder_reader=lambda *args: dict(status='unknown'), **kw))
+    monkeypatch.setattr(T.CW, 'entry_checks', lambda *args: stored)
+    monkeypatch.setattr(T.network_feed.evm_sell, 'probe', lambda *args: sale)
+    cfg = dict(desk_db=str(tmp_path / 'desk.db'), network_feed_config=str(config), book_policy=str(book))
+    omo = T.TicketWriter(dict(cfg, ledger_epoch='omo-1'), clock=lambda: NOW)
+    other = T.TicketWriter(dict(cfg, ledger_epoch='default'), clock=lambda: NOW)
+
+    ticket, result, why = omo.ticket_for_pair('elysium', mint, pool, 'omo_screen', NOW)
+    assert (result, why) == ('PASS', 'network_hard_filter_pass')
+    with closing(sqlite3.connect(cfg['desk_db'])) as conn:
+        raw, = conn.execute('SELECT inputs_json FROM desk_tickets WHERE ticket_id=?', (ticket,)).fetchone()
+    assert {note['reason'] for note in json.loads(raw)['evidence']['would_block']} == {
+        'would_block:rug_check_unknown:top10_pct', 'would_block:rug_check_unknown:holders',
+    }
+    assert other.ticket_for_pair('elysium', mint, pool, 'omo_screen', NOW + 1)[1:] == (
+        'SKIP', 'rug_check_unknown:top10_pct')
+
+    cases = [
+        (stored['blacklist'], 'hits', [{'kind': 'creator'}], 'blacklisted:creator'),
+        (stored['bundle'], 'bundled_pct', 50, 'rug_rail:bundled_pct'),
+        (snap, 'liquidity_usd', 10000, 'rug_rail:liquidity_usd'),
+        (sale, 'round_trip_loss_pct', 10, 'rug_rail:round_trip_loss_pct'),
+    ]
+    for i, (target, key, value, outcome) in enumerate(cases, 2):
+        old = target[key]
+        target[key] = value
+        assert omo.ticket_for_pair('elysium', mint, pool, 'omo_screen', NOW + i)[1:] == ('SKIP', outcome)
+        target[key] = old
