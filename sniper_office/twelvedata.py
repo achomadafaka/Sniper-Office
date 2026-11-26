@@ -93,7 +93,7 @@ def bars(doc, params, now):
     rows = rows[:params.get('_want', MAX_ROWS)][::-1]
     base = dict(state='ok', source='twelvedata', untrusted_data=True, fetched_at=now, symbol=meta.get('symbol'), interval=params.get('interval'), bar_timezone=tz_name,
                 instrument_type=meta.get('type'), exchange=meta.get('exchange'), columns=COLUMNS, open_bars_dropped=open_n,
-                note='Twelve Data listings: a symbol is that listing, e.g. ES is Eversource Energy stock, not CME E-mini futures (futures are not supported). Bars carry no fees, spread or funding.')
+                note='Twelve Data listings: a symbol is that listing, e.g. ES is Eversource Energy stock, not CME E-mini futures (use futures_bars for ES=F). Bars carry no fees, spread or funding.')
     dropped = 0
     while rows and len(json.dumps(dict(base, rows=rows, rows_dropped_to_fit=dropped), default=str)) > MAX_OUTPUT:
         rows, dropped = rows[1:], dropped + 1

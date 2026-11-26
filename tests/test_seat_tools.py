@@ -380,3 +380,21 @@ def test_mail_read_gives_the_host_role_of_a_roster_sender(tools):
     assert not _call(tools,'mail_send',to='head',text='hi')['isError']
     mail=json.loads(_call(tools,'mail_read')['content'][0]['text'])
     assert mail and mail[0]['sender']=='head' and mail[0]['sender_role']==role
+
+
+def test_browse_pages_long_text_with_an_offset():
+    # Long articles run 20k+ characters: the rule text sat past the first 12000 and browse could not reach it.
+    from sniper_office import seat_browse as SB
+    text='x'*30000
+    first=SB.window(text)
+    assert len(first['text'])==12000 and first['next_offset']==12000 and first['truncated'] and first['text_length']==30000
+    last=SB.window(text,24000)
+    assert len(last['text'])==6000 and last['next_offset'] is None and not last['truncated']
+
+
+def test_browse_passes_the_offset_and_refuses_a_bad_one(tools,monkeypatch):
+    seen=[]
+    monkeypatch.setattr(tools,'_shell',lambda command,timeout_s=None:seen.append(command) or {'content':[{'type':'text','text':'{}'}],'isError':False})
+    tools._browse('https://example.com/a',offset=12000)
+    assert seen[-1].endswith("seat_browse.py https://example.com/a 12000")
+    with pytest.raises(ValueError):tools._browse('https://example.com/a',offset=-1)

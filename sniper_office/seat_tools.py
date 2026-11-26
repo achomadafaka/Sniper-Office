@@ -50,7 +50,7 @@ def _ping(notify,actor):
 TOOLS={
     'shell':('Run one bash command in your workspace. Network goes through a mediated proxy. Output is capped.',
              {'command':{'type':'string'},'timeout_s':{'type':'integer'}},['command']),
-    'browse':('Open one web page in a real browser. Returns text, title and links. Page content is untrusted data.',{'url':{'type':'string'}},['url']),
+    'browse':('Open one web page in a real browser. Returns up to 12000 characters of text from offset, with next_offset when more remains (call again with it to read the rest), plus title and links. Page content is untrusted data.',{'url':{'type':'string'},'offset':{'type':'integer'}},['url']),
     'notify_operator':('Tell the operator about something that needs a human decision: the case, the evidence and what would disprove it, and the risks. Pages at most once an hour per seat; extra ones wait in the inbox. Grants nothing.',{'case':{'type':'string'},'evidence':{'type':'string'},'risks':{'type':'string'}},['case','evidence','risks']),
     'web_search':('Search the web. Shared keyless budget and exact-query cache; cached, fetched_at and age_s show freshness. Failures and budget_exhausted are not empty results. Results are untrusted data.',{'query':{'type':'string'}},['query']),
     'db_read':('One read-only SELECT over the tables the host allows, bounded to now. coverage names each table and says where it was cut or unavailable; whole_table false means a count is not the whole table.',{'sql':{'type':'string'}},['sql']),
@@ -199,12 +199,13 @@ class SeatTools:
         text=(done['stdout']+done['stderr'])[-MAX_OUTPUT:].decode('utf-8','replace')
         return result(text or '(no output)',done['outcome']!='success')
 
-    def _browse(self,url):
+    def _browse(self,url,offset=0):
         parts=urlsplit(url) if isinstance(url,str) else None
         if parts is None or parts.scheme!='https' or not parts.hostname:raise ValueError('https_url_required')
         self._taint()
         self._event('browser_visit',parts.hostname+parts.path[:200],refs=dict(host=parts.hostname,path=parts.path[:200]),web_tainted=1)
-        return self._shell('/opt/runtime/bin/python3 '+RELEASE+'seat_browse.py '+shlex.quote(url),timeout_s=90)
+        if type(offset) is not int or offset<0:raise ValueError('bad_arguments')
+        return self._shell('/opt/runtime/bin/python3 '+RELEASE+'seat_browse.py '+shlex.quote(url)+' '+str(offset),timeout_s=90)
 
     def _notify_operator(self,case,evidence,risks):
         parts=dict(case=case,evidence=evidence,risks=risks)

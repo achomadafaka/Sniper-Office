@@ -395,3 +395,18 @@ def test_video_transcript_pages_timestamped_caption_lines_and_refuses_bad_ids(db
     monkeypatch.setattr(T, '_fetch_captions', lambda vid, folder: 'rate_limited')
     d = call('video_transcript', FakeTools(tmp), video_id='CSXghGU-YPg')[0]
     assert d['reason'] == 'rate_limited' and d['retry_after_s'] == 900
+
+
+def test_futures_bars_give_closed_es_bars_build_4h_from_full_hours_and_say_there_is_no_paper_lane(dbs, fake):
+    feed, led, tmp = dbs
+    h0 = int(NOW) // 14400 * 14400 - 300 * 3600
+    ts = [h0 + i * 3600 for i in range(301)]                     # the last hour is still open
+    q = dict(open=[1.0] * 301, high=[float(i) for i in range(301)], low=[0.5] * 301, close=[1.5] * 301, volume=[10] * 301)
+    chart = dict(chart=dict(error=None, result=[dict(meta=dict(symbol='ES=F', instrumentType='FUTURE', exchangeTimezoneName='America/New_York'), timestamp=ts, indicators=dict(quote=[q]))]))
+    fake.routes['https://query1.finance.yahoo.com/v8/finance/chart/ES%3DF'] = chart
+    d, err = call('futures_bars', FakeTools(tmp), symbol='ES=F', interval='1h', n=250)
+    assert not err and d['state'] == 'known' and len(d['rows']) == 250 and d['rows'][-1][0] == ts[-2] and d['instrument_type'] == 'FUTURE'
+    assert 'CME Globex' in d['session'] and d['paper_lane'] is None
+    d4, _ = call('futures_bars', FakeTools(tmp), symbol='ES=F', interval='4h', n=300)
+    assert all(r[0] % 14400 == 0 for r in d4['rows']) and d4['rows'][0][2] == 3.0 and d4['rows'][0][6] == 4 and d4['aggregated_from'] == '1h'      # high of its 4 hours
+    assert call('futures_bars', FakeTools(tmp), symbol='ES=F;rm', interval='1h')[0]['reason'] == 'symbol_invalid'
