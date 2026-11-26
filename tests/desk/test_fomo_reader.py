@@ -1,0 +1,89 @@
+
+from sniper_office.desk import fomo_reader as F, seals
+from sniper_office.plugins import load
+
+MINT = 'So11111111111111111111111111111111111111112'
+OTHER = '11111111111111111111111111111111'
+ACTOR = 'actor'
+EPOCH = 'epoch'
+AT = 1000
+
+
+def add_seal(path, mint=MINT, passed=True, at=AT):
+    seals.persist(path, dict(request_id=f'{mint}-{at}', kind='order', mint=mint, network_id='solana',
+                             actor_id=ACTOR, epoch_id=EPOCH, pool='pool', at=at),
+                  [{'id':'rug_rails', 'pass':passed}], {})
+
+
+def secret(tmp_path, mode=0o600):
+    path = tmp_path / 'fomo.env'
+    path.write_text(F.ENV_KEY + '=test-refresh\n# keep\n')
+    path.chmod(mode)
+    return path
+
+
+def test_host_only_and_opt_in(tmp_path):
+    cfg = dict(plugins=['sniper_office.desk.fomo_reader'], desk_db=str(tmp_path / 'desk.db'),
+               fomo_env=str(tmp_path / 'fomo.env'))
+    assert not load(dict(cfg, role='researcher')).tools
+    assert not load(dict(cfg, role='scout', fomo_env=None)).tools
+    assert set(load(dict(cfg, role='scout')).tools) == {'fomo_theses'}
+
+
+def test_gate_rotation_rate_cache_and_redaction(tmp_path):
+    store = tmp_path / 'seals.db'
+    add_seal(store)
+    add_seal(store, OTHER)
+    env = secret(tmp_path)
+    now = [AT]
+    calls = []
+
+    def request(url, headers, body=None):
+        calls.append(url)
+        if url == F.SESSIONS:
+            assert body == {'refresh_token': 'test-refresh'}
+            now[0] += 7
+            return 200, dict(token='test-access', refresh_token='next-refresh')
+        assert headers['authorization'] == 'Bearer test-access'
+        return 200, {'responseObject': {'items': [
+            {'tokenAddress': MINT, 'userHandle': 'tester', 'createdAt': '2026-11-25T12:00:00Z',
+             'authorTrade': {'usdValue': 20, 'realizedPnlUsd': -1},
+             'comment': {'comment': 'a thesis mentions test-access and next-refresh'}},
+            {'tokenAddress': 'wrong', 'userHandle': 'wrong'},
+        ]}}
+
+    r = F.Reader(env, store, request=request, clock=lambda: now[0], timer=lambda: now[0])
+    assert r.read(MINT, 'other-actor', EPOCH, AT)['reason'] == 'rug_pass_required'
+    assert not calls
+    doc = r.read(MINT, ACTOR, EPOCH, AT)
+    assert doc['state'] == 'known' and len(doc['theses']) == 1
+    row = doc['theses'][0]
+    assert (row['author'], row['position_size_usd'], row['realized_pnl_usd'], row['unrealized_pnl_usd']) == ('tester', 20, -1, None)
+    assert 'test-access' not in str(doc) and 'next-refresh' not in str(doc)
+    assert env.read_text() == F.ENV_KEY + '=next-refresh\n# keep\n'
+    assert env.stat().st_mode & 0o777 == 0o600
+    assert r.read(MINT, ACTOR, EPOCH, AT+1) == doc
+    now[0] = AT + 12
+    assert r.read(OTHER, ACTOR, EPOCH, AT+12)['reason'] == 'rate_limited'
+    assert len(calls) == 2
+    now[0] = AT + 17
+    assert r.read(OTHER, ACTOR, EPOCH, AT+17)['reason'] == 'mint_unverified'
+    assert len(calls) == 3 and calls.count(F.SESSIONS) == 1
+    assert r.read(MINT, ACTOR, EPOCH, AT+121)['reason'] == 'rug_pass_required'
+    assert len(calls) == 3
+    add_seal(store, passed=False, at=AT+18)
+    assert r.read(MINT, ACTOR, EPOCH, AT+18)['reason'] == 'rug_pass_required'
+
+
+def test_failed_rug_or_insecure_file_never_makes_a_request(tmp_path):
+    store = tmp_path / 'seals.db'
+    add_seal(store, passed=False)
+    add_seal(store, OTHER)
+    env = secret(tmp_path, 0o644)
+
+    def fail(*a, **k):
+        raise AssertionError('outbound request forbidden for this fixture')
+
+    r = F.Reader(env, store, request=fail)
+    assert r.read(MINT, ACTOR, EPOCH, AT)['reason'] == 'rug_pass_required'
+    assert r.read(OTHER, ACTOR, EPOCH, AT)['reason'] == 'session_unavailable'
