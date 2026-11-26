@@ -23,6 +23,8 @@ SYMBOL = re.compile(r'[^\w$.-]', re.UNICODE)
 ACTOR = re.compile(r'[a-zA-Z0-9_-]{1,48}\Z')
 SCREEN_MAX = 16
 J7_MAX = 8  # followed-trader buys per cycle, taken before the keyword screen
+TRADERS_MAX = 5  # newest followed-trader rows per candidate
+TRADER_TEXT = 400
 SCREEN_FILLER = 4  # keyword-screen rows only fill what J7 leaves
 PROMPT_BYTES = 80 * 1024
 STALK_PROMPT_BYTES = 8 * 1024
@@ -111,7 +113,7 @@ def bounded_prompt(package, *, dropped=None):
         if 'fomo_theses' in market:
             add(target['market'], 'fomo_theses', market['fomo_theses'],
                 f'candidates.{row["model_symbol"]}.market.fomo_theses')
-    for field in ('research', 'story_matches', 'web'):
+    for field in ('traders', 'research', 'story_matches', 'web'):
         for target, row in zip(out['candidates'], raw):
             if field in row:
                 add(target, field, row[field], f'candidates.{row["model_symbol"]}.{field}')
@@ -220,7 +222,7 @@ def _copy_signals(cfg, now):
         return dict(state='unknown', reason='copy_signals_unavailable')
     try:
         with closing(C.ro(path)) as conn:
-            rows = conn.execute('''SELECT signal_id,chain,token,symbol,handle,side,usd,holding_usd,pnl_pct,recv_at,trader_id,ticket_id
+            rows = conn.execute('''SELECT signal_id,chain,token,symbol,handle,side,usd,holding_usd,pnl_pct,text,recv_at,trader_id,ticket_id
                                   FROM j7_signals WHERE recv_at BETWEEN ? AND ? AND side IN ('buy','thesis')
                                   ORDER BY recv_at DESC LIMIT 30''', (now - 3600, now)).fetchall()
             items = []
@@ -404,6 +406,17 @@ class Runtime:
                 candidates.append(row)
                 if row['network'] == 'solana':
                     solana_slots -= 1
+        by_coin = {}
+        for signal in signals.get('items', []):
+            by_coin.setdefault(omo_screen._identity(signal['chain'], signal['token']), []).append(dict(
+                handle=signal['handle'], tier=signal['tier'], side=signal['side'], usd=signal['usd'],
+                pnl_pct=signal['pnl_pct'], holding_usd=signal['holding_usd'], at=signal['recv_at'],
+                thesis=(signal['text'] or None) and str(signal['text'])[:TRADER_TEXT], stats=signal['trader_stats']))
+        for candidate in candidates:
+            traders = by_coin.get(omo_screen._identity(candidate['network'], candidate['mint']))
+            if traders:
+                candidate['traders'] = traders[:TRADERS_MAX]
+        signals = {key: value for key, value in signals.items() if key != 'items'}  # per-candidate traders carry the rows
         _labels(candidates)
         for index, candidate in enumerate(candidates):
             network, mint, pool = (candidate[key] for key in ('network', 'mint', 'pool'))

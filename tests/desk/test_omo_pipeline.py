@@ -338,18 +338,27 @@ def test_gather_puts_followed_trader_buys_before_keyword_filler(tmp_path, monkey
     monkeypatch.setattr(runtime, '_seat', lambda: None)
     mint = lambda i: '0x' + format(i, '040x')
     signals = [dict(signal_id=f's{i}', chain='base', token=mint(i), symbol=f'J{i}', side='buy',
-                    tier=('tracked', 'armed', 'watch')[i % 3]) for i in range(10)]
+                    tier=('tracked', 'armed', 'watch')[i % 3], handle=f'h{i}', usd=50., pnl_pct=None,
+                    holding_usd=None, text=None, recv_at=990., trader_stats=dict(hits=1)) for i in range(10)]
+    signals.append(dict(signals[0], signal_id='t0', side='thesis', text='early holders still loading'))
     monkeypatch.setattr(R, '_copy_signals', lambda *a: dict(state='known', items=signals))
     monkeypatch.setattr(R, '_screen', lambda *a: [])
     monkeypatch.setattr(R.market, 'read_pair', lambda mint, chain, pool=None: (dict(pair=mint), 1000, None))
     screened = [dict(source='omo_screen', network='base', mint=mint(100 + i), pool=mint(100 + i), symbol=f'K{i}')
                 for i in range(10)]
     monkeypatch.setattr(R.omo_screen, 'scan', lambda *a: screened)
-    candidates = runtime.gather(1000)['candidates']
+    package = runtime.gather(1000)
+    candidates = package['candidates']
     sources = [c['source'] for c in candidates]
     assert sources == ['j7'] * R.J7_MAX + ['omo_screen'] * R.SCREEN_FILLER
     assert R.J7_MAX == 8 and R.SCREEN_FILLER <= 4
     assert {c['tier'] for c in candidates[:8]} == {'tracked', 'armed', 'watch'}
+    first = candidates[0]
+    assert [t['thesis'] for t in first['traders']] == [None, 'early holders still loading']
+    assert first['traders'][0]['handle'] == 'h0' and first['traders'][0]['stats'] == dict(hits=1)
+    assert 'items' not in package['copy_signals']
+    model_input = json.loads(R.bounded_prompt(package))
+    assert model_input['candidates'][0]['traders'][1]['thesis'] == 'early holders still loading'
 
 
 def test_due_heartbeat_runs_a_full_look_even_with_an_overdue_stalk():
