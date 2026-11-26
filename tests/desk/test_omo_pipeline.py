@@ -243,3 +243,32 @@ def test_ceiling_refusal_keeps_usage_on_the_public_cycle_row(tmp_path):
     row, = P.recent(path)['cycles']
     assert row['reason'] == 'absolute_ceiling_breach'
     assert row['model_usage'] == usage
+
+
+def test_omitted_trigger_has_a_visible_ungraded_receipt():
+    candidate = dict(symbol='DEMI', model_symbol='DEMI', network='elysium', mint='a', pool=None, required_verdict=True)
+    doc = P._parse('{"verdicts":[],"fomo":30}', [candidate])
+    verdict, = doc['verdicts']
+    assert verdict['network'] == 'elysium'
+    assert verdict['status'] == 'ungraded'
+    assert verdict['reason'] == 'model_omitted_required_verdict'
+
+
+def test_trigger_on_unconfigured_chain_survives_missing_market_and_budget(tmp_path, monkeypatch):
+    from sniper_office.services import omo_runtime as R
+
+    paper = tmp_path / 'paper.json'
+    paper.write_text(json.dumps(dict(actor='old-omo', role='omo', ledger_epoch='omo-1',
+                                    desk_db=str(tmp_path / 'desk.db'), ledger_db=str(tmp_path / 'ledger.db'))))
+    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['solana'], search_max=0))
+    monkeypatch.setattr(runtime, '_seat', lambda: None)
+    monkeypatch.setattr(R.omo_screen, 'scan', lambda *args: [])
+    monkeypatch.setattr(R.market, 'read_pair', lambda **kw: (None, None, 'pair_not_found'))
+    mint = '0x' + 'a' * 40
+    package = runtime.gather(1000, triggers=[dict(kind='j7', event_key='sig', network='robinhood', mint=mint)])
+    candidate, = package['candidates']
+    assert candidate['pool'] is None and candidate['signal_id'] == 'sig'
+    assert candidate['market']['state'] == 'unknown'
+    model_input = json.loads(R.bounded_prompt(package))
+    assert model_input['required_verdict_symbols'] == [candidate['model_symbol']]
+    assert model_input['candidates'][0]['mint'] == mint

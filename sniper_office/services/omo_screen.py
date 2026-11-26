@@ -133,7 +133,29 @@ def _token_pairs(get, tokens):
     return out
 
 
-def scan(get, now, rotation, networks=('solana', 'base', 'bsc', 'ethereum', 'monad', 'hyperevm', 'elysium', 'sui')):
+NETWORKS = ('solana', 'base', 'bsc', 'ethereum', 'monad', 'hyperevm', 'elysium', 'sui')
+
+
+def _gecko_mints(get, network):
+    gecko = CH.gecko_network(network)
+    if not gecko or network == 'solana':
+        return []
+    found = []
+    for endpoint in ('trending_pools', 'new_pools'):
+        doc, _ = get(f'https://api.geckoterminal.com/api/v2/networks/{gecko}/{endpoint}')
+        rows = doc.get('data') if isinstance(doc, dict) else None
+        for row in (rows[:6] if isinstance(rows, list) else []):
+            try:
+                identifier = row['relationships']['base_token']['data']['id']
+                prefix, mint = identifier.split('_', 1)
+                if prefix == gecko and CH.valid_address(mint):
+                    found.append(mint)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue
+    return found
+
+
+def scan(get, now, rotation, networks=NETWORKS):
     top, _ = get(BASE + '/token-boosts/top/v1')
     latest, _ = get(BASE + '/token-boosts/latest/v1')
     profiles, _ = get(BASE + '/token-profiles/latest/v1')
@@ -141,14 +163,14 @@ def scan(get, now, rotation, networks=('solana', 'base', 'bsc', 'ethereum', 'mon
     new_boosts = _tokens(latest, 30, networks)
     fresh = {**new_boosts, **_tokens(profiles, 30, networks)}
     searched = []
-    for i in range(5):
-        term = QUERY_POOL[(rotation * 5 + i) % len(QUERY_POOL)]
-        chain = networks[(rotation + i) % len(networks)]
+    for i, chain in enumerate(networks):
+        term = QUERY_POOL[(rotation + i) % len(QUERY_POOL)]
         prefix = {'solana': 'SOL', 'ethereum': 'ETH', 'bsc': 'BNB'}.get(chain, chain)
         payload, _ = get(f'{BASE}/latest/dex/search?q={quote(prefix + " " + term)}')
-        searched.extend(_pairs(payload))
+        searched.extend(row for row in _pairs(payload) if row.get('chainId') == chain)
     pairs = _token_pairs(get, boosted.values())
     pairs += _token_pairs(get, [mint for key, mint in fresh.items() if key not in boosted])
+    pairs += _token_pairs(get, [mint for chain in networks for mint in _gecko_mints(get, chain)])
     pairs += searched
 
     best = {}
@@ -162,7 +184,19 @@ def scan(get, now, rotation, networks=('solana', 'base', 'bsc', 'ethereum', 'mon
             key = _identity(row['network'], row['mint'])
             if key not in best or row['liquidity_usd'] > best[key]['liquidity_usd']:
                 best[key] = row
-    return _rank(best, rotation)
+    return [row for chain in networks for row in
+            _rank({key: value for key, value in best.items() if key[0] == chain}, rotation)]
+
+
+def quota(rows, limit):
+    groups = {}
+    for row in rows:
+        group = groups.setdefault(row['network'], [])
+        if len(group) < (6 if row['network'] == 'solana' else 16):
+            group.append(row)
+    reserved = sum(min(2, len(group)) for group in groups.values())
+    ordered = [group[index] for index in range(16) for group in groups.values() if index < len(group)]
+    return ordered[:max(limit, reserved)]
 
 
 def _rank(best, rotation):

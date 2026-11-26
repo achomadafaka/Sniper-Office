@@ -61,6 +61,13 @@ def _number(value, lower, upper):
     return value if type(value) in (float, int) and math.isfinite(value) and lower <= value <= upper else None
 
 
+def _ungraded(candidates, seen, reason):
+    return [dict(symbol=row['symbol'], model_symbol=row['model_symbol'], network=row['network'],
+                 mint=row['mint'], pool=row.get('pool'), status='ungraded', fomo=None, checks=[], reason=reason,
+                 required_verdict=True, model=MODEL)
+            for row in candidates if row.get('required_verdict') and row['model_symbol'] not in seen]
+
+
 def _parse(raw, candidates):
     if not isinstance(raw, str) or len(raw) > 60_000:
         raise ValueError('invalid_model_output')
@@ -85,7 +92,9 @@ def _parse(raw, candidates):
                              ticket_id=candidate.get('ticket_id'), status=row['call'], fomo=fomo,
                              checks=[t for item in _rows(row, 'checks', 8) if (t := _text(item))],
                              reason=_text(row.get('reason')), entry=_text(row.get('entry')),
-                             invalidation=_text(row.get('invalidation')), model=MODEL))
+                             invalidation=_text(row.get('invalidation')), model=MODEL,
+                             required_verdict=bool(candidate.get('required_verdict'))))
+    verdicts.extend(_ungraded(candidates, seen, 'model_omitted_required_verdict'))
     remember = [dict(topic=topic, note=note) for row in _rows(doc, 'remember', 2) if isinstance(row, dict)
                 and (topic := _text(row.get('topic'), 64)) and (note := _text(row.get('note')))]
     pause = doc.get('break')
@@ -125,7 +134,7 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
         doc = dict(id=conn.execute('INSERT INTO cycles(at,payload) VALUES(?,?)', (now, '{}')).lastrowid,
                    at=now, completed_at=None, state='running', model=MODEL, screen_count=0,
                    verdicts=[], orders=[], cost_usd=None, triggers=list(triggers),
-                   candidates_preview=[], thinking_at=None)
+                   candidates_preview=[], thinking_at=None, screen_counts_by_chain={})
         conn.execute('UPDATE cycles SET payload=? WHERE id=?', (_json(doc), doc['id']))
         if triggers:
             omo_events.consume(conn, triggers, now)
@@ -133,6 +142,9 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
         package = gather(now)
         candidates = package['candidates']
         doc['screen_count'] = len(candidates)
+        for row in candidates:
+            chain = row['network']
+            doc['screen_counts_by_chain'][chain] = doc['screen_counts_by_chain'].get(chain, 0) + 1
         package.update(at=now, book_id=BOOK, on_break=on_break, remember=omo_misses.memories(conn, now) + memory,
                        triggers=list(triggers),
                        prior_verdicts=[dict(at=p['at'], verdicts=p['verdicts']) for p in history[:3]])
@@ -157,6 +169,8 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
                 doc.update(_parse(reply.get('text'), candidates))
             except (ValueError, TypeError, OverflowError):
                 doc.update(state='unknown', reason='invalid_model_output')
+        if doc['state'] == 'unknown':
+            doc['verdicts'] = _ungraded(candidates, set(), doc['reason'])
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
         doc.update(state='unknown', reason='cycle_input_' + type(exc).__name__)
     if doc['state'] == 'running':
@@ -228,8 +242,9 @@ def main():
                 runtime.sample_reviews(conn, now)
                 runtime.poll_events(queue, time.time())
                 if triggers := queue.due(time.time(), interval):
-                    report = cycle(conn, gather=runtime.gather, reason=runtime.reason, place=runtime.place, triggers=triggers)
-                    print(_json({key: report[key] for key in ('id', 'state', 'screen_count', 'model')}), flush=True)
+                    report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers),
+                                   reason=runtime.reason, place=runtime.place, triggers=triggers)
+                    print(_json({key: report[key] for key in ('id', 'state', 'screen_count', 'screen_counts_by_chain', 'model')}), flush=True)
                 if args.once:
                     return
                 time.sleep(max(1, poll - (time.monotonic() - start)))

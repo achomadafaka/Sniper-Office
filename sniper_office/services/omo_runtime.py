@@ -40,7 +40,7 @@ def bounded_prompt(package):
     """Keep every verdict identity and admit optional evidence under a UTF-8 budget."""
     encode = lambda doc: json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     raw = package['candidates']
-    keys = ('symbol', 'model_symbol', 'network', 'mint', 'pool', 'source', 'ticket_id', 'signal_id',
+    keys = ('symbol', 'model_symbol', 'network', 'mint', 'pool', 'source', 'ticket_id', 'signal_id', 'required_verdict',
             'boosted', 'age_h', 'vol1h', 'vol24h', 'buys1h', 'sells1h', 'chg1h', 'chg6h')
     price_keys = ('state', 'reason', 'market_fetched_at', 'price_usd', 'liquidity_usd', 'market_cap_usd', 'fdv_usd')
     book = package.get('book') or {}
@@ -50,6 +50,7 @@ def bounded_prompt(package):
         market = row.get('market') or {}
         target['market'] = _compact({key: market[key] for key in price_keys if key in market})
     out['book'] = _compact({key: value for key, value in book.items() if key != 'positions'})
+    out['required_verdict_symbols'] = [row['model_symbol'] for row in raw if row.get('required_verdict')]
     out['evidence_bounded'] = True
     if len(encode(out).encode()) > PROMPT_BYTES:
         raise ValueError('required_omo_package_too_large')
@@ -226,7 +227,7 @@ class Runtime:
         self.bridge = Path(self.model_cfg.get('bridge', B.BRIDGE))
         self.screen_max = cfg.get('screen_max', SCREEN_MAX)
         self.search_max = cfg.get('search_max', 2)
-        self.networks = cfg.get('networks') or ('solana', 'base', 'bsc', 'ethereum', 'monad', 'hyperevm', 'elysium', 'sui')
+        self.networks = cfg.get('networks') or omo_screen.NETWORKS
         self.deadline = self.model_cfg.get('wake_deadline_s', 75)
         if (type(self.screen_max) is not int or not 1 <= self.screen_max <= SCREEN_MAX
                 or type(self.search_max) is not int or not 0 <= self.search_max <= 3
@@ -287,21 +288,57 @@ class Runtime:
         paths = dict.fromkeys(self.paper[key] for key in ('ticks_db', 'j7_db', 'desk_db') if self.paper.get(key))
         omo_misses.sample(conn, paths, now, market.read_pair)
 
-    def gather(self, now):
+    def gather(self, now, *, triggers=()):
         seat = self._seat()
         get = market.net().get
         rotation = self.rotation
         self.rotation += 1
-        candidates = omo_screen.scan(get, now, rotation, self.networks)[:self.screen_max]
+        candidates = []
+        seen = set()
+        for trigger in triggers:
+            network, mint = trigger.get('network'), trigger.get('mint')
+            if not CH.valid_chain(network) or not CH.valid_address(mint):
+                continue
+            key = omo_screen._identity(network, mint)
+            if key in seen:
+                continue
+            pool = trigger.get('pool')
+            pool = pool if CH.valid_address(pool) else None
+            try:
+                snap, fetched, why = market.read_pair(mint=mint, pool=pool, chain=network)
+            except (OSError, ValueError, TypeError):
+                snap, fetched, why = None, None, 'trigger_market_unavailable'
+            if snap and CH.valid_address(snap.get('pair')):
+                pool = snap['pair']
+            else:
+                snap = None
+            is_copy = trigger.get('kind') == 'j7'
+            candidates.append(dict(required_verdict=True, source='j7' if is_copy else 'omo_screen',
+                                   signal_id=trigger.get('event_key') if is_copy else None,
+                                   network=network, mint=mint, pool=pool,
+                                   symbol=str(trigger.get('symbol') or mint[:8])[:30],
+                                   market=dict(state='unknown', reason=why or 'trigger_pair_unavailable'),
+                                   snapshot=dict(snap, fetched_at=fetched) if snap else None))
+            seen.add(key)
+        screened = omo_screen.scan(get, now, rotation, self.networks)
+        board = omo_screen.quota([row for row in screened if
+                                  omo_screen._identity(row['network'], row['mint']) not in seen], self.screen_max)
+        solana_slots = max(0, 6 - sum(row['network'] == 'solana' for row in candidates))
+        for row in board:
+            if row['network'] == 'solana':
+                if solana_slots <= 0:
+                    continue
+                solana_slots -= 1
+            candidates.append(row)
+            seen.add(omo_screen._identity(row['network'], row['mint']))
         signals = _copy_signals(self.paper, now)
-        seen = {omo_screen._identity(row['network'], row['mint']) for row in candidates}
         j7_added = 0
         for signal in signals.get('items', []):
             network, mint = signal['chain'], signal['token']
             if signal['side'] != 'buy' or network not in self.networks or not CH.valid_address(mint):
                 continue
             key = omo_screen._identity(network, mint)
-            if key in seen:
+            if key in seen or (network == 'solana' and solana_slots <= 0):
                 continue
             snap, fetched, _ = market.read_pair(mint=mint, chain=network)
             if snap is None or not CH.valid_address(snap.get('pair')):
@@ -310,6 +347,8 @@ class Runtime:
                                    pool=snap['pair'], symbol=str(signal['symbol'] or mint[:8])[:30],
                                    snapshot=dict(snap, fetched_at=fetched)))
             seen.add(key)
+            if network == 'solana':
+                solana_slots -= 1
             j7_added += 1
             if j7_added == 3:
                 break
@@ -318,8 +357,11 @@ class Runtime:
         except (OSError, sqlite3.Error):
             supplements = []
         for row in supplements:
-            if omo_screen._identity(row['network'], row['mint']) not in seen:
+            if (omo_screen._identity(row['network'], row['mint']) not in seen
+                    and (row['network'] != 'solana' or solana_slots > 0)):
                 candidates.append(row)
+                if row['network'] == 'solana':
+                    solana_slots -= 1
         _labels(candidates)
         for index, candidate in enumerate(candidates):
             network, mint, pool = (candidate[key] for key in ('network', 'mint', 'pool'))
@@ -331,7 +373,7 @@ class Runtime:
                                            run_up_pct=snapshot.get('run_up_pct'), listed_links=snapshot.get('listed_links'),
                                            fomo_theses=dict(state='unknown', reason='outside_research_shortlist'))
             try:
-                if seat and (index < 4 or snapshot is None):
+                if seat and pool and (index < 4 or snapshot is None):
                     fresh = watch.sheet(seat, network, mint, now, pool=pool, include_theses=index < 4)
                     if fresh.get('state') == 'observed' or snapshot is None:
                         candidate['market'] = fresh

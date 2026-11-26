@@ -41,7 +41,7 @@ def test_screen_uses_profiles_boosts_queries_and_namespaced_pool_dedupe():
 
     board = S.scan(get, NOW, 1)
     assert {(c['network'], c['boosted']) for c in board} == {('base', True), ('bsc', False)}
-    assert len([u for u in urls if '/search?' in u]) == 5
+    assert len([u for u in urls if '/search?' in u]) == len(S.NETWORKS)
     assert any('/token-boosts/latest/' in u for u in urls)
     assert S.research(get, 'base', mint)['pools'] == 1
 
@@ -67,3 +67,32 @@ def test_screen_keeps_bsc_candidate_with_exact_four_meme_presence():
     assert S.research(get, 'bsc', mint)['socials'] == ['twitter']
     metadata.clear()
     assert S.scan(get, NOW, 0) == []
+
+
+def test_chain_quota_keeps_two_for_each_chain_even_when_solana_dominates():
+    chains = ('solana', 'base', 'elysium', 'ethereum')
+    rows = [dict(network=chain, mint=f'{chain}-{i}') for chain in chains for i in range(12)]
+    board = S.quota(rows, 16)
+    assert len(board) == 16
+    assert sum(r['network'] == 'solana' for r in board) <= 6
+    assert all(sum(r['network'] == chain for r in board) >= 2 for chain in chains)
+
+
+def test_gecko_discovery_adds_exact_chain_before_original_filter():
+    mint = '0x' + 'a' * 40
+    seen = []
+
+    def get(url):
+        seen.append(url)
+        if 'geckoterminal.com' in url and '/elysium/' in url:
+            return dict(data=[dict(relationships=dict(base_token=dict(data=dict(id='elysium_' + mint))))]), None
+        if '/dex/tokens/' in url:
+            assert url.endswith(mint)
+            return dict(pairs=[pair('elysium', mint=mint)]), None
+        return {}, None
+
+    result, = S.scan(get, NOW, 0, ('elysium',))
+    assert result['network'] == 'elysium'
+    assert any('/elysium/new_pools' in url for url in seen)
+    assert any('/elysium/trending_pools' in url for url in seen)
+    assert any('q=elysium%20' in url for url in seen)

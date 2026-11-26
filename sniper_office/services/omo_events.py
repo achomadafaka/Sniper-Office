@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS omo_events(
 CREATE INDEX IF NOT EXISTS omo_events_pending ON omo_events(status,seen_at);
 '''
 DEX_SOURCES = {'latest_boosts': '/token-boosts/latest/v1', 'latest_profiles': '/token-profiles/latest/v1'}
+EVENT_BATCH = 12  # Keep every claimed identity within the model package.
 
 
 class Queue:
@@ -42,7 +43,7 @@ class Queue:
 
     def due(self, now, heartbeat):
         rows = self.conn.execute('''SELECT kind,event_key,seen_at,payload FROM omo_events
-                                  WHERE status='pending' ORDER BY seen_at,rowid LIMIT 64''').fetchall()
+                                  WHERE status='pending' ORDER BY seen_at,rowid LIMIT ?''', (EVENT_BATCH,)).fetchall()
         last = self._state('last_cycle')
         if rows:
             earliest = max(rows[0][2], last if last is not None else rows[0][2])

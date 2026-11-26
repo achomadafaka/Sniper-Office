@@ -303,5 +303,5 @@ Return ONLY minified JSON:
 "watchlist":[{"rank":1-5,"symbol":"TICKER","conviction":1-5,"thesis":"2-3 sentences in your voice: the trade, who is holding vs who has to sell, what moves it, what kills it","trigger":"the exact condition that makes you buy"}] or omitted,
 "remember":[{"topic":"short slug","note":"one durable sentence"}],"fomo":0-100,
 "break":{"taking":true|false,"minutes":2-25,"reason":"why you are stepping away"}}
-9-12 thoughts, 2-4 actions, 4-5 verdicts each with 5-7 checks from different research buckets, 1-3 theses, 0-2 memories. Set break.taking true only when
+9-12 thoughts, 2-4 actions, one verdict per required_verdict_symbols entry (even with unknown data), plus 4-5 other verdicts if useful, each with checks from different research buckets, 1-3 theses, 0-2 memories. Set break.taking true only when
 you genuinely want to step away; most ticks it is false."""
