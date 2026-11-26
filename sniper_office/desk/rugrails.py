@@ -16,7 +16,9 @@ def rug_numbers(evidence, snap, now):
     created = num(m.get('pair_created_at_ms'))
     checks = (evidence.get('checks') or {}) if isinstance(evidence, dict) else {}
     hits = (checks.get('blacklist') or {}).get('hits') if isinstance(checks.get('blacklist'), dict) else None
-    return dict(blacklisted=[str(x.get('kind'))[:32] for x in hits if isinstance(x, dict)] if isinstance(hits, list) else [],   # hook: checks.blacklist.hits [{kind, address}]
+    probe = checks.get('sell_probe') if isinstance(checks.get('sell_probe'), dict) else {}
+    round_trip = float('inf') if probe.get('status') == 'fail' else num(probe.get('round_trip_loss_pct'))   # a failed sell probe is unsellable
+    return dict(round_trip_loss_pct=round_trip, blacklisted=[str(x.get('kind'))[:32] for x in hits if isinstance(x, dict)] if isinstance(hits, list) else [],   # hook: checks.blacklist.hits [{kind, address}]
                 bundled_pct=num((checks.get('bundle') or {}).get('bundled_pct')) if isinstance(checks.get('bundle'), dict) else None,   # hook: checks.bundle.bundled_pct
                 top10_pct=top10, holders=num(h.get('holder_count')), liquidity_usd=num(m.get('liquidity_usd')),
                 vol24h_mcap=vol / cap if vol is not None and cap else None,
@@ -24,7 +26,7 @@ def rug_numbers(evidence, snap, now):
                 pool_share_pct=incl - top10 if incl is not None and top10 is not None else None)
 
 
-ADVISORY_RAILS = ('young_pool_share', 'holders_min', 'vol24h_mcap_max')   # the only rails a book may make advisory (book policy rug_rails_advisory)
+ADVISORY_RAILS = ('young_pool_share', 'holders_min', 'vol24h_mcap_max', 'top10_pct_max')   # the only rails a book may make advisory (book policy rug_rails_advisory); blacklist, bundle, liquidity (exit depth) and the sell round trip never are
 
 
 def rug_refusal(rails, n, advisory=(), notes=None):
@@ -46,13 +48,20 @@ def rug_refusal(rails, n, advisory=(), notes=None):
             return 'rug_check_unknown:bundled_pct', {}
         if n['bundled_pct'] > r['bundled_pct_max']:
             return 'rug_rail:bundled_pct', dict(value=round(n['bundled_pct'], 4), limit=r['bundled_pct_max'])
+    if r.get('round_trip_loss_pct_max') is not None:   # the sell round trip (the hard filter's sell probe): a known loss over the limit, or a failed probe, refuses; a ticket without a probe is recorded, not refused
+        rt = n.get('round_trip_loss_pct')
+        if rt is None:
+            if notes is not None:
+                notes.append(dict(reason='would_block:rug_check_unknown:round_trip_loss_pct'))
+        elif rt > r['round_trip_loss_pct_max']:
+            return 'rug_rail:round_trip_loss_pct', dict(value=None if rt == float('inf') else round(rt, 4), limit=r['round_trip_loss_pct_max'])
     for field, rail, bad, limit in (('top10_pct', 'top10_pct_max', lambda v: v > r['top10_pct_max'], r['top10_pct_max']), ('holders', 'holders_min', lambda v: v < r['holders_min'], r['holders_min']),
                                     ('liquidity_usd', 'liquidity_usd_min', lambda v: v < r['liquidity_usd_min'], r['liquidity_usd_min']), ('vol24h_mcap', 'vol24h_mcap_max', lambda v: v > r['vol24h_mcap_max'], r['vol24h_mcap_max']),
                                     ('pool_age_s', None, lambda v: False, None)):
         if field != 'pool_age_s' and limit is None:
             continue   # a rail set to null is off
-        if n[field] is None:
-            hit = block(rail if field == 'holders' else None, 'rug_check_unknown:' + field, {})
+        if n[field] is None:   # unknown: advisory with its rail where the book made it advisory; unknown liquidity (exit depth) always refuses
+            hit = block(rail if field in ('holders', 'top10_pct', 'vol24h_mcap') else None, 'rug_check_unknown:' + field, {})
         elif bad(n[field]):
             hit = block(rail, 'rug_rail:' + field, dict(value=round(n[field], 4), limit=limit))
         else:

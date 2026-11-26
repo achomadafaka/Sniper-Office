@@ -1,7 +1,7 @@
 {
   "label": "omo-1",
   "evaluation": false,
-  "note": "Book omo-1 (omo seat): exits are omo's (omo.exit_profile, frozen per order). Office sl/tp/trail are off (0); the only Office exits are the catastrophe backstop at -50% (omo documents no catastrophe level and its hard stop is unported) and max_hold. No rail_bounds: the seat cannot set sl/tp/trail. Set omo.since to the publish epoch seconds. rug_rails_advisory: young_pool_share, holders_min and vol24h_mcap_max are evaluated and sealed as would_block:<rule> but do not refuse (operator 2026-11-26); blacklist, bundle, liquidity, top10, missing market data, omo's entry rules and crowd heat still refuse.",
+  "note": "Book omo-1 (omo seat): exits are omo's (omo.exit_profile, frozen per order). Office sl/tp/trail are off (0); the only Office exits are the catastrophe backstop at -50% (omo documents no catastrophe level and its hard stop is unported) and max_hold. No rail_bounds: the seat cannot set sl/tp/trail. Set omo.since to the publish epoch seconds. rug_rails: hard only for the danger rails (blacklist, bundle share when set, liquidity >= 15000 as exit depth, sell round trip <= 8 % as the hard filter's own limit); top10, holders, vol24h/mcap and the young-pool share are advisory, sealed as would_block:<rule> (operator 2026-11-26, omo rebuild).",
   "policy": {
     "enabled": true,
     "clip_usd": 25.0,
@@ -21,12 +21,13 @@
     "rug_rails": {
       "top10_pct_max": 50.0,
       "holders_min": 100,
-      "liquidity_usd_min": 20000.0,
+      "liquidity_usd_min": 15000.0,
       "vol24h_mcap_max": 10.0,
       "young_pool_s": 1800.0,
       "young_pool_share_max": 80.0,
       "young_pool_holders_exempt": 500,
-      "sheet_max_age_s": 120.0
+      "sheet_max_age_s": 120.0,
+      "round_trip_loss_pct_max": 8.0
     },
     "omo": {
       "since": null,
@@ -37,7 +38,8 @@
     "rug_rails_advisory": [
       "young_pool_share",
       "holders_min",
-      "vol24h_mcap_max"
+      "vol24h_mcap_max",
+      "top10_pct_max"
     ]
   }
 }

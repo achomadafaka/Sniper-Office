@@ -223,7 +223,23 @@ def test_advisory_rails_record_would_block_and_the_hard_rails_still_refuse():
     notes = []
     assert P.rug_refusal({}, dict(young, holders=None, pool_share_pct=None), adv, notes) is None   # unknown holder data is advisory too
     assert [x['reason'] for x in notes][0] == 'would_block:rug_check_unknown:holders'
-    for hard in (dict(top10_pct=60.), dict(liquidity_usd=1000.), dict(vol24h_mcap=None), dict(blacklisted=['creator'])):
-        assert P.rug_refusal({}, dict(young, **hard), adv, []) is not None, hard                # top10, liquidity, missing market data, blacklist still block
+    for hard in (dict(top10_pct=60.), dict(liquidity_usd=1000.), dict(liquidity_usd=None), dict(blacklisted=['creator'])):
+        assert P.rug_refusal({}, dict(young, **hard), adv, []) is not None, hard                # top10 (not made advisory here), liquidity and unknown liquidity, blacklist still block
     assert P.rug_refusal(dict(bundled_pct_max=20.), dict(young, bundled_pct=30.), adv, [])[0] == 'rug_rail:bundled_pct'
-    assert P.rug_refusal({}, dict(young, top10_pct=60.), ('top10_pct_max',), []) is not None     # only the three tuning rails can be made advisory
+    assert P.rug_refusal({}, dict(young, top10_pct=60.), ('liquidity_usd_min',), []) is not None  # liquidity cannot be made advisory
+
+
+def test_omo_1_keeps_only_the_danger_rails_hard():
+    adv = ('young_pool_share', 'holders_min', 'vol24h_mcap_max', 'top10_pct_max')
+    rails = dict(liquidity_usd_min=15000., round_trip_loss_pct_max=8.)
+    soft = dict(GOOD, top10_pct=95., holders=5., vol24h_mcap=40., pool_age_s=60., pool_share_pct=99., round_trip_loss_pct=2.)
+    notes = []
+    assert P.rug_refusal(rails, soft, adv, notes) is None and len(notes) == 4                  # all four recorded, none refuses
+    notes = []
+    assert P.rug_refusal(rails, dict(soft, top10_pct=None, vol24h_mcap=None, round_trip_loss_pct=None), adv, notes) is None
+    assert {x['reason'] for x in notes} >= {'would_block:rug_check_unknown:top10_pct', 'would_block:rug_check_unknown:vol24h_mcap', 'would_block:rug_check_unknown:round_trip_loss_pct'}
+    for hard, reason in ((dict(round_trip_loss_pct=9.), 'rug_rail:round_trip_loss_pct'), (dict(round_trip_loss_pct=float('inf')), 'rug_rail:round_trip_loss_pct'),
+                         (dict(liquidity_usd=14999.), 'rug_rail:liquidity_usd'), (dict(liquidity_usd=None), 'rug_check_unknown:liquidity_usd'), (dict(blacklisted=['funder']), 'blacklisted:funder')):
+        assert P.rug_refusal(rails, dict(soft, **hard), adv, [])[0] == reason
+    assert P.rug_refusal(dict(rails, bundled_pct_max=20.), dict(soft, bundled_pct=25.), adv, [])[0] == 'rug_rail:bundled_pct'
+    assert P.rug_numbers(dict(checks=dict(sell_probe=dict(status='fail'))), None, NOW)['round_trip_loss_pct'] == float('inf')   # a failed probe is unsellable
