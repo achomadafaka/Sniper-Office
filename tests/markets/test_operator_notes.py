@@ -53,3 +53,27 @@ def test_receipt_source_follows_current_incarnation_and_acknowledges_that_batch(
         acknowledge()
         assert [r['id'] for r in operator_notes.pending(ledger, 'desk', 'epoch', 1)] == [later]
         assert [r['delivery'] for r in operator_notes.recent(ledger) if r['id'] == note] == ['delivered']
+
+
+
+def test_all_hands_reads_only_current_recipient_broadcasts_without_acknowledging(dbs):
+    _, ledger, folder = dbs
+    office_path = folder / 'office.db'
+    with sqlite3.connect(office_path) as office:
+        seat_events.ensure_schema(office)
+        office.execute("INSERT INTO office_v2_roster VALUES('desk','epoch','omo',1,2,0,?)", (NOW,))
+    ledger.execute("INSERT INTO bk_operator_chat(at,sender,text) VALUES(?,'operator','legacy')", (NOW,))
+    first = api.operator_say(ledger, office_path, 'all', 'First', NOW)['note_id']
+    latest = api.operator_say(ledger, office_path, 'all', 'Latest', NOW)['note_id']
+    api.operator_say(ledger, office_path, 'omo', 'Direct', NOW)
+    saved = []
+    tools = SimpleNamespace(actor='desk', epoch='epoch', generation=1, incarnation=2,
+                            db_path=office_path, cfg=dict(markets_ledger_db=folder / 'ledger.db'),
+                            on_operator_read=lambda: saved.append(True), operator_mail=False)
+    assert operator_notes.all_hands(tools)['note']['text'] == 'Latest'
+    assert operator_notes.all_hands(tools, before_id=latest)['note']['id'] == first
+    assert operator_notes.all_hands(tools, before_id=first)['note'] is None
+    assert saved == [True, True] and tools.operator_mail
+    assert len(operator_notes.pending(ledger, 'desk', 'epoch', 1)) == 3
+    tools.incarnation = 1
+    assert operator_notes.all_hands(tools)['reason'] == 'seat_not_current'

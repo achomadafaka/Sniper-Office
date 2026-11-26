@@ -19,5 +19,7 @@ def register(host):
     for name, description, properties, required, handler in replay_tools.TOOLS:
         host.add_tool(name, description, properties, required, handler, group="office")
     host.operator_note_source = operator_notes.for_wake
+    host.add_tool("all_hands", "Read the latest authenticated dashboard broadcast addressed to your seat. Pass its id as before_id to read the previous one.",
+                  {"before_id": {"type": "integer"}}, [], operator_notes.all_hands, group="office")
     WK.register(host)
     api.register_panels(host)

@@ -69,6 +69,41 @@ def mark_delivered(ledger, actor, epoch, generation, receipts, now):
                            [(now, receipt, actor, epoch, generation) for receipt in receipts])
 
 
+def all_hands(tools, before_id=None):
+    """Read one authenticated broadcast without changing its wake receipt."""
+    if before_id is not None and (type(before_id) is not int or not 0 < before_id < 2**63):
+        return dict(state='refused', reason='bad_before_id')
+    recipient = (tools.actor, tools.epoch, tools.generation)
+    with closing(C.ro(tools.db_path)) as office:
+        identity = office.execute(
+            'SELECT 1 FROM office_v2_roster WHERE actor_id=? AND epoch_id=? AND generation=? AND incarnation=? AND sealed=0',
+            (*recipient, tools.incarnation)).fetchone()
+    if not identity:
+        return dict(state='refused', reason='seat_not_current')
+    path = tools.cfg.get('markets_ledger_db')
+    if not path:
+        return dict(state='unknown', reason='operator_ledger_unavailable')
+    with closing(C.ro(path)) as ledger:
+        if not _has_receipts(ledger):
+            return dict(state='unknown', reason='operator_receipts_unavailable')
+        note = ledger.execute('''SELECT n.id,n.at,n.sender,n.text
+                                 FROM bk_operator_note_delivery d
+                                 JOIN bk_operator_chat n ON n.id=d.note_id
+                                 WHERE d.actor_id=? AND d.epoch_id=? AND d.generation=?
+                                   AND n.sender='operator' AND n.to_role IS NULL
+                                   AND (? IS NULL OR n.id < ?)
+                                 ORDER BY n.id DESC LIMIT 1''',
+                              (*recipient, before_id, before_id)).fetchone()
+    if note is None:
+        return dict(state='known', note=None)
+    try:
+        if tools.on_operator_read is not None:
+            tools.on_operator_read()
+    except OSError:
+        return dict(state='unknown', reason='state_save_failed')
+    tools.operator_mail = True
+    return dict(state='known', note=dict(note))
+
 
 def for_wake(seat):
     path = seat.cfg.get('markets_ledger_db')
