@@ -35,9 +35,11 @@
   const activity = el('details', null, 'od-floor-activity');
   activity.append(el('summary', 'Recent activity'), feed);
   floor.append(el('h2', 'Office floor'), grid, activity);
+  const pnl = el('section', null, 'od-desk-pnl');
+  const records = el('section', null, 'od-desk-records');
   const body = el('div', null, 'od-body');
   const detail = el('section', null, 'od-detail');
-  body.append(seats, floor, detail);
+  body.append(pnl, seats, floor, records, detail);
   root.append(header, body);
   detail.hidden = true;
   grid.setAttribute('aria-label', 'Office rooms');
@@ -141,7 +143,9 @@
       : /^(mails?|messages?)$/i.test(unit) ? 'mails'
       : ({calls: 'news_call', briefs: 'brief', strategies: 'strategy', reviews: 'review'})[unit.toLowerCase()];
     const count = today[key] ?? today.by_kind?.[key];
-    const wording = Number.isInteger(count) ? count + ' of ' + target.count + ' ' + unit : 'Target: ' + target.count + ' ' + unit;
+    const shortUnit = unit.length <= 27 ? unit : '';
+    const wording = Number.isInteger(count) ? count + ' of ' + target.count + ' ' + unit
+      : shortUnit ? 'Target: ' + target.count + ' ' + shortUnit : 'Target from Head';
     const panel = el('div', null, 'od-seat-target');
     panel.append(el('span', wording));
     if (Number.isInteger(count) && target.count > 0) {
@@ -186,6 +190,7 @@
       ['Why parked', clean(row.parked_reason)],
       ['From Head', clean(row.assignment?.text), row.assignment?.at],
       [outputNames[row.last_output?.kind] ?? 'Last output', clean(row.last_output?.text), row.last_output?.at],
+      ['Target', row.assignment?.target ? [row.assignment.target.count, clean(row.assignment.target.what)].join(' ') : ''],
       ['Target due', clean(row.assignment?.target?.due)],
     ];
     for (const [label, text, at] of entries) {
@@ -250,6 +255,177 @@
     if (view?.state === 'limited') seats.append(el('p', 'Assignments and output counts are temporarily unavailable.', 'od-paused'));
     if (view?.paused?.length) seats.append(el('p', 'Paused: ' + view.paused.map(seatName).join(', '), 'od-paused'));
   }
+  const laneBooks = {polymarket: ['PM paper', 'pm_trader'], perps: ['Perps paper', 'perps_trader']};
+  const paperStartUsd = 1000; // default start_cash for the floor's markets policy
+  const amount = (n, digits = 2) => Number.isFinite(n)
+    ? new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: digits}).format(n) : null;
+  const returnPct = n => Number.isFinite(n) ? n.toFixed(2) + '%' : null;
+  const add = (rows, field) => rows.every(row => Number.isFinite(row[field]))
+    ? rows.reduce((total, row) => total + row[field], 0) : null;
+  function marketPosition(position, book) {
+    const quote = position.live;
+    const price = n => Number.isFinite(n) ? position.lane === 'polymarket' ? (n * 100).toFixed(1) + '¢'
+      : amount(n, n < 1 ? 6 : 2) : null;
+    return {id: position.pos_id, label: position.label ?? position.instrument, book, side: position.side, entry: price(position.entry_price),
+      mark: price(quote?.price), markAt: quote?.mark_at, unrealized: quote?.unrealized, pct: quote?.pnl_pct_of_margin,
+      opened: position.entry_at, closed: position.exit_at, exit: price(position.exit_price), net: position.realized,
+      strategy: position.strategy_id};
+  }
+  function coinPosition(row, book) {
+    const mark = Number.isFinite(row.mark_value) && Number.isFinite(row.spend_usd) && Number.isFinite(row.mark_at)
+      ? row.mark_value - row.spend_usd - (row.costs_usd ?? 0) : null;
+    const closed = Number.isFinite(row.exit_usd) && Number.isFinite(row.spend_usd)
+      ? row.exit_usd - row.spend_usd - (row.costs_usd ?? 0) : null;
+    const price = n => Number.isFinite(n) ? amount(n, Math.abs(n) < 1 ? 8 : 2) : null;
+    return {id: row.order_id, label: window.OfficeNames.text(row.network_id, row.mint, row.ticker), book, side: 'Long',
+      entry: price(row.entry_price_usd), mark: price(row.mark_price), markAt: row.mark_at, unrealized: mark,
+      pct: Number.isFinite(mark) && row.spend_usd > 0 ? 100 * mark / row.spend_usd : null, opened: row.filled_at,
+      closed: row.closed_at, net: closed, strategy: row.strategy_id};
+  }
+  function paperBooks() {
+    const books = [];
+    const labs = data.mk?.paper_labs;
+    for (const [lane, [title, role]] of Object.entries(laneBooks)) {
+      if (!activeRoles().has(role)) continue;
+      const sameLane = (labs?.books ?? []).filter(book => book.lane === lane);
+      const orders = data.desk_now?.seats.find(seat => seat.role === role)?.today?.orders;
+      if (!sameLane.length) {
+        const empty = Array.isArray(labs?.books);
+        books.push({title, start: empty ? paperStartUsd : null, equity: empty ? paperStartUsd : null,
+          realized: empty ? 0 : null, unrealized: empty ? 0 : null, orders: empty ? 0 : null,
+          open: [], closes: [], empty, known: empty});
+        continue;
+      }
+      for (const book of sameLane) {
+        const label = sameLane.length === 1 ? title : title + ' · ' + book.book_id;
+        books.push({title: label, start: book.start_cash, equity: book.equity, realized: book.realized_total,
+          unrealized: book.unrealized_total, orders: sameLane.length === 1 ? orders : null, known: true,
+          open: (book.open ?? []).map(row => marketPosition(row, label)),
+          closes: (book.closed_recent ?? []).map(row => marketPosition(row, label))});
+      }
+    }
+    const coin = data.sources?.orders;
+    const starts = (data.floor?.capital ?? []).filter(row => activeRoles().has('scout')
+      && row.kind === 'initial' && row.book_id === data.office?.epoch);
+    if (activeRoles().has('scout') && !starts.length) books.push({title: 'Coin desk paper', open: [], closes: [], known: false});
+    for (const start of starts) {
+      const title = starts.length === 1 ? 'Coin desk paper' : 'Coin desk · ' + start._source;
+      const rows = (coin?.rows ?? []).filter(row => row.book_id === start.book_id && row._source === start._source);
+      const open = rows.filter(row => row.state === 'open').map(row => coinPosition(row, title));
+      const closes = rows.filter(row => row.state === 'closed').map(row => coinPosition(row, title));
+      const flows = data.floor.capital.filter(row => row.book_id === start.book_id && row._source === start._source);
+      const capital = add(flows, 'usd');
+      // The named order source is bounded at 150 rows. A full page cannot prove lifetime totals.
+      const complete = coin?.state === 'known' && coin.rows.length < 150;
+      const realized = complete ? add(closes, 'net') : null;
+      const unrealized = complete ? add(open, 'unrealized') : null;
+      const priced = [capital, realized, unrealized].every(Number.isFinite);
+      const dayStart = data.desk_now?.day_start;
+      const orders = complete && Number.isFinite(dayStart) ? rows.filter(row => row.filled_at >= dayStart).length : null;
+      books.push({title, start: start.usd, equity: priced ? capital + realized + unrealized : null,
+        realized, unrealized, orders, open, closes, empty: complete && !rows.length, known: complete,
+        chartCapital: flows.length === 1 ? start.usd : null,
+        olderMark: open.length ? Math.min(...open.map(row => row.markAt ?? Infinity)) : null});
+    }
+    return books;
+  }
+  function equityChart(book) {
+    // Rebuild only the available sequence of settled closes, then add the current mark.
+    const capital = book.chartCapital === undefined ? book.start : book.chartCapital;
+    if (!Number.isFinite(capital) || !Number.isFinite(book.realized)) return null;
+    const closed = [...book.closes].sort((a, b) => a.closed - b.closed);
+    const recent = add(closed, 'net');
+    if (!Number.isFinite(recent)) return null;
+    let previous = capital + book.realized - recent;
+    const values = [previous, ...closed.map(row => previous += row.net)];
+    if (Number.isFinite(book.equity)) values.push(book.equity);
+    if (values.length < 2) return null;
+    const min = Math.min(...values), range = Math.max(...values) - min;
+    const namespace = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(namespace, 'svg');
+    svg.setAttribute('viewBox', '0 0 132 38');
+    svg.setAttribute('class', 'od-equity-spark');
+    svg.setAttribute('role', 'img');
+    const label = book.empty ? 'Starting paper balance: ' + amount(book.start)
+      : 'Equity across recent closes and the latest available mark';
+    svg.setAttribute('aria-label', label);
+    const title = document.createElementNS(namespace, 'title');
+    title.textContent = label;
+    const line = document.createElementNS(namespace, 'polyline');
+    line.setAttribute('points', values.map((v, index) => [3 + index * 126 / (values.length - 1), range ? 34 - (v - min) * 30 / range : 19].join(',')).join(' '));
+    svg.append(title, line);
+    return svg;
+  }
+  function pnlCard(book) {
+    const card = el('article', null, 'od-pnl-card');
+    const top = el('div', null, 'od-pnl-card-top');
+    const title = el('div');
+    title.append(el('h3', book.title + ' · Equity'), el('strong', amount(book.equity) ?? 'Equity unavailable', 'od-pnl-equity'));
+    top.append(title);
+    const chart = equityChart(book);
+    if (chart) top.append(chart);
+    const metrics = el('dl', null, 'od-pnl-metrics');
+    const fields = [['Realized', amount(book.realized)], ['Unrealized', amount(book.unrealized)],
+      ['Open', book.known ? book.open.length : null], ['Orders today (UTC)', book.orders]];
+    for (const [name, reading] of fields) {
+      const item = el('div');
+      item.append(el('dt', name), el('dd', reading ?? '—'));
+      metrics.append(item);
+    }
+    card.append(top, metrics);
+    if (book.empty) card.append(el('p', 'No trades yet.', 'od-pnl-note'));
+    else if (Number.isFinite(book.olderMark)) {
+      const freshness = el('p', 'Oldest open mark ', 'od-pnl-note');
+      freshness.append(clock(book.olderMark));
+      card.append(freshness);
+    }
+    return card;
+  }
+  function deskTable(title, empty, columns, rows, values, key) {
+    return rows?.length ? window.OfficeDetail.table(title, columns, rows, values, key)
+      : window.OfficeDetail.section(title, el('p', empty));
+  }
+  function renderPnl() {
+    if (!window.OfficeDetail?.table) return;
+    const books = paperBooks();
+    const title = el('div', null, 'od-pnl-heading');
+    title.append(el('h2', 'Desk P&L'), el('p', 'Paper books · USD'));
+    const tiles = el('div', null, 'od-pnl-cards');
+    tiles.append(...books.map(pnlCard));
+    pnl.replaceChildren(title, tiles);
+    if (!books.length) pnl.append(el('p', 'Waiting for the paper ledgers.'));
+    const ordered = field => books.flatMap(book => book[field]);
+    const strategies = data.mk?.strategies?.strategies;
+    const strategyNames = new Map((strategies ?? []).map(row => [row.strategy_id, row.name]));
+    const opens = ordered('open').sort((a, b) => b.opened - a.opened);
+    const closes = ordered('closes').sort((a, b) => b.closed - a.closed);
+    const complete = books.length && books.every(book => book.known);
+    const mark = row => {
+      if (!row.mark) return null;
+      const node = el('span', row.mark);
+      if (Number.isFinite(row.markAt)) node.append(' · ', clock(row.markAt));
+      return node;
+    };
+    records.replaceChildren(
+      deskTable('Open positions', complete ? 'No open paper positions.' : 'Open positions are unavailable for one or more books.',
+        ['Book', 'Instrument', 'Side', 'Entry', 'Mark', 'Unrealized (USD)', 'Unrealized (%)', 'Opened', 'Strategy'],
+        opens, row => [row.book, row.label, row.side, row.entry, mark(row), amount(row.unrealized), returnPct(row.pct),
+          clock(row.opened), strategyNames.get(row.strategy) ?? row.strategy], row => row.id),
+      deskTable('Recent closes', complete ? 'No paper closes in the current ledger.' : 'Close history is unavailable for one or more books.',
+        ['Book', 'Instrument', 'Side', 'Entry', 'Exit', 'Realized (USD)', 'Closed', 'Strategy'], closes,
+        row => [row.book, row.label, row.side, row.entry, row.exit, amount(row.net), clock(row.closed),
+          strategyNames.get(row.strategy) ?? row.strategy], row => row.id),
+      deskTable('Strategies', Array.isArray(strategies) ? 'No strategies recorded.' : 'Strategy results unavailable.',
+        ['Name', 'Lane', 'Owner', 'Status', 'Settled trades', 'Open trades', 'Win rate', 'Sum of net returns (% of margin)'],
+        strategies?.filter(row => !row.owner || activeRoles().has(row.owner)).filter(row => row.book !== 'stocks')
+          .sort((a, b) => Number(Boolean(b.owner)) - Number(Boolean(a.owner))),
+        row => [row.name ?? row.strategy_id, row.book, row.owner ? seatName(row.owner) : null, row.status ?? 'Catalog',
+          row.settled_n, row.open_n, row.settled_n > 0 ? returnPct(100 * row.wins / row.settled_n) : 'Unscored',
+          row.settled_n > 0 ? returnPct(row.settled_sum_pct) : 'No closes'], row => row.book + ':' + row.strategy_id),
+    );
+    limitTables(records, 'desk-records');
+  }
+
   let operatorChat = null;
   const chatReplies = new Map();
   const chatPath = '/api/office/operator-chat';
@@ -287,12 +463,13 @@
         dispositions_invalid: 'The tool status file could not be read.',
         requests_unavailable: 'The seat request log is unavailable.',
       };
-      panel.append(el('p', queue ? reasons[queue.reason] ?? 'The tool request queue is unavailable.' : 'Reading requests…'));
+      panel.append(el('p', queue ? queue.reason?.startsWith('dispositions_invalid:') ? 'Invalid tool status for request ' + queue.reason.split(':')[1] + '.' : reasons[queue.reason] ?? 'The tool request queue is unavailable.' : 'Reading requests…'));
       return panel;
     }
     const summary = el('p', (queue.limited ? 'Latest ' : '') + queue.items.length + (queue.items.length === 1 ? ' request · updated ' : ' requests · updated '));
     summary.append(clock(queue.as_of));
     panel.append(summary);
+    if (queue.dispositions === 'unavailable') panel.append(el('p', 'Status file missing. Requests appear as New until status can be read.'));
     if (!queue.items.length) return panel;
     const labels = {new: 'New', building: 'Building', shipped: 'Shipped', refused: 'Refused'};
     panel.append(el('p', 'Shipped means the approved host source landed.'));
@@ -407,6 +584,8 @@
       return el('p', unknown);
     }
   }
+  const seatHome = {head: 'decision', scout: 'memes', pm_trader: 'trading', perps_trader: 'trading',
+    newsdesk: 'newsroom', researcher: 'research', coach: 'coach'};
   function renderGrid() {
     const focused = document.activeElement?.dataset.room;
     const lag = Date.now() / 1000 - data.desk?.heartbeat_at;
@@ -436,7 +615,7 @@
       const selected = populated.find(panel => panel.dataset.furniture === preferred[room.id]) ?? populated[0];
       boards.replaceChildren(...(selected ? [selected] : []));
       const stations = el('div', null, 'od-floor-stations');
-      const everyone = (room.seats ?? []).filter(seat => activeRoles().has(seat));
+      const everyone = (room.seats ?? []).filter(seat => activeRoles().has(seat) && seatHome[seat] === room.id);
       stations.style.setProperty('--ol-cols', String(Math.max(everyone.length, 1)));
       for (const [index, seat] of everyone.entries()) {
         if (window.OfficeFloor) {
@@ -444,6 +623,10 @@
             room.id === 'debate' ? data.cases?.[0]?.seats?.[seat]?.probability_yes : null, live, data.health?.seats?.[seat]);
           const display = {head: 'Head', perps_trader: 'Perps'}[seat];
           if (display) station.querySelector('.vo-agent-name').textContent = display;
+          const reading = data.desk_now?.seats.find(row => row.role === seat);
+          const tool = clean(reading?.current_tool);
+          station.querySelector('.vo-seat-bubble')?.remove();
+          if (reading?.status === 'working' && tool) station.append(el('span', toolLabel(tool), 'vo-seat-bubble'));
           const badge = askBadge([seat]);
           if (badge) station.append(badge);
           stations.append(station);
@@ -470,8 +653,11 @@
     }));
     window.OfficeFloor.fitBoards(grid);
     if (live && incoming.size) {
-      const replay = data.activity.filter(event => canOpen(event.room) && (!event.seat || activeRoles().has(event.seat)) && incoming.has(eventKey(event))).slice(0, 5).reverse();
-      window.OfficeFloor.replay(grid, replay);
+      const fresh = data.activity.filter(event => canOpen(event.room) && (!event.seat || activeRoles().has(event.seat)) && incoming.has(eventKey(event)));
+      const replay = [...['story', 'mail', 'tool'].flatMap(kind => fresh.filter(event => event.kind === kind).slice(0, 1)),
+        ...fresh.filter(event => !['story', 'mail', 'tool'].includes(event.kind)).slice(0, 2)];
+      window.OfficeFloor.replay(grid, replay.map(event => event.kind === 'tool' && event.seat
+        ? {...event, room: seatHome[event.seat] ?? event.room, title: toolLabel(clean(event.title) || 'tool')} : event));
     }
     if (focused) grid.querySelector(`[data-room="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
   }
@@ -638,7 +824,7 @@
     bar.append(back, el('h2', rooms.get(id).title));
     chosenTab.delete(id);
     detail.replaceChildren(bar, el('div', null, 'od-detail-scroll'));
-    floor.hidden = seats.hidden = true;
+    floor.hidden = seats.hidden = pnl.hidden = records.hidden = true;
     detail.hidden = false;
     renderDetail();
     window.scrollTo(0, 0);
@@ -655,7 +841,8 @@
     const id = active;
     active = null;
     detail.hidden = true;
-    floor.hidden = seats.hidden = false;
+    floor.hidden = seats.hidden = pnl.hidden = records.hidden = false;
+    renderPnl();
     renderSeats();
     renderGrid();
     renderFeed();
@@ -690,6 +877,7 @@
         }
       }
     } else {
+      renderPnl();
       renderSeats();
       renderGrid();
       renderFeed();

@@ -416,23 +416,26 @@ TOOL_REQUEST_LIMIT = 500
 
 def tool_requests(office_db, *, now):
     """Recent seat requests joined to the Toolsmith's explicit dispositions by event ID."""
+    dispositions = 'known'
     try:
         manifest = json.loads(TOOL_REQUEST_DISPOSITIONS.read_text())
+    except FileNotFoundError:
+        manifest, dispositions = {}, 'unavailable'
     except (OSError, UnicodeError):
         return dict(_unknown('dispositions_unavailable'), as_of=now)
     except ValueError:
         return dict(_unknown('dispositions_invalid'), as_of=now)
     if not isinstance(manifest, dict):
         return dict(_unknown('dispositions_invalid'), as_of=now)
-    for item in manifest.values():
+    for event_id, item in manifest.items():
         if not isinstance(item, dict):
-            return dict(_unknown('dispositions_invalid'), as_of=now)
+            return dict(_unknown('dispositions_invalid:' + event_id[:100]), as_of=now)
         state, reason, tool = (item.get(field) for field in ('state', 'reason', 'tool_name'))
         if (state not in ('building', 'shipped', 'refused') or not isinstance(reason, str)
                 or (state == 'refused' and not reason.strip())
                 or (tool is not None and (not isinstance(tool, str) or not tool.strip()))
                 or (state == 'shipped' and tool is None)):
-            return dict(_unknown('dispositions_invalid'), as_of=now)
+            return dict(_unknown('dispositions_invalid:' + event_id[:100]), as_of=now)
     try:
         with V._ro(office_db) as conn:
             events = conn.execute(
@@ -451,7 +454,7 @@ def tool_requests(office_db, *, now):
         items.append(dict(id=event_id, role=role, at=at, text=V._title(text, 2000), kind=V._title(refs.get('kind'), 64),
                           why=V._title(refs.get('why'), 500), state=disposition.get('state', 'new'),
                           reason=V._title(disposition.get('reason'), 500), tool_name=V._title(disposition.get('tool_name'), 100) or None))
-    return dict(state='known', as_of=now, limited=len(events) > TOOL_REQUEST_LIMIT, items=items)
+    return dict(state='known', as_of=now, dispositions=dispositions, limited=len(events) > TOOL_REQUEST_LIMIT, items=items)
 
 
 

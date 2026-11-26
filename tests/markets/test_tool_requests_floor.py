@@ -39,15 +39,19 @@ def test_tool_request_queue_joins_explicit_dispositions(tmp_path, monkeypatch):
     assert rows['one']['tool_name'] == 'research_read'
     assert rows['one']['why'] == 'Repeated task'
     assert rows['five']['reason'] == 'Already available'
+    manifest.unlink()
+    doc = gets[path]({}, 20)
+    assert doc['dispositions'] == 'unavailable'
+    assert len(doc['items']) == 4 and all(row['state'] == 'new' for row in doc['items'])
 
 
 def test_tool_request_queue_marks_bad_sources_unknown(tmp_path, monkeypatch):
     manifest = tmp_path / 'dispositions.json'
     monkeypatch.setattr(routes, 'TOOL_REQUEST_DISPOSITIONS', manifest)
     db = tmp_path / 'missing.db'
-    assert routes.tool_requests(db, now=20)['reason'] == 'dispositions_unavailable'
+    assert routes.tool_requests(db, now=20)['reason'] == 'requests_unavailable'
     manifest.write_text('{"a":{"state":"shipped","reason":"","tool_name":null}}')
-    assert routes.tool_requests(db, now=20)['reason'] == 'dispositions_invalid'
+    assert routes.tool_requests(db, now=20)['reason'] == 'dispositions_invalid:a'
     manifest.write_text('{}')
     assert routes.tool_requests(db, now=20)['reason'] == 'requests_unavailable'
     assert not db.exists()
