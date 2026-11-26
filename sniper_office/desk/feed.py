@@ -397,27 +397,31 @@ def open_db(path):
 
 class Feed:
     def __init__(self, cfg, *, fetch=http_fetch, clock=time.time, sleep=time.sleep):
+        from .early_watch import EarlyWatch
+
         self.cfg = {**DEFAULTS, **cfg, 'min_interval_s': {**DEFAULTS['min_interval_s'], **cfg.get('min_interval_s', {})}}
         self.clock = clock
         self.net = Net(fetch, clock, sleep, self.cfg['min_interval_s'], rpc_url_from(cfg['research_env_file']) if cfg.get('research_env_file') else None)
         self.db = open_db(self.cfg['desk_db'])
+        self.early_watch = EarlyWatch(self)
 
     def observe(self, mint, source, claim, now):
         """Remember a mint the first time a source names it. True when it is new."""
         cur = self.db.execute('INSERT OR IGNORE INTO feed_seen(mint,first_seen,source,claim_json) VALUES(?,?,?,?)', (mint, now, source, json.dumps(claim, default=str)))
         return cur.rowcount == 1
 
-    def evaluate(self, mint, source, claim, now):
+    def evaluate(self, mint, source, claim, now, *, pair=None, early=False):
         """The ticket row for one mint, or None while it is too early to decide (a transport failure, retried until retry_unknown_s)."""
-        doc, _ = self.net.get('https://api.dexscreener.com/latest/dex/tokens/' + mint)
+        if pair is None:
+            doc, _ = self.net.get('https://api.dexscreener.com/latest/dex/tokens/' + mint)
+            pair = best_pair(doc, mint) if doc else None
         at = self.clock()
-        pair = best_pair(doc, mint) if doc else None
         if pair is None:
             return None   # not indexed yet, or the provider failed: retried until retry_unknown_s, then written as unknown
         pool = pair['pairAddress']
         checks = market_checks(pair, now, self.cfg, at)
         market = dict(snapshot(pair, now), source='dexscreener:pairs', fetched_at=at, note='provider claim at decision time')
-        checks.update(token_checks(self.net, self.clock, mint, pool, self.cfg['holders_top10_kill_pct']))
+        checks.update(token_checks(self.net, self.clock, mint, pool, 50. if early else self.cfg['holders_top10_kill_pct']))
         book = checks['holders'].pop('_book', None)
         checks['sell_probe'] = sell_probe(self.net, self.clock, mint, self.cfg['probe_sol'])
         checks['pool_origin'] = pool_origin(pair, mint, checks['holders'], at)
@@ -425,9 +429,19 @@ class Feed:
         checks['dump_group'] = check('unknown', 'not_collected_here', 'none', at)
         checks['cluster'] = check('unknown', 'not_run_other_check_failed', 'none', at)
         v, reason = verdict(checks, self.cfg)
-        if v == 'PASS' and book:     # ~2 rpc calls per wallet: only for a coin everything else already passes
+        watchable = False
+        if not early and reason == 'kill:mcap:mcap_safety':
+            from .early_watch import qualifies_initial
+
+            watchable = (qualifies_initial(checks, self.cfg, at, market['pair_created_at_ms'])
+                         and not self.early_watch.risk(mint, pool, at)[1])
+        if (v == 'PASS' or watchable) and book:
             checks['cluster'] = RC.cluster_check(self.net, self.clock, book, self.cfg)
             v, reason = verdict(checks, self.cfg)
+            if checks['cluster']['status'] == 'kill':
+                watchable = False
+        if watchable:
+            v, reason = 'WATCH', 'early_watch:mcap_below_5000'
         if v == 'PASS':
             from . import cluster_watch as CW
 
@@ -444,6 +458,15 @@ class Feed:
         return dict(ticket_id=ticket_id, mint=mint, pool=pool, verdict=v, reason=reason, ts=datetime.fromtimestamp(now, timezone.utc).isoformat(), inputs_json=json.dumps(dict(evidence=evidence), default=str, sort_keys=True))
 
     def write(self, t):
+        if t['verdict'] == 'WATCH':
+            cut = json.loads(t['inputs_json'])['evidence']['market']['pair_created_at_ms'] / 1000.
+            self.db.execute('BEGIN IMMEDIATE')
+            with self.db:
+                reason = self.early_watch.add(t, cut, self.clock())
+                return self._write_row(dict(t, verdict='SKIP', reason=reason) if reason else t)
+        return self._write_row(t)
+
+    def _write_row(self, t):
         cur = self.db.execute("INSERT OR IGNORE INTO desk_tickets(ticket_id,network_id,mint,pool,stage,verdict,reason,ts,inputs_json) VALUES(?,'solana',?,?,'hard_filter',?,?,?,?)",
                               (t['ticket_id'], t['mint'], t['pool'], t['verdict'], t['reason'], t['ts'], t['inputs_json']))
         self.db.execute('UPDATE feed_seen SET ticketed=1 WHERE mint=?', (t['mint'],))
@@ -458,11 +481,12 @@ class Feed:
 
     def cycle(self):
         now = self.clock()
+        promoted = self.early_watch.cycle()
         found, notes = discover(self.net, self.clock)
         for mint, source, claim in found:
             self.observe(mint, source, claim, now)
         pending = self.db.execute('SELECT mint,source,claim_json,first_seen FROM feed_seen WHERE ticketed=0 ORDER BY first_seen DESC LIMIT ?', (self.cfg['max_new_per_cycle'],)).fetchall()
-        counts = dict(written=0, passed=0, deferred=0)
+        counts = dict(written=promoted, passed=promoted, deferred=0)
         for mint, source, claim_json, first_seen in pending:
             t = self.evaluate(mint, source, json.loads(claim_json), self.clock())
             if t is None and self.clock() - first_seen > self.cfg['retry_unknown_s']:

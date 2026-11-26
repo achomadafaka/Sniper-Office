@@ -666,6 +666,9 @@ def cycle(conn, desk_path, rpc, now, *, j7_path=None, clock=time.time):
     with closing(_ro(desk_path)) as desk:
         tickets = desk.execute("""SELECT mint,pool FROM desk_tickets WHERE network_id='solana' AND pool IS NOT NULL
             AND stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT 20""").fetchall()
+        if desk.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='early_watch'").fetchone():
+            tickets += desk.execute("""SELECT mint,pool FROM early_watch WHERE created_at>?
+                                       ORDER BY next_at LIMIT 20""", (now - 3600,)).fetchall()
     watched = conn.execute("""SELECT mint,pool FROM observations WHERE drained_at IS NULL AND first_at>=? AND peak>=?
                                ORDER BY at LIMIT 20""", (now-86400,MIN_RESERVE)).fetchall()
     eligible = []

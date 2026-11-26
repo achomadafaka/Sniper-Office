@@ -196,6 +196,8 @@ def _holder_count_fields(checks, now):
 def ticket_status(verdict, reason):
     if verdict == 'PASS':
         return 'pass'
+    if verdict == 'WATCH':
+        return 'early_watch'
     return 'unverified' if reason.startswith(('unknown:', 'rug_check_unknown:')) else 'skip'
 
 

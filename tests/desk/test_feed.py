@@ -183,7 +183,8 @@ def test_each_kill_rule_refuses_and_the_default_world_passes(rig, knob, value, r
     setattr(world, knob, value)
     feed = make()
     feed.cycle()
-    assert [r[3:5] for r in rows(feed.cfg['desk_db'])] == [('SKIP', reason)]
+    expected = ('WATCH', 'early_watch:mcap_below_5000') if knob == 'mcap' and value < 5000 else ('SKIP', reason)
+    assert [r[3:5] for r in rows(feed.cfg['desk_db'])] == [expected]
 
 
 def test_unknown_mandatory_data_is_skip_not_pass(rig):
