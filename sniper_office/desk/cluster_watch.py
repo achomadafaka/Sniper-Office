@@ -20,7 +20,20 @@ from . import chain_data as C, rugcheck as RC
 from .onchain import b58
 
 TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
+TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
 PUBLIC_RPC = 'https://api.mainnet-beta.solana.com'
+HOLDER_RPCS = (('solana', PUBLIC_RPC), ('publicnode', 'https://solana-rpc.publicnode.com'),
+               ('ankr', 'https://rpc.ankr.com/solana'))
+HOLDER_TTL = 90
+HOLDER_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS holder_counts(
+    mint TEXT NOT NULL, program TEXT NOT NULL, at REAL NOT NULL, count INTEGER,
+    source TEXT, reason TEXT, PRIMARY KEY(mint,program)
+);
+CREATE TABLE IF NOT EXISTS holder_rpc_pace(
+    provider TEXT PRIMARY KEY, next_at REAL NOT NULL
+);
+'''
 POOL_DISCRIMINATOR = hashlib.sha256(b'account:Pool').digest()[:8]
 MIN_RESERVE = 10_000_000_000
 DRAIN_RESERVE = 10_000_000
@@ -173,10 +186,15 @@ def public_reader(path, *, budget=14, deadline_s=36):
 
 def holder_count(rpc, mint, program):
     """Count unique positive-balance token owners, not token accounts."""
-    if program != TOKEN or RC._decode(mint) is None:
+    if program not in (TOKEN, TOKEN_2022) or RC._decode(mint) is None:
         return None, 'holder_count_program_unsupported'
-    ans, why = rpc('getProgramAccounts', [TOKEN, dict(commitment='finalized', encoding='base64', withContext=True,
-        dataSlice=dict(offset=32, length=40), filters=[{'dataSize': 165}, {'memcmp': {'offset': 0, 'bytes': mint}}])])
+    mint_raw = RC._decode(mint)
+    filters = [{'memcmp': {'offset': 0, 'bytes': mint}}]
+    if program == TOKEN:
+        filters.insert(0, {'dataSize': 165})
+    data_slice = dict(offset=32, length=40) if program == TOKEN else dict(offset=0, length=166)
+    ans, why = rpc('getProgramAccounts', [program, dict(commitment='finalized', encoding='base64', withContext=True,
+        dataSlice=data_slice, filters=filters)])
     try:
         if type(ans['context']['slot']) is not int or ans['context']['slot'] <= 0:
             raise ValueError
@@ -187,9 +205,21 @@ def holder_count(rpc, mint, program):
         for row in rows:
             addr, account = row['pubkey'], row['account']
             raw = base64.b64decode(account['data'][0], validate=True)
-            if account['owner'] != TOKEN or len(raw) != 40 or RC._decode(addr) is None or addr in accounts:
+            if account['owner'] != program or RC._decode(addr) is None or addr in accounts:
                 raise ValueError
             accounts.add(addr)
+            if program == TOKEN_2022:
+                # Extended token accounts carry AccountType::Account at byte 165. Mint and
+                # multisig records sharing the prefix are not token accounts.
+                if len(raw) < 165 or len(raw) == 166 and raw[165] != 2:
+                    continue
+                if len(raw) not in (165, 166) or raw[:32] != mint_raw or raw[108] not in (0, 1, 2):
+                    raise ValueError
+                if raw[108] == 0:
+                    continue
+                raw = raw[32:72]
+            if len(raw) != 40:
+                raise ValueError
             if int.from_bytes(raw[32:], 'little') > 0:
                 owners.add(raw[:32])
     except (KeyError, TypeError, IndexError, ValueError):
@@ -197,16 +227,85 @@ def holder_count(rpc, mint, program):
     return len(owners), None
 
 
+def _holder_submit(source, method, params, timeout):
+    status, doc = C._rpc(dict(HOLDER_RPCS)[source], method, params, timeout=timeout)
+    error = doc.get('error') if isinstance(doc, dict) else None
+    if status in (402, 403, 429) or isinstance(error, dict) and error.get('code') in (429, -32429):
+        return None, 'provider_backoff'
+    if status != 200 or not isinstance(doc, dict) or 'result' not in doc or error:
+        code = error.get('code') if isinstance(error, dict) else None
+        return None, f'provider_error:{code}' if type(code) is int else 'provider_unavailable'
+    return doc['result'], None
+
+
+def holder_observation(mint, program, path, *, clock=time.time, budget_s=5, submit=_holder_submit):
+    """Share one timed observation across the feed, worker and order checks."""
+    def fields(at, count, source, reason):
+        return dict(holder_count=count, holder_count_at=at, holder_count_source=source,
+                    holder_count_reason=reason, holder_count_version=2)
+
+    if program not in (TOKEN, TOKEN_2022) or RC._decode(mint) is None:
+        return fields(clock(), None, None, 'holder_count_program_unsupported')
+    deadline = time.monotonic() + budget_s
+    try:
+        with closing(sqlite3.connect(Path(path).with_name('holder_counts.db'), timeout=.5)) as conn:
+            conn.executescript(HOLDER_SCHEMA)
+            now = clock()
+            found = conn.execute('SELECT at,count,source,reason FROM holder_counts WHERE mint=? AND program=?',
+                                 (mint, program)).fetchone()
+            if found and 0 <= now - found[0] < (HOLDER_TTL if found[1] is not None else 12):
+                return fields(*found)
+
+            reason = 'holder_providers_paced'
+            count = source = None
+            for provider, _ in HOLDER_RPCS:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                now = clock()
+                with conn:
+                    reserved = conn.execute("""INSERT INTO holder_rpc_pace VALUES(?,?)
+                        ON CONFLICT(provider) DO UPDATE SET next_at=excluded.next_at
+                        WHERE holder_rpc_pace.next_at<=?""", (provider, now + C.PACE, now)).rowcount
+                if not reserved:
+                    continue
+                count, reason = holder_count(lambda m, p: submit(provider, m, p, min(2., left)), mint, program)
+                if reason == 'provider_backoff':
+                    with conn:
+                        conn.execute('UPDATE holder_rpc_pace SET next_at=max(next_at,?) WHERE provider=?',
+                                     (clock() + C.STOP_429, provider))
+                if count is not None:
+                    source = provider
+                    break
+            at = clock()
+            with conn:
+                conn.execute("""INSERT INTO holder_counts VALUES(?,?,?,?,?,?)
+                    ON CONFLICT(mint,program) DO UPDATE SET at=excluded.at,count=excluded.count,
+                    source=excluded.source,reason=excluded.reason
+                    WHERE excluded.at>=holder_counts.at AND (excluded.count IS NOT NULL OR
+                    holder_counts.count IS NULL OR excluded.at-holder_counts.at>=?)""",
+                    (mint, program, at, count, source, reason, HOLDER_TTL))
+            row = conn.execute('SELECT at,count,source,reason FROM holder_counts WHERE mint=? AND program=?',(mint,program)).fetchone()
+            return fields(*row)
+    except (OSError, sqlite3.Error):
+        return fields(clock(), None, None, 'holder_cache_unavailable')
+
+
 def count_for_order(mint, token_program, path):
-    rpc = public_reader(path, budget=2, deadline_s=12)
     if token_program is None and RC._decode(mint) is not None:
-        acct, _ = _account(rpc, mint, 'jsonParsed')
+        acct, _ = _account(public_reader(path, budget=1, deadline_s=5), mint, 'jsonParsed')
         try:
             if acct['data']['parsed']['type'] == 'mint':
                 token_program = acct['owner']
         except (TypeError, KeyError):
             pass
-    return holder_count(rpc, mint, token_program)
+    found = holder_observation(mint, token_program, path)
+    return found['holder_count'], found['holder_count_reason']
+
+
+def enrich_ticket_holders(checks, mint, path, clock=time.time):
+    program = (checks.get('token_safety') or {}).get('owner_program')
+    checks.setdefault('holders', {}).update(holder_observation(mint, program, path, clock=clock))
 
 
 def j7_order_evidence(mint, pool, path, now):
@@ -224,8 +323,9 @@ def j7_order_evidence(mint, pool, path, now):
     net = SimpleNamespace(rpc=rpc)
     checks = feed.token_checks(net, time.time, mint, resolved, feed.DEFAULTS['holders_top10_kill_pct'])
     checks['holders'].pop('_book', None)
-    n, count_why = holder_count(rpc, mint, checks['token_safety'].get('owner_program'))
-    checks['holders'].update(holder_count=n, holder_count_reason=count_why)
+    holder = holder_observation(mint, checks['token_safety'].get('owner_program'), path,
+                                budget_s=max(0, min(5, 20 - (time.monotonic() - started))))
+    checks['holders'].update(holder)
     return dict(network_id='solana', mint=mint, pool=resolved, market=dict(snap, fetched_at=at), checks=checks), None
 
 
@@ -410,12 +510,33 @@ def cycle(conn, desk_path, rpc, now, *, j7_path=None, clock=time.time):
     return True
 
 
+def holder_cohort(path, after_id, limit=50):
+    """Score actionable tickets from the first post-publish row, in publication order."""
+    with closing(_ro(path)) as desk:
+        rows = desk.execute("""SELECT id,inputs_json FROM desk_tickets WHERE id>? AND network_id='solana'
+            AND stage='hard_filter' AND verdict='PASS' ORDER BY id LIMIT ?""", (after_id, limit)).fetchall()
+    successes, versioned, failures = 0, 0, defaultdict(int)
+    for _, raw in rows:
+        holders = json.loads(raw).get('evidence', {}).get('checks', {}).get('holders', {})
+        versioned += holders.get('holder_count_version') == 2
+        if holders.get('holder_count_version') == 2 and type(holders.get('holder_count')) is int:
+            successes += 1
+        else:
+            failures[holders.get('holder_count_reason') or 'not_recorded'] += 1
+    return dict(after_id=after_id, through_id=rows[-1][0] if rows else None, n=len(rows), versioned=versioned,
+                known=successes, failures=dict(failures), complete=len(rows) == limit)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config',type=Path,required=True)
     parser.add_argument('--once',action='store_true')
+    parser.add_argument('--holder-cohort-after', type=int)
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text())
+    if args.holder_cohort_after is not None:
+        print(json.dumps(holder_cohort(cfg['desk_db'], args.holder_cohort_after)))
+        return
     path = config_path(cfg,cfg['desk_db'])
     j7_path = cfg.get('j7_db') or Path(cfg['desk_db']).with_name('j7.db')
     with Path(str(path) + '.lock').open('a') as lock:

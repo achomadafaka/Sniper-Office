@@ -68,7 +68,7 @@ def test_j7_order_evidence_joins_public_pair_and_holders(monkeypatch, tmp_path):
         'token_safety': {'owner_program': W.TOKEN},
         'holders': {'top10_pct': 21, 'top10_incl_pool_pct': 68, '_book': {'private': 1}},
     })
-    monkeypatch.setattr(W, 'holder_count', lambda *_: (155, None))
+    monkeypatch.setattr(W, 'holder_observation', lambda *a, **k: dict(holder_count=155, holder_count_reason=None))
     evidence, why = W.j7_order_evidence(MINT, None, tmp_path / 'watch.db', 100)
     assert why is None and evidence['pool'] == POOL
     assert evidence['market']['volume_usd']['h24'] / evidence['market']['market_cap_usd'] == 4
@@ -107,3 +107,30 @@ def test_pool_facts_accepts_either_native_vault_orientation():
     assert W.pool_facts(normal, MINT, POOL) == expected
     assert W.pool_facts(reversed_pair, MINT, POOL) == expected
     assert W.pool_facts(reversed_pair, FUNDER, POOL) is None
+
+
+def test_token_2022_count_accepts_base_and_extended_accounts(monkeypatch):
+    def row(key, owner, amount, extra=b''):
+        raw = RC._decode(MINT) + RC._decode(owner) + amount.to_bytes(8, 'little') + bytes(36) + b'\x01' + bytes(56) + extra
+        return dict(pubkey=key, account=dict(owner=W.TOKEN_2022, data=[base64.b64encode(raw).decode(), 'base64']))
+    def rpc(method, params):
+        assert method == 'getProgramAccounts' and params[0] == W.TOKEN_2022
+        assert params[1]['filters'] == [{'memcmp': {'offset': 0, 'bytes': MINT}}]
+        return dict(context=dict(slot=8), value=[row(address(10), OWNER, 1), row(address(11), OWNER, 5, b'\x02'),
+                                                 row(address(12), OTHER, 0, b'\x02')]), None
+    assert W.holder_count(rpc, MINT, W.TOKEN_2022) == (1, None)
+
+
+def test_holder_cache_fails_over_and_preserves_observation_time(tmp_path):
+    paths, now = [], [100]
+    def submit(source, method, params, timeout):
+        paths.append(source)
+        if source == W.HOLDER_RPCS[0][0]:
+            return None, 'provider_backoff'
+        return dict(context=dict(slot=8), value=[]), None
+    path = tmp_path / 'watch.db'
+    a = W.holder_observation(MINT, W.TOKEN, path, clock=lambda: now[0], submit=submit)
+    now[0] = 110
+    b = W.holder_observation(MINT, W.TOKEN, path, clock=lambda: now[0], submit=submit)
+    assert a == b and a['holder_count'] == 0 and a['holder_count_at'] == 100
+    assert len(paths) == 2 and a['holder_count_source'] == paths[1]

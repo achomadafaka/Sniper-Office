@@ -395,6 +395,10 @@ class Feed:
         if v == 'PASS' and book:     # ~2 rpc calls per wallet: only for a coin everything else already passes
             checks['cluster'] = RC.cluster_check(self.net, self.clock, book, self.cfg)
             v, reason = verdict(checks, self.cfg)
+        if v == 'PASS':
+            from . import cluster_watch as CW
+
+            CW.enrich_ticket_holders(checks, mint, CW.config_path(self.cfg, self.cfg['desk_db']), self.clock)
         return self.row(mint, pool, source, claim, now, checks, v, reason, market)
 
     def row(self, mint, pool, source, claim, now, checks, v, reason, market=None):
