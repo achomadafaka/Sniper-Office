@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the Office history archive
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=1d
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=Office historical market data backfill
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -m sniper_office.services.replay_history --config /srv/office/run/config/markets_history.json
+TimeoutStartSec=infinity
+Nice=10
+MemoryMax=256M
+CPUQuota=25%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/srv/office/run/data

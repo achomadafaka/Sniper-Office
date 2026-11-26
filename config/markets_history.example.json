@@ -1,0 +1,5 @@
+{
+  "history_db": "/srv/office/run/data/history.db",
+  "markets_db": "/srv/office/run/data/markets.db",
+  "funding_days": 30
+}
