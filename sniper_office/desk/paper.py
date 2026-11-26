@@ -14,6 +14,7 @@ import uuid
 from .. import clock as K
 from ..seat_tools import MAX_OUTPUT, result
 from . import market as M, ticks as TK
+from . import cluster_watch as CW
 from .rugrails import RUG_DEFAULTS, rug_numbers, rug_refusal
 
 MAX_SHEET = 48000
@@ -458,23 +459,50 @@ def _queued(tools, kind, **fields):
 
 
 def _rug_gate(tools, rails, inputs_json, chain, mint, pool):
-    """Hard rug rails on an entry (book policy rug_rails): the ticket's numbers, with the market part re-read live when the ticket's market snapshot is older than sheet_max_age_s."""
+    """Hard rug rails on an entry (book policy rug_rails). Returns (refusal or None, numbers seen, pool to record).
+    A J7 copy ticket carries no checks: its holder and market evidence is collected now (cluster_watch.j7_order_evidence) and its pool is the one resolved there.
+    Other tickets: the ticket's numbers, a holder count fetched now when the holders rail is on and the ticket has none, and the market part re-read live when older than sheet_max_age_s.
+    Every entry also takes the cluster watcher's stored blacklist hits and bundle share (local reads); a stored hit is never overridden by the ticket."""
     try:
         evidence = json.loads(inputs_json or '{}').get('evidence')
     except (ValueError, AttributeError):
         evidence = None
     if not isinstance(evidence, dict):
-        return ('rug_check_unknown:ticket_evidence', {}), None
+        return ('rug_check_unknown:ticket_evidence', {}), None, pool
+    r = dict(RUG_DEFAULTS, **rails)
     now = _now(tools) or tools.clock()
-    market = evidence.get('market') if isinstance(evidence.get('market'), dict) else {}
+    store = CW.config_path(tools.cfg, path_of(tools, 'desk_db') or '.')
     snap = None
-    at = market.get('fetched_at')
-    if type(at) not in (int, float) or now - at > dict(RUG_DEFAULTS, **rails)['sheet_max_age_s']:
-        snap, _, why = M.read_pair(mint=mint, pool=pool, chain=chain or 'solana')
-        if snap is None:
-            return ('rug_check_unknown:market_data', dict(why=why)), None
-    n = rug_numbers(evidence, snap, now)
-    return rug_refusal(rails, n), dict(n, at=now)
+    if pool:   # a stored hit on a known pool refuses before any network read, so a provider outage cannot hide it
+        early = CW.entry_checks(store, chain or 'solana', mint, pool, now)['blacklist']['hits']
+        if early:
+            kinds = [str(h.get('kind'))[:32] for h in early]
+            return ('blacklisted:' + kinds[0], dict(kinds=kinds)), None, pool
+    if 'signal' in evidence and not (evidence.get('checks') or {}).get('holders'):   # a J7 copy ticket
+        fresh, why = CW.j7_order_evidence(mint, pool, store, now)
+        if fresh is None:
+            return ('rug_check_unknown:j7_evidence', dict(why=why)), None, pool
+        evidence, pool = dict(evidence, **fresh), fresh['pool']
+    else:
+        market = evidence.get('market') if isinstance(evidence.get('market'), dict) else {}
+        at = market.get('fetched_at')
+        if type(at) not in (int, float) or now - at > r['sheet_max_age_s']:
+            snap, _, why = M.read_pair(mint=mint, pool=pool, chain=chain or 'solana')
+            if snap is None:
+                return ('rug_check_unknown:market_data', dict(why=why)), None, pool
+        holders = (evidence.get('checks') or {}).get('holders') or {}
+        if r.get('holders_min') is not None and holders.get('holder_count') is None:
+            program = ((evidence.get('checks') or {}).get('token_safety') or {}).get('owner_program')
+            count, why = CW.count_for_order(mint, program, store)
+            evidence = dict(evidence, checks=dict(evidence.get('checks') or {}, holders=dict(holders, holder_count=count, holder_count_reason=why)))
+    stored = CW.entry_checks(store, chain or 'solana', mint, pool, now)
+    checks = dict(evidence.get('checks') or {})
+    hits = [*((checks.get('blacklist') or {}).get('hits') or []), *stored['blacklist']['hits']]
+    checks['blacklist'] = dict(hits=hits)
+    if stored['bundle']['bundled_pct'] is not None:
+        checks['bundle'] = stored['bundle']
+    n = rug_numbers(dict(evidence, checks=checks), snap, now)
+    return rug_refusal(rails, n), dict(n, at=now), pool
 
 
 NOT_FILLED = 'recorded as a paper request only: there is no fill, position or result until the desk filler process (python3 -m sniper_office.desk.filler) picks it up; it may never fill if the price is unknown'
@@ -534,7 +562,7 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     if path_of(tools, 'book_policy') and policy is None:
         return unknown('book_policy_unknown')
     if isinstance(rug, dict):   # hard rails, configured per book (book_policy.json rug_rails); absent means this book has none
-        hit, rug_seen = _rug_gate(tools, rug, inputs_json, network_id, mint, pool)
+        hit, rug_seen, pool = _rug_gate(tools, rug, inputs_json, network_id, mint, pool)
         if hit:
             return refused(hit[0], **hit[1])
     ledger = path_of(tools, 'ledger_db')

@@ -73,6 +73,9 @@ def env(tmp_path, monkeypatch, evidence, role='scout', rug=None, read=None):
         calls.append(kw)
         return read if read is not None else (None, NOW, 'pair_not_found')
     monkeypatch.setattr(P.M, 'read_pair', fake_read)
+    monkeypatch.setattr(P.CW, 'entry_checks', lambda *a: dict(blacklist=dict(hits=[]), bundle=dict(bundled_pct=None)))   # no store, no network in tests
+    monkeypatch.setattr(P.CW, 'count_for_order', lambda *a: pytest.fail('holder count fetched'))
+    monkeypatch.setattr(P.CW, 'j7_order_evidence', lambda *a: pytest.fail('j7 evidence fetched'))
     pol = dict(rail_bounds=dict(sl_pct=[10, 40], tp_pct=[15, 150]))
     if rug is not None:
         pol['rug_rails'] = rug
@@ -124,3 +127,44 @@ def test_a_book_without_rug_rails_is_unchanged_and_an_unreadable_policy_refuses(
     Path(t.cfg['book_policy']).write_text('not json')
     assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'book_policy_unknown'
     assert not sqlite3.connect(t.db_path).execute("SELECT 1 FROM desk_paper_requests WHERE ticket_id='a' AND kind='order' AND reason IS NULL").fetchall()
+
+
+def test_j7_ticket_takes_order_time_evidence_and_records_the_resolved_pool(tmp_path, monkeypatch):
+    ev = fresh(real('jacket'), 300)
+    good = dict(network_id='solana', mint='mint_a', pool='RESOLVED', market=ev['market'], checks=dict(ev['checks']))
+    t, _ = env(tmp_path, monkeypatch, dict(signal=dict(side='buy'), trader='t1', mint='mint_a'), rug={})
+    seen = []
+    monkeypatch.setattr(P.CW, 'j7_order_evidence', lambda mint, pool, path, now: seen.append((mint, pool)) or (good, None))
+    assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued' and seen == [('mint_a', 'pool_a')]
+    assert sqlite3.connect(t.db_path).execute("SELECT pool FROM desk_paper_requests WHERE kind='order'").fetchall() == [('RESOLVED',)]
+    (tmp_path / 'x').mkdir()
+    t, _ = env(tmp_path / 'x', monkeypatch, dict(signal=dict(side='buy')), rug={})
+    monkeypatch.setattr(P.CW, 'j7_order_evidence', lambda *a: (None, 'pool_identity_unknown'))
+    d = j(P.paper_order(t, 'a', **PLAN))
+    assert d['reason'] == 'rug_check_unknown:j7_evidence' and d['why'] == 'pool_identity_unknown'
+
+
+def test_holder_count_is_fetched_only_when_the_rail_is_on_and_the_ticket_lacks_it(tmp_path, monkeypatch):
+    ev = fresh(real('yaranaika'), None)
+    t, _ = env(tmp_path, monkeypatch, ev, rug={})
+    monkeypatch.setattr(P.CW, 'count_for_order', lambda mint, program, path: (23, None))
+    d = j(P.paper_order(t, 'a', **PLAN))
+    assert d['reason'] == 'rug_rail:holders' and d['value'] == 23          # the operator's count for this coin
+    (tmp_path / 'x').mkdir()
+    t, _ = env(tmp_path / 'x', monkeypatch, ev, rug=dict(holders_min=None))   # rail off: no fetch (the stub fails the test if called)
+    assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
+
+
+def test_a_stored_blacklist_hit_refuses_even_when_the_ticket_is_clean(tmp_path, monkeypatch):
+    t, _ = env(tmp_path, monkeypatch, fresh(real('jacket'), 300), rug={})
+    monkeypatch.setattr(P.CW, 'entry_checks', lambda *a: dict(blacklist=dict(hits=[dict(kind='creator', address='C', reason='rugged', at=NOW - 10)]), bundle=dict(bundled_pct=None)))
+    d = j(P.paper_order(t, 'a', **PLAN))
+    assert d['reason'] == 'blacklisted:creator' and d['kinds'] == ['creator']
+
+
+def test_a_stored_hit_refuses_before_any_network_read(tmp_path, monkeypatch):
+    ev = fresh(real('jacket'), None)
+    ev['market']['fetched_at'] = NOW - 600                                            # stale: would need a live re-read
+    t, calls = env(tmp_path, monkeypatch, ev, rug={})
+    monkeypatch.setattr(P.CW, 'entry_checks', lambda *a: dict(blacklist=dict(hits=[dict(kind='wallet', address='W')]), bundle=dict(bundled_pct=None)))
+    assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'blacklisted:wallet' and calls == []    # no pair read, no holder count (that stub fails if called)

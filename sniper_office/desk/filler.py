@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 
 from .. import clock as K
-from . import chains as CH, rugrails as RR, ticks as TK
+from . import chains as CH, cluster_watch as CW, rugrails as RR, ticks as TK
 
 log = logging.getLogger('desk.filler')
 HOST = 'api.dexscreener.com'
@@ -267,7 +267,13 @@ class Filler:
                 self.outcome(req, 'refused', 'rug_check_unknown:order_time_numbers', now)
                 return 'refused'
             age = seen.get('pool_age_s')
-            hit = RR.rug_refusal(rails, dict(seen, liquidity_usd=quote['liquidity_usd'], pool_age_s=None if not finite(age) else age + max(0., now - (seen.get('at') or now))))
+            fill_seen = dict(seen, liquidity_usd=quote['liquidity_usd'], pool_age_s=None if not finite(age) else age + max(0., now - (seen.get('at') or now)))
+            # a blacklist hit or bundle reading stored after the order was queued (local reads, no network); default store beside the ledger, as the seats default beside desk_db
+            stored = CW.entry_checks(CW.config_path(self.cfg, self.cfg['ledger_db']), req['network_id'] or 'solana', req['mint'], req['pool'], now)
+            fill_seen['blacklisted'] = [*(seen.get('blacklisted') or []), *[str(h.get('kind'))[:32] for h in stored['blacklist']['hits']]]
+            if stored['bundle']['bundled_pct'] is not None:
+                fill_seen['bundled_pct'] = stored['bundle']['bundled_pct']
+            hit = RR.rug_refusal(rails, fill_seen)
             if hit:
                 self.outcome(req, 'refused', hit[0], now)
                 return 'refused'

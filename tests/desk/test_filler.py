@@ -185,3 +185,23 @@ def test_rug_rails_are_rechecked_at_fill(tmp_path):
     assert case('ok', 100000., rug=seen)[0] == 'filled'
     assert case('drained', 15000., rug=seen) == ('refused', [('rug_rail:liquidity_usd',)])          # the pool was drained while the order waited
     assert case('none', 100000.) == ('refused', [('rug_check_unknown:order_time_numbers',)])        # queued without order-time numbers
+
+
+def test_a_blacklist_hit_stored_after_the_order_refuses_the_fill(tmp_path, monkeypatch):
+    seen = dict(top10_pct=8., holders=None, liquidity_usd=90000., vol24h_mcap=2., pool_age_s=4000., pool_share_pct=60., blacklisted=[], bundled_pct=None, at=NOW)
+    r = Rig(tmp_path)
+    Path(r.cfg['book_policy']).write_text(json.dumps(dict(policy=dict(POLICY, rug_rails=dict(holders_min=None)))))
+    r.cfg['cluster_watch_db'] = str(tmp_path / 'cw.db')
+    calls = []
+    monkeypatch.setattr(F.CW, 'entry_checks', lambda path, net, mint, pool, now: calls.append((path, mint, pool)) or dict(blacklist=dict(hits=[dict(kind='funder', address='F')]), bundle=dict(bundled_pct=None)))
+    r.f = r.start()
+    r.request(rug=seen)
+    assert r.tick()['results'][0] == 'refused' and r.q('SELECT reason FROM request_outcomes') == [('blacklisted:funder',)]
+    assert calls == [(tmp_path / 'cw.db', MINT, POOL)]
+    (tmp_path / 'd').mkdir()
+    r = Rig(tmp_path / 'd')                                      # no cluster_watch_db: the store beside the ledger
+    Path(r.cfg['book_policy']).write_text(json.dumps(dict(policy=dict(POLICY, rug_rails=dict(holders_min=None)))))
+    r.f, calls[:] = r.start(), []
+    r.request(rug=seen)
+    r.tick()
+    assert calls == [(tmp_path / 'd' / 'cluster_watch.db', MINT, POOL)]
