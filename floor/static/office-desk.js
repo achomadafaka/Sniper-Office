@@ -1153,7 +1153,7 @@
     }, 'No scanner tickets recorded.');
   }
   function copyBoard() {
-    const signals = window.OfficeLive?.state().signals;
+    const signals = window.OfficeLive?.state().signals?.filter(signal => signal.side === 'buy');
     return floorBoard('copy', 'Copy signals', keyed(signals, 'signal_id', 12), signal => {
       const decision = copyDecisions.get(signal.signal_id) ?? ticketDecisions.get(signal.ticket_id);
       const verdict = decision?.seat === 'omo' ? decision.decision : null;
@@ -1164,7 +1164,7 @@
         verdict ? liveChip(verdict === 'ordered' ? 'omo chose copy' : 'omo skipped', verdict === 'ordered' ? 'good' : 'bad')
           : decision ? 'No omo decision recorded' : 'omo decision unavailable',
         verdict ? humanValue(decision.reason) : '', floorTime(signal.recv_at));
-    }, 'No recent copy signals.');
+    }, 'No recent buy signals.');
   }
   const amtLabel = (amountUsd, label) => Number.isFinite(amountUsd) ? amount(amountUsd, 0) + ' ' + label : '';
   function watchBoard() {
