@@ -18,9 +18,9 @@ from . import market as M, ticks as TK
 MAX_SHEET = 48000
 RESULTS_MAX = 60
 FEED_MAX = 50
-ORDER_ROLES = ('judge', 'judge_gpt', 'copy_desk')
+ORDER_ROLES = ('judge', 'judge_gpt', 'copy_desk', 'scout')   # scout trades the coin desk since the slim office (2026-11-26)
 TPSL_ROLES = ('copy_desk',)   # these seats must state both a stop and a take-profit on every order
-RESULTS_ROLES = ('head', 'scout') + ORDER_ROLES
+RESULTS_ROLES = ('head',) + ORDER_ROLES
 BOOK_ROLES = ('head',) + ORDER_ROLES
 SEAT_RAILS = ('sl_pct', 'tp_pct', 'trail_pct')
 FEED_FACTS = dict(top10_pct=('holders', 'top10_pct'), creator_pct=('holders', 'creator_pct'), cluster_status=('cluster', 'status'), cluster_reason=('cluster', 'reason'),

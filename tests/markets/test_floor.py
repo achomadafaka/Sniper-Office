@@ -260,7 +260,9 @@ def test_rooms_json_places_every_seat_in_a_room_and_none_of_the_dropped_ones():
     placed = {role for members in doc['rooms'].values() for role in members}
     assert set(THIRTEEN) <= placed and not placed & {'explorer', 'meme_scout', 'pm_critic'}
     assert set(doc['rooms']) >= {'newsroom', 'debate', 'trading', 'explorer', 'memes', 'coach', 'control', 'situation', 'sports', 'strategies', 'paper-labs', 'lab'}
-    assert {'copy_desk', 'perps_trader', 'stocks_trader', 'pm_trader'} <= set(doc['rooms']['trading']) and {'newsdesk', 'narrative', 'pm_trader', 'judge_gpt'} <= set(doc['rooms']['newsroom']) and 'scout' not in doc['rooms']['newsroom'] and doc['rooms']['coach'] == ['coach']
+    paused = {'judge', 'judge_gpt', 'forensics', 'copy_desk', 'narrative', 'stocks_trader'}          # slim office 2026-11-26: parked in Control, out of the working rooms
+    assert set(doc['rooms']['control']) == paused and not paused & {r for k, m in doc['rooms'].items() if k != 'control' for r in m}
+    assert {'scout', 'perps_trader', 'pm_trader'} <= set(doc['rooms']['trading']) and {'newsdesk', 'pm_trader'} <= set(doc['rooms']['newsroom']) and 'scout' in doc['rooms']['memes'] and doc['rooms']['coach'] == ['coach'] and doc['rooms']['decision'] == ['head']
     assert not {r for r in THIRTEEN if r not in placed}                    # nothing falls back to the Research pile
     assert V.source_queries(json.loads((FLOOR / 'sources.json').read_text()), tuple(R.DEFAULT_DBS))      # the floor's queries validate
 

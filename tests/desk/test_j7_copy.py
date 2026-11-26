@@ -376,7 +376,7 @@ def test_signal_tools_show_trader_history_with_hit_rate_ticks_and_the_real_resol
     assert chart['state'] == 'known' and len(chart['samples']) <= 12 and chart['resolution']['poll_gap_median_s'] == pytest.approx(.3, abs=.01)
     assert call(t, 'chart_read', chain='base', token='0xnone')[1]['reason'] == 'no_ticks_in_window'
     assert call(t, 'signal_read', ticket_id='nope')[1] == dict(state='refused', reason='signal_unknown')
-    assert call(seat(tmp_path, monkeypatch, role='scout', cfg=dict(desk_db=str(tmp_path / 'j7.db'))), 'signal_list')[1]['reason'] == 'role_cannot_read_signals'
+    assert call(seat(tmp_path, monkeypatch, role='researcher', cfg=dict(desk_db=str(tmp_path / 'j7.db'))), 'signal_list')[1]['reason'] == 'role_cannot_read_signals'
 
 
 def test_position_live_and_book_view_show_unrealized_pnl(tmp_path, monkeypatch):
