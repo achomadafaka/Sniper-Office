@@ -1,0 +1,9 @@
+# Omo paper decision proof
+
+This port adapts only local preimage canonicalization, nonce generation, SHA-256 hashing and digest verification from the supplied Omo sources. The MIT notice is in `seals.py`. No signer, memo, custody, order send, provider verification or source-project database is used.
+
+- The host book policy uses `policy.omo` with `since` (UTC epoch seconds), `seal` and the gate settings. For an active policy, the paper request's identity, time, plan, rails and observed input/gate values are written to `seals.db` before the request becomes visible. The request carries the version and hash. The filler checks both the digest and the request row.
+- All components use the same sidecar path. Seat and filler config can set `seal_db`, otherwise it defaults beside the configured desk DB or ledger. The UI follows the first ledger path, falling back to the Office DB directory, or takes `--db seals=/absolute/path/to/seals.db`. Read-only pages do not create a missing store.
+- A denied gate can be sealed with a refused verdict without creating an order. A committed queued decision without a request row can occur if the second database write fails. The read view distinguishes that record from a pending request and from ledger-confirmed refusal, censor and fill. Legacy trades have no synthetic seal.
+- `GET /api/office/proof?limit=20&before=...` returns pages of newest recorded decisions. Use `next_before` for the next page. The endpoint is available on the loopback binding. Fomo theses require login, so the view provides the coin link and reports the thesis source as unavailable.
+- Manual digest check: UTF-8 encode `version + "|" + nonce + "|" + canonical_preimage` and compute SHA-256 hex. Compare it to `sha256`. This is a local consistency witness. A writer with access to both stores can rewrite them and recompute the digest. There is no independent timestamp or proof of a chain fill.

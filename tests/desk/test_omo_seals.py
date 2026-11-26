@@ -23,6 +23,7 @@ def test_seal_verified_and_request_tampering_detected(tmp_path):
         assert seals.verify_request(conn, linked)['state'] == 'verified'
         assert seals.verify_request(conn, dict(linked, mint='other'))['reason'] == 'seal_mismatch:request'
         assert seals.verify_request(conn, req)['reason'] == 'seal_missing'
+        assert seals.verify_request(conn, dict(req, at=1), required=False)['reason'] == 'seal_missing'
         assert seals.verify_request(conn, dict(req, request_id='unsealed'), required=False)['state'] == 'not_required'
         conn.execute("UPDATE seals SET preimage='{}' WHERE request_id='r1'")
         assert seals.verify_request(conn, linked)['reason'] == 'seal_mismatch:sha256'

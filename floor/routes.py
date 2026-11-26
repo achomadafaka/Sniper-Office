@@ -482,7 +482,20 @@ def routes(cfg, dbs):
     except ValueError:
         internal = bind_host == 'localhost'
     from sniper_office.services.replay_reports import active_epoch
+    from sniper_office.desk import proof, seals
+
+    seal_store = dbs.get('seals') or seals.config_path(cfg, ledgers[0] if ledgers else cfg['office_db'])
+
+    def decision_proof(query, now):
+        if not internal:
+            return dict(state='unknown', reason='operator_view_only', rows=[], next_before=None)
+        before = query.get('before', [None])[0]
+        limit = query.get('limit', ['20'])[0]
+        return proof.page(seal_store, cfg['office_db'], ledgers,
+                          before=int(before) if before is not None else None, limit=int(limit))
+
     gets = {'/api/office/tool-requests': lambda q, now: tool_requests(cfg['office_db'], now=now),
+            '/api/office/proof': decision_proof,
             '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, internal=internal,
                                                         epoch=active_epoch(cfg['office_db'])),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),
