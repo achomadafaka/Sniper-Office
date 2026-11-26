@@ -18,6 +18,7 @@ DEADLINE_S = 1.
 MAX_SEATS = 64
 EVENTS = 100
 MAIL = 100
+PER_SEAT = 40        # newsroom: newest events and mail per seat, read before the global caps
 DAY = 86400.
 
 
@@ -475,7 +476,7 @@ def _floor_event(r, seat, now):
     return r
 
 
-def floor_feed(office_db, quota_db, *, now, after=None, mail_after=None, actor=None, limit=64):
+def floor_feed(office_db, quota_db, *, now, after=None, mail_after=None, actor=None, limit=64, per_seat=None):
     """Roster, newest events, mail, tasks, per-seat activity, open requests: the validated base of `newsroom`.
     Raises ValueError for a bad cursor, limit or actor. Sealed seats are withheld, not unknown."""
     after, mail_after = _cursor(after), _cursor(mail_after)
@@ -506,6 +507,15 @@ def floor_feed(office_db, quota_db, *, now, after=None, mail_after=None, actor=N
             current = {r['actor_id']: r for r in roster['items']}
 
             def tail(table, cursor, *, by_actor=False):
+                if per_seat and cursor is None and actor is None:    # newest N per seat, so a chatty seat cannot push a quiet one out of the window
+                    who = 'actor_id=?' if table == 'office_v2_events' else '(from_actor_id=? OR to_actor_id=?)'
+                    rows = {}
+                    for a in current:
+                        for r in conn.execute('SELECT * FROM ' + table + ' WHERE ' + who + ' ORDER BY seq DESC LIMIT ?', (*[a] * who.count('?'), per_seat)):
+                            rows[r['seq']] = r
+                    part = _floor_part();rows = sorted(rows.values(), key=lambda r: r['seq'], reverse=True)
+                    part['cursor'] = str(rows[0]['seq']) if rows else None
+                    return rows, part
                 part = _floor_part();where = [];args = []
                 if cursor is not None:
                     where.append('seq>?');args.append(cursor)
@@ -716,10 +726,33 @@ def operator_chat(office_db, quota_db, *, now, layout=NO_ROOMS):
     return dict(status='ok', asks=asks, messages=messages, open_by_seat={}, damaged_rows=0)
 
 
+def _joined_thought(messages):
+    """The newest thought; Hermes streams each token as its own thought, so a run of short fragments (newest first) is joined back into text.
+    ponytail: joins only the 16 thoughts the feed keeps per seat; buffer deltas in hermes_child.py if whole sentences matter."""
+    if not messages or len(messages[0]['text'].strip()) >= 20:
+        return messages[0] if messages else None
+    run = []
+    for m in messages:
+        if len(m['text'].strip()) >= 20:
+            break
+        run.append(m)
+    return dict(messages[0], text=''.join(m['text'] for m in reversed(run)).strip())
+
+
+def _per_seat(items, n, cap, key='seat'):
+    """The newest `n` per seat always, then the newest of the rest up to `cap`, newest first."""
+    count, keep = {}, []
+    for e in items:
+        count[e[key]] = count.get(e[key], 0) + 1
+        keep.append(count[e[key]] <= n)
+    rest = cap - sum(keep)
+    return [e for e, k in zip(items, keep) if k or (rest := rest - 1) >= 0]
+
+
 def newsroom(office_db, quota_db, *, now, ledgers=(), layout=NO_ROOMS, queries=None, extra=None):
     """What the floor page draws: seats by role with their real state, the rooms they sit in, a live feed of mail, requests, wakes and tool calls, and the paper book.
     Everything this store does not hold is absent, not zero: the page says unknown."""
-    feed = floor_feed(office_db, quota_db, now=now, limit=200)
+    feed = floor_feed(office_db, quota_db, now=now, limit=200, per_seat=PER_SEAT)
     out = dict(state=feed['state'], as_of=feed['as_of'], office=dict(state='unknown', epoch=None, heartbeat_at=None), rooms={r: [] for r in layout['rooms']}, seats=None, activity=None, mail=None,
                requests=None, stats=None, tasks=None, sources=sources(queries or {}, office_db, quota_db, ledgers, extra) if _finite(now) else {},
                book=book(ledgers, now=now) if _finite(now) else dict(state='unknown', reason='clock_unknown', books=[], last_closed=[]))
@@ -734,7 +767,7 @@ def newsroom(office_db, quota_db, *, now, ledgers=(), layout=NO_ROOMS, queries=N
         a, kind = s['activity'], s['activity']['kind']
         doing = {'working': ('tool ' + s['current_tool']) if s['current_tool'] else 'awake', 'sleeping': 'sleeping until ' + time.strftime('%H:%M UTC', time.gmtime(a['until'])) if a['until'] else 'sleeping',
                  'parked': 'parked: ' + (a['reason'] or 'reason unknown'), 'idle': 'between wakes'}.get(kind)
-        thought = s['messages'][0] if s['messages'] else None
+        thought = _joined_thought(s['messages'])
         seats[s['role']] = dict(status=kind if kind in ('working', 'sleeping', 'parked') else None, last_action=doing, last_at=s['last_event_at'], last_tool=s['last_tool'], wakes_today=s['wakes_today'],
                                 tokens_today=s['tokens_today'], unread_mail=unread.get(s['actor_id']), last_thought=_title(thought['text'], 400) if thought else None,
                                 last_thought_at=thought['corrected_at'] if thought else None, actor_id=s['actor_id'], sleep_until=a['until'], parked_reason=a['reason'], requests=seen.get(s['actor_id'], {}).get('requests'),
@@ -765,7 +798,7 @@ def newsroom(office_db, quota_db, *, now, ledgers=(), layout=NO_ROOMS, queries=N
     activity.sort(key=lambda e: e['at'], reverse=True)
     requests = [dict(seat=named(q['actor_id']), at=q['corrected_at'], text=_title(q['text'], 600)) for q in feed['questions']['items']]
     out.update(tasks=[dict(seat=named(t['actor_id']), **{k: t[k] for k in ('task_id', 'status', 'title', 'note')}) for t in feed['tasks']['items']] if feed['tasks']['state'] != 'unknown' else None,
-               seats=seats, activity=activity[:80], mail=sorted(mail, key=lambda m: m['at'], reverse=True)[:20], requests=requests[:40],
+               seats=seats, activity=_per_seat(activity, 10, 80), mail=_per_seat(sorted(mail, key=lambda m: m['at'], reverse=True), 10, MAIL, key='from'), requests=requests[:40],
                stats=dict(requests=len(requests), tool_calls_1h=_tool_calls(office_db, now)),
                office=dict(state='running' if any(v['status'] == 'working' for v in seats.values()) else 'quiet', epoch=feed['roster']['items'][0]['epoch_id'] if feed['roster']['items'] else None,
                          heartbeat_at=max((v['last_at'] for v in seats.values() if v['last_at'] is not None), default=None)))

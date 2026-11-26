@@ -73,7 +73,7 @@
       const closed = orderRows(d).filter(o => o.state === 'closed' && finite(o.exit_usd) && finite(o.spend_usd));
       const net = closed.reduce((n, o) => n + o.exit_usd - o.spend_usd - (o.costs_usd ?? 0), 0);
       return closed.length ? {figure: figure(usd(net), 'net, ' + closed.length + ' closed orders', net), lines: [closed.filter(o => o.exit_usd - o.spend_usd - (o.costs_usd ?? 0) > 0).length + ' made money']} : [];
-    }], requests('Requests', 'decision', 'notebook')],
+    }], requests('Requests', 'decision', 'notebook'), mail('Head directions', 'decision', 'cabinet')],
     trading,
     control: [window.OfficeFloor.furniture.control[0], ['Wakes', 'screen', d => (d.floor?.wakes ?? []).slice(0, 4).map(w => join(name(w.role), w.outcome, w.model, age(w.at)))], window.OfficeFloor.furniture.control[1]],
   });
@@ -83,7 +83,7 @@
     roles.filter(r => d.seats?.[r]), r => { const s = d.seats[r]; return [name(r), s.office_status, s.last_action, s.model, stamp(s.last_at), s.wakes_today, s.tokens_today, s.unread_mail, s.last_tool]; });
   const mailTable = (d, roles) => {
     const set = new Set(roles);
-    return table('Mail', ['When', 'From', 'To', 'Text'], (d.floor?.mail ?? []).filter(m => !roles || set.has(m.from) || set.has(m.to)), m => [stamp(m.at), m.from, m.to, short(m.text, 500)]);
+    return table('Mail', ['When', 'From', 'To', 'Text'], (d.floor?.mail ?? []).filter(m => !roles || set.has(m.from) || set.has(m.to)), m => [stamp(m.at), m.from === 'operator' ? 'operator' : name(m.from), m.to === 'operator' ? 'operator' : name(m.to), short(m.text, 500)]);
   };
   const requestTable = (d, roles) => {
     const set = new Set(roles);
