@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from . import seals
+from . import chains, seals
 
 REQUEST_KEYS = ('request_id', 'kind', 'epoch_id', 'actor_id', 'at', 'ticket_id', 'network_id',
                 'mint', 'pool', 'order_id', 'reason', 'detail_json')
@@ -48,17 +48,17 @@ def _receipt(ledgers, table, fields, key, rid):
 
 
 def _fomo(network, mint):
-    url = None
-    if (isinstance(network, str) and re.fullmatch(r'[a-z][a-z0-9-]{0,39}', network)
-            and isinstance(mint, str) and re.fullmatch(r'[A-Za-z0-9]{1,128}', mint)):
-        url = f'https://fomo.family/tokens/{network}/{mint}'
-    return dict(state='unknown', reason='login_required' if url else 'identity_unavailable', url=url)
+    if not chains.valid_chain(network) or not chains.valid_address(mint):
+        return dict(state='unknown', reason='identity_unavailable', url=None)
+    url = chains.fomo_url(network, mint)
+    return dict(state='unknown', reason='login_required' if url else 'unsupported_network', url=url)
 
 
 def _row(conn, office, ledgers, raw):
     seq, rid, version, digest, nonce, encoded = raw
     local, body = seals.inspect_record(rid, version, digest, nonce, encoded)
     decision = body['request'] if body else {}
+    detail = decision.get('detail')
     refused = body is not None and body['verdict'] == 'refused'
     request, readable = _single(office, 'desk_paper_requests', REQUEST_KEYS, 'request_id', rid)
     verify = dict(local, scope='local_record')
@@ -78,7 +78,8 @@ def _row(conn, office, ledgers, raw):
         elif outcome['state'] == 'absent' and body is not None and readable:
             outcome = dict(state='not_queued')
     return dict(decision_id=seq, request_id=None if refused or (request is None and readable and fill['state'] != 'known') else rid,
-                at=decision.get('at'), network_id=decision.get('network_id'), mint=decision.get('mint'), pool=decision.get('pool'),
+                book_id=detail.get('book_id') if isinstance(detail, dict) else None, at=decision.get('at'),
+                network_id=decision.get('network_id'), mint=decision.get('mint'), pool=decision.get('pool'),
                 seal=dict(version=version, sha256=digest, nonce=nonce if body is not None else None,
                           preimage=body, canonical_preimage=encoded if body is not None else None, verification=verify),
                 fill=fill, outcome=outcome, fomo=_fomo(decision.get('network_id'), decision.get('mint')))
@@ -110,8 +111,8 @@ def page(path, office_path, ledger_paths, *, before=None, limit=20, book_id=None
                 clauses.append('seq<?')
                 args.append(before)
             if book_id is not None:
-                # The request epoch is the coin-book identity captured before queueing.
-                clauses.append("CASE WHEN json_valid(preimage) THEN json_extract(preimage, '$.request.epoch_id') END = ?")
+                # The host seals the book ID separately from the shared Office epoch.
+                clauses.append("CASE WHEN json_valid(preimage) THEN json_extract(preimage, '$.request.detail.book_id') END = ?")
                 args.append(book_id)
             where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
             raw = conn.execute('SELECT seq,request_id,version,sha256,nonce,preimage FROM seals'
@@ -123,7 +124,4 @@ def page(path, office_path, ledger_paths, *, before=None, limit=20, book_id=None
         office = _open(stack, office_path)
         ledgers = [_open(stack, p) for p in dict.fromkeys(ledger_paths)]
         rows = [_row(conn, office, ledgers, entry) for entry in raw[:limit]]
-        if book_id is not None:
-            for row in rows:
-                row['book_id'] = book_id
         return dict(state='known', rows=rows, next_before=raw[limit - 1][0] if len(raw) > limit else None)

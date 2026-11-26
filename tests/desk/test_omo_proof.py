@@ -6,16 +6,20 @@ import sqlite3
 from sniper_office.desk import filler, paper, proof, seals
 
 
-def request(rid, at=100, mint='abc', book='epoch'):
-    return dict(request_id=rid, kind='order', epoch_id=book, actor_id='scout', at=at,
+def request(rid, at=100, mint='abc', book=None):
+    detail = dict(plan=dict(thesis='thesis', disproof='invalidate', exit_plan='exit'),
+                  rails=dict(tp_pct=20), rug=dict(holders=110))
+    if book:
+        detail['book_id'] = book
+    return dict(request_id=rid, kind='order', epoch_id='epoch', actor_id='scout', at=at,
         ticket_id='ticket', network_id='solana', mint=mint, pool='pool', order_id=None,
-        reason='entry reason', detail_json=json.dumps(dict(plan=dict(thesis='thesis', disproof='invalidate',
-        exit_plan='exit'), rails=dict(tp_pct=20), rug=dict(holders=110))))
+        reason='entry reason', detail_json=json.dumps(detail))
 
 
 def test_proof_pages_join_queued_refused_and_terminal_outcomes(tmp_path):
     store, office, ledger = [tmp_path / (n + '.db') for n in ('seals','office','ledger')]
-    req = request('one')
+    mint = 'A' * 32
+    req = request('one', mint=mint)
     link = seals.persist(store, req, [dict(id='volume', **{'pass':True})], dict(price=1))
     detail = dict(json.loads(req['detail_json']), seal=link)
     with closing(sqlite3.connect(office)) as conn, conn:
@@ -39,8 +43,19 @@ def test_proof_pages_join_queued_refused_and_terminal_outcomes(tmp_path):
     seal = queued['seal']
     reproducible = '|'.join(seal[k] for k in ('version', 'nonce', 'canonical_preimage'))
     assert hashlib.sha256(reproducible.encode()).hexdigest() == seal['sha256']
-    assert queued['fomo']==dict(state='unknown',reason='login_required',url='https://fomo.family/tokens/solana/abc')
+    assert queued['fomo']==dict(state='unknown',reason='login_required',url=f'https://fomo.family/tokens/solana/{mint}')
     assert second['next_before'] is None
+
+
+def test_proof_fomo_only_links_supported_networks(tmp_path):
+    store = tmp_path / 'seals.db'
+    mint = '0x' + '1' * 40
+    for network in ('sui', 'bsc'):
+        seals.persist(store, dict(request(network, mint=mint), network_id=network), [], {},
+                      verdict='refused', outcome_reason='blocked')
+    rows = {row['network_id']: row['fomo'] for row in proof.page(store, tmp_path / 'office.db', [])['rows']}
+    assert rows['bsc']['url'] == f'https://fomo.family/tokens/bnb/{mint}'
+    assert rows['sui'] == dict(state='unknown', reason='unsupported_network', url=None)
 
 
 def test_proof_distinguishes_unavailable_empty_and_tampering(tmp_path):
@@ -71,6 +86,8 @@ def test_route_checks_paging_and_disables_proof_for_public_bind(tmp_path):
     store = tmp_path / 'seals.db'
     for rid, book in [('one', 'omo-1'), ('two', 'scout-1'), ('three', 'omo-1'), ('four', 'scout-1')]:
         seals.persist(store, request(rid, book=book), [], {}, verdict='refused', outcome_reason='blocked')
+    seals.persist(store, dict(request('untagged'), epoch_id='omo-1'), [], {},
+                  verdict='refused', outcome_reason='blocked')
     cfg = dict(office_db=office, ledgers=[ledger], host='127.0.0.1')
     gets, _ = routes.routes(cfg, routes.databases(cfg))
     read = gets['/api/office/proof']
@@ -79,7 +96,7 @@ def test_route_checks_paging_and_disables_proof_for_public_bind(tmp_path):
     older = read({'before':['3'], 'limit':['1']}, 100)
     assert older['rows'][0]['decision_id'] == 1 and older['next_before'] is None
     assert read({'book_id':['scout-1'], 'limit':['1']}, 100)['rows'][0]['decision_id'] == 4
-    assert len(read({'book_id':['all']}, 100)['rows']) == 4
+    assert len(read({'book_id':['all']}, 100)['rows']) == 5
     assert read({'before':['1']}, 100)['rows'] == []
     try:
         read({'limit':['51']}, 100)
