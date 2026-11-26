@@ -20,7 +20,7 @@ from ..services import common
 from ..services.creator import _proofs
 from ..services.creator._proofs import _Response, _quantity
 from ..services.creator.rpc import ResearchRpc
-from . import chains, cluster_watch as CW, feed, market, rugrails
+from . import chains, cluster_watch as CW, evm_sell, feed, market, rugrails
 from .bsc_feed import HOLDER_SPAN, holder_snapshot
 
 LOG = logging.getLogger(__name__)
@@ -192,8 +192,13 @@ class Scanner:
         elif thin:
             reason = 'rug_rail:liquidity_usd'
         else:
-            hit = rugrails.rug_refusal(self.rails, rugrails.rug_numbers(evidence, market_cut, now))
+            if self.metadata_net is not None and not refresh:
+                evidence['checks']['sell_probe'] = evm_sell.probe(self.metadata_net, spec.id, mint, pool, self.clock())
+            numbers = dict(rugrails.rug_numbers(evidence, market_cut, now), network=spec.id)
+            hit = rugrails.rug_refusal(self.rails, numbers)
             reason = hit[0] if hit else None
+            if (evidence['checks'].get('sell_probe') or {}).get('status') == 'kill':
+                reason = 'kill:sell_probe:simulated_sell_blocked'
         if reason is None and not refresh:
             market_cut.update(feed.public_presence(market_cut, mint, spec.id, net=self.metadata_net))
         return dict(network_id=spec.id, mint=mint, pool=pool, verdict='SKIP' if reason else 'PASS',

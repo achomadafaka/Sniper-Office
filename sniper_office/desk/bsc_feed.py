@@ -18,7 +18,7 @@ from ..services.creator import _proofs as proofs
 from ..services.creator._proofs import _hex, _quantity
 from ..services.creator.rpc import ResearchRpc
 from ..services.creator.venue_watch import FOUR, FOUR_CREATED, decode_venue_log
-from . import cluster_watch as CW, market, rugrails
+from . import cluster_watch as CW, evm_sell, market, rugrails
 from .feed import open_db, public_presence
 
 LOG = logging.getLogger(__name__)
@@ -220,8 +220,13 @@ class Scanner:
         elif replay:
             reason = 'replay_not_orderable'
         else:
-            hit = rugrails.rug_refusal(self.rails, rugrails.rug_numbers(evidence, market_cut, self.clock()))
+            if self.metadata_net is not None:
+                checks['sell_probe'] = evm_sell.probe(self.metadata_net, 'bsc', mint, pool, self.clock())
+            numbers = dict(rugrails.rug_numbers(evidence, market_cut, self.clock()), network='bsc')
+            hit = rugrails.rug_refusal(self.rails, numbers)
             reason = hit[0] if hit else None
+            if (checks.get('sell_probe') or {}).get('status') == 'kill':
+                reason = 'kill:sell_probe:simulated_sell_blocked'
         if reason is None:
             market_cut.update(public_presence(market_cut, mint, 'bsc', net=self.metadata_net))
         tid = 'office:bsc:' + event['event_id']

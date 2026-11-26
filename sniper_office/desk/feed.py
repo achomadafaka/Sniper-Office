@@ -34,11 +34,12 @@ log = logging.getLogger('desk.feed')
 WSOL = 'So11111111111111111111111111111111111111112'
 TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
 B58 = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')
-HOSTS = {'api.dexscreener.com': 'dexscreener', 'api.geckoterminal.com': 'geckoterminal', 'lite-api.jup.ag': 'jupiter'}
+HOSTS = {'api.dexscreener.com': 'dexscreener', 'api.geckoterminal.com': 'geckoterminal',
+         'lite-api.jup.ag': 'jupiter', 'api.honeypot.is': 'honeypot'}
 RPC_METHODS = ('getAccountInfo', 'getMultipleAccounts', 'getTokenLargestAccounts', 'getTokenSupply', 'getSignaturesForAddress', 'getTransaction')
 MAX_BODY = 2_000_000
 DEFAULTS = dict(desk_db='desk.db', interval_s=60., max_new_per_cycle=15, retry_unknown_s=300., retention_days=7., max_rows=20000, probe_sol=0.1,
-                mcap_safety=[5000., 50_000_000.], liq_min_quote_sol=10., round_trip_loss_pct_max=8., max_pair_age_s=86400., min_prints_m5=2, holders_top10_kill_pct=60., cluster_deadline_s=12., cluster_workers=8, min_interval_s=dict(dexscreener=1., geckoterminal=2.5, jupiter=1.2, rpc=0.2))
+                mcap_safety=[5000., 50_000_000.], liq_min_quote_sol=10., round_trip_loss_pct_max=8., max_pair_age_s=86400., min_prints_m5=2, holders_top10_kill_pct=60., cluster_deadline_s=12., cluster_workers=8, min_interval_s=dict(dexscreener=1., geckoterminal=2.5, jupiter=1.2, rpc=0.2, honeypot=2.5))
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS desk_tickets(id INTEGER PRIMARY KEY, ticket_id TEXT NOT NULL, network_id TEXT NOT NULL, mint TEXT NOT NULL, pool TEXT, stage TEXT NOT NULL, verdict TEXT NOT NULL,
   reason TEXT NOT NULL, ts TEXT NOT NULL, inputs_json TEXT NOT NULL, UNIQUE(ticket_id, stage));
@@ -77,7 +78,8 @@ def http_fetch(url, body=None):
         return None, None, None
     req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), headers={'User-Agent': 'sniper-office-desk/1', 'Content-Type': 'application/json', 'Accept': 'application/json'})
     try:
-        timeout = 3 if req.host == 'api.geckoterminal.com' and req.selector.endswith('/info') else 10
+        timeout = 3 if req.host == 'api.honeypot.is' or (
+            req.host == 'api.geckoterminal.com' and req.selector.endswith('/info')) else 10
         with _OPENER.open(req, timeout=timeout) as r:
             raw = r.read(MAX_BODY + 1)
             return (r.status, json.loads(raw), None) if len(raw) <= MAX_BODY else (r.status, None, None)
