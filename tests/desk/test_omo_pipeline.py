@@ -316,3 +316,12 @@ def test_prompt_budgets_feed_before_memory_and_reports_drops(monkeypatch):
     assert document['candidates'][0]['web'] == row['web']
     assert document['candidates'][0]['market']['fomo_theses'] == row['market']['fomo_theses']
     assert 'remember' in dropped
+
+
+def test_due_heartbeat_runs_a_full_look_even_with_an_overdue_stalk():
+    from sniper_office.services.omo_pipeline import full_look_first
+    overdue = dict(next_check_at=0)
+    assert full_look_first([dict(kind='heartbeat')], overdue, 1000, 30)
+    assert not full_look_first([dict(kind='j7', event_key='k')], overdue, 1000, 30)
+    assert full_look_first([dict(kind='j7', event_key='k')], None, 1000, 30)
+    assert not full_look_first([], overdue, 1000, 30)

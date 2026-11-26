@@ -265,6 +265,15 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
     return doc
 
 
+def full_look_first(triggers, stalk_row, now, poll):
+    """A due heartbeat beats any stalk; otherwise an overdue stalk (by >= poll) beats event triggers."""
+    if not triggers:
+        return False
+    if triggers[0].get('kind') == 'heartbeat':
+        return True  # ponytail: stalks are re-checked every loop, so one full look per interval cannot starve them
+    return not stalk_row or now - stalk_row['next_check_at'] < poll
+
+
 def main():
     from . import omo_runtime
     parser = argparse.ArgumentParser(description=__doc__)
@@ -305,7 +314,7 @@ def main():
                 now = time.time()
                 triggers = queue.due(now, interval)
                 stalk_row = omo_stalks.due(conn, now)
-                if triggers and (not stalk_row or now - stalk_row['next_check_at'] < poll):
+                if full_look_first(triggers, stalk_row, now, poll):
                     report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers),
                                    reason=runtime.reason, place=runtime.place, triggers=triggers)
                 elif stalk_row:
