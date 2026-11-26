@@ -386,11 +386,13 @@
     return svg;
   }
   function pnlCard(book) {
-    const card = el('button', null, 'od-pnl-card');
-    card.type = 'button';
-    card.dataset.bookDrawer = book.title;
-    card.setAttribute('aria-label', book.title + ', positions and closes');
-    card.addEventListener('click', () => {
+    const isOmo = book.role === 'omo';
+    const card = el(isOmo ? 'div' : 'button', null, 'od-pnl-card');
+    const opener = isOmo ? el('button', 'Positions and closes') : card;
+    opener.type = 'button';
+    opener.dataset.bookDrawer = book.title;
+    opener.setAttribute('aria-label', book.title + ', positions and closes');
+    opener.addEventListener('click', () => {
       const panel = drawer(book.title, () => [...pnl.querySelectorAll('[data-book-drawer]')].find(node => node.dataset.bookDrawer === book.title));
       renderBookRecords([book], panel, book.lane);
     });
@@ -410,8 +412,9 @@
     }
     card.append(top, metrics);
     if (book.empty) card.append(el('span', 'No trades yet', 'od-pnl-note'));
-    if (book.role === 'omo') {
+    if (isOmo) {
       card.classList.add('od-omo-book');
+      card.append(opener);
       card.append(el('span', null, 'od-omo-latest-cycle'));
       if (!latestOmoCycle && activeRoles().has('omo')) {
         const omo = data.desk_now?.seats.find(seat => seat.role === 'omo')?.omo;
@@ -766,7 +769,7 @@
     return details;
   }
   function paintLatestOmoCycle() {
-    for (const slot of pnl.querySelectorAll('.od-omo-latest-cycle')) {
+    for (const slot of pnl.querySelectorAll('.od-omo-book > .od-omo-latest-cycle')) {
       const cycle = latestOmoCycle;
       const stalks = stalkSummary(activeStalks, Date.now() / 1000);
       if (!cycle) {
@@ -785,6 +788,7 @@
       }).filter(Boolean);
       const heat = Number.isFinite(completed?.fomo) ? 'Fomo ' + completed.fomo + '/100' : verdicts.filter(v => Number.isFinite(v.fomo)).slice(0, 3)
         .map(v => cycleToken(v) + ' ' + v.fomo + '/100').join(' · ');
+      const evidenceOpen = slot.querySelector('details')?.open ?? false;
       slot.replaceChildren(
         el('span', 'Cycle ' + cycle.id + ' · ' + cycleState(cycle)),
         el('span', completed ? 'Last completed: ' + cycleScreen(completed) + ' · ' + orders.length + ' order decisions' : 'No completed cycle'),
@@ -795,6 +799,8 @@
         ...omoCycleDiagnostics(normalOmoCycle),
       );
       slot.querySelector('.od-omo-verdicts').append(...choices);
+      const evidence = slot.querySelector('details');
+      if (evidence) evidence.open = evidenceOpen;
       for (const legacy of slot.parentElement.querySelectorAll('[data-legacy-omo]')) legacy.remove();
       if (stalks) slot.append(stalks);
     }
