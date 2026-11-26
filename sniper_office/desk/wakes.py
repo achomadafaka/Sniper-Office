@@ -59,10 +59,7 @@ def _fresh(seat, network, mint, pool, now):
     """A live re-read of one coin (desk/watch.sheet, the numbers the rug rails use), as prompt text. A failure says so; it never blocks the wake."""
     from . import watch as W
     try:
-        try:
-            sheet = W.sheet(seat, network, mint, now, pool=pool)
-        except TypeError:          # watch.sheet without the pool keyword
-            sheet = W.sheet(seat, network, mint, now)
+        sheet = W.sheet(seat, network, mint, now, pool=pool)   # the ticket's exact pool
         return 'fresh sheet %s: %s' % (time.strftime('%H:%M:%SZ', time.gmtime(now)), json.dumps(_numbers(sheet), sort_keys=True)[:1500])
     except Exception as exc:      # a provider or store failure must not stop the seat from waking
         return 'fresh sheet unavailable: %s' % type(exc).__name__
