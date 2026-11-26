@@ -45,7 +45,12 @@ def test_proof_pages_join_queued_refused_and_terminal_outcomes(tmp_path):
 
 def test_proof_distinguishes_unavailable_empty_and_tampering(tmp_path):
     store, office, ledger = [tmp_path / (n + '.db') for n in ('seals','office','ledger')]
-    assert proof.page(store, office, [ledger])['state']=='unknown'
+    assert proof.page(store, office, [ledger]) == dict(state='known', rows=[], next_before=None)
+    assert not store.exists()
+    assert proof.page(store, office, [ledger], before=2)['reason'] == 'seal_store_unavailable'
+    store.write_text('not a database')
+    assert proof.page(store, office, [ledger])['reason'] == 'seal_store_unavailable'
+    store.unlink()
     with closing(sqlite3.connect(store)) as conn:
         conn.execute(seals.SCHEMA)
     assert proof.page(store, office, [ledger]) == dict(state='known', rows=[], next_before=None)

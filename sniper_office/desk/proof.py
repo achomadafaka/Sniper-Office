@@ -1,5 +1,6 @@
 """Operator read view for local paper seals, requests and outcomes."""
 from contextlib import ExitStack, closing
+from pathlib import Path
 import re
 import sqlite3
 
@@ -91,6 +92,15 @@ def page(path, office_path, ledger_paths, *, before=None, limit=20):
     with ExitStack() as stack:
         conn = _open(stack, path)
         if conn is None:
+            if before is None:
+                # The first sealed decision creates the store. Keep a missing
+                # first page distinct from an existing store we cannot read.
+                try:
+                    Path(path).lstat()
+                except FileNotFoundError:
+                    return dict(state='known', rows=[], next_before=None)
+                except (OSError, TypeError):
+                    pass
             return dict(state='unknown', reason='seal_store_unavailable', rows=[], next_before=None)
         try:
             clause, args = ('', ()) if before is None else (' WHERE seq<?', (before,))
