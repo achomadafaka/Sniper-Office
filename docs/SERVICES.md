@@ -13,6 +13,7 @@ A tool whose config key is missing or whose file cannot be read answers `{"state
 | `services.host_watchdog` | `office-host-watchdog` | `host_watchdog.example.json` | the guard file (`guard_file`) | none: `host_guard.external_guard` and the supervisor read it |
 | `services.xcap` | `office-xcap` | `x_receiver.example.json` | `x_db` | `x_mentions` |
 | `services.narrative` | `office-narrative` | `narrative.example.json` | `narrative_db` | `narrative_matches`; the seat writes guesses with `narrative_guess` |
+| `services.story_watch` | `office-story-watch` | `story_watch.example.json` | `markets_db`, `narrative_db` | a hot-name headline opens a 6 h window (guesses source `story`); launches on any network in narrative.db that carry a variant are matches source `story` with story->launch latency in `guess_age_s`; seats with `story_watch_wakes` (Scout) get an urgent wake, one per name per 30 min |
 | `services.creator.main collect` | `office-creator-collect` | `creator_collect.example.json` | `state_dir` (checkpoint, discovery files) | `creator_status`, `creator_launches` |
 | `services.creator.main venue` | `office-creator-venue` | `creator_venue.example.json` | `state_dir` | same, `which="venue"` |
 | (none, on demand) | | | `wallet_db` | `wallet_analyze`, `wallet_findings` |

@@ -1,0 +1,7 @@
+{
+  "markets_db": "%h/.local/share/sniper-office/markets.db",
+  "narrative_db": "%h/.local/share/sniper-office/narrative.db",
+  "clock_file": "%h/.local/share/sniper-office/clock_offset.json",
+  "interval_s": 30,
+  "window_s": 21600
+}

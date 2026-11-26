@@ -209,3 +209,5 @@ TOOLS = [
 def register(host):
     for group, name, description, properties, required, handler in TOOLS:
         host.add_tool(name, description, properties, required, handler, group=group)
+    from . import story_watch
+    host.add_wake_source(story_watch.wake_source)   # answers only seats with story_watch_wakes true
