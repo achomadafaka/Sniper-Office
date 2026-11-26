@@ -525,9 +525,13 @@ def _rug_gate(tools, rails, inputs_json, chain, mint, pool):
         seen_at = holders.get('holder_count_at')
         if not (type(seen_at) in (int, float) and 0 <= now - seen_at <= HOLDER_COUNT_MAX_AGE_S):
             holders['holder_count'] = None   # a count is usable only while fresh (observed within 90 s)
-        if r.get('holders_min') is not None and holders['holder_count'] is None and (chain or 'solana') == 'solana':   # other chains: unknown until their own counter exists
-            program = ((evidence.get('checks') or {}).get('token_safety') or {}).get('owner_program')
-            count, why = CW.count_for_order(mint, program, store)
+        net = chain or 'solana'
+        if r.get('holders_min') is not None and holders['holder_count'] is None and net in ('solana', 'bsc'):   # other chains: unknown until their own counter exists
+            if net == 'bsc':   # the watcher's local cache, itself held to the same 90 s
+                count, why = CW.bsc_count_for_order(mint, pool, store, now)
+            else:
+                program = ((evidence.get('checks') or {}).get('token_safety') or {}).get('owner_program')
+                count, why = CW.count_for_order(mint, program, store)
             holders.update(holder_count=count, holder_count_reason=why, holder_count_at=now if count is not None else None)
         evidence = dict(evidence, checks=dict(evidence.get('checks') or {}, holders=holders))
     stored = CW.entry_checks(store, chain or 'solana', mint, pool, now)
