@@ -48,3 +48,19 @@ def test_rule_board_has_one_row_per_catalog_rule_with_status(dbs):
     assert rows[sids[3]]['status'] == 'unknown' and rows[sids[3]]['as_of'] is None
     family, lane, tf, side, *_ = S.CATALOG[sids[0]]
     assert (rows[sids[0]]['family'], rows[sids[0]]['lane'], rows[sids[0]]['tf_s'], rows[sids[0]]['side']) == (family, lane, tf, side)
+
+
+def test_a_rule_position_receipt_shows_signal_proof_rails_funding_and_close(dbs):
+    import json
+    feed, led, _ = dbs
+    proof = dict(quote_at=99., source='hl', mid=60.8, rule_signal=dict(bar_end=90., timeframe_s=900, atr=.26))
+    led.execute("INSERT INTO bk_positions(pos_id,book_id,lane,instrument,side,qty,entry_price,entry_at,leverage,margin,notional,tp_price,sl_price,strategy_id,status,exit_price,exit_at,exit_reason,realized,exit_fee,funding_paid,meta_json,proof_json) "
+                "VALUES('pos_abc','perps-rules','perps','hyperliquid:HYPE','short',1,60.8,100,3,20,60,60.3,61.1,'catalog-v1-perps-ema-900-short','closed',61.16,250,'stop_loss',-0.36,0.03,-0.00005,?,?)",
+                (json.dumps(dict(max_hold_s=14400)), json.dumps(proof)))
+    led.execute("INSERT INTO bk_events(book_id,pos_id,at,kind,detail_json) VALUES('perps-rules','pos_abc',250,'close',?)", (json.dumps(dict(reason='stop_loss', proof=dict(quote_at=249.5, source='hl'))),))
+    r = FB.receipt(led, 'abc')
+    assert r['state'] == 'known' and r['pos_id'] == 'pos_abc' and r['strategy_id'] == 'catalog-v1-perps-ema-900-short'
+    assert r['entry'] == dict(at=100., price=60.8, quote_at=99., source='hl', rule_signal=dict(bar_end=90., timeframe_s=900, atr=.26))
+    assert r['rails'] == dict(sl_price=61.1, tp_price=60.3, max_hold_s=14400, leverage=3., margin_usd=20.)
+    assert r['close'] == dict(at=250., price=61.16, reason='stop_loss', realized_usd=-0.36, fee_usd=0.03, funding_usd=-0.00005, quote_at=249.5, source='hl')
+    assert FB.receipt(led, 'nope')['state'] == 'unknown' and FB.receipt(led, "x' OR 1=1 --")['state'] == 'unknown'

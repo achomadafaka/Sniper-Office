@@ -70,3 +70,10 @@ def test_scanner_tickets_carry_the_rail_numbers_link_and_decision_and_j7_rows_th
                      liquidity_usd=42000., pool_share_pct=55., holder_count=320, holder_count_at=150., link='https://dexscreener.com/solana/POOLA',
                      decision='ordered', decision_reason=None, order_state=None)
     assert doc['copy']['rows'][0]['tier'] == 'armed'
+
+
+def test_the_route_answers_a_position_receipt_or_says_unknown(tmp_path):
+    from floor import routes
+    cfg = dict(office_db=str(tmp_path / 'office.db'), ledgers=[], host='127.0.0.1')
+    gets, _ = routes.routes(cfg, routes.databases(cfg))
+    assert gets['/api/office/decisions']({'pos_id': ['abc']}, 5) == dict(state='unknown', reason='markets_ledger_missing')

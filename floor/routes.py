@@ -501,6 +501,13 @@ def routes(cfg, dbs):
     def decisions_read(query, now):
         """Coin-desk decisions by ticket and the J7 copy stream joined to them (sniper_office.desk.decisions), read-only."""
         from sniper_office.desk import decisions as DC
+        if query.get('pos_id'):     # one lane position's receipt: the rule signal that fired it, its rails and its close
+            from sniper_office.markets import common as MC, floor_board as FB
+            path = dbs.get('markets_ledger')
+            if not (path and Path(path).is_file()):
+                return dict(state='unknown', reason='markets_ledger_missing')
+            with closing(MC.ro(path)) as led:
+                return FB.receipt(led, query['pos_id'][0])
         try:
             with closing(sqlite3.connect(Path(cfg['office_db']).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as conn:
                 roles = dict(conn.execute('SELECT actor_id,role FROM office_v2_roster'))

@@ -97,5 +97,26 @@ def rule_board(led, now):
     return rows
 
 
+def receipt(led, pos_id):
+    """One position's receipt: what fired it (the rule signal proof), its rails, and how it closed, from bk_positions and its close event."""
+    pid = str(pos_id or '')
+    pid = pid if pid.startswith('pos_') else 'pos_' + pid
+    if not re.fullmatch(r'pos_[A-Za-z0-9]{1,64}', pid):
+        return dict(state='unknown', reason='pos_id_invalid')
+    row = led.execute('SELECT pos_id,book_id,lane,instrument,side,strategy_id,status,entry_at,entry_price,leverage,margin,sl_price,tp_price,exit_at,exit_price,exit_reason,realized,exit_fee,'
+                      'funding_paid,meta_json,proof_json FROM bk_positions WHERE pos_id=?', (pid,)).fetchone()
+    if row is None:
+        return dict(state='unknown', reason='position_not_found')
+    (pid, book, lane, inst, side, sid, status, eat, eprice, lev, margin, sl, tp, xat, xprice, xreason, realized, xfee, funding, meta, proof) = row
+    load = lambda raw: (json.loads(raw) if raw else {}) if isinstance(raw, str) else {}
+    meta, proof = load(meta), load(proof)
+    close = led.execute("SELECT detail_json FROM bk_events WHERE pos_id=? AND kind='close' ORDER BY id DESC LIMIT 1", (pid,)).fetchone()
+    cproof = (load(close[0]).get('proof') or {}) if close else {}
+    return dict(state='known', pos_id=pid, book_id=book, lane=lane, instrument=inst, side=side, strategy_id=sid, status=status,
+                entry=dict(at=eat, price=eprice, quote_at=proof.get('quote_at'), source=proof.get('source'), rule_signal=proof.get('rule_signal')),
+                rails=dict(sl_price=sl, tp_price=tp, max_hold_s=meta.get('max_hold_s'), leverage=lev, margin_usd=margin),
+                close=dict(at=xat, price=xprice, reason=xreason, realized_usd=realized, fee_usd=xfee, funding_usd=funding, quote_at=cproof.get('quote_at'), source=cproof.get('source')) if status == 'closed' else None)
+
+
 def board(feed, led, now):
     return dict(as_of=now, market_strip=market_strip(feed, now), stock_session=stock_session(now), rules=rule_board(led, now))
