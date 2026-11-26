@@ -694,6 +694,11 @@ def sources(queries, office_db, quota_db, ledgers, extra=None):
             continue
         paths = _paths(spec, office_db, quota_db, ledgers, extra)
         rows = _run(paths, spec) if paths else None
+        if name == 'orders' and spec['db'] == 'ledger' and rows:
+            from .markets.trade_trace import enrich_orders
+
+            ticket_files = _paths(queries['tickets'], office_db, quota_db, ledgers, extra) if 'tickets' in queries else []
+            enrich_orders(rows, office_db, ticket_files[0] if ticket_files else None, (extra or {}).get('j7'))
         out[name] = dict(state='known', rows=rows) if rows is not None else dict(state='unknown', rows=[], reason='no_database' if not paths else 'unreadable')
     return out
 
