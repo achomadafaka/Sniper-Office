@@ -22,24 +22,33 @@ def _unknown(reason):
 def markets(markets_db, ledger_db, *, now, cfg=None):
     """Every markets room payload in one read (sniper_office.markets.api, read-only connections): {state, as_of, rooms: {room: payload or {state: unknown, reason}}}. A missing database or table is unknown, never an empty success."""
     from sniper_office.markets import api as MA, books as MB, common as MC
-    if not (markets_db and ledger_db and Path(markets_db).is_file() and Path(ledger_db).is_file()):
-        return dict(state='unknown', reason='markets_db_missing', as_of=now, rooms={})
+    def open_ro(path):
+        if not (path and Path(path).is_file()):
+            return None, 'markets_db_missing'
+        try:
+            return MC.ro(path), None
+        except sqlite3.Error:
+            return None, 'markets_db_unreadable'
+    (feed, feed_bad), (led, led_bad) = open_ro(markets_db), open_ro(ledger_db)
+    if feed is None and led is None:
+        return dict(state='unknown', reason=feed_bad, as_of=now, rooms={})
     pol = MB.policy(cfg)
     rooms = {}
-    try:
-        feed, led = MC.ro(markets_db), MC.ro(ledger_db)
-    except sqlite3.Error:
-        return dict(state='unknown', reason='markets_db_unreadable', as_of=now, rooms={})
-    try:
-        for name, call in (('newsroom', lambda: MA.newsroom(feed, led, now, pol)), ('situation', lambda: MA.situation(feed, now)), ('strategies', lambda: MA.strategy_lab(led)),
-                           ('paper_labs', lambda: MA.paper_labs(feed, led, now, pol)), ('sports', lambda: MA.sports(feed, now)), ('explorer', lambda: MA.explorer(feed, led, now)),
-                           ('memes', lambda: MA.meme_candidates(feed, now)), ('coach', lambda: MA.coach(led)), ('lab', lambda: MA.video_lab(led)), ('control', lambda: MA.control(feed, led, now, pol))):
+    try:   # each room is gated on the databases it reads, and a failed room says why instead of looking empty
+        for name, needs, call in (('newsroom', 'fl', lambda: MA.newsroom(feed, led, now, pol)), ('situation', 'f', lambda: MA.situation(feed, now)), ('strategies', 'l', lambda: MA.strategy_lab(led)),
+                                  ('paper_labs', 'fl', lambda: MA.paper_labs(feed, led, now, pol)), ('sports', 'f', lambda: MA.sports(feed, now)), ('explorer', 'fl', lambda: MA.explorer(feed, led, now)),
+                                  ('memes', 'f', lambda: MA.meme_candidates(feed, now)), ('coach', 'l', lambda: MA.coach(led)), ('lab', 'l', lambda: MA.video_lab(led)), ('control', 'fl', lambda: MA.control(feed, led, now, pol))):
+            missing = ('f' in needs and feed is None and feed_bad) or ('l' in needs and led is None and led_bad)
+            if missing:
+                rooms[name] = _unknown(missing)
+                continue
             try:
                 rooms[name] = call()
             except (sqlite3.Error, KeyError, TypeError, ValueError) as exc:
                 rooms[name] = _unknown('%s:%s' % (type(exc).__name__, str(exc)[:80]))
     finally:
-        feed.close();led.close()
+        for c in (feed, led):
+            c and c.close()
     return dict(state='known', as_of=now, rooms=rooms)
 
 

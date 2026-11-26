@@ -3,6 +3,7 @@ They live here because the repository's word guard keeps this plug-in's domain w
 import http.client
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 import re
 import sqlite3
@@ -73,7 +74,19 @@ def test_markets_route_carries_every_room_and_says_unknown_when_the_database_is_
     assert {b['lane'] for b in doc['rooms']['paper_labs']['books']} == {'polymarket', 'perps', 'stocks'} and doc['rooms']['coach']['lessons'] and doc['rooms']['lab']['rules']
     (fx['dir'] / 'markets.db').unlink()
     status, doc = get(fx, '/api/office/markets')
-    assert status == 200 and doc['state'] == 'unknown' and doc['reason'] == 'markets_db_missing' and doc['rooms'] == {}      # said, not zeroed
+    assert status == 200 and doc['state'] == 'known'          # each room is gated on its own database only
+    assert {k for k, v in doc['rooms'].items() if v.get('state') == 'unknown'} == {'newsroom', 'situation', 'paper_labs', 'sports', 'explorer', 'memes', 'control'}
+    assert all(v['reason'] == 'markets_db_missing' for v in doc['rooms'].values() if v.get('state') == 'unknown') and doc['rooms']['coach']['lessons']      # said, not zeroed
+    (fx['dir'] / 'markets_ledger.db').unlink()
+    status, doc = get(fx, '/api/office/markets')
+    assert status == 200 and doc['state'] == 'unknown' and doc['reason'] == 'markets_db_missing' and doc['rooms'] == {}
+
+
+def test_the_adapter_keeps_a_room_level_unknown_out_of_the_room_data():
+    src = (FLOOR / 'static/office-adapter.js').read_text()
+    fn = re.search(r'const splitRooms = .*?;\n', src, re.S).group(0)
+    out = subprocess.run(['node', '-e', fn + 'console.log(JSON.stringify(splitRooms({state: "known", rooms: {coach: {lessons: []}, sports: {state: "unknown", reason: "markets_db_missing"}}})))'], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == {'mk': {'coach': {'lessons': []}}, 'mkUnknown': {'sports': 'markets_db_missing'}}
 
 
 def test_a_hostile_headline_travels_as_data_and_the_page_scripts_never_build_markup(fx):
@@ -237,7 +250,7 @@ def test_rooms_json_places_every_seat_in_a_room_and_none_of_the_dropped_ones():
     placed = {role for members in doc['rooms'].values() for role in members}
     assert set(THIRTEEN) <= placed and not placed & {'explorer', 'meme_scout', 'pm_critic'}
     assert set(doc['rooms']) >= {'newsroom', 'debate', 'trading', 'explorer', 'memes', 'coach', 'control', 'situation', 'sports', 'strategies', 'paper-labs', 'lab'}
-    assert {'copy_desk', 'perps_trader', 'stocks_trader', 'pm_trader'} <= set(doc['rooms']['trading']) and {'newsdesk', 'narrative'} <= set(doc['rooms']['newsroom']) and doc['rooms']['coach'] == ['coach']
+    assert {'copy_desk', 'perps_trader', 'stocks_trader', 'pm_trader'} <= set(doc['rooms']['trading']) and {'newsdesk', 'narrative', 'pm_trader', 'judge_gpt'} <= set(doc['rooms']['newsroom']) and 'scout' not in doc['rooms']['newsroom'] and doc['rooms']['coach'] == ['coach']
     assert not {r for r in THIRTEEN if r not in placed}                    # nothing falls back to the Research pile
     assert V.source_queries(json.loads((FLOOR / 'sources.json').read_text()), tuple(R.DEFAULT_DBS))      # the floor's queries validate
 
