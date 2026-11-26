@@ -520,7 +520,24 @@ def routes(cfg, dbs):
         except Exception as exc:     # the floor's read must not fail over the pipeline store
             return dict(state='unknown', reason='pipeline_unreadable:' + type(exc).__name__, **empty)
         doc['today'] = omo_day_totals(OP, path, now)
+        if before is None and doc.get('state') == 'known':     # first page: the newest completed cycle, even past a run of running or aborted ones
+            doc['latest_completed'] = next((c for c in doc.get('cycles') or [] if c.get('state') == 'completed'), None) or omo_latest_completed(OP, path)
         return doc
+
+    def omo_latest_completed(OP, path):
+        before = None
+        try:
+            for _ in range(20):
+                page = OP.recent(path, limit=50, before_id=before)
+                if page.get('state') != 'known':
+                    return None
+                hit = next((c for c in page.get('cycles') or [] if c.get('state') == 'completed'), None)
+                if hit is not None or page.get('next_before_id') is None:
+                    return hit
+                before = page['next_before_id']
+        except Exception:
+            return None
+        return None
 
     def omo_day_totals(OP, path, now):
         """This UTC day's cycles, queued orders and model cost, paged through recent() so the badge does not stop at the page cap. Cost is partial

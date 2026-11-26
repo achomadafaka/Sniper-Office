@@ -52,3 +52,20 @@ def test_the_route_adds_utc_day_totals_across_pages(tmp_path, monkeypatch):
     assert len(doc['cycles']) == 5 and doc['today'] == dict(state='known', day_start=day, cycles=120, orders_queued=12, cost_usd=60.0, cost_state='known')
     cycles[3]['cost_usd'] = None
     assert gets_for(tmp_path)({}, 1800000000)['today']['cost_state'] == 'partial'
+
+
+def test_the_first_page_carries_the_latest_completed_cycle_past_a_run_of_aborts(tmp_path, monkeypatch):
+    cycles = [dict(id=200, at=2000, completed_at=None, state='running', orders=[], cost_usd=None)]
+    cycles += [dict(id=i, at=1000 + i, completed_at=1000 + i, state='unknown', reason='invalid_model_output', orders=[], cost_usd=None) for i in range(199, 60, -1)]
+    cycles += [dict(id=60, at=1060, completed_at=1090, state='completed', fomo=71, verdicts=[dict(status='stalking')], orders=[], cost_usd=0.06)]
+    def recent(path, *, limit=10, before_id=None):
+        rows = [c for c in cycles if before_id is None or c['id'] < before_id][:limit]
+        return dict(state='known', book_id='omo-1', cycles=rows, next_before_id=rows[-1]['id'] if len(rows) == limit else None)
+    fake = types.ModuleType('sniper_office.services.omo_pipeline')
+    fake.recent = recent
+    monkeypatch.setitem(sys.modules, 'sniper_office.services.omo_pipeline', fake)
+    monkeypatch.setattr(SERVICES, 'omo_pipeline', fake, raising=False)
+    read = gets_for(tmp_path)
+    doc = read({'limit': ['3']}, 2100)
+    assert doc['latest_completed']['id'] == 60 and doc['latest_completed']['fomo'] == 71
+    assert 'latest_completed' not in read({'limit': ['3'], 'before_id': ['150']}, 2100)      # first page only
