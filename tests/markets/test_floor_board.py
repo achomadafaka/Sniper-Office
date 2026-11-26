@@ -60,7 +60,22 @@ def test_a_rule_position_receipt_shows_signal_proof_rails_funding_and_close(dbs)
     led.execute("INSERT INTO bk_events(book_id,pos_id,at,kind,detail_json) VALUES('perps-rules','pos_abc',250,'close',?)", (json.dumps(dict(reason='stop_loss', proof=dict(quote_at=249.5, source='hl'))),))
     r = FB.receipt(led, 'abc')
     assert r['state'] == 'known' and r['pos_id'] == 'pos_abc' and r['strategy_id'] == 'catalog-v1-perps-ema-900-short'
-    assert r['entry'] == dict(at=100., price=60.8, quote_at=99., source='hl', rule_signal=dict(bar_end=90., timeframe_s=900, atr=.26))
+    assert r['entry'] == dict(at=100., price=60.8, fee_usd=0.0, quote_at=99., source='hl', quote=dict(state='unknown', reason='feed_not_read'), rule_signal=dict(bar_end=90., timeframe_s=900, atr=.26))
     assert r['rails'] == dict(sl_price=61.1, tp_price=60.3, max_hold_s=14400, leverage=3., margin_usd=20.)
-    assert r['close'] == dict(at=250., price=61.16, reason='stop_loss', realized_usd=-0.36, fee_usd=0.03, funding_usd=-0.00005, quote_at=249.5, source='hl')
+    assert r['close'] == dict(at=250., price=61.16, reason='stop_loss', realized_usd=-0.36, fee_usd=0.03, funding_usd=-0.00005, quote_at=249.5, source='hl', trigger_quote=dict(state='unknown', reason='feed_not_read'))
     assert FB.receipt(led, 'nope')['state'] == 'unknown' and FB.receipt(led, "x' OR 1=1 --")['state'] == 'unknown'
+
+
+def test_a_receipt_names_the_exact_stored_trigger_and_entry_quotes_or_says_pruned(dbs):
+    import json
+    feed, led, _ = dbs
+    feed.execute("INSERT INTO mk_perp_ticks(venue,coin,mark,mid,oracle,funding,funding_h,oi,day_vol,prev_day,max_leverage,source,fetched_at) VALUES('hyperliquid','HYPE',61.143,61.1485,61,0,1,0,0,0,10,'hl',249.5)")
+    tick = feed.execute('SELECT id FROM mk_perp_ticks WHERE fetched_at=249.5').fetchone()[0]
+    led.execute("INSERT INTO bk_positions(pos_id,book_id,lane,instrument,side,qty,entry_price,entry_at,leverage,margin,notional,entry_fee,strategy_id,status,exit_price,exit_at,exit_reason,realized,proof_json) "
+                "VALUES('pos_q','perps-rules','perps','hyperliquid:HYPE','short',1,60.8,100,3,20,60,0.027,'s','closed',61.16,250,'stop_loss',-0.36,?)", (json.dumps(dict(quote_at=99., source='hl')),))
+    led.execute("INSERT INTO bk_events(book_id,pos_id,at,kind,detail_json) VALUES('perps-rules','pos_q',250,'close',?)", (json.dumps(dict(proof=dict(quote_at=249.5, source='hl'))),))
+    r = FB.receipt(led, 'q', feed=feed)
+    assert r['entry']['fee_usd'] == 0.027
+    assert r['close']['trigger_quote'] == dict(state='known', tick_id=tick, mark=61.143, mid=61.1485, at=249.5, source='hl')
+    assert r['entry']['quote'] == dict(state='unknown', reason='quote_pruned')
+    assert FB.receipt(led, 'q')['close']['trigger_quote'] == dict(state='unknown', reason='feed_not_read')

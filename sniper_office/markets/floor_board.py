@@ -97,25 +97,42 @@ def rule_board(led, now):
     return rows
 
 
-def receipt(led, pos_id):
+def _quote(feed, lane, instrument, at, source):
+    """The stored quote the engine used: same instrument, source and fetch time. Retention may have pruned it: unknown, never a nearby substitute."""
+    if feed is None:
+        return dict(state='unknown', reason='feed_not_read')
+    if not isinstance(at, (int, float)) or not isinstance(instrument, str):
+        return dict(state='unknown', reason='quote_time_unknown')
+    if lane == 'perps':
+        venue, _, coin = instrument.partition(':')
+        row = feed.execute('SELECT id,mark,mid,fetched_at,source FROM mk_perp_ticks WHERE venue=? AND coin=? AND fetched_at=? AND (? IS NULL OR source=?) LIMIT 1', (venue, coin, at, source, source)).fetchone()
+        return dict(state='known', tick_id=row[0], mark=row[1], mid=row[2], at=row[3], source=row[4]) if row else dict(state='unknown', reason='quote_pruned')
+    if lane == 'stocks':
+        row = feed.execute('SELECT id,price,fetched_at,source FROM mk_stock_quotes WHERE symbol=? AND fetched_at=? AND (? IS NULL OR source=?) LIMIT 1', (instrument, at, source, source)).fetchone()
+        return dict(state='known', tick_id=row[0], price=row[1], at=row[2], source=row[3]) if row else dict(state='unknown', reason='quote_pruned')
+    return dict(state='unknown', reason='lane_has_no_quote_table')
+
+
+def receipt(led, pos_id, feed=None):
     """One position's receipt: what fired it (the rule signal proof), its rails, and how it closed, from bk_positions and its close event."""
     pid = str(pos_id or '')
     pid = pid if pid.startswith('pos_') else 'pos_' + pid
     if not re.fullmatch(r'pos_[A-Za-z0-9]{1,64}', pid):
         return dict(state='unknown', reason='pos_id_invalid')
     row = led.execute('SELECT pos_id,book_id,lane,instrument,side,strategy_id,status,entry_at,entry_price,leverage,margin,sl_price,tp_price,exit_at,exit_price,exit_reason,realized,exit_fee,'
-                      'funding_paid,meta_json,proof_json FROM bk_positions WHERE pos_id=?', (pid,)).fetchone()
+                      'funding_paid,meta_json,proof_json,entry_fee FROM bk_positions WHERE pos_id=?', (pid,)).fetchone()
     if row is None:
         return dict(state='unknown', reason='position_not_found')
-    (pid, book, lane, inst, side, sid, status, eat, eprice, lev, margin, sl, tp, xat, xprice, xreason, realized, xfee, funding, meta, proof) = row
+    (pid, book, lane, inst, side, sid, status, eat, eprice, lev, margin, sl, tp, xat, xprice, xreason, realized, xfee, funding, meta, proof, efee) = row
     load = lambda raw: (json.loads(raw) if raw else {}) if isinstance(raw, str) else {}
     meta, proof = load(meta), load(proof)
     close = led.execute("SELECT detail_json FROM bk_events WHERE pos_id=? AND kind='close' ORDER BY id DESC LIMIT 1", (pid,)).fetchone()
     cproof = (load(close[0]).get('proof') or {}) if close else {}
     return dict(state='known', pos_id=pid, book_id=book, lane=lane, instrument=inst, side=side, strategy_id=sid, status=status,
-                entry=dict(at=eat, price=eprice, quote_at=proof.get('quote_at'), source=proof.get('source'), rule_signal=proof.get('rule_signal')),
+                entry=dict(at=eat, price=eprice, fee_usd=efee, quote_at=proof.get('quote_at'), source=proof.get('source'), quote=_quote(feed, lane, inst, proof.get('quote_at'), proof.get('source')), rule_signal=proof.get('rule_signal')),
                 rails=dict(sl_price=sl, tp_price=tp, max_hold_s=meta.get('max_hold_s'), leverage=lev, margin_usd=margin),
-                close=dict(at=xat, price=xprice, reason=xreason, realized_usd=realized, fee_usd=xfee, funding_usd=funding, quote_at=cproof.get('quote_at'), source=cproof.get('source')) if status == 'closed' else None)
+                close=dict(at=xat, price=xprice, reason=xreason, realized_usd=realized, fee_usd=xfee, funding_usd=funding, quote_at=cproof.get('quote_at'), source=cproof.get('source'),
+                           trigger_quote=_quote(feed, lane, inst, cproof.get('quote_at'), cproof.get('source'))) if status == 'closed' else None)
 
 
 def board(feed, led, now):

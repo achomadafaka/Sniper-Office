@@ -506,8 +506,9 @@ def routes(cfg, dbs):
             path = dbs.get('markets_ledger')
             if not (path and Path(path).is_file()):
                 return dict(state='unknown', reason='markets_ledger_missing')
-            with closing(MC.ro(path)) as led:
-                return FB.receipt(led, query['pos_id'][0])
+            feed_path = dbs.get('markets')
+            with closing(MC.ro(path)) as led, closing(MC.ro(feed_path) if feed_path and Path(feed_path).is_file() else sqlite3.connect(':memory:')) as feed:
+                return FB.receipt(led, query['pos_id'][0], feed=feed if feed_path and Path(feed_path).is_file() else None)
         try:
             with closing(sqlite3.connect(Path(cfg['office_db']).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as conn:
                 roles = dict(conn.execute('SELECT actor_id,role FROM office_v2_roster'))
