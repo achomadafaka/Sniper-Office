@@ -3,6 +3,7 @@ file, systemd units, creator collector), token names, and the two token-gated wr
 and the names cache table (this process's own file). `databases()` names the project databases `sources.json` may query; `routes()` returns the extra GET and POST routes."""
 import json
 import math
+from contextlib import closing
 from pathlib import Path
 import re
 import ipaddress
@@ -24,6 +25,7 @@ def markets(markets_db, ledger_db, *, now, cfg=None, internal=False, epoch=None)
     """Every markets room payload in one read (sniper_office.markets.api, read-only connections): {state, as_of, rooms: {room: payload or {state: unknown, reason}}}. A missing database or table is unknown, never an empty success."""
     from sniper_office.markets import api as MA, books as MB, common as MC
     from sniper_office.markets.meme_leads import story_leads
+    from sniper_office.markets import floor_board as FB
     from sniper_office.services.replay_reports import recent
     def open_ro(path):
         if not (path and Path(path).is_file()):
@@ -41,7 +43,7 @@ def markets(markets_db, ledger_db, *, now, cfg=None, internal=False, epoch=None)
     try:   # each room is gated on the databases it reads, and a failed room says why instead of looking empty
         for name, needs, call in (('newsroom', 'fl', lambda: MA.newsroom(feed, led, now, pol)), ('situation', 'f', lambda: MA.situation(feed, now)), ('strategies', 'l', lambda: dict(MA.strategy_lab(led), backtests=recent(led, epoch))),
                                   ('paper_labs', 'fl', lambda: MA.paper_labs(feed, led, now, pol)), ('sports', 'f', lambda: MA.sports(feed, now, internal=internal)), ('explorer', 'fl', lambda: MA.explorer(feed, led, now)),
-                                  ('memes', 'f', lambda: MA.meme_candidates(feed, now)), ('meme_story_leads', 'f', lambda: story_leads(feed, now)), ('coach', 'l', lambda: MA.coach(led)), ('lab', 'l', lambda: MA.video_lab(led)), ('control', 'fl', lambda: MA.control(feed, led, now, pol))):
+                                  ('memes', 'f', lambda: MA.meme_candidates(feed, now)), ('meme_story_leads', 'f', lambda: story_leads(feed, now)), ('coach', 'l', lambda: MA.coach(led)), ('lab', 'l', lambda: MA.video_lab(led)), ('control', 'fl', lambda: MA.control(feed, led, now, pol)), ('board', 'fl', lambda: FB.board(feed, led, now))):
             missing = ('f' in needs and feed is None and feed_bad) or ('l' in needs and led is None and led_bad)
             if missing:
                 rooms[name] = _unknown(missing)
@@ -496,8 +498,19 @@ def routes(cfg, dbs):
                           before=int(before) if before is not None else None, limit=int(limit),
                           book_id=None if book == 'all' else book)
 
+    def decisions_read(query, now):
+        """Coin-desk decisions by ticket and the J7 copy stream joined to them (sniper_office.desk.decisions), read-only."""
+        from sniper_office.desk import decisions as DC
+        try:
+            with closing(sqlite3.connect(Path(cfg['office_db']).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as conn:
+                roles = dict(conn.execute('SELECT actor_id,role FROM office_v2_roster'))
+        except sqlite3.Error:
+            roles = {}
+        return DC.page(office_db=cfg['office_db'], ledgers=ledgers, seals_path=str(seal_store), j7_db=dbs.get('j7'), now=now, roles=roles)
+
     gets = {'/api/office/tool-requests': lambda q, now: tool_requests(cfg['office_db'], now=now),
             '/api/office/proof': decision_proof,
+            '/api/office/decisions': decisions_read,
             '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, internal=internal,
                                                         epoch=active_epoch(cfg['office_db'])),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),

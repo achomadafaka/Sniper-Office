@@ -15,6 +15,8 @@ SIGNAL_SQL = """
 CREATE TABLE IF NOT EXISTS bk_rule_signals(
   book_id TEXT NOT NULL,strategy_id TEXT NOT NULL,bar_end REAL NOT NULL,
   PRIMARY KEY(book_id,strategy_id,bar_end));
+CREATE TABLE IF NOT EXISTS bk_rule_state(
+  strategy_id TEXT PRIMARY KEY,at REAL NOT NULL,outcome_json TEXT NOT NULL);
 """
 
 
@@ -275,12 +277,14 @@ def tick(cfg, now):
         raise ValueError('rules_margin_must_be_20')
     with closing(C.connect(cfg['markets_db'], C.FEED_SCHEMA)) as feed, closing(C.connect(cfg['ledger_db'], C.LEDGER_SCHEMA)) as led:
         feed.execute(stocks.MINUTES_SQL)
-        led.execute(SIGNAL_SQL)
+        led.executescript(SIGNAL_SQL)
         feed.execute('BEGIN')  # pin the same quote snapshot for signals and the paper fill
         try:
             result = evaluate(feed, led, cfg, now)
         finally:
             feed.execute('ROLLBACK')
+        with C.txn(led):   # the newest outcome per rule, for the floor's rule board
+            led.executemany('INSERT OR REPLACE INTO bk_rule_state VALUES(?,?,?)', [(sid, now, json.dumps(o, sort_keys=True)) for sid, o in result['strategies'].items()])
         totals = Counter()
         for states in result['strategies'].values():
             totals.update(states)

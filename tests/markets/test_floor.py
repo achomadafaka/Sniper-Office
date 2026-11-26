@@ -67,7 +67,7 @@ def get(cfg, path):
 
 def test_markets_route_carries_every_room_and_says_unknown_when_the_database_is_missing(fx):
     status, doc = get(fx, '/api/office/markets')
-    assert status == 200 and doc['state'] == 'known' and set(doc['rooms']) == {'newsroom', 'situation', 'strategies', 'paper_labs', 'sports', 'explorer', 'memes', 'meme_story_leads', 'coach', 'lab', 'control'}
+    assert status == 200 and doc['state'] == 'known' and set(doc['rooms']) == {'newsroom', 'situation', 'strategies', 'paper_labs', 'sports', 'explorer', 'memes', 'meme_story_leads', 'coach', 'lab', 'control', 'board'}
     assert all(r.get('state') != 'unknown' for r in doc['rooms'].values() if isinstance(r, dict)), {k: v for k, v in doc['rooms'].items() if isinstance(v, dict) and v.get('state') == 'unknown'}
     wire = doc['rooms']['newsroom']['wire']
     assert {w['news_id'] for w in wire} == {'n0', 'n1', 'n2', 'n3'} and doc['rooms']['situation']['stories'] and doc['rooms']['sports']['games'][0]['home'] == 'Celtics'
@@ -76,7 +76,7 @@ def test_markets_route_carries_every_room_and_says_unknown_when_the_database_is_
     status, doc = get(fx, '/api/office/markets')
     assert status == 200 and doc['state'] == 'known'          # each room is gated on its own database only
     assert doc['ledger_boundary']['state'] in ('known', 'unknown')          # carried with every response that has a ledger path
-    assert {k for k, v in doc['rooms'].items() if v.get('state') == 'unknown'} == {'newsroom', 'situation', 'paper_labs', 'sports', 'explorer', 'memes', 'meme_story_leads', 'control'}
+    assert {k for k, v in doc['rooms'].items() if v.get('state') == 'unknown'} == {'newsroom', 'situation', 'paper_labs', 'sports', 'explorer', 'memes', 'meme_story_leads', 'control', 'board'}
     assert all(v['reason'] == 'markets_db_missing' for v in doc['rooms'].values() if v.get('state') == 'unknown') and doc['rooms']['coach']['lessons']      # said, not zeroed
     (fx['dir'] / 'markets_ledger.db').unlink()
     status, doc = get(fx, '/api/office/markets')

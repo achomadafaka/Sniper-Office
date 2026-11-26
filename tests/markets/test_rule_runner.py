@@ -171,3 +171,12 @@ def test_perps_current_closed_bar_outlives_fill_quote_window(dbs):
     assert R.signal_bar_current('perps', end, end+3599, 3600, R.B.policy())
     assert not R.signal_bar_current('perps', end, end+3600, 3600, R.B.policy())
     assert not R.signal_bar_current('stocks', end, end+181, 3600, R.B.policy())
+
+
+def test_each_tick_persists_every_rules_outcome_for_the_floor(dbs):
+    import json
+    feed, led, tmp = dbs
+    cfg = dict(R.DEFAULTS, enabled=True, coins=['BTC'], symbols=[], markets_db=str(tmp / 'feed.db'), ledger_db=str(tmp / 'ledger.db'))
+    out = json.loads(R.tick(cfg, 1800000000))
+    rows = dict((sid, (at, json.loads(o))) for sid, at, o in led.execute('SELECT strategy_id,at,outcome_json FROM bk_rule_state'))
+    assert set(rows) == set(out['strategies']) == set(S.CATALOG) and all(at == 1800000000 and o == out['strategies'][sid] for sid, (at, o) in rows.items())
