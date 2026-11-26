@@ -6,6 +6,7 @@ alert_mark_max_age_s (300), wake_lookback_s (closed orders and tickets older tha
 from contextlib import closing
 import json
 import sqlite3
+import time
 
 from . import paper as P
 
@@ -34,6 +35,49 @@ def _book(seat):
     return seat.cfg.get('ledger_epoch') or seat.cfg.get('epoch')
 
 
+def _fresh(seat, network, mint, pool, now):
+    """A live re-read of one coin (desk/watch.sheet, the numbers the rug rails use), as prompt text. A failure says so; it never blocks the wake."""
+    from . import watch as W
+    try:
+        try:
+            sheet = W.sheet(seat, network, mint, now, pool=pool)
+        except TypeError:          # watch.sheet without the pool keyword
+            sheet = W.sheet(seat, network, mint, now)
+        return 'fresh sheet %s: %s' % (time.strftime('%H:%M:%SZ', time.gmtime(now)), json.dumps(sheet, default=str, sort_keys=True)[:1500])
+    except Exception as exc:      # a provider or store failure must not stop the seat from waking
+        return 'fresh sheet unavailable: %s' % type(exc).__name__
+
+
+def _passing(seat, now, max_age_s):
+    """PASS tickets no older than max_age_s, newest first, not hidden by the seat's own feed filter."""
+    cfg = seat.cfg
+    rows, _, bad = P._stored_tickets(seat, now, 200)
+    if bad or not rows:
+        return []
+    row = seat.office.execute('SELECT rules_json FROM desk_feed_filters WHERE epoch_id=? AND actor_id=? ORDER BY seq DESC LIMIT 1', (cfg.get('epoch'), seat.actor)).fetchone()
+    rules = json.loads(row[0]) if row else []
+    keep = [r for r in rows if (max_age_s is None or now - (P._stamp(r[3]) or 0) <= max_age_s) and not any(P.rule_hides(rule, P._checks(r[4])) for rule in rules)]
+    return sorted(keep, key=lambda r: P._stamp(r[3]) or 0, reverse=True)
+
+
+def _cycle_wake(seat, now):
+    """Config cycle_wake_s: every that many seconds, the newest passing tickets (cycle_tickets, default 3, inside cycle_window_s, default 900) with a fresh sheet each.
+    No passing ticket in the window: no wake."""
+    cfg = seat.cfg
+    every = cfg.get('cycle_wake_s')
+    if not isinstance(every, (int, float)) or every <= 0 or cfg.get('role') is None:
+        return None
+    last = seat.office.execute("SELECT max(at) FROM desk_wakes WHERE actor_id=? AND kind='cycle'", (seat.actor,)).fetchone()[0]
+    if last is not None and now - last < every:
+        return None
+    rows = _passing(seat, now, cfg.get('cycle_window_s', 900))[:max(1, int(cfg.get('cycle_tickets', 3)))]
+    if not rows:
+        return None
+    _mark(seat, 'cycle', str(int(now)), now)
+    lines = ['- ticket_id=%s mint %s, %d s old. %s' % (r[0], r[1], round(now - (P._stamp(r[3]) or now)), _fresh(seat, r[5] if len(r) > 5 else 'solana', r[1], r[2], now)) for r in rows]
+    return dict(type='desk_cycle', urgent=False, prompt='Desk cycle: the %d newest passing tickets, each with a live re-read taken now (host data). Grade them in your loop; a refused or stale one is a pass with its reason.\n%s' % (len(rows), '\n'.join(lines)))
+
+
 def _ticket_wake(seat, now):
     cfg = seat.cfg
     if cfg.get('ticket_wakes') is not True or cfg.get('role') in NO_FEED_ROLES or cfg.get('role') is None:
@@ -42,19 +86,16 @@ def _ticket_wake(seat, now):
     last = seat.office.execute("SELECT max(at) FROM desk_wakes WHERE actor_id=? AND kind='ticket'", (seat.actor,)).fetchone()[0]
     if last is not None and now - last < gap:
         return None
-    rows, _, bad = P._stored_tickets(seat, now, 200)
-    if bad or not rows:
-        return None
-    row = seat.office.execute('SELECT rules_json FROM desk_feed_filters WHERE epoch_id=? AND actor_id=? ORDER BY seq DESC LIMIT 1', (cfg.get('epoch'), seat.actor)).fetchone()
-    rules = json.loads(row[0]) if row else []
-    fresh = [r for r in rows if not _done(seat, 'ticket', r[0]) and not any(P.rule_hides(rule, P._checks(r[4])) for rule in rules)]
+    fresh = [r for r in _passing(seat, now, cfg.get('ticket_wake_max_age_s')) if not _done(seat, 'ticket', r[0])]
     if not fresh:
         return None
     for r in fresh:   # one wake covers every new ticket now visible: the rate limit would otherwise leave a backlog of wakes
         _mark(seat, 'ticket', r[0], now)
     more = len(fresh) - 1
-    return dict(type='new_ticket', urgent=False, prompt='New feed ticket %s (mint %s, %d s old) passed the hard filter.%s Read it with sheet_read ticket_id=%s.' % (
-        fresh[0][0], fresh[0][1], round(now - (P._stamp(fresh[0][3]) or now)), ' %d other new ticket(s) are in feed_list.' % more if more else '', fresh[0][0]))
+    urgent = cfg.get('ticket_wake_urgent') is True
+    sheet = (' ' + _fresh(seat, fresh[0][5] if len(fresh[0]) > 5 else 'solana', fresh[0][1], fresh[0][2], now)) if urgent or cfg.get('ticket_wake_sheet') else ''
+    return dict(type='new_ticket', urgent=urgent, prompt='New feed ticket %s (mint %s, %d s old) passed the hard filter.%s Read it with sheet_read ticket_id=%s.%s' % (
+        fresh[0][0], fresh[0][1], round(now - (P._stamp(fresh[0][3]) or now)), ' %d other new ticket(s) are in feed_list.' % more if more else '', fresh[0][0], sheet))
 
 
 def _plan(seat, order_id):
@@ -125,9 +166,10 @@ def source(seat, urgent):
     now = P._now(seat)
     if now is None:
         return None   # no trusted clock: no wake rather than a wrong age
+    hurry = seat.cfg.get('ticket_wake_urgent') is True     # a seat that trades fresh coins takes new tickets ahead of everything but alerts
     if urgent:
-        return _alert_wake(seat, now)
-    return _close_wake(seat, now) or _ticket_wake(seat, now)
+        return _alert_wake(seat, now) or (_ticket_wake(seat, now) if hurry else None)
+    return _close_wake(seat, now) or (None if hurry else _ticket_wake(seat, now)) or _cycle_wake(seat, now)
 
 
 def register(host):

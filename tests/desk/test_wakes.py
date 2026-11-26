@@ -135,3 +135,47 @@ def test_a_stale_mark_or_a_quiet_position_raises_no_alert(tmp_path):
 def test_registration_adds_the_desk_and_the_signal_wake_sources(tmp_path):
     from sniper_office import plugins as P
     assert P.load(dict(plugins=['sniper_office.desk'])).wake_sources == [WK.source, CD.signal_wake]
+
+
+def _sheet(monkeypatch, calls):
+    from sniper_office.desk import watch as W
+    monkeypatch.setattr(W, 'sheet', lambda seat, network, mint, now, **k: calls.append(mint) or dict(state='observed', liquidity_usd=42000., holders=310, pool_share_pct=60.))
+
+
+def test_an_urgent_ticket_wake_skips_stale_tickets_and_carries_a_fresh_sheet(tmp_path, monkeypatch):
+    calls = []
+    _sheet(monkeypatch, calls)
+    s = FakeSeat(tmp_path, role='omo', desk_db=desk(tmp_path / 'd.db', [ticket('old', 2000), ticket('new', 30)]), ticket_wake_urgent=True, ticket_wake_min_s=60, ticket_wake_max_age_s=600)
+    assert WK.source(s, False) is None                      # urgent seats get ticket wakes on the urgent pass only
+    got = WK.source(s, True)
+    assert got['type'] == 'new_ticket' and got['urgent'] is True and 'ticket_id=new' in got['prompt'] and 'mint_old' not in got['prompt']
+    assert '"liquidity_usd": 42000.0' in got['prompt'] and calls == ['mint_new']
+    s.now += 61
+    assert WK.source(s, True) is None                        # nothing new: no wake; the stale ticket never wakes
+
+
+def test_the_cycle_wake_hands_over_the_newest_passing_tickets_on_its_interval(tmp_path, monkeypatch):
+    calls = []
+    _sheet(monkeypatch, calls)
+    rows = [ticket('t%d' % i, 60 * i) for i in range(1, 6)] + [ticket('stale', 5000)]
+    s = FakeSeat(tmp_path, role='omo', desk_db=desk(tmp_path / 'd.db', rows), cycle_wake_s=240, cycle_tickets=3, cycle_window_s=900)
+    s.cfg['ticket_wakes'] = False
+    got = WK.source(s, False)
+    assert got['type'] == 'desk_cycle' and got['urgent'] is False
+    assert all('ticket_id=t%d' % i in got['prompt'] for i in (1, 2, 3)) and 'ticket_id=t4' not in got['prompt'] and 'ticket_id=stale' not in got['prompt'] and calls == ['mint_t1', 'mint_t2', 'mint_t3']
+    s.now += 100
+    assert WK.source(s, False) is None
+    s.now += 141
+    assert WK.source(reopen(s), False)['type'] == 'desk_cycle'        # the interval survives a restart
+    empty = FakeSeat(tmp_path / 'e', role='omo', desk_db=desk((tmp_path / 'e').mkdir() or tmp_path / 'e' / 'd.db', [ticket('stale', 5000)]), cycle_wake_s=240)
+    empty.cfg['ticket_wakes'] = False
+    assert WK.source(empty, False) is None                    # no passing ticket in the window: no cycle
+
+
+def test_a_failing_fresh_sheet_still_wakes_and_says_unavailable(tmp_path, monkeypatch):
+    from sniper_office.desk import watch as W
+    monkeypatch.setattr(W, 'sheet', lambda *a, **k: 1 / 0)
+    s = FakeSeat(tmp_path, role='omo', desk_db=desk(tmp_path / 'd.db', [ticket('new', 30)]), cycle_wake_s=240)
+    s.cfg['ticket_wakes'] = False
+    got = WK.source(s, False)
+    assert got['type'] == 'desk_cycle' and 'fresh sheet unavailable: ZeroDivisionError' in got['prompt']
