@@ -1,6 +1,7 @@
 from contextlib import closing
 
 from sniper_office.services import replay_history as H
+from sniper_office.services.replay_reports import terms
 
 
 def test_native_bars_exclude_partial_and_iterate_read_only(tmp_path):
@@ -34,6 +35,29 @@ def test_price_points_paginate_without_creating_candles(tmp_path):
         assert [row[0] for row in db.execute("SELECT at FROM outcome_prices ORDER BY at")] == [4, 8]
         assert db.execute("SELECT count(*) FROM bars").fetchone()[0] == 0
     assert "cursor=next%3F" in urls[1]
+
+
+def test_office_snapshot_imports_point_in_time_leverage(tmp_path):
+    feed_path = tmp_path / "feed.db"
+    with closing(H.C.connect(feed_path, H.C.FEED_SCHEMA)) as feed:
+        feed.executemany(
+            "INSERT INTO mk_perp_ticks(venue,coin,max_leverage,fetched_at,source) VALUES (?,?,?,?,'fixture')",
+            [("hyperliquid", "BTC", 40, 10.25), ("hyperliquid", "BTC", 40, 12),
+             ("hyperliquid", "BTC", 30, 15.8), ("hyperliquid", "BTC", 20, 15.9),
+             ("hyperliquid", "BTC", None, 17), ("hyperliquid", "BTC", 10, 21),
+             ("other", "BTC", 100, 1)],
+        )
+    with closing(H.writer(tmp_path / "history.db")) as db:
+        db.execute("INSERT INTO funding VALUES ('hyperliquid','BTC',1000,0,'fixture')")
+        H.office_snapshot(db, feed_path, 20)
+        H.office_snapshot(db, feed_path, 20)
+        assert [tuple(row) for row in db.execute("SELECT at,max_leverage FROM market_terms ORDER BY at")] == [
+            (11, 40), (16, 20),
+        ]
+        lookup, _ = terms(db)
+        assert lookup("BTC", 10) == (0, None)
+        assert lookup("BTC", 15) == (0, 40)
+        assert lookup("BTC", 16) == (0, 20)
 
 
 def test_stock_history_honors_cache_and_only_keeps_completed_rows(tmp_path):

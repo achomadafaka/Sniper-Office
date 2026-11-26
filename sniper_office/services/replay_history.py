@@ -108,6 +108,26 @@ def office_snapshot(db, path, now):
                 "WHERE status='ok' AND interval='1h' AND start_ts+3600<=?", (now,),
             )
             db.executemany("INSERT OR IGNORE INTO bars VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows)
+        if "mk_perp_ticks" in tables:
+            # Replay boundaries are integer seconds. Round up to prevent using
+            # a tick at 10.25 during the boundary at 10.
+            rows = feed.execute("""
+                WITH observed AS (
+                    SELECT coin,CAST(fetched_at AS INTEGER)+(fetched_at>CAST(fetched_at AS INTEGER)) AS at,
+                           fetched_at,id,max_leverage
+                    FROM mk_perp_ticks
+                    WHERE venue='hyperliquid' AND fetched_at>=0 AND fetched_at<=?
+                      AND coin<>'' AND max_leverage>=1 AND max_leverage<1e6
+                ), last_in_second AS (
+                    SELECT *,row_number() OVER (PARTITION BY coin,at ORDER BY fetched_at DESC,id DESC) AS rn
+                    FROM observed
+                ), changes AS (
+                    SELECT coin,at,max_leverage,lag(max_leverage) OVER (PARTITION BY coin ORDER BY at) AS prior
+                    FROM last_in_second WHERE rn=1 AND at<=?
+                )
+                SELECT coin,at,max_leverage FROM changes WHERE prior IS NOT max_leverage
+                """, (now, now))
+            db.executemany("INSERT OR IGNORE INTO market_terms VALUES (?,?,?)", rows)
         if {"mk_sports_games", "mk_sports_lines"} <= tables:
             rows = feed.execute(
                 "SELECT g.game_id,g.league,g.start_ts,l.fetched_at,g.fair_home,l.fair_away,"
