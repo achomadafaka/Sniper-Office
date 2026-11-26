@@ -103,3 +103,35 @@ def test_with_no_store_an_unlinked_request_is_refused_and_a_linked_one_waits(tmp
     r = omo_rig(tmp_path / 'b')
     r.request(seal=dict(version=SL.VERSION, sha256='0' * 64))
     assert r.tick()['results'][0] == 'deferred:seal_store_unavailable'
+
+
+def gate_env(tmp_path, monkeypatch, market_edit, omo=dict(OMO, gate=True)):
+    ev = fresh(real('jacket'), 300)
+    ev['market'].update(market_edit)
+    return env(tmp_path, monkeypatch, ev, omo=omo)
+
+
+def test_the_omo_gate_runs_after_the_rug_rails_and_names_the_first_failing_rule(tmp_path, monkeypatch):
+    t = gate_env(tmp_path, monkeypatch, dict(listed_links=[dict(kind='social', url='https://x.com/a')]))
+    assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
+    doc = json.loads(seals_rows(tmp_path)[0][1])
+    assert [r['id'] for r in doc['gate_results'] if r.get('rule') == 'omo'] == ['liquidity_floor', 'volume_alive', 'buy_pressure', 'not_newborn_fade', 'public_presence']
+    (tmp_path / 'b').mkdir()
+    t = gate_env(tmp_path / 'b', monkeypatch, dict(listed_links=None))             # no info block: known empty, so no public presence
+    d = j(P.paper_order(t, 'a', **PLAN))
+    assert d['reason'] == 'omo_gate:public_presence' and d['sealed'] is True
+    (tmp_path / 'c').mkdir()
+    t = gate_env(tmp_path / 'c', monkeypatch, dict(txns=dict(h1=dict(buys=None, sells=None)), listed_links=[dict(kind='website', url='https://a.io')]))
+    d = j(P.paper_order(t, 'a', **PLAN))
+    assert d['reason'] == 'omo_gate:buy_pressure' and next(r for r in d['rules'] if r['id'] == 'buy_pressure')['detail'] == 'unknown'
+
+
+def test_omo_exit_profile_is_frozen_at_order_time_and_closes_on_a_liquidity_break(tmp_path):
+    r = omo_rig(tmp_path, since=NOW + 10 ** 6)                                   # seals not active: this test is the exit path only
+    profile = P.OMO.exit_profile(dict(omo=dict(exit=True)))
+    r.request(omo_exit=profile)
+    assert r.tick()['results'][0] == 'filled'
+    assert json.loads(r.q('SELECT policy_json FROM orders')[0][0])['omo_exit'] == profile
+    r.market.liq = 3000.                                                         # at or under omo's 4000 USD liquidity floor (from the test bounds)
+    r.tick(); r.tick()
+    assert r.q('SELECT state,exit_reason FROM orders') in ([('closed', 'omo:exit_liquidity_break')],)

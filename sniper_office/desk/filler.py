@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 
 from .. import clock as K
-from . import chains as CH, cluster_watch as CW, rugrails as RR, seals as SL, ticks as TK
+from . import chains as CH, cluster_watch as CW, omo as OMO, rugrails as RR, seals as SL, ticks as TK
 
 log = logging.getLogger('desk.filler')
 HOST = 'api.dexscreener.com'
@@ -251,6 +251,8 @@ class Filler:
         if seal is not None:
             return seal
         pol = pol_of(self.policies[book], detail.get('rails') or {})
+        if isinstance(detail.get('omo_exit'), dict):
+            pol['omo_exit'] = detail['omo_exit']   # frozen at order time with the rest of the policy
         if now_host - req['at'] > pol['entry_timeout_s']:
             last = self.ledger.execute('SELECT reason FROM fill_attempts WHERE request_id=? ORDER BY id DESC LIMIT 1', (req['request_id'],)).fetchone()
             self.outcome(req, 'censored', last[0] if last else 'entry_timeout_unattempted', now)   # unattempted: never priced (e.g. the filler did not yet serve this seat's book)
@@ -387,6 +389,12 @@ class Filler:
         peak = max(row['peak_value_usd'] or 0., net)
         self.ledger.execute('INSERT INTO marks(order_id,at,price_usd,value_usd,source) VALUES(?,?,?,?,?)', (row['order_id'], now, quote['price_usd'], net, SOURCE))
         reason = 'requested' if row['exit_requested_at'] is not None else rail(pol, row['filled_at'], row['spend_usd'], peak, net, now)
+        if reason is None and isinstance(pol.get('omo_exit'), dict) and row['spend_usd'] > 0:   # omo's exit rules after the Office rails; inputs this quote does not carry stay unknown and cannot fire
+            spend = row['spend_usd']
+            fraction, fired, _ = OMO.evaluate_exit(pol['omo_exit'], dict(unrealizedPct=(net / spend - 1.) * 100., peakPct=(peak / spend - 1.) * 100., liquidityUsd=quote.get('liquidity_usd'),
+                                                                        buys=quote.get('buys'), sells=quote.get('sells'), chg6h=quote.get('chg6h')))
+            if fraction == 1 and fired:
+                reason = 'omo:' + fired[0]
         if reason is None:
             self.ledger.execute('UPDATE orders SET peak_value_usd=? WHERE order_id=?', (peak, row['order_id']))
             return 'marked'

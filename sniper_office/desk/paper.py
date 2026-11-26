@@ -14,7 +14,7 @@ import uuid
 from .. import clock as K
 from ..seat_tools import MAX_OUTPUT, result
 from . import market as M, ticks as TK
-from . import cluster_watch as CW, seals as SL
+from . import cluster_watch as CW, omo as OMO, seals as SL
 from .rugrails import RUG_DEFAULTS, rug_numbers, rug_refusal
 
 MAX_SHEET = 48000
@@ -518,6 +518,21 @@ def _seal_refusal(tools, why, more, gate_results, inputs, **fields):
         return refused(why, **more, sealed=False, seal_store='unavailable')
 
 
+def omo_inputs(market, now):
+    """The omo entry gate's inputs from one market snapshot (the ticket's, or the live re-read): provider claims at fetched_at. A missing snapshot leaves every input unknown;
+    a snapshot without an info block lists no public links (known empty)."""
+    m = market if isinstance(market, dict) else None
+    if m is None:
+        return {}
+    g = lambda d, k: d.get(k) if isinstance(d, dict) else None
+    h1 = g(m.get('txns'), 'h1')
+    created = m.get('pair_created_at_ms')
+    links = m.get('listed_links') or []
+    return dict(liquidity_usd=m.get('liquidity_usd'), vol1h_usd=g(m.get('volume_usd'), 'h1'), buys1h=g(h1, 'buys'), sells1h=g(h1, 'sells'), chg1h_pct=g(m.get('run_up_pct'), 'h1'),
+                age_h=(now - created / 1000.) / 3600. if type(created) in (int, float) else None,
+                socials=[x['url'] for x in links if isinstance(x, dict) and x.get('kind') == 'social' and x.get('url')], has_site=any(isinstance(x, dict) and x.get('kind') == 'website' for x in links))
+
+
 HOLDER_COUNT_MAX_AGE_S = 90.
 
 
@@ -573,6 +588,7 @@ def _rug_gate(tools, rails, inputs_json, chain, mint, pool):
     if stored['bundle']['bundled_pct'] is not None:
         checks['bundle'] = stored['bundle']
     n = rug_numbers(dict(evidence, checks=checks), snap, now)
+    n['omo'] = omo_inputs(snap if snap is not None else evidence.get('market'), now)
     return rug_refusal(rails, n), dict(n, at=now), pool
 
 
@@ -642,6 +658,17 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
                 return _seal_refusal(tools, hit[0], hit[1], gate_results, dict(rug=rug_seen, detail=hit[1]), ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
                                      detail=dict(plan=plan, rails=rails, max_entry_price_usd=max_entry_price_usd))
             return refused(hit[0], **hit[1])
+        o = (policy or {}).get('omo')
+        if isinstance(o, dict) and o.get('gate') is True and type(o.get('since')) in (int, float) and (_now(tools) or tools.clock()) >= o['since']:   # omo's fixed entry rules, after the rug rails
+            rules = OMO.entry_rules((rug_seen or {}).get('omo') or {})
+            gate_results += [dict(r, rule='omo') for r in rules]
+            failed = next((r for r in rules if not r['pass']), None)
+            if failed:
+                why, more = 'omo_gate:' + failed['id'], dict(rules=rules)
+                if sealed:
+                    return _seal_refusal(tools, why, more, gate_results, dict(rug=rug_seen), ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
+                                         detail=dict(plan=plan, rails=rails, max_entry_price_usd=max_entry_price_usd))
+                return refused(why, **more)
     ledger = path_of(tools, 'ledger_db')
     if ledger is not None:   # one entry per coin per book: an order already in the ledger counts, an unreadable ledger is unknown
         try:
@@ -657,7 +684,8 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
                 if conn.execute("SELECT 1 FROM desk_paper_requests WHERE kind='order' AND epoch_id=? AND network_id IS ? AND mint=?", (tools.epoch, network_id, mint)).fetchone():
                     return out(dict(state='duplicate', reason='coin_already_requested'), False)
         request_id = _queued(tools, 'order', seal=(gate_results, dict(rug=rug_seen)) if sealed else None, ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
-                             detail=dict(plan=plan, rails=rails, max_entry_price_usd=max_entry_price_usd, rug=rug_seen))
+                             detail=dict(plan=plan, rails=rails, max_entry_price_usd=max_entry_price_usd, rug=rug_seen,
+                                         **({'omo_exit': OMO.exit_profile(policy)} if isinstance((policy or {}).get('omo'), dict) else {})))
     except SealUnavailable as exc:
         return unknown('seal_store_unavailable', why=str(exc))
     except sqlite3.IntegrityError:
