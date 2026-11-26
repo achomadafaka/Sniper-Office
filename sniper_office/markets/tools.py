@@ -7,7 +7,7 @@ import time
 import uuid
 
 from ..seat_tools import MAX_OUTPUT, result
-from . import books as B, common as C, gemini_sports as GS, router as R, sports as SP, strategies as ST
+from . import books as B, common as C, gemini_sports as GS, router as R, rule_signals as RS, sports as SP, strategies as ST
 
 S = {'type': 'string'}
 N = {'type': 'number'}
@@ -531,7 +531,7 @@ def office_books(tools, feed, led, pol, role, now, recent=5):
     books = []
     for b in led.execute('SELECT * FROM bk_books ORDER BY lane, role').fetchall():
         agg = led.execute("SELECT SUM(status='open'), SUM(status='closed'), SUM(CASE WHEN status='closed' THEN realized END), SUM(status='closed' AND realized>0) FROM bk_positions WHERE book_id=?", (b['book_id'],)).fetchone()
-        last = led.execute("SELECT instrument,label,side,strategy_id,entry_at,exit_at,realized,exit_reason FROM bk_positions WHERE book_id=? AND status='closed' ORDER BY exit_at DESC LIMIT ?", (b['book_id'], n)).fetchall()
+        last = led.execute("SELECT pos_id,instrument,label,side,strategy_id,entry_at,exit_at,realized,exit_reason FROM bk_positions WHERE book_id=? AND status='closed' ORDER BY exit_at DESC LIMIT ?", (b['book_id'], n)).fetchall()
         books.append(dict(book_id=b['book_id'], lane=b['lane'], role=b['role'], start_cash=b['start_cash'], cash=b['cash'], open=agg[0] or 0, closed=agg[1] or 0,
                           realized=round(agg[2], 4) if agg[2] is not None else None, wins=agg[3] or 0, latest_closes=[dict(r) for r in last]))
     note = 'Realized PnL after fees. A handful of closes is too few to judge a strategy.' if books else \
@@ -630,19 +630,53 @@ def explorer_notes(tools, feed, led, pol, role, now, limit=10):
     return out(dict(state='known', notes=[dict(r) for r in led.execute('SELECT * FROM bk_explorer ORDER BY id DESC LIMIT ?', (min(int(limit or 10), 30),))], leads=lead_outcomes(feed, led, now)[:30]))
 
 
+def _closed_position(led, pos_id):
+    return led.execute("""SELECT p.pos_id,p.book_id,p.lane,p.instrument,p.side,p.strategy_id,p.exit_at,p.exit_reason,
+                                 b.role AS book_role
+                          FROM bk_positions p LEFT JOIN bk_books b USING(book_id)
+                          WHERE p.pos_id=? AND p.status='closed'""", (pos_id,)).fetchone()
+
+
+def _rules_close(position):
+    return position['book_role'] == RS.OWNER and RS.BOOKS.get(position['lane']) == position['book_id']
+
+
+@guarded
+def close_review_read(tools, feed, led, pol, role, now, pos_id):
+    if not isinstance(pos_id, str) or not 1 <= len(pos_id) <= 200:
+        return refused('pos_id_invalid')
+    position = _closed_position(led, pos_id)
+    if position is None:
+        return unknown('pos_unknown_or_open')
+    if not _rules_close(position):
+        return refused('review_lookup_rules_books_only')
+    owner = 'coach'
+    receipt = led.execute("""SELECT * FROM bk_lessons
+                             WHERE pos_id=? AND by_role=? AND role=? AND trim(cause)<>'' AND trim(change)<>''
+                             ORDER BY id DESC LIMIT 1""", (pos_id, owner, RS.OWNER)).fetchone()
+    return out(dict(state='known', **dict(position), review_owner=owner,
+                    review_state='filed' if receipt else 'pending',
+                    receipt=dict(receipt) if receipt else None))
+
+
 @guarded
 def lesson_add(tools, feed, led, pol, role, now, lesson=None, for_role=None, pos_id=None, cause=None, change=None):
     """A lesson on a position (pos_id) needs a cause and a change; that is the review that lifts review_pending. A lesson with no pos_id is a free note."""
     if pos_id is not None:
         if not str(cause or '').strip() or not str(change or '').strip():
             return refused('cause_and_change_required', rule='cause: what went wrong; change: what you will do differently')
-        if not led.execute("SELECT 1 FROM bk_positions WHERE pos_id=? AND status='closed'", (pos_id,)).fetchone():
+        position = _closed_position(led, pos_id)
+        if position is None:
             return refused('pos_unknown_or_open', rule='pos_id of a closed position')
+        if role == 'coach' and _rules_close(position):
+            for_role = RS.OWNER
         lesson = str(lesson or '').strip() or 'cause: %s | change: %s' % (str(cause).strip(), str(change).strip())
     elif not str(lesson or '').strip():
         return refused('lesson_required')
-    led.execute('INSERT INTO bk_lessons(role,by_role,at,pos_id,lesson,cause,change) VALUES(?,?,?,?,?,?,?)',
+    filed = led.execute('INSERT INTO bk_lessons(role,by_role,at,pos_id,lesson,cause,change) VALUES(?,?,?,?,?,?,?)',
                 (for_role or role, role, now, pos_id, str(lesson)[:600], None if cause is None else str(cause)[:600], None if change is None else str(change)[:600]))
+    if pos_id is not None:
+        return out(dict(state='recorded', receipt=dict(led.execute('SELECT * FROM bk_lessons WHERE id=?', (filed.lastrowid,)).fetchone())))
     return out(dict(state='recorded'))
 
 
@@ -759,6 +793,8 @@ TOOLS = (
      ('news', 'video_rules', 'Recorded video rules.', {}, [], video_rules),
      ('office', 'strategy_results', 'Paper status and results for one exact strategy ID: settled and open counts, net returns in percent of margin, verdict, and any registered test or kill criteria.',
       dict(strategy_id=S), ['strategy_id'], strategy_results),
+     ('office', 'close_review_read', 'Read the review owner and filed lesson receipt for an exact rules-book close ID from office_books. Coach owns these reviews. File with lesson_add(pos_id, cause, change). A pending close has no receipt.',
+      dict(pos_id=S), ['pos_id'], close_review_read),
      ('office', 'lane_halt', 'Coordinator: halt or resume one lane book (book_id, action halt|resume, reason). A halted book refuses every new order with book_halted; open positions keep running. Recorded as an event.',
       dict(book_id=S, action=dict(S, enum=['halt', 'resume']), reason=S), ['book_id', 'action', 'reason'], lane_halt)]
 )

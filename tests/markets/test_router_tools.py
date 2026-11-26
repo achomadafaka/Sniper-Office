@@ -85,6 +85,30 @@ def call(name, tools, **kw):
 PLAN = dict(thesis='the data says so', disproof='the data reverses', exit_plan='sell at target or stop')
 
 
+def test_rules_close_review_is_assigned_and_receipts_require_the_owner(dbs):
+    _, led, tmp = dbs
+    led.execute("INSERT INTO bk_books VALUES('perps-rules','perps',NULL,'rules',100,100,1,0)")
+    led.execute("""INSERT INTO bk_positions(pos_id,book_id,lane,instrument,side,qty,entry_price,entry_at,
+                    leverage,margin,notional,status,exit_at,exit_reason,strategy_id)
+                   VALUES('pos_hype','perps-rules','perps','hyperliquid:HYPE','short',1,25,1,1,25,25,
+                          'closed',2,'stop_loss','catalog-v1-perps-ema-900-short')""")
+    trader = FakeTools(tmp, role='perps_trader')
+    call('lesson_add', trader, pos_id='pos_hype', cause='peer cause', change='peer change')
+    read, err = call('close_review_read', trader, pos_id='pos_hype')
+    assert not err and read['book_role'] == 'rules' and read['review_owner'] == 'coach'
+    assert read['receipt'] is None and read['review_state'] == 'pending'
+    assert read['strategy_id'] == 'catalog-v1-perps-ema-900-short'
+    book, _ = call('office_books', trader)
+    assert book['books'][0]['latest_closes'][0]['pos_id'] == 'pos_hype'
+    coach = FakeTools(tmp, role='coach')
+    filed, err = call('lesson_add', coach, pos_id='pos_hype', cause='cause', change='change')
+    assert not err and filed['receipt']['role'] == 'rules'
+    read, err = call('close_review_read', coach, pos_id='pos_hype')
+    assert not err and read['review_state'] == 'filed' and read['receipt'] == filed['receipt']
+    missing, err = call('close_review_read', coach, pos_id='missing')
+    assert err and missing['reason'] == 'pos_unknown_or_open'
+
+
 def test_tool_groups_and_registration():
     h = Host({})
     import sniper_office.markets as M
