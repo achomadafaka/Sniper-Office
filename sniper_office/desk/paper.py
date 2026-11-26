@@ -456,6 +456,72 @@ def _queued(tools, kind, **fields):
 NOT_FILLED = 'recorded as a paper request only: there is no fill, position or result until the desk filler process (python3 -m sniper_office.desk.filler) picks it up; it may never fill if the price is unknown'
 
 
+RUG_DEFAULTS = dict(top10_pct_max=50.0, holders_min=100, liquidity_usd_min=20000.0, vol24h_mcap_max=10.0, young_pool_s=1800.0, young_pool_share_max=80.0, young_pool_holders_exempt=500, sheet_max_age_s=120.0)
+
+
+def rug_numbers(evidence, snap, now):
+    """The numbers the rug rails read: holder figures from the ticket's holder check, market figures from a live re-read (snap) when given, else the ticket's decision-time market. None is unknown.
+    pool_share_pct is top10 with the pool minus top10 without it: the pool's share of supply, when the pool is among the largest accounts read."""
+    h = ((evidence.get('checks') or {}).get('holders') or {}) if isinstance(evidence, dict) else {}
+    m = snap if snap is not None else (evidence.get('market') if isinstance(evidence, dict) and isinstance(evidence.get('market'), dict) else {})
+    num = lambda v: float(v) if type(v) in (int, float) and math.isfinite(v) else None
+    top10, incl = num(h.get('top10_pct')), num(h.get('top10_incl_pool_pct'))
+    vol, cap = num((m.get('volume_usd') or {}).get('h24')), num(m.get('market_cap_usd')) or num(m.get('fdv_usd'))
+    created = num(m.get('pair_created_at_ms'))
+    checks = (evidence.get('checks') or {}) if isinstance(evidence, dict) else {}
+    hits = (checks.get('blacklist') or {}).get('hits') if isinstance(checks.get('blacklist'), dict) else None
+    return dict(blacklisted=[str(x.get('kind'))[:32] for x in hits if isinstance(x, dict)] if isinstance(hits, list) else [],   # hook: checks.blacklist.hits [{kind, address}]
+                bundled_pct=num((checks.get('bundle') or {}).get('bundled_pct')) if isinstance(checks.get('bundle'), dict) else None,   # hook: checks.bundle.bundled_pct
+                top10_pct=top10, holders=num(h.get('holder_count')), liquidity_usd=num(m.get('liquidity_usd')),
+                vol24h_mcap=vol / cap if vol is not None and cap else None,
+                pool_age_s=now - created / 1000. if created is not None else None,
+                pool_share_pct=incl - top10 if incl is not None and top10 is not None else None)
+
+
+def rug_refusal(rails, n):
+    """The first rug rail an entry breaks, as (reason, detail), or None. An unknown number a rail needs refuses: rug_check_unknown:<field>."""
+    r = dict(RUG_DEFAULTS, **rails)
+    if n.get('blacklisted'):
+        return 'blacklisted:' + n['blacklisted'][0], dict(kinds=n['blacklisted'])
+    if r.get('bundled_pct_max') is not None:   # enforced once the policy sets it (the bundle detector fills checks.bundle)
+        if n.get('bundled_pct') is None:
+            return 'rug_check_unknown:bundled_pct', {}
+        if n['bundled_pct'] > r['bundled_pct_max']:
+            return 'rug_rail:bundled_pct', dict(value=round(n['bundled_pct'], 4), limit=r['bundled_pct_max'])
+    for field, bad, limit in (('top10_pct', lambda v: v > r['top10_pct_max'], r['top10_pct_max']), ('holders', lambda v: v < r['holders_min'], r['holders_min']),
+                              ('liquidity_usd', lambda v: v < r['liquidity_usd_min'], r['liquidity_usd_min']), ('vol24h_mcap', lambda v: v > r['vol24h_mcap_max'], r['vol24h_mcap_max']),
+                              ('pool_age_s', lambda v: False, None)):
+        if n[field] is None:
+            return 'rug_check_unknown:' + field, {}
+        if bad(n[field]):
+            return 'rug_rail:' + field, dict(value=round(n[field], 4), limit=limit)
+    if n['pool_age_s'] < r['young_pool_s']:
+        if n['pool_share_pct'] is None:
+            return 'rug_check_unknown:pool_share_pct', {}
+        if n['pool_share_pct'] > r['young_pool_share_max'] and not n['holders'] > r['young_pool_holders_exempt']:
+            return 'rug_rail:young_pool_share', dict(pool_age_s=round(n['pool_age_s']), pool_share_pct=round(n['pool_share_pct'], 2), limit=[r['young_pool_s'], r['young_pool_share_max']])
+    return None
+
+
+def _rug_gate(tools, rails, inputs_json, chain, mint, pool):
+    """Hard rug rails on an entry (book policy rug_rails): the ticket's numbers, with the market part re-read live when the ticket's market snapshot is older than sheet_max_age_s."""
+    try:
+        evidence = json.loads(inputs_json or '{}').get('evidence')
+    except (ValueError, AttributeError):
+        evidence = None
+    if not isinstance(evidence, dict):
+        return 'rug_check_unknown:ticket_evidence', {}
+    now = _now(tools) or tools.clock()
+    market = evidence.get('market') if isinstance(evidence.get('market'), dict) else {}
+    snap = None
+    at = market.get('fetched_at')
+    if type(at) not in (int, float) or now - at > dict(RUG_DEFAULTS, **rails)['sheet_max_age_s']:
+        snap, _, why = M.read_pair(mint=mint, pool=pool, chain=chain or 'solana')
+        if snap is None:
+            return 'rug_check_unknown:market_data', dict(why=why)
+    return rug_refusal(rails, rug_numbers(evidence, snap, now))
+
+
 def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=None, sl_pct=None, tp_pct=None, trail_pct=None, max_entry_price_usd=None):
     if not isinstance(ticket_id, str) or not ticket_id or len(ticket_id) > 256:
         raise ValueError('bad_arguments')
@@ -495,16 +561,24 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
         return unknown('desk_config_unknown')
     try:
         with closing(ro(path)) as conn:
-            ticket = conn.execute("SELECT network_id,mint,pool FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT 1", (ticket_id,)).fetchone()
+            ticket = conn.execute("SELECT network_id,mint,pool,substr(inputs_json,1,65536) FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT 1", (ticket_id,)).fetchone()
         j7 = path_of(tools, 'j7_db')   # a seat with both dbs (scout) also orders J7 copy tickets
         if ticket is None and j7 is not None and j7 != path:
             with closing(ro(j7)) as conn:
-                ticket = conn.execute("SELECT network_id,mint,pool FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT 1", (ticket_id,)).fetchone()
+                ticket = conn.execute("SELECT network_id,mint,pool,substr(inputs_json,1,65536) FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT 1", (ticket_id,)).fetchone()
     except (OSError, sqlite3.Error):
         return unknown('desk_unreadable')
     if ticket is None:
         return refused('ticket_unknown')
-    network_id, mint, pool = ticket
+    network_id, mint, pool, inputs_json = ticket
+    policy = policy_of(tools) if path_of(tools, 'book_policy') else None
+    rug = (policy or {}).get('rug_rails')
+    if path_of(tools, 'book_policy') and policy is None:
+        return unknown('book_policy_unknown')
+    if isinstance(rug, dict):   # hard rails, configured per book (book_policy.json rug_rails); absent means this book has none
+        hit = _rug_gate(tools, rug, inputs_json, network_id, mint, pool)
+        if hit:
+            return refused(hit[0], **hit[1])
     ledger = path_of(tools, 'ledger_db')
     if ledger is not None:   # one entry per coin per book: an order already in the ledger counts, an unreadable ledger is unknown
         try:

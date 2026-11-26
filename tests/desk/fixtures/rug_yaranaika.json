@@ -1,0 +1,243 @@
+{
+    "evidence": {
+        "checks": {
+            "chart": {
+                "age_s": 405,
+                "fetched_at": 1795695177.1357985,
+                "max_age_s": 86400,
+                "min_prints_m5": 2,
+                "prints_m5": 908.0,
+                "reason": "age_and_activity_present",
+                "source": "dexscreener:pairs",
+                "status": "pass",
+                "txns_m5": {
+                    "buys": 683,
+                    "sells": 225
+                }
+            },
+            "cluster": {
+                "attempted_supply": 92732943488425,
+                "clustered_pct": 0.0,
+                "clustered_supply": 0,
+                "eligible": 19,
+                "excluded_known_funders": 0,
+                "fetched_at": 1795695181.0701525,
+                "largest_funder_supply": 0,
+                "reason": "cluster_unknown_unresolved",
+                "resolved": 0,
+                "resolved_supply": 0,
+                "source": "rpc:funder_trace",
+                "status": "unknown",
+                "top_funder_pct": 0.0
+            },
+            "dump_group": {
+                "fetched_at": 1795695177.1357985,
+                "reason": "not_collected_here",
+                "source": "none",
+                "status": "unknown"
+            },
+            "flow": {
+                "buys_m5": 683.0,
+                "fetched_at": 1795695177.1357985,
+                "reason": "flow_m5_present",
+                "sells_m5": 225.0,
+                "source": "dexscreener:pairs",
+                "status": "pass"
+            },
+            "holders": {
+                "accounts_read": 20,
+                "creator_pct": null,
+                "excluded_owner": "3RoThBgkgT3muVryoWoVYjW7pdABrS37QfcDqiHcuNvF",
+                "excluded_program_owned": [],
+                "exclusions_verified": true,
+                "fetched_at": 1795695177.4417927,
+                "reason": "creator_unresolved",
+                "source": "rpc:getTokenLargestAccounts",
+                "status": "pass",
+                "top10_incl_pool_pct": 97.4819,
+                "top10_pct": 7.7162
+            },
+            "liquidity": {
+                "fetched_at": 1795695177.1357985,
+                "liquidity_usd": 114860.64,
+                "min_quote_sol": 10,
+                "quote_sol": 808.4092,
+                "reason": "liq_ok",
+                "source": "dexscreener:pairs",
+                "status": "pass"
+            },
+            "lp": {
+                "fetched_at": 1795695179.2167199,
+                "reason": "lp_pool_mismatch",
+                "source": "rpc:pumpswap_pool",
+                "status": "unknown"
+            },
+            "market_data": {
+                "fetched_at": 1795695177.1357985,
+                "price_usd": 6.362e-05,
+                "provider_claim": {
+                    "dexId": "pumpswap",
+                    "fdv": 63623,
+                    "liquidity": {
+                        "base": 903569560,
+                        "quote": 808.4092,
+                        "usd": 114860.64
+                    },
+                    "marketCap": 63623,
+                    "pairAddress": "3RoThBgkgT3muVryoWoVYjW7pdABrS37QfcDqiHcuNvF",
+                    "pairCreatedAt": 1795694771000,
+                    "priceUsd": "0.00006362",
+                    "quoteToken": {
+                        "address": "So11111111111111111111111111111111111111112",
+                        "name": "Wrapped SOL",
+                        "symbol": "SOL"
+                    },
+                    "txns": {
+                        "h1": {
+                            "buys": 961,
+                            "sells": 279
+                        },
+                        "h24": {
+                            "buys": 961,
+                            "sells": 279
+                        },
+                        "h6": {
+                            "buys": 961,
+                            "sells": 279
+                        },
+                        "m5": {
+                            "buys": 683,
+                            "sells": 225
+                        }
+                    }
+                },
+                "reason": "price_present",
+                "source": "dexscreener:pairs",
+                "status": "pass"
+            },
+            "mcap": {
+                "band": [
+                    5000,
+                    50000000
+                ],
+                "basis": "marketCap",
+                "fetched_at": 1795695177.1357985,
+                "mcap_usd": 63623.0,
+                "reason": "mcap_ok",
+                "source": "dexscreener:pairs",
+                "status": "pass"
+            },
+            "pool_origin": {
+                "dex": "pumpswap",
+                "fetched_at": 1795695177.1357985,
+                "lp_burn_likely": false,
+                "reason": "creator_pool",
+                "source": "dexscreener:pairs",
+                "status": "pass"
+            },
+            "sell_probe": {
+                "buy_out_atomic": 110302551062,
+                "exact_quantity": true,
+                "fetched_at": 1795695179.1823382,
+                "in_lamports": 100000000,
+                "price_impact_pct": {
+                    "buy": "0",
+                    "sell": "0.0089916356349302510041463962"
+                },
+                "reason": "route_round_trip",
+                "round_trip_loss_pct": 0.6212,
+                "sell_back_lamports": 99378844,
+                "source": "jupiter:quote",
+                "status": "pass"
+            },
+            "token_safety": {
+                "authority_freeze": "closed",
+                "authority_mint": "closed",
+                "decimals": 6,
+                "fetched_at": 1795695177.1876934,
+                "mint_context_slot": 474143917,
+                "owner_program": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                "reason": "mint_read",
+                "source": "rpc:getAccountInfo",
+                "status": "pass",
+                "supply_atomic": "999999990918447",
+                "transfer_hook": null
+            }
+        },
+        "discovery": {
+            "claim": {
+                "pool": "3RoThBgkgT3muVryoWoVYjW7pdABrS37QfcDqiHcuNvF",
+                "pool_created_at": "2026-11-26T12:06:14Z"
+            },
+            "fetched_at": 1795694784.9554515,
+            "source": "geckoterminal:new_pools",
+            "url": "https://api.geckoterminal.com/api/v2/networks/solana/new_pools"
+        },
+        "known_at": "2026-11-26T12:06:24.955451+00:00",
+        "market": {
+            "dex": "pumpswap",
+            "fdv_usd": 63623.0,
+            "fetched_at": 1795695177.1357985,
+            "liquidity_usd": 114860.64,
+            "listed_links": null,
+            "market_cap_usd": 63623.0,
+            "note": "provider claim at decision time",
+            "pair": "3RoThBgkgT3muVryoWoVYjW7pdABrS37QfcDqiHcuNvF",
+            "pair_age_s": 405,
+            "pair_created_at_ms": 1795694771000.0,
+            "price_native": 8.964e-07,
+            "price_usd": 6.362e-05,
+            "reserves": {
+                "base": 903569560.0,
+                "base_token": "9TvSq9Ncg4hvUWfZTxt61LTHSuiknDV3B8YiTwDKCqxp",
+                "quote": 808.4092,
+                "quote_symbol": "SOL",
+                "quote_token": "So11111111111111111111111111111111111111112"
+            },
+            "run_up_pct": {
+                "h1": 24.36,
+                "h24": 24.36,
+                "h6": 24.36,
+                "m5": 4.15
+            },
+            "source": "dexscreener:pairs",
+            "txns": {
+                "h1": {
+                    "buys": 961.0,
+                    "sells": 279.0
+                },
+                "h24": {
+                    "buys": 961.0,
+                    "sells": 279.0
+                },
+                "h6": {
+                    "buys": 961.0,
+                    "sells": 279.0
+                },
+                "m5": {
+                    "buys": 683.0,
+                    "sells": 225.0
+                }
+            },
+            "volume_usd": {
+                "h1": 374643.23,
+                "h24": 374643.23,
+                "h6": 374643.23,
+                "m5": 299664.37
+            }
+        },
+        "mint": "9TvSq9Ncg4hvUWfZTxt61LTHSuiknDV3B8YiTwDKCqxp",
+        "network_id": "solana",
+        "policy": {
+            "liq_min_quote_sol": 10,
+            "max_pair_age_s": 86400,
+            "mcap_safety": [
+                5000,
+                50000000
+            ],
+            "probe_sol": 0.1,
+            "round_trip_loss_pct_max": 8
+        },
+        "pool": "3RoThBgkgT3muVryoWoVYjW7pdABrS37QfcDqiHcuNvF"
+    }
+}

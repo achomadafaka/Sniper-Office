@@ -5,7 +5,20 @@
   "policy": {
     "enabled": true,
     "clip_usd": 50.0,
-    "rail_bounds": {"sl_pct": [3.0, 50.0], "tp_pct": [5.0, 400.0], "trail_pct": [3.0, 40.0]},
+    "rail_bounds": {
+      "sl_pct": [
+        3.0,
+        50.0
+      ],
+      "tp_pct": [
+        5.0,
+        400.0
+      ],
+      "trail_pct": [
+        3.0,
+        40.0
+      ]
+    },
     "max_concurrent": 5,
     "daily_loss_usd": 150.0,
     "fill_model_version": "desk-paper-v1",
@@ -18,6 +31,16 @@
     "slippage_bps": 50.0,
     "fee_bps": 100.0,
     "max_impact_bps": 1000.0,
-    "mark_max_age_s": 30.0
+    "mark_max_age_s": 30.0,
+    "rug_rails": {
+      "top10_pct_max": 50.0,
+      "holders_min": 100,
+      "liquidity_usd_min": 20000.0,
+      "vol24h_mcap_max": 10.0,
+      "young_pool_s": 1800.0,
+      "young_pool_share_max": 80.0,
+      "young_pool_holders_exempt": 500,
+      "sheet_max_age_s": 120.0
+    }
   }
 }

@@ -1,0 +1,118 @@
+"""Coin desk hard rug rails (book policy rug_rails): each rail refuses by name, an unknown number refuses as rug_check_unknown:<field>, and the two real 2026-11-26 entries the operator flagged are refused."""
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from sniper_office.desk import paper as P
+from test_desk_plugin import NOW, desk, ledger, seat, write_json
+
+FIX = Path(__file__).parent / 'fixtures'
+PLAN = dict(reason='why', thesis='t', disproof='d', exit_plan='e')
+GOOD = dict(top10_pct=20., holders=300., liquidity_usd=50000., vol24h_mcap=2., pool_age_s=7200., pool_share_pct=60.)
+
+
+def real(name):
+    return json.loads((FIX / ('rug_%s.json' % name)).read_text())['evidence']
+
+
+@pytest.mark.parametrize('field,value,reason', [
+    ('top10_pct', 50.1, 'rug_rail:top10_pct'), ('holders', 99., 'rug_rail:holders'), ('liquidity_usd', 19999., 'rug_rail:liquidity_usd'),
+    ('vol24h_mcap', 10.5, 'rug_rail:vol24h_mcap'), ('top10_pct', None, 'rug_check_unknown:top10_pct'), ('holders', None, 'rug_check_unknown:holders'),
+    ('liquidity_usd', None, 'rug_check_unknown:liquidity_usd'), ('vol24h_mcap', None, 'rug_check_unknown:vol24h_mcap'), ('pool_age_s', None, 'rug_check_unknown:pool_age_s')])
+def test_each_rail_refuses_by_name(field, value, reason):
+    assert P.rug_refusal({}, GOOD) is None
+    assert P.rug_refusal({}, dict(GOOD, **{field: value}))[0] == reason
+
+
+def test_young_pool_with_most_supply_in_the_pool_refuses_unless_widely_held():
+    young = dict(GOOD, pool_age_s=600., pool_share_pct=85.)
+    assert P.rug_refusal({}, young)[0] == 'rug_rail:young_pool_share'
+    assert P.rug_refusal({}, dict(young, holders=501.)) is None                       # widely held: exempt
+    assert P.rug_refusal({}, dict(young, pool_share_pct=80.)) is None                 # at the limit: allowed
+    assert P.rug_refusal({}, dict(young, pool_age_s=1800.)) is None                   # 30 min old: not young
+    assert P.rug_refusal({}, dict(young, pool_share_pct=None))[0] == 'rug_check_unknown:pool_share_pct'
+    assert P.rug_refusal(dict(young_pool_share_max=90.), young) is None               # the limits come from the policy
+
+
+@pytest.mark.parametrize('name,age,share', [('yaranaika', 406, 89.77), ('jacket', 92, 90.67)])
+def test_the_two_flagged_entries_are_refused(name, age, share):
+    ev = real(name)
+    n = P.rug_numbers(ev, None, ev['market']['fetched_at'])
+    assert round(n['pool_age_s']) == age and round(n['pool_share_pct'], 2) == share
+    assert P.rug_refusal({}, n)[0] == 'rug_check_unknown:holders'                     # no holder count is collected today
+    assert P.rug_refusal({}, dict(n, holders=150.))[0] == 'rug_rail:young_pool_share'  # and with one, the young pool rail holds them
+
+
+def test_hooks_for_blacklist_and_bundles():
+    assert P.rug_refusal({}, dict(GOOD, blacklisted=['creator']))[0] == 'blacklisted:creator'
+    assert P.rug_refusal({}, dict(GOOD, bundled_pct=None)) is None                     # no bundled_pct_max configured: not enforced yet
+    assert P.rug_refusal(dict(bundled_pct_max=25.), dict(GOOD, bundled_pct=30.)) == ('rug_rail:bundled_pct', dict(value=30., limit=25.))
+    assert P.rug_refusal(dict(bundled_pct_max=25.), dict(GOOD, bundled_pct=None))[0] == 'rug_check_unknown:bundled_pct'
+    ev = dict(checks=dict(blacklist=dict(hits=[dict(kind='creator', address='x')]), bundle=dict(bundled_pct=12.5)))
+    n = P.rug_numbers(ev, None, NOW)
+    assert n['blacklisted'] == ['creator'] and n['bundled_pct'] == 12.5
+
+
+def ticket_row(tid, evidence):
+    return (tid, 'solana', 'mint_' + tid, 'pool_' + tid, '2027-01-15T08:00:00+00:00', json.dumps(dict(evidence=evidence)))
+
+
+def env(tmp_path, monkeypatch, evidence, role='scout', rug=None, read=None):
+    calls = []
+    def fake_read(**kw):
+        calls.append(kw)
+        return read if read is not None else (None, NOW, 'pair_not_found')
+    monkeypatch.setattr(P.M, 'read_pair', fake_read)
+    pol = dict(rail_bounds=dict(sl_pct=[10, 40], tp_pct=[15, 150]))
+    if rug is not None:
+        pol['rug_rails'] = rug
+    cfg = dict(desk_db=desk(tmp_path / 'd.db', [ticket_row('a', evidence)]), ledger_db=ledger(tmp_path / 'l.db', []),
+               book_policy=write_json(tmp_path / 'bp.json', dict(policy=pol)))
+    return seat(tmp_path, monkeypatch, role=role, cfg=cfg), calls
+
+
+def j(out):
+    return json.loads(out['content'][0]['text'])
+
+
+def fresh(evidence, holders):
+    ev = json.loads(json.dumps(evidence))
+    ev['market']['fetched_at'] = NOW - 10
+    ev['market']['pair_created_at_ms'] = (NOW - 4000) * 1000.
+    ev['checks']['holders']['holder_count'] = holders
+    return ev
+
+
+def test_paper_order_applies_the_rails_for_scout_and_the_copy_lane(tmp_path, monkeypatch):
+    ev = fresh(real('yaranaika'), 300)
+    for role in ('scout', 'copy_desk'):
+        (tmp_path / role).mkdir()
+        t, _ = env(tmp_path / role, monkeypatch, dict(ev, checks=dict(ev['checks'], holders=dict(ev['checks']['holders'], holder_count=40))), role=role, rug={})
+        kw = dict(sl_pct=20, tp_pct=50) if role == 'copy_desk' else {}
+        d = j(P.paper_order(t, 'a', **PLAN, **kw))
+        assert d['state'] == 'refused' and d['reason'] == 'rug_rail:holders' and d['value'] == 40 and d['limit'] == 100
+    (tmp_path / 'ok').mkdir()
+    t, calls = env(tmp_path / 'ok', monkeypatch, ev, rug={})
+    assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued' and calls == []      # fresh ticket: no live re-read
+
+
+def test_a_stale_ticket_is_reread_live_and_a_failed_read_refuses(tmp_path, monkeypatch):
+    ev = fresh(real('jacket'), 300)
+    ev['market']['fetched_at'] = NOW - 600                                            # older than 2 min
+    t, calls = env(tmp_path, monkeypatch, ev, rug={})
+    d = j(P.paper_order(t, 'a', **PLAN))
+    assert d['reason'] == 'rug_check_unknown:market_data' and calls == [dict(mint='mint_a', pool='pool_a', chain='solana')]
+    (tmp_path / 'x').mkdir()
+    snap = dict(ev['market'], liquidity_usd=0.)                                        # the live read says the pool was pulled
+    t, _ = env(tmp_path / 'x', monkeypatch, ev, rug={}, read=(snap, NOW, None))
+    assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'rug_rail:liquidity_usd'
+
+
+def test_a_book_without_rug_rails_is_unchanged_and_an_unreadable_policy_refuses(tmp_path, monkeypatch):
+    t, _ = env(tmp_path, monkeypatch, real('jacket'))
+    assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
+    Path(t.cfg['book_policy']).write_text('not json')
+    assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'book_policy_unknown'
+    assert not sqlite3.connect(t.db_path).execute("SELECT 1 FROM desk_paper_requests WHERE ticket_id='a' AND kind='order' AND reason IS NULL").fetchall()
