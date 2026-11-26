@@ -77,6 +77,27 @@ def _passing(seat, now, max_age_s):
     return sorted(keep, key=lambda r: P._stamp(r[3]) or 0, reverse=True)
 
 
+def _worth_a_look(row):
+    """A scanner SKIP the trading seat should still see: its data was unverified, or the only kill in its original evidence is the mcap band."""
+    verdict, reason = row[7], row[8] or ''
+    if verdict == 'PASS':
+        return False
+    if P.ticket_status(verdict, reason) == 'unverified':
+        return True
+    kills = {k for k, v in P._checks(row[4]).items() if isinstance(v, dict) and v.get('status') == 'kill'}
+    return kills == {'mcap'}
+
+
+def _skips(seat, now, window_s, n):
+    if n <= 0:
+        return []
+    rows, _, bad = P._stored_tickets(seat, now, 400, all_verdicts=True)
+    if bad or not rows:
+        return []
+    keep = [r for r in rows if len(r) > 8 and now - (P._stamp(r[3]) or 0) <= window_s and _worth_a_look(r)]
+    return sorted(keep, key=lambda r: P._stamp(r[3]) or 0, reverse=True)[:n]
+
+
 def _cycle_wake(seat, now):
     """Config cycle_wake_s: every that many seconds, the newest passing tickets (cycle_tickets, default 3, inside cycle_window_s, default 900) with a fresh sheet each.
     No passing ticket in the window: no wake."""
@@ -87,11 +108,16 @@ def _cycle_wake(seat, now):
     last = seat.office.execute("SELECT max(at) FROM desk_wakes WHERE actor_id=? AND kind='cycle'", (seat.actor,)).fetchone()[0]
     if last is not None and now - last < every:
         return None
-    rows = _passing(seat, now, cfg.get('cycle_window_s', 900))[:max(1, int(cfg.get('cycle_tickets', 3)))]
-    if not rows:
+    window = cfg.get('cycle_window_s', 900)
+    rows = _passing(seat, now, window)[:max(1, int(cfg.get('cycle_tickets', 3)))]
+    skips = _skips(seat, now, window, int(cfg.get('cycle_skips', 0) or 0))
+    if not rows and not skips:
         return None
     _mark(seat, 'cycle', str(int(now)), now)
     lines = ['- ticket_id=%s mint %s, %d s old. %s' % (r[0], r[1], round(now - (P._stamp(r[3]) or now)), _fresh(seat, r[5] if len(r) > 5 else 'solana', r[1], r[2], now)) for r in rows]
+    if skips:
+        lines.append('Scanner skips worth a look (the only reason was the market-cap band or unverified data; the host rails still decide any order):')
+        lines += ['- ticket_id=%s mint %s, %d s old, scanner %s. %s' % (r[0], r[1], round(now - (P._stamp(r[3]) or now)), r[8] if ENUM.match(r[8] or '') else 'reason withheld', _fresh(seat, r[5], r[1], r[2], now)) for r in skips]
     return dict(type='desk_cycle', urgent=False, prompt='Desk cycle: the %d newest passing tickets, each with a live re-read taken now (host data). Grade them in your loop; a refused or stale one is a pass with its reason.\n%s' % (len(rows), '\n'.join(lines)))
 
 
