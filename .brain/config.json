@@ -24,6 +24,7 @@
     "epsilon": "Office build crew (outside the app): Epsilon, working on the Office code.",
     "zeta": "Office build crew (outside the app): Zeta, working on the Office code."
   },
+  "crew_roles": ["alpha", "beta", "lambda", "gamma", "codex", "delta", "epsilon", "zeta"],
   "sections": [
     "general"
   ],
