@@ -20,6 +20,7 @@ from pathlib import Path
 import sqlite3
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .. import clock as K
@@ -88,9 +89,10 @@ class Prices:
         now = self.clock()
         if now < self.stop_until:
             return dict(state='unknown', reason='provider_rate_limited')
-        if not (isinstance(mint, str) and mint.isalnum() and (pool is None or isinstance(pool, str) and pool.isalnum()) and CH.valid_chain(chain)):
+        if not (CH.valid_address(mint) and (pool is None or CH.valid_address(pool)) and CH.valid_chain(chain)):   # any scanner network's address form, Move coin types included
             return dict(state='unknown', reason='bad_address')
-        url = 'https://%s/latest/dex/pairs/%s/%s' % (HOST, chain, pool) if pool else 'https://%s/latest/dex/tokens/%s' % (HOST, mint)
+        q = lambda v: urllib.parse.quote(v, safe='')
+        url = 'https://%s/latest/dex/pairs/%s/%s' % (HOST, chain, q(pool)) if pool else 'https://%s/latest/dex/tokens/%s' % (HOST, q(mint))
         status, doc = self.fetch(url)
         at = self.clock()
         if status == 429:
