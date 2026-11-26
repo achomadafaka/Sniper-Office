@@ -1,0 +1,83 @@
+import json
+import sqlite3
+from types import SimpleNamespace
+
+from sniper_office import plugins, seat_events
+from sniper_office.desk import watch
+
+
+def test_watch_registration_is_limited_to_omo():
+    config = dict(plugins=['sniper_office.desk'])
+    omo = plugins.load(dict(config, role='omo'))
+    assert {'watch_add', 'watch_list'} <= omo.tools.keys()
+    assert watch.source in omo.wake_sources
+    scout = plugins.load(dict(config, role='scout'))
+    assert {'watch_add', 'watch_list'}.isdisjoint(scout.tools)
+    assert watch.source not in scout.wake_sources
+
+
+def test_watch_reschedules_caps_and_wakes_with_fresh_sheet(tmp_path, monkeypatch):
+    path = tmp_path / 'office.db'
+    with sqlite3.connect(path) as office:
+        seat_events.ensure_schema(office)
+        office.execute("INSERT INTO office_v2_roster VALUES('seat','epoch','omo',1,2,0,1000)")
+    now = [1000]
+    cfg = dict(epoch='epoch', generation=1, role='omo', office_db=path)
+    tools = SimpleNamespace(actor='seat', epoch='epoch', generation=1, incarnation=2,
+                            db_path=path, clock=lambda: now[0], cfg=cfg)
+    monkeypatch.setattr(watch.P, '_now', lambda obj: obj.clock())
+    first = '0x' + 'A' * 40
+    assert watch.add(tools, first, 'base', 9, 'check')['reason'] == 'bad_recheck_interval'
+    assert watch.add(tools, first, 'base', 10, 'check')['due_at'] == 1600
+    assert watch.add(tools, first.lower(), 'base', 11, 'updated')['due_at'] == 1660
+    for index in range(19):
+        assert watch.add(tools, f'0x{index:040x}', 'base', 30, 'later')['state'] == 'scheduled'
+    assert watch.add(tools, '0x' + 'b' * 40, 'base', 10, 'extra')['reason'] == 'watch_full'
+    assert len(watch.list_active(tools)['watches']) == 20
+
+    calls = []
+    def fresh(seat, network, mint, at):
+        calls.append((network, mint, at))
+        return dict(liquidity_usd=50000, holders=None)
+    monkeypatch.setattr(watch, 'sheet', fresh)
+    with sqlite3.connect(path, isolation_level=None) as office:
+        seat = SimpleNamespace(actor='seat', cfg=cfg, state=dict(incarnation=2), office=office, clock=tools.clock)
+        now[0] = 1659
+        assert watch.source(seat, False) is None
+        now[0] = 1660
+        assert watch.source(seat, True) is None
+        wake = watch.source(seat, False)
+        assert wake['type'] == 'coin_watch_due'
+        data = json.loads(wake['prompt'].split('\n', 1)[1])
+        assert data['watch']['note'] == 'updated'
+        assert data['sheet'] == dict(liquidity_usd=50000, holders=None)
+        assert calls == [('base', first.lower(), 1660)]
+        assert watch.source(seat, False) is None
+    assert len(watch.list_active(tools)['watches']) == 19
+
+
+def test_watch_sheet_reads_candidate_heat_only_after_rails_pass(monkeypatch):
+    mint, pool = '0x' + 'a' * 40, '0x' + 'b' * 40
+    market = dict(pair=pool, liquidity_usd=50000, pair_created_at_ms=10000,
+                  volume_usd=dict(h24=90000), market_cap_usd=100000,
+                  txns=dict(h1=dict(buys=20, sells=10)))
+    monkeypatch.setattr(watch.M, 'read_pair', lambda **kwargs: (market, 1000, None))
+    monkeypatch.setattr(watch, '_recent_holders', lambda *args: dict(top10_pct=25, top10_incl_pool_pct=42))
+    monkeypatch.setattr(watch.CW, 'evm_count_for_order', lambda *args: (200, None))
+    monkeypatch.setattr(watch.CW, 'entry_checks', lambda *args: dict(blacklist={'hits': []}, bundle={}))
+    monkeypatch.setattr(watch.P, 'policy_of', lambda seat: dict(rug_rails={}))
+    calls = []
+
+    def heat(mint, now, *, network):
+        calls.append((mint, now, network))
+        return 60, now, None
+
+    monkeypatch.setattr(watch.FR, 'reader_for_config', lambda cfg: SimpleNamespace(score_for_order=heat))
+    seat = SimpleNamespace(cfg={'office_db': 'office.db'})
+    doc = watch.sheet(seat, 'base', mint, 1000)
+    assert doc['holders'] == 200 and doc['top10_pct'] == 25 and doc['pool_share_pct'] == 17
+    assert doc['flow']['txns']['h1'] == dict(buys=20, sells=10)
+    assert doc['crowd_heat'] == dict(score=60, fetched_at=1000, reason=None)
+    market['liquidity_usd'] = None
+    assert watch.sheet(seat, 'base', mint, 1000)['crowd_heat']['reason'] == 'rug_check_unknown:liquidity_usd'
+    assert calls == [(mint, 1000, 'base')]

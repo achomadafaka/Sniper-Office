@@ -14,6 +14,7 @@ import sys
 from ..seat_tools import MAX_OUTPUT, result
 from . import brain as BR, cluster_watch as CW, chain_data as C, copydesk as CD, market as M, paper as P, wakes as WK, wallet_network as N
 from . import chains as CH
+from . import watch as WATCH
 
 HINTS = {
     'chain_wallet_history': 'address is a Solana address; limit, before and as_of are optional, and as_of is Unix seconds',
@@ -279,6 +280,7 @@ def register(host):
     for group, name, description, properties, required, handler in TOOLS:
         host.add_tool(name, description, properties, required, handler, group=group)
     WK.register(host)
+    WATCH.register(host)
     BR.register(host)
     CD.register(host)
     host.add_labels(lambda tools: dict(chain_fetch_ids=list(tools.plugin_state.get('chain_fetch_ids', [])), brain_fact_ids=list(tools.plugin_state.get('brain_fact_ids', []))))
