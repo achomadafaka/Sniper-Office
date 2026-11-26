@@ -78,6 +78,15 @@ def test_unknown_price_never_fills_and_the_reason_is_recorded_then_censored(tmp_
     assert r.q('SELECT COUNT(*) FROM orders')[0][0] == 0 and r.q('SELECT outcome,reason FROM request_outcomes') == [('censored', 'liquidity_unknown')]
 
 
+def test_a_request_never_tried_before_its_timeout_says_so(tmp_path):
+    # Scout's 04c7b3 order: the filler only learned Scout's book on a restart 330 s later, so the entry was never priced.
+    # "entry_timeout" read like a market problem; the outcome now says no attempt was made.
+    r = Rig(tmp_path)
+    r.request()
+    r.tick(120.)
+    assert r.q('SELECT outcome,reason FROM request_outcomes') == [('censored', 'entry_timeout_unattempted')] and r.market.calls == 0
+
+
 def test_unknown_clock_does_not_tick(tmp_path):
     r = Rig(tmp_path)
     r.request()
@@ -162,3 +171,17 @@ def test_max_entry_price_defers_then_fills_when_price_comes_back(tmp_path):
     r.market.price = 0.9
     assert r.tick()['results'][0] == 'filled'
     assert json.loads(r.q('SELECT fill_proof FROM orders')[0][0])['max_entry_price_usd'] == 1.0
+
+
+def test_rug_rails_are_rechecked_at_fill(tmp_path):
+    seen = dict(top10_pct=8., holders=None, liquidity_usd=90000., vol24h_mcap=2., pool_age_s=4000., pool_share_pct=60., blacklisted=[], bundled_pct=None, at=NOW)
+    def case(name, liq, **detail):
+        (tmp_path / name).mkdir()
+        r = Rig(tmp_path / name)
+        Path(r.cfg['book_policy']).write_text(json.dumps(dict(policy=dict(POLICY, rug_rails=dict(holders_min=None)))))
+        r.f, r.market.liq = r.start(), liq
+        r.request(**detail)
+        return r.tick()['results'][0], r.q('SELECT reason FROM request_outcomes')
+    assert case('ok', 100000., rug=seen)[0] == 'filled'
+    assert case('drained', 15000., rug=seen) == ('refused', [('rug_rail:liquidity_usd',)])          # the pool was drained while the order waited
+    assert case('none', 100000.) == ('refused', [('rug_check_unknown:order_time_numbers',)])        # queued without order-time numbers

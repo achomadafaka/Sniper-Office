@@ -45,6 +45,14 @@ def test_the_two_flagged_entries_are_refused(name, age, share):
     assert P.rug_refusal({}, dict(n, holders=150.))[0] == 'rug_rail:young_pool_share'  # and with one, the young pool rail holds them
 
 
+def test_a_rail_set_to_null_is_off_and_the_young_pool_rail_still_holds_the_flagged_coins():
+    off = dict(holders_min=None)
+    assert P.rug_refusal(off, dict(GOOD, holders=None)) is None
+    for name in ('yaranaika', 'jacket'):
+        ev = real(name)
+        assert P.rug_refusal(off, P.rug_numbers(ev, None, ev['market']['fetched_at']))[0] == 'rug_rail:young_pool_share'
+
+
 def test_hooks_for_blacklist_and_bundles():
     assert P.rug_refusal({}, dict(GOOD, blacklisted=['creator']))[0] == 'blacklisted:creator'
     assert P.rug_refusal({}, dict(GOOD, bundled_pct=None)) is None                     # no bundled_pct_max configured: not enforced yet

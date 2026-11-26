@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 
 from .. import clock as K
-from . import chains as CH, ticks as TK
+from . import chains as CH, rugrails as RR, ticks as TK
 
 log = logging.getLogger('desk.filler')
 HOST = 'api.dexscreener.com'
@@ -250,7 +250,7 @@ class Filler:
         pol = pol_of(self.policies[book], detail.get('rails') or {})
         if now_host - req['at'] > pol['entry_timeout_s']:
             last = self.ledger.execute('SELECT reason FROM fill_attempts WHERE request_id=? ORDER BY id DESC LIMIT 1', (req['request_id'],)).fetchone()
-            self.outcome(req, 'censored', last[0] if last else 'entry_timeout', now)
+            self.outcome(req, 'censored', last[0] if last else 'entry_timeout_unattempted', now)   # unattempted: never priced (e.g. the filler did not yet serve this seat's book)
             return 'censored'
         why = self.entry_refusal(req, book, pol, now, halts)
         if why:
@@ -261,6 +261,16 @@ class Filler:
             return self.defer(req, quote['reason'], now)
         if not finite(quote['liquidity_usd']):
             return self.defer(req, 'liquidity_unknown', now)
+        rails, seen = self.policies[book].get('rug_rails'), detail.get('rug')
+        if isinstance(rails, dict):   # the order tool's rug rails again at fill: the ticket-time holder numbers, this quote's liquidity, the pool older by the wait
+            if not isinstance(seen, dict):
+                self.outcome(req, 'refused', 'rug_check_unknown:order_time_numbers', now)
+                return 'refused'
+            age = seen.get('pool_age_s')
+            hit = RR.rug_refusal(rails, dict(seen, liquidity_usd=quote['liquidity_usd'], pool_age_s=None if not finite(age) else age + max(0., now - (seen.get('at') or now))))
+            if hit:
+                self.outcome(req, 'refused', hit[0], now)
+                return 'refused'
         slip, impact = slip_bps(pol, clip, quote['liquidity_usd'])
         if impact > pol['max_impact_bps']:
             return self.defer(req, 'impact_too_high', now)
