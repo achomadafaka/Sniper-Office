@@ -15,7 +15,14 @@
     "pm_trader": "",
     "copy_desk": "",
     "newsdesk": "",
-    "codex": "Office build crew (outside the app): Codex agent working on the Office code."
+    "codex": "Office build crew (outside the app): Codex agent working on the Office code.",
+    "alpha": "Office build crew (outside the app): Alpha, working on the Office code.",
+    "beta": "Office build crew (outside the app): Beta, working on the Office code.",
+    "lambda": "Office build crew (outside the app): Lambda, working on the Office code.",
+    "gamma": "Office build crew (outside the app): Gamma, working on the Office code.",
+    "delta": "Office build crew (outside the app): Delta, working on the Office code.",
+    "epsilon": "Office build crew (outside the app): Epsilon, working on the Office code.",
+    "zeta": "Office build crew (outside the app): Zeta, working on the Office code."
   },
   "sections": [
     "general"
