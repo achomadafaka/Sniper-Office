@@ -395,6 +395,14 @@ def open_db(path):
     return conn
 
 
+def write_ticket(db, ticket):
+    """Persist a collector verdict. The caller owns its evidence checks and transaction."""
+    return db.execute("""INSERT OR IGNORE INTO desk_tickets(ticket_id,network_id,mint,pool,stage,verdict,reason,ts,inputs_json)
+                         VALUES(?,?,?,?,'hard_filter',?,?,?,?)""",
+                      tuple(ticket[k] for k in ('ticket_id', 'network_id', 'mint', 'pool', 'verdict',
+                                                'reason', 'ts', 'inputs_json'))).rowcount == 1
+
+
 class Feed:
     def __init__(self, cfg, *, fetch=http_fetch, clock=time.time, sleep=time.sleep):
         from .early_watch import EarlyWatch
@@ -410,7 +418,7 @@ class Feed:
         cur = self.db.execute('INSERT OR IGNORE INTO feed_seen(mint,first_seen,source,claim_json) VALUES(?,?,?,?)', (mint, now, source, json.dumps(claim, default=str)))
         return cur.rowcount == 1
 
-    def evaluate(self, mint, source, claim, now, *, pair=None, early=False):
+    def evaluate(self, mint, source, claim, now, *, pair=None, early=False, watch_low_cap=True):
         """The ticket row for one mint, or None while it is too early to decide (a transport failure, retried until retry_unknown_s)."""
         if pair is None:
             doc, _ = self.net.get('https://api.dexscreener.com/latest/dex/tokens/' + mint)
@@ -430,7 +438,7 @@ class Feed:
         checks['cluster'] = check('unknown', 'not_run_other_check_failed', 'none', at)
         v, reason = verdict(checks, self.cfg)
         watchable = False
-        if not early and reason == 'kill:mcap:mcap_safety':
+        if not early and watch_low_cap and reason == 'kill:mcap:mcap_safety':
             from .early_watch import qualifies_initial
 
             watchable = (qualifies_initial(checks, self.cfg, at, market['pair_created_at_ms'])
@@ -455,7 +463,9 @@ class Feed:
                         discovery=dict(source=source, **claim), policy=dict(round_trip_loss_pct_max=self.cfg['round_trip_loss_pct_max'], liq_min_quote_sol=self.cfg['liq_min_quote_sol'], mcap_safety=self.cfg['mcap_safety'],
                                                                          max_pair_age_s=self.cfg['max_pair_age_s'], probe_sol=self.cfg['probe_sol']))
         ticket_id = 'office:feed:' + hashlib.sha256(('solana:%s:%s' % (mint, pool)).encode()).hexdigest()[:32]
-        return dict(ticket_id=ticket_id, mint=mint, pool=pool, verdict=v, reason=reason, ts=datetime.fromtimestamp(now, timezone.utc).isoformat(), inputs_json=json.dumps(dict(evidence=evidence), default=str, sort_keys=True))
+        return dict(ticket_id=ticket_id, network_id='solana', mint=mint, pool=pool, verdict=v, reason=reason,
+                    ts=datetime.fromtimestamp(now, timezone.utc).isoformat(),
+                    inputs_json=json.dumps(dict(evidence=evidence), default=str, sort_keys=True))
 
     def write(self, t):
         if t['verdict'] == 'WATCH':
@@ -467,10 +477,9 @@ class Feed:
         return self._write_row(t)
 
     def _write_row(self, t):
-        cur = self.db.execute("INSERT OR IGNORE INTO desk_tickets(ticket_id,network_id,mint,pool,stage,verdict,reason,ts,inputs_json) VALUES(?,'solana',?,?,'hard_filter',?,?,?,?)",
-                              (t['ticket_id'], t['mint'], t['pool'], t['verdict'], t['reason'], t['ts'], t['inputs_json']))
+        written = write_ticket(self.db, dict(t, network_id='solana'))
         self.db.execute('UPDATE feed_seen SET ticketed=1 WHERE mint=?', (t['mint'],))
-        return cur.rowcount == 1
+        return written
 
     def retain(self, now):
         cut = datetime.fromtimestamp(now - self.cfg['retention_days'] * 86400., timezone.utc).isoformat()

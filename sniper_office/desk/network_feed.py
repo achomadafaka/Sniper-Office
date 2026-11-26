@@ -153,7 +153,7 @@ class Scanner:
             written += self.observe(spec, mint, pool, created, key, refresh=bool(previous and previous[1]))
         return written
 
-    def observe(self, spec, mint, pool, created, key, *, refresh=False):
+    def evaluate(self, spec, mint, pool, *, source='geckoterminal:new_pools', created=None, refresh=False):
         snap, fetched, why = self.pair_reader(mint=mint, pool=pool, chain=spec.id)
         now = self.clock()
         holders = dict(status='unknown', reason='market_data_or_liquidity_unavailable')
@@ -177,8 +177,11 @@ class Scanner:
         fomo = chains.fomo_url(spec.id, mint)
         if fomo:
             links['fomo'] = fomo
+        created_ms = (snap or {}).get('pair_created_at_ms')
+        if created is None and feed.finite(created_ms):
+            created = created_ms / 1000.
         evidence = dict(network_id=spec.id, mint=mint, pool=pool, market=market_cut, links=links,
-                        discovery=dict(source='geckoterminal:new_pools', network=spec.gecko, created_at=created),
+                        discovery=dict(source=source, network=spec.gecko, created_at=created),
                         checks=dict(holders=holders, chart=dict(age_s=(snap or {}).get('pair_age_s')),
                                     flow=dict(buys_m5=flow.get('buys'), sells_m5=flow.get('sells')), **stored))
         reason = None
@@ -193,18 +196,21 @@ class Scanner:
             reason = hit[0] if hit else None
         if reason is None and not refresh:
             market_cut.update(feed.public_presence(market_cut, mint, spec.id, net=self.metadata_net))
+        return dict(network_id=spec.id, mint=mint, pool=pool, verdict='SKIP' if reason else 'PASS',
+                    reason=reason or 'network_hard_filter_pass', ts=datetime.fromtimestamp(now, timezone.utc).isoformat(),
+                    inputs_json=json.dumps(dict(evidence=evidence, market_reason=why)))
+
+    def observe(self, spec, mint, pool, created, key, *, refresh=False):
+        ticket = self.evaluate(spec, mint, pool, created=created, refresh=refresh)
+        now = self.clock()
         # Retry SKIPs and refresh holder observations without rewriting prior tickets.
         self.db.execute('BEGIN IMMEDIATE')
         with self.db:
             self.db.execute('INSERT OR REPLACE INTO network_feed_attempts VALUES(?,?,?,?)',
-                            (spec.id, pool, now, int(refresh or reason is None)))
+                            (spec.id, pool, now, int(refresh or ticket['verdict'] == 'PASS')))
             if refresh:
                 return 0
-            return self.db.execute("""INSERT OR IGNORE INTO desk_tickets(ticket_id,network_id,mint,pool,stage,verdict,reason,ts,inputs_json)
-                                  VALUES(?,?,?,?,'hard_filter',?,?,?,?)""",
-                               (key + str(int(now)), spec.id, mint, pool, 'SKIP' if reason else 'PASS',
-                                reason or 'network_hard_filter_pass', datetime.fromtimestamp(now, timezone.utc).isoformat(),
-                                json.dumps(dict(evidence=evidence, market_reason=why)))).rowcount
+            return feed.write_ticket(self.db, dict(ticket, ticket_id=key + str(int(now))))
 
 
 def main():
