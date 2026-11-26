@@ -8,7 +8,7 @@ import time
 import unicodedata
 from zoneinfo import ZoneInfo
 
-from . import books as B, common as C
+from . import books as B, common as C, gemini_sports as G
 
 ESPN = 'https://site.api.espn.com/apis/site/v2/sports/%s/scoreboard'
 LEAGUES = ('basketball/nba', 'football/nfl', 'baseball/mlb', 'hockey/nhl', 'soccer/eng.1')
@@ -25,7 +25,7 @@ DRAW = re.compile(r'Will (.+?) vs\.? (.+?) (?:end in a draw|draw)(?: on (\d{4}-\
 CLUB_AFFIXES = {'fc', 'afc', 'cf', 'sc', 'sk', 'fk', 'rc', 'sfp'}
 CLUB_ALIASES = {'sport lisboa e benfica': 'benfica', 'celta de vigo': 'celta vigo',
                 'olympiakos': 'olympiacos', 'bayern munchen': 'bayern munich',
-                'real sociedad de futbol': 'real sociedad'}
+                'real sociedad de futbol': 'real sociedad', 'nottingham': 'nottingham forest'}
 
 
 def team_key(name):
@@ -51,7 +51,7 @@ def ml(text):
 
 
 def _aliases(team):
-    names = [team.get(k) for k in ('displayName', 'shortDisplayName')]
+    names = [team.get(k) for k in ('displayName', 'shortDisplayName', 'abbreviation')]
     # ESPN soccer name is an alternate club name. For US franchises it is a nickname.
     names.append(team.get('name'))
     return sorted({key for name in names if (key := team_key(name))})
@@ -217,7 +217,7 @@ def _match(market, matchups, by_team):
         date = datetime.fromtimestamp(match['start_ts'], EVENT_TZ).date().isoformat()
         opposite = {g['game_id']: side for g, side in by_team.get((team_key(match['second_team']), date), ())}
         return [(g, side) for g, side in by_team.get((team_key(match['first_team']), date), ())
-                if g['league'] == 'football/nfl' and abs(g['start_ts'] - match['start_ts']) <= 1800
+                if g['league'] == {'nfl': 'football/nfl', 'nba': 'basketball/nba'}.get((market['slug'] or '').split('-')[0]) and abs(g['start_ts'] - match['start_ts']) <= 1800
                 and g['game_id'] in opposite and opposite[g['game_id']] != side]
     return ()
 
@@ -254,7 +254,75 @@ def _pm_move(feed, q, condition, changed_at, now):
     return None
 
 
-def edges(feed, now, max_age_s=MAX_LINE_AGE_S, *, pol=None, league=None, limit=100):
+def _open_markets(feed, now, pol):
+    return feed.execute("""SELECT * FROM mk_pm_markets WHERE closed=0 AND accepting=1
+                           AND (end_ts IS NULL OR end_ts>?) AND fetched_at BETWEEN ? AND ?""",
+                        (now, now-pol['quote_max_age_s'], now))
+
+
+def _matchups(feed, now):
+    return {r['condition_id']: r for r in feed.execute('SELECT * FROM mk_pm_matchups WHERE start_ts>?', (now,))} if _has(feed, 'mk_pm_matchups') else {}
+
+
+def _gemini_match(g, events):
+    aliases = {side: set(json.loads(g[side+'_aliases'])) for side in ('home', 'away')}
+    matches = [event for event in events if event['league'] == g['league'] and abs(event['start_ts']-g['start_ts']) <= 1800
+               and all(aliases[side] & {team_key(event[side]), team_key(event[side+'_code'])} for side in aliases)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _rail_quote(q, pol):
+    return q and pol['pm_min_price'] <= q['ask'] <= pol['pm_max_price'] and q['spread'] <= pol['pm_max_spread']
+
+
+def cross_venue(feed, now, events, *, limit=100):
+    """Quote-only complementary payout gap. No size or settlement equivalence is asserted."""
+    if not events:
+        return []
+    pol = B.policy()
+    by_team = defaultdict(list)
+    aliases_by_event = defaultdict(lambda: defaultdict(set))
+    if _has(feed, 'mk_sports_lines'):
+        for game in feed.execute('''SELECT g.*,l.home_aliases,l.away_aliases FROM mk_sports_games g
+                                    JOIN mk_sports_lines l USING(game_id)
+                                    WHERE g.state='pre' AND g.start_ts>? AND g.fetched_at>? AND g.fetched_at=l.fetched_at''',
+                                 (now, now-3600)):
+            if event := _gemini_match(game, events):
+                for side in ('home', 'away'):
+                    aliases_by_event[event['game_id']][side].update(json.loads(game[side+'_aliases']))
+    for event in events:
+        date = datetime.fromtimestamp(event['start_ts'], EVENT_TZ).date().isoformat()
+        for side in ('home', 'away'):
+            names = aliases_by_event[event['game_id']][side] | {team_key(event[side]), team_key(event[side+'_code'])}
+            for name in names:
+                if name:
+                    by_team[name, date].append((event, side))
+    rows, matchups = [], _matchups(feed, now)
+    for market in _open_markets(feed, now, pol):
+        matches = _match(market, matchups, by_team)
+        if len(matches) != 1:
+            continue
+        event, direction = matches[0]
+        quote = event['quotes'].get(direction)
+        if not quote or not quote['fee_known'] or quote['ask']-quote['bid'] > .06+1e-8:
+            continue
+        for pm_side, gemini_side, ask in [('YES', 'NO', quote['no_ask']), ('NO', 'YES', quote['ask'])]:
+            q = _quote_side(feed, market, pm_side, now, pol)
+            if ask is None or not _rail_quote(q, pol) or abs(q['quote_at']-event['fetched_at']) > G.MAX_PAIR_SKEW_S:
+                continue
+            gemini_fee = G.fee(ask)
+            rows.append(dict(league=event['league'], event_at=event['start_ts'], home=event['home'], away=event['away'],
+                             outcome=direction, condition_id=market['condition_id'], question=market['question'],
+                             pm_side=pm_side, pm_ask=q['ask'], pm_fee=q['fee'], pm_quote_at=q['quote_at'], pm_quote_age_s=q['quote_age_s'],
+                             gemini_side=gemini_side, gemini_ask=ask, gemini_fee=gemini_fee, gemini_symbol=quote['symbol'],
+                             gemini_quote_at=event['fetched_at'], gemini_quote_age_s=now-event['fetched_at'],
+                             gap_pp=100*(1-q['ask']-q['fee']-ask-gemini_fee), qualifies=False,
+                             note='Quote comparison for matching outcomes. Verify settlement terms; Gemini depth is unknown.'))
+    return sorted(rows, key=lambda row: -row['gap_pp'])[:limit]
+
+
+
+def edges(feed, now, max_age_s=MAX_LINE_AGE_S, *, pol=None, league=None, limit=100, gemini=()):
     """Prematch two-token comparisons. A de-vigged line is a model input, not a hedge."""
     if not LINE_METADATA.keys() <= _line_columns(feed):
         return []
@@ -271,11 +339,9 @@ def edges(feed, now, max_age_s=MAX_LINE_AGE_S, *, pol=None, league=None, limit=1
                 by_team[team, date].append((r, side))
     if not by_team:
         return []
-    matchups = {r['condition_id']: r for r in feed.execute('SELECT * FROM mk_pm_matchups WHERE start_ts>?', (now,))} if _has(feed, 'mk_pm_matchups') else {}
+    matchups = _matchups(feed, now)
     out = []
-    for m in feed.execute('''SELECT * FROM mk_pm_markets WHERE closed=0 AND accepting=1
-                           AND (end_ts IS NULL OR end_ts>?) AND fetched_at BETWEEN ? AND ?''',
-                          (now, now-pol['quote_max_age_s'], now)):
+    for m in _open_markets(feed, now, pol):
         matches = _match(m, matchups, by_team)
         if len(matches) != 1:
             continue
@@ -290,38 +356,49 @@ def edges(feed, now, max_age_s=MAX_LINE_AGE_S, *, pol=None, league=None, limit=1
                       bookmaker_n=g['bookmaker_n'], min_bookmakers=g['min_bookmakers'], bookmakers=json.loads(g['bookmakers_json']), line_at=g['fetched_at'], line_age_s=now-g['fetched_at'],
                       line_changed_at=g['changed_at'], line_unchanged_s=now-g['changed_at'])
         line_reasons = ['line_age_unknown'] if now-g['observed_since'] < UNCHANGED_LINE_S else []
-        if g['bookmaker_n'] == 1:
-            line_reasons.append('single_book')
+        event = _gemini_match(g, gemini)
+        venue_fair = G.reference(event) if event else None
         both = []
         for side, fair in [('YES', yes_fair), ('NO', 1-yes_fair)]:
             q = _quote_side(feed, m, side, now, pol)
             if not q:
                 continue
-            if not (pol['pm_min_price'] <= q['ask'] <= pol['pm_max_price'] and q['spread'] <= pol['pm_max_spread']):
+            if not _rail_quote(q, pol):
                 continue
             both.append(q)
             if q['quote_at'] - g['fetched_at'] > MAX_LINE_LAG_S:
                 continue
+            count = g['bookmaker_n']
+            provider = g['odds_provider']
+            if venue_fair and abs(q['quote_at']-event['fetched_at']) <= G.MAX_PAIR_SKEW_S:
+                gemini_fair = venue_fair[direction] if side == 'YES' else 1-venue_fair[direction]
+                fair = (fair*count+gemini_fair)/(count+1)
+                count += 1
+                provider = (provider or '') + ', Gemini Predictions'
             gross = fair-q['ask']
             hurdle = 3*q['round_trip_cost']
             pm_move_pp = _pm_move(feed, q, m['condition_id'], g['changed_at'], now)
             reasons = line_reasons.copy()
+            if count == 1:
+                reasons.append('single_book')
             if fair < .15 or fair > .85:
                 reasons.append('extreme_fair_probability')
             if pm_move_pp is not None and pm_move_pp > PM_MOVE_PP:
                 reasons.append('unchanged_line_vs_pm')
             low_trust = bool(reasons)
-            out.append(dict(common, **q, kind='model_comparison', fair=fair, gap_pp=(gross-q['fee'])*100,
+            refs = dict(common, provider=provider, bookmaker_n=count, bookmaker_only_n=g['bookmaker_n'])
+            out.append(dict(refs, **q, kind='model_comparison', fair=fair, gap_pp=(gross-q['fee'])*100,
                             gross_gap_pp=100*gross, cost_hurdle_pp=100*hurdle, low_trust=low_trust,
                             low_trust_reasons=reasons, pm_move_pp=pm_move_pp,
-                            qualifies=gross > hurdle and g['bookmaker_n'] >= g['min_bookmakers']
+                            qualifies=gross > hurdle and count >= g['min_bookmakers']
                             and not any(reason != 'single_book' for reason in reasons)))
         if len(both) == 2 and abs(both[0]['quote_at']-both[1]['quote_at']) <= 5:
             cost = sum(q['ask']+q['fee'] for q in both)
             if cost < 1:
                 out.append(dict(common, kind='book_arb', side='BOTH', legs=both, ask=cost,
                                 ask_size=min(q['ask_size'] for q in both), quote_age_s=max(q['quote_age_s'] for q in both),
-                                gap_pp=(1-cost)*100, qualifies=False, low_trust=bool(line_reasons), low_trust_reasons=line_reasons))
+                                gap_pp=(1-cost)*100, qualifies=False, low_trust=bool(line_reasons) or g['bookmaker_n'] == 1,
+                                low_trust_reasons=line_reasons + (['single_book'] if g['bookmaker_n'] == 1 else [])))
     return sorted(out, key=lambda row: -row['gap_pp'])[:limit]
 
 

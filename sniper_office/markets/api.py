@@ -4,7 +4,7 @@ Write actions (for the UI's token-gated POST path): book_halt, operator_say."""
 import json
 import re
 
-from . import operator_notes
+from . import gemini_sports as GS, operator_notes
 from . import books as B, common as C, router as R, sports as SP, strategies as ST, tools as T
 
 
@@ -104,8 +104,15 @@ def strategy_lab(led):
     return ST.results(led)
 
 
-def sports(feed, now):
-    return dict(as_of=now, games=SP.games(feed, now), edges=SP.edges(feed, now), edges_status=SP.comparison_status(feed), feeds=[f for f in feeds(feed, now) if f['feed'] == 'sports'])
+def sports(feed, now, *, internal=False):
+    gemini_events = GS.games(feed, now) if internal else ()
+    all_feeds = feeds(feed, now)
+    out = dict(as_of=now, games=SP.games(feed, now), edges=SP.edges(feed, now, gemini=gemini_events),
+               edges_status=SP.comparison_status(feed), feeds=[f for f in all_feeds if f['feed'] == 'sports'])
+    if internal:
+        out['gemini'] = dict(fixtures=len(gemini_events), feed=next((f for f in all_feeds if f['feed'] == 'gemini_sports'), None))
+        out['cross_venue'] = SP.cross_venue(feed, now, gemini_events)
+    return out
 
 
 def paper_labs(feed, led, now, pol):

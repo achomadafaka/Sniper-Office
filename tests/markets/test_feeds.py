@@ -246,3 +246,22 @@ def test_main_loop_once_runs_one_tick_and_reports_failure(tmp_path, capsys):
     cfg.write_text('{}')
     assert C.main_loop('t', lambda c, now: 'fine', ['--config', str(cfg), '--once']) == 0
     assert C.main_loop('t', lambda c, now: 1 / 0, ['--config', str(cfg), '--once']) == 1 and 'tick_failed ZeroDivisionError' in capsys.readouterr().err
+
+
+def test_tag_failure_does_not_erase_other_tags_or_oversize_diagnostics(fake, dbs, capsys):
+    feed, _, _ = dbs
+    hot = dict(gamma_market(), conditionId='hot', bestAsk=.3)
+    fake.routes = {
+        'https://gamma-api.polymarket.com/tags/slug/nfl': dict(id='17'),
+        PM.GAMMA+'?closed=false': C.BodyTooLarge(C.MAX_BODY+1, C.MAX_BODY+500),
+        PM.EVENTS+'?tag_slug=daily-temperature': [dict(markets=[hot])],
+    }
+    rows = PM._tagged(dict(PM.DEFAULTS, event_tags=['nfl', 'daily-temperature']), NOW, feed, set())
+    assert [r['condition_id'] for r in rows] == ['hot']
+    status = feed.execute("SELECT ok,detail FROM mk_feed_status WHERE feed='polymarket_tags'").fetchone()
+    assert status['ok'] == 1 and 'tags_ok=1/2 partial=nfl:0:BodyTooLarge:body_too_large' in status['detail']
+    logs = capsys.readouterr().out
+    assert f'tag=nfl route=markets offset=0 bytes_read={C.MAX_BODY+1}' in logs
+    assert 'tag=daily-temperature route=events offset=0 bytes=' in logs
+    assert 'sports_market_types=moneyline' in next(u for u,_ in fake.calls if u.startswith(PM.GAMMA))
+    assert not any('tag_slug=nfl' in url for url,_ in fake.calls)

@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 import re
+import ipaddress
 import sqlite3
 import time
 
@@ -19,7 +20,7 @@ def _unknown(reason):
     return dict(state='unknown', reason=reason)
 
 
-def markets(markets_db, ledger_db, *, now, cfg=None):
+def markets(markets_db, ledger_db, *, now, cfg=None, internal=False):
     """Every markets room payload in one read (sniper_office.markets.api, read-only connections): {state, as_of, rooms: {room: payload or {state: unknown, reason}}}. A missing database or table is unknown, never an empty success."""
     from sniper_office.markets import api as MA, books as MB, common as MC
     def open_ro(path):
@@ -37,7 +38,7 @@ def markets(markets_db, ledger_db, *, now, cfg=None):
     rooms = {}
     try:   # each room is gated on the databases it reads, and a failed room says why instead of looking empty
         for name, needs, call in (('newsroom', 'fl', lambda: MA.newsroom(feed, led, now, pol)), ('situation', 'f', lambda: MA.situation(feed, now)), ('strategies', 'l', lambda: MA.strategy_lab(led)),
-                                  ('paper_labs', 'fl', lambda: MA.paper_labs(feed, led, now, pol)), ('sports', 'f', lambda: MA.sports(feed, now)), ('explorer', 'fl', lambda: MA.explorer(feed, led, now)),
+                                  ('paper_labs', 'fl', lambda: MA.paper_labs(feed, led, now, pol)), ('sports', 'f', lambda: MA.sports(feed, now, internal=internal)), ('explorer', 'fl', lambda: MA.explorer(feed, led, now)),
                                   ('memes', 'f', lambda: MA.meme_candidates(feed, now)), ('coach', 'l', lambda: MA.coach(led)), ('lab', 'l', lambda: MA.video_lab(led)), ('control', 'fl', lambda: MA.control(feed, led, now, pol))):
             missing = ('f' in needs and feed is None and feed_bad) or ('l' in needs and led is None and led_bad)
             if missing:
@@ -473,8 +474,13 @@ def routes(cfg, dbs):
             raise ValueError('say_body')
         return say(dbs['markets_ledger'], cfg['office_db'], body['to_role'], body['text'], now=now)
 
+    bind_host = cfg.get('host')
+    try:
+        internal = ipaddress.ip_address(bind_host).is_loopback
+    except ValueError:
+        internal = bind_host == 'localhost'
     gets = {'/api/office/tool-requests': lambda q, now: tool_requests(cfg['office_db'], now=now),
-            '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now),
+            '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, cfg=cfg, internal=internal),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),
             '/api/office/services': lambda q, now: services(cfg['office_db'], dbs['j7'], now=now, guard_file=cfg.get('guard_file'), creator_dir=cfg.get('creator_dir'), clock_file=cfg.get('clock_file')),
             '/api/office/token-names': lambda q, now: dict(names=names.lookup(parse_ids(q.get('ids', [''])[0]), now) if names else {}, lookup=names is not None)}

@@ -13,7 +13,7 @@ GAMMA = 'https://gamma-api.polymarket.com/markets'
 EVENTS = 'https://gamma-api.polymarket.com/events'
 BOOKS = 'https://clob.polymarket.com/books'
 XTRACKER = 'https://xtracker.polymarket.com/api/'
-SPORTS_TAGS = ('nfl', 'soccer')
+SPORTS_TAGS = ('nfl', 'soccer', 'nba')
 DEFAULTS = dict(top_n=40, min_volume24h=2000.0, max_spread=0.06, min_days_to_end=0.125, pm_fee_rate=0.05, gap_s=0.35, retention_days=7, interval_s=60, pages=1,
                 event_tags=SPORTS_TAGS, tag_pages=8, tag_top_n=120, sports_top_n=60, tag_min_volume24h=100.0, trackers=(), tracker_history_days=60, tracker_every_s=300)
 
@@ -44,9 +44,9 @@ def parse_market(m, cfg, now):
     labels = [str(o).strip() for o in outcomes]
     matchup = None
     if [o.lower() for o in labels] != ['yes', 'no']:
-        # Team-labeled NFL moneylines use the first team as the YES slot.
+        # Team-labeled NFL and NBA moneylines use the first team as the YES slot.
         start = _end(m.get('gameStartTime'))
-        if not (str(m.get('slug') or '').startswith('nfl-') and m.get('sportsMarketType') == 'moneyline'
+        if not (str(m.get('slug') or '').startswith(('nfl-', 'nba-')) and m.get('sportsMarketType') == 'moneyline'
                 and start and all(SP.team_key(o) for o in labels) and SP.team_key(labels[0]) != SP.team_key(labels[1])):
             return None
         matchup = (start, *labels)
@@ -86,35 +86,70 @@ def _store_market(feed, row, now):
         feed.execute('INSERT OR REPLACE INTO mk_pm_matchups VALUES(?,?,?,?)', (row['condition_id'], *row['matchup']))
 
 
+def _tag_page(url, tag, offset, kind):
+    """Size diagnostics stay in the feed's service journal."""
+    try:
+        raw = C.FETCH(url, None)
+    except C.BodyTooLarge as exc:
+        print(f'polymarket tag={tag} route={kind} offset={offset} bytes_read={exc.bytes_read} '
+              f'content_length={exc.content_length} body_too_large', flush=True)
+        raise
+    print(f'polymarket tag={tag} route={kind} offset={offset} bytes={len(raw)}', flush=True)
+    payload = json.loads(raw)
+    if not isinstance(payload, list):
+        raise ValueError('tag_page_not_list')
+    return payload
+
+
 def _tagged(cfg, now, feed, have):
-    """Open markets of events under each `event_tags` slug (rule-driven series: daily temperature, post counts), busiest first, outside the volume-ranked set.
-    Event lists are paged small (one daily-temperature page of 20 is ~1.7 MB). A bucket priced outside 3-97 cents is left out: orders refuse it anyway."""
-    rows, sports = {}, {}
+    """Sports markets use flat pages. Rule-driven tags retain the bounded event route."""
+    rows, sports, errors = {}, {}, []
+    succeeded = set()
     stamp = datetime.fromtimestamp(now, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     for tag in cfg['event_tags']:
         is_sports = tag in SPORTS_TAGS
         selected = sports if is_sports else rows
-        for i in range(max(1, int(cfg['tag_pages']))):
+        params = dict(closed='false', end_date_min=stamp,
+                      order='endDate' if is_sports else 'volume24hr', ascending='true' if is_sports else 'false')
+        if is_sports:
             try:
-                evs = C.get_json('%s?%s' % (EVENTS, urllib.parse.urlencode(dict(tag_slug=tag, closed='false', end_date_min=stamp, order='endDate' if is_sports else 'volume24hr', ascending='true' if is_sports else 'false', limit=4, offset=4 * i))))   # ponytail: 4 events per page keeps NFL pages under MAX_BODY; raise tag_pages for more
+                tag_doc = C.get_json('https://gamma-api.polymarket.com/tags/slug/' + urllib.parse.quote(tag, safe=''))
+                params['tag_id'] = int(tag_doc['id'])
             except Exception as exc:
-                C.status(feed, 'polymarket_tags', False, '%s %s: %s' % (tag, type(exc).__name__, str(exc)[:100]), now)
+                errors.append(f'{tag}:lookup:{type(exc).__name__}')
+                continue
+            if tag != 'soccer':
+                params['sports_market_types'] = 'moneyline'
+            endpoint, kind, limit = GAMMA, 'markets', 16
+        else:
+            params = dict(tag_slug=tag, **params)
+            endpoint, kind, limit = EVENTS, 'events', 4
+        for i in range(max(1, int(cfg['tag_pages']))):
+            offset = limit*i
+            try:
+                page = _tag_page(endpoint + '?' + urllib.parse.urlencode(dict(params, limit=limit, offset=offset)), tag, offset, kind)
+            except Exception as exc:
+                errors.append(f'{tag}:{offset}:{type(exc).__name__}:{str(exc)[:50]}')
                 break
-            if not isinstance(evs, list) or not evs:
-                break
-            for e in evs:
-                for m in (e.get('markets') or ()) if isinstance(e, dict) else ():
-                    row = parse_market(m, cfg, now)
-                    if not row or row['condition_id'] in have or not row['accepting'] or not row['end_ts'] or row['end_ts'] <= now:
+            succeeded.add(tag)
+            markets = page if is_sports else (m for event in page if isinstance(event, dict) for m in (event.get('markets') or ()))
+            for m in markets:
+                row = parse_market(m, cfg, now)
+                if not row or row['condition_id'] in have or not row['accepting'] or not row['end_ts'] or row['end_ts'] <= now:
+                    continue
+                if is_sports:
+                    if not (row['matchup'] or SP.WIN.fullmatch(row['question']) or SP.DRAW.fullmatch(row['question'])):
                         continue
-                    if is_sports:
-                        if not (row['matchup'] or SP.WIN.fullmatch(row['question']) or SP.DRAW.fullmatch(row['question'])):
-                            continue
-                    elif (row['volume24h'] or 0) < cfg['tag_min_volume24h'] or row['ask'] is None or not 0.03 <= row['ask'] <= 0.97:
-                        continue
-                    selected[row['condition_id']] = row
-            if len(evs) < 10:
+                elif (row['volume24h'] or 0) < cfg['tag_min_volume24h'] or row['ask'] is None or not 0.03 <= row['ask'] <= 0.97:
+                    continue
+                selected[row['condition_id']] = row
+            if len(page) < limit:
                 break
+    if cfg['event_tags']:
+        detail = f'tags_ok={len(succeeded)}/{len(cfg["event_tags"])}'
+        if errors:
+            detail += ' partial=' + ','.join(errors)
+        C.status(feed, 'polymarket_tags', bool(succeeded), detail, now)
     tagged = sorted(rows.values(), key=lambda r: -(r['volume24h'] or 0))[:int(cfg['tag_top_n'])]
     used = {r['condition_id'] for r in tagged}
     fixtures = sorted((r for cid, r in sports.items() if cid not in used), key=lambda r: r['end_ts'])

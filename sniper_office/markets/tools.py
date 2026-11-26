@@ -7,7 +7,7 @@ import time
 import uuid
 
 from ..seat_tools import MAX_OUTPUT, result
-from . import books as B, common as C, router as R, sports as SP, strategies as ST
+from . import books as B, common as C, gemini_sports as GS, router as R, sports as SP, strategies as ST
 
 S = {'type': 'string'}
 N = {'type': 'number'}
@@ -307,8 +307,19 @@ def story_debates(tools, feed, led, pol, role, now, news_id):
 def sports_games(tools, feed, led, pol, role, now, league=None, limit=30):
     limit = max(1, min(int(limit or 30), 80))
     games = SP.games(feed, now, league=league, limit=limit)
-    return out(dict(state='known' if games else 'unknown', feed=health(feed, 'sports', now), games=games,
-                    edges=SP.edges(feed, now, pol=pol, league=league, limit=limit), edges_status=SP.comparison_status(feed)))
+    edges = SP.edges(feed, now, pol=pol, league=league, limit=limit, gemini=GS.games(feed, now) if role == 'pm_trader' else ())
+    # Keep tool payloads useful under the shared output budget and keep venue quotes on the local UI.
+    fields = ('kind', 'condition_id', 'question', 'league', 'event_at', 'team', 'side', 'fair', 'gap_pp', 'ask',
+              'fee', 'spread', 'round_trip_cost', 'cost_hurdle_pp', 'quote_age_s', 'qualifies', 'low_trust',
+              'low_trust_reasons', 'bookmaker_n', 'bookmaker_only_n', 'min_bookmakers')
+    edges = [{k: row[k] for k in fields if k in row} for row in edges]
+    doc = dict(state='known' if games else 'unknown', feed=health(feed, 'sports', now), games=games, edges=edges,
+               edges_status=SP.comparison_status(feed))
+    while (games or edges) and len(json.dumps(doc)) > MAX_OUTPUT:
+        (games if games else edges).pop()
+        doc['state'] = 'partial'
+        doc['reason'] = 'output_limited'
+    return out(doc)
 
 
 @guarded
@@ -522,7 +533,7 @@ TOOLS = (
                  ('polymarket', 'call_scores', 'Scored news calls (yours, or all with mine=false): points at each horizon for the call and its control, and at resolution.', dict(mine={'type': 'boolean'}), [], call_scores_tool),
                  ('polymarket', 'pm_trackers', 'Post-count windows from Polymarket\'s tracker (resolution source of the "# tweets/posts" markets): open windows with total so far, pace, hours left and recent hourly counts; closed windows with final counts for base rates. Optional handle (elonmusk, realDonaldTrump), hours of hourly counts (default 48).',
                   dict(handle=S, hours=N), [], pm_trackers),
-                 ('polymarket', 'sports_games', 'Today\'s games (ESPN, no key) with the bookmaker line de-vigged to a fair home win probability, and the gap to an open prediction market that names both teams.', dict(league=S, limit=N), [], sports_games)]) +
+                 ('polymarket', 'sports_games', 'Pregame sports games and per-side Polymarket price comparisons. PM Trader gets a blended fair estimate when both references match, plus the source count, cost hurdle and trust flags. Check settlement rules before making a paper decision.', dict(league=S, limit=N), [], sports_games)]) +
     [('office', 'office_books', 'Every lane paper book in the office (prediction markets, perps, stocks; all seats), read-only: cash, open and closed counts, realized PnL, wins, latest closes with exit reasons. For coordination; it places nothing.', dict(recent=N), [], office_books)] +
     _lane_tools('perps', 'perp', dict(coin=S, venue=S, side=dict(S, enum=['long', 'short']), margin_usd=N, leverage=N, tp_pct=N, sl_pct=N, **PLAN),
                 'Paper entry on a perpetual at the newest fetched mid plus slippage, taker fee on notional. Leverage is capped (config, the coin\'s max, and a stop may cost at most half the margin: leverage is cut to fit and the applied value is returned). Needs thesis, disproof, exit_plan, tp_pct, sl_pct (percent of price). Funding accrues, liquidation price is returned; max hold applies.',

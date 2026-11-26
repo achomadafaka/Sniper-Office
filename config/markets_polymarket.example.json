@@ -11,7 +11,8 @@
   "retention_days": 7,
   "event_tags": [
     "nfl",
-    "soccer"
+    "soccer",
+    "nba"
   ],
   "sports_top_n": 60
 }

@@ -14,7 +14,7 @@ import urllib.request
 MAX_BODY = 8 * 1024 * 1024   # Gamma NFL event pages run past 2 MB
 UA = 'research-reader/1.0'     # some public hosts answer 403 to urllib's default
 API_HOSTS = frozenset({'gamma-api.polymarket.com', 'clob.polymarket.com', 'api.hyperliquid.xyz', 'fapi.binance.com', 'query1.finance.yahoo.com',
-                       'scanner.tradingview.com', 'site.api.espn.com'})
+                       'scanner.tradingview.com', 'site.api.espn.com', 'api.gemini.com'})
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -40,6 +40,14 @@ def public_url(url, allow=None):
         return False
 
 
+class BodyTooLarge(ValueError):
+    def __init__(self, bytes_read, content_length):
+        super().__init__('body_too_large')
+        self.bytes_read = bytes_read
+        self.content_length = content_length
+
+
+
 def http(url, body=None, headers=None, timeout=15.0, allow=None):
     """GET, or POST of a JSON body. Bytes, capped. Raises on a refused url, an HTTP error or an oversize body."""
     if not public_url(url, allow):
@@ -48,8 +56,9 @@ def http(url, body=None, headers=None, timeout=15.0, allow=None):
     head = {'User-Agent': UA, 'Accept': '*/*', **({'Content-Type': 'application/json'} if data is not None else {}), **(headers or {})}
     with _OPENER.open(urllib.request.Request(url, data=data, headers=head), timeout=timeout) as r:
         raw = r.read(MAX_BODY + 1)
+        content_length = r.headers.get('Content-Length')
     if len(raw) > MAX_BODY:
-        raise ValueError('body_too_large')
+        raise BodyTooLarge(len(raw), int(content_length) if content_length and content_length.isdecimal() else None)
     return raw
 
 
@@ -95,6 +104,7 @@ CREATE TABLE IF NOT EXISTS mk_sports_games(game_id TEXT PRIMARY KEY,league TEXT,
   home_score REAL,away_score REAL,source TEXT NOT NULL,fetched_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS mk_sports_lines(game_id TEXT PRIMARY KEY,fair_away REAL,fair_draw REAL,bookmaker_n INTEGER NOT NULL,
   home_aliases TEXT NOT NULL,away_aliases TEXT NOT NULL,fetched_at REAL NOT NULL,bookmakers_json TEXT NOT NULL,changed_at REAL NOT NULL,observed_since REAL NOT NULL,min_bookmakers INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mk_gemini_sports(ticker TEXT PRIMARY KEY,sport TEXT NOT NULL,fetched_at REAL NOT NULL,payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS mk_pm_matchups(condition_id TEXT PRIMARY KEY,start_ts REAL NOT NULL,first_team TEXT NOT NULL,second_team TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS mk_feed_status(feed TEXT PRIMARY KEY,at REAL NOT NULL,ok INTEGER NOT NULL,detail TEXT);
 '''

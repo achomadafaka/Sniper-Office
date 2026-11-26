@@ -118,9 +118,10 @@ def test_nfl_tag_stores_dated_team_labels_and_respects_token_order(fake, dbs):
         return dict(asset_id=token, bids=[dict(price=ask-.025,size=50)], asks=[dict(price=ask,size=50)])
     fake.routes = {
         sports.ESPN % 'football/nfl': dict(events=[fixture]),
-        polymarket.GAMMA: [],
-        polymarket.EVENTS+'?tag_slug=nfl': [dict(markets=[winner])],
-        polymarket.EVENTS+'?tag_slug=soccer': [],
+        polymarket.GAMMA+'?active': [],
+        'https://gamma-api.polymarket.com/tags/slug/nfl': dict(id='1'),
+        'https://gamma-api.polymarket.com/tags/slug/soccer': dict(id='2'),
+        polymarket.GAMMA+'?closed=false': [winner],
         polymarket.BOOKS: [book('bears', .34), book('lions', .68)],
     }
     sports.tick(dict(markets_db=path/'feed.db', leagues=['football/nfl']), NOW)

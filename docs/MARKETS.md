@@ -96,6 +96,11 @@ The existing ESPN provider scope is EPL, NFL, NBA, MLB and NHL. The parser also 
 
 The hold-to-resolution gap is `fair - ask - entry fee`. The executable ask already incorporates the entry spread. The distinct trader hurdle compares `fair - ask` to `3 × (entry fee + full spread + exit fee at the bid)`. The sports feed's `min_bookmakers` defaults to two. A one-book comparison is always labeled low trust and can qualify only when the operator sets the minimum to one and no other low-trust reason applies. A newly observed line is low trust for its first five minutes. A line observed unchanged for more than five minutes while the PM midpoint moves more than three points is low trust. The timestamp describes our observations, with a reset after a coverage gap. A paired PM quote is a separate price observation and has no fill guarantee. Sports does not place orders.
 
+The optional Gemini Predictions collector uses the same unit template as `office-markets-feed@gemini_sports`, with `markets_gemini_sports.json` in the local config directory. It reads only the keyless market catalog, scopes requests to full-game moneylines, and spaces them by ten seconds or more. The catalog has no source quote timestamp or displayed depth. The local response time is stored. Gemini contributes an exchange reference only when the pregame fixture matches on both teams and kickoff, all outcome midpoints are available, and the prices are recent enough. The legacy `bookmaker_n` field counts all reference sources; `bookmaker_only_n` counts bookmakers alone.
+
+The loopback Sports view shows the complementary PM/Gemini ask gap after both fees, using Gemini's published one-contract taker fee rounded up. These are price comparisons with unverified settlement equivalence and Gemini depth. Keep the loopback view private and do not proxy it to third parties. `pm_trader` receives only blended fair probabilities, PM-side costs, source counts, and screen results through `sports_games`. See the [Gemini Market Data Agreement](https://www.gemini.com/legal/market-data-agreement) and [Predictions fee schedule](https://www.gemini.com/fees/predictions).
+
+
 
 Also registered as operator-page panels through `host.add_panel` (`markets_books`, `markets_feeds`, `markets_stories`) when the host config names the two dbs: no `ui.py` change is needed for those.
 

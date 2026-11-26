@@ -1,0 +1,12 @@
+{
+  "markets_db": "/srv/office/run/data/markets.db",
+  "sports": [
+    "soccer",
+    "american_football",
+    "basketball"
+  ],
+  "page_size": 50,
+  "football_page_size": 8,
+  "max_pages": 12,
+  "interval_s": 20
+}
