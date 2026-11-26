@@ -1,0 +1,17 @@
+{
+  "54bfb8539f2a4f718d2ba2e1b22314a5": {
+    "state": "shipped",
+    "reason": "Bounded index of debated story IDs and turn counts in the current ledger.",
+    "tool_name": "debate_index"
+  },
+  "2588742b12bd4146965e32a772129807": {
+    "state": "shipped",
+    "reason": "Counts per immutable guess over observed pools. Missing identities and unavailable theme labels stay explicit.",
+    "tool_name": "narrative_guess_coverage"
+  },
+  "c25ba35bb8c8414cb1592a84cbe0b7ad": {
+    "state": "shipped",
+    "reason": "Pages stored resolution text with a pinned snapshot time. Historical truncated copies need a fresh provider observation.",
+    "tool_name": "pm_rules"
+  }
+}
