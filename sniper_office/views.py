@@ -758,6 +758,7 @@ def _per_seat(items, n, cap, key='seat'):
     rest = cap - sum(keep)
     return [e for e, k in zip(items, keep) if k or (rest := rest - 1) >= 0]
 
+PROSE_TARGET_RE = re.compile(r"\btarget is\s+(\d+)\s+(.+?)\s+by\s+(\d{1,2}:\d{2}\s*UTC)\b", re.I)
 TARGET_RE = re.compile(r'\bTARGET\s+([a-z_]+)\s*:\s*(\d+)\s+(.+?)\s+by\s+(\d{1,2}:\d{2}\s*UTC)\b', re.I)   # Head writes 'TARGET <role>: <count> <what> by <HH:MM UTC>'
 PRODUCTS = (     # (kind, role column, time column, text, table, where): a seat's real products in the markets ledger
     ('strategy', 'owner_role', 'created_at', "lane || ': ' || COALESCE(hypothesis,strategy_id)", 'bk_strategies', ''),
@@ -811,6 +812,20 @@ def _ledger_fills(office_db, ledgers, roles):
     return out, set(asked.values())
 
 
+def _head_mail(office_db, roles, day):
+    """Head's mail since the start of yesterday, straight from the DM table and grouped by text. The floor feed keeps only mail bound to the recipient's
+    current session, so a target sent before a seat rotated would vanish; the sender here is the rostered Head actor, which is all the floor needs."""
+    head = next((a for a, r in roles.items() if r == 'head'), None)
+    if head is None:
+        return []
+    try:
+        with _ro(office_db) as conn:
+            rows = conn.execute('SELECT to_actor_id,created_at,text FROM office_dm_events WHERE from_actor_id=? AND created_at>=? ORDER BY seq DESC LIMIT 500', (head, day - DAY)).fetchall()
+    except sqlite3.Error:
+        return []
+    return _grouped_mail([{'from': 'head', 'to': roles.get(to, to), 'at': at, 'text': _title(text, 4000)} for to, at, text in rows if _finite(at) and isinstance(text, str)])
+
+
 def desk_now(office_db, seats, roles, mail, requests, layout, *, now, ledgers=(), extra=None):
     """One row per working seat: state, Head's newest assignment and newest TARGET, the seat's newest real product, newest mail/request evidence, and today's counts.
     A count is None when its source is not readable or the seat has no such book; the page says unknown."""
@@ -828,25 +843,28 @@ def desk_now(office_db, seats, roles, mail, requests, layout, *, now, ledgers=()
         mails_known = True
     except sqlite3.Error:
         mails_known = False
+    head_mail = _head_mail(office_db, roles, day)
     rows = []
     for role, s in seats.items():
         if role in paused:
             continue
         mine = [(k, t, x) for k, t, x in (products or {}).get(role, [])] + [('order', t, x) for t, x in fills.get(role, [])]
         mine.sort(key=lambda p: p[1], reverse=True)
-        to_me = [m for m in mail if m['from'] == 'head' and role in m.get('to_all', [m['to']]) and role != 'head']
+        to_me = [m for m in head_mail if role in m['to_all'] and role != 'head']
         target = None
         for m in (m for m in to_me if m['at'] >= day):      # a target is for the current UTC day only
-            hit = next((h for h in TARGET_RE.finditer(m['text']) if h.group(1).lower() == role), None) if 'TARGET' in m['text'].upper() else None
+            hit = next((h.groups()[1:] for h in TARGET_RE.finditer(m['text']) if h.group(1).lower() == role), None)
+            if hit is None and len(m.get('to_all', [m['to']])) == 1:      # prose to this seat alone: "Today's target is 2 <what> by 18:00 UTC"
+                hit = (h := PROSE_TARGET_RE.search(m['text'])) and h.groups()
             if hit:
-                target = dict(count=int(hit.group(2)), what=hit.group(3), due=' '.join(hit.group(4).split()), at=m['at']);break
+                target = dict(count=int(hit[0]), what=hit[1], due=' '.join(hit[2].split()), at=m['at']);break
         evidence = sorted([dict(kind='mail', at=m['at'], text=m['text']) for m in mail if m['from'] == role][:1] + [dict(kind='request', at=q['at'], text=q['text']) for q in requests if q['seat'] == role][:1],
                           key=lambda e: e['at'], reverse=True)
         has_book = role in fill_roles or role in lane_roles
         kinds = dict((counts or {}).get(role, {}))
         fills_today = sum(1 for t, _ in fills.get(role, []) if t >= day)      # ponytail: bounded to the newest 2000 requests and fills; fine at a few hundred a day
         kinds['order'] = kinds.get('order', 0) + fills_today
-        rows.append(dict(role=role, status=s['status'], sleep_until=s['sleep_until'], parked_reason=s['parked_reason'], current_tool=s['last_tool'] if s['status'] == 'working' else None,
+        rows.append(dict(role=role, status=s['status'] or 'idle', sleep_until=s['sleep_until'], parked_reason=s['parked_reason'], current_tool=s['last_tool'] if s['status'] == 'working' else None,
                          thought=s['last_thought'], thought_at=s['last_thought_at'],
                          assignment=dict(at=to_me[0]['at'], text=to_me[0]['text'], target=target) if to_me else None,
                          last_output=dict(kind=mine[0][0], at=mine[0][1], text=mine[0][2]) if mine else None,

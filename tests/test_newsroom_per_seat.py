@@ -105,3 +105,15 @@ def test_a_target_from_an_earlier_utc_day_is_not_carried(tmp_path):
     doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=LAYOUT)
     r = {x['role']: x for x in doc['desk_now']['seats']}['researcher']
     assert r['assignment'] is not None and r['assignment']['target'] is None      # yesterday's TARGET mail is not today's target
+
+
+def test_a_prose_target_to_one_seat_counts_and_an_idle_seat_says_idle(tmp_path):
+    office, quota = demo.build(tmp_path)
+    import sqlite3
+    conn = sqlite3.connect(office, isolation_level=None)
+    E.seat_dm(conn, from_actor=HEAD, from_generation=1, from_incarnation=2, to_actor_id=RESEARCHER,
+              text="Today's target is 1 registration-ready strategy for rates by 23:59 UTC, November 26. Mail it to its owner.", now=demo.NOW - 20)
+    doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=LAYOUT)
+    rows = {x['role']: x for x in doc['desk_now']['seats']}
+    assert rows['researcher']['assignment']['target'] == dict(count=1, what='registration-ready strategy for rates', due='23:59 UTC', at=demo.NOW - 20)
+    assert all(r['status'] in ('working', 'sleeping', 'parked', 'idle') for r in rows.values())

@@ -248,3 +248,9 @@ def test_brain_uses_the_office_brain_with_the_seat_role(tmp_path, monkeypatch):
 def test_scout_trades_the_coin_desk_in_the_slim_office():
     from sniper_office.desk import paper as D
     assert 'scout' in D.ORDER_ROLES and 'scout' in D.RESULTS_ROLES and 'scout' in D.BOOK_ROLES and 'scout' not in D.TPSL_ROLES
+
+
+def test_order_tool_descriptions_name_every_order_seat():
+    from sniper_office.desk import TOOLS
+    text = {t[1]: t[2] for t in TOOLS}
+    assert all('Scout' in text[n] and 'Judges only' not in text[n] for n in ('paper_order', 'paper_exit', 'order_review', 'book_view'))
