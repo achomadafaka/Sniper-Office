@@ -590,8 +590,24 @@ class Seat:
         if operator_notes and outcome=='ok':
             try:acknowledge()
             except Exception:LOG.exception('operator_note_ack_failed actor=%s',self.actor)
+        if outcome == 'ok':
+            self._run_saved_backtest(tools)
         self._publish_workspace()
         return wake_doc
+
+    def _run_saved_backtest(self, tools):
+        from sniper_office.services.replay_tools import automatic_backtest
+
+        try:
+            attempt = automatic_backtest(tools, self.state.get('automatic_backtest'))
+            if attempt is not None:
+                digest, receipt = attempt
+                if receipt.get('state') in ('known', 'refused'):
+                    self.state['automatic_backtest'] = digest
+                    self._save()
+                self._event('lifecycle', 'automatic_backtest', refs=receipt)
+        except Exception:
+            LOG.exception('automatic_backtest_failed actor=%s', self.actor)
 
     def _save_operator_read(self):
         self.state['operator_influence']=True;self._save()

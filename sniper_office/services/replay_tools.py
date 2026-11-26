@@ -3,6 +3,8 @@
 from contextlib import closing
 from dataclasses import asdict
 from itertools import islice
+import hashlib
+import json
 import math
 from pathlib import Path
 import sqlite3
@@ -104,6 +106,39 @@ def history_read(tools, _feed, _ledger, _pol, _role, now, symbols, timeframe, st
 
 def backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
                  params=None, sweep=None, train=None, test=None, min_n=10):
+    return _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
+                         params, sweep, train, test, min_n)
+
+
+def automatic_backtest(tools, previous):
+    """One explicit workspace job after a successful Researcher wake."""
+    try:
+        if T.role_of(tools) != "researcher" or "backtest_run" not in tools._names():
+            return None
+        workspace = SandboxWorkspace(tools)
+        raw = workspace.read("backtest.json")
+        if len(raw) > 8192:
+            return None
+        job = json.loads(raw)
+        required = {"path_to_strategy_file", *REQUIRED}
+        if not isinstance(job, dict) or not required <= job.keys() or job.keys() - required - {"params", "train", "test", "min_n"}:
+            return None
+        path = job["path_to_strategy_file"]
+        if not isinstance(path, str) or not path.endswith(".py"):
+            return None
+        code = workspace.read(path)
+    except (OSError, TypeError, ValueError, sqlite3.Error):
+        return None
+    digest = hashlib.sha256(hashlib.sha256(raw).digest() + code).hexdigest()
+    if digest == previous:
+        return None
+    result = _backtest_run(tools, **job, snapshot=(workspace, code))
+    receipt = json.loads(result["content"][0]["text"])
+    return digest, {key: receipt[key] for key in ("state", "reason", "stage", "backtest_id") if key in receipt}
+
+
+def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
+                  params=None, sweep=None, train=None, test=None, min_n=10, *, snapshot=None):
     now = T.now_of(tools)
     try:
         role = T.role_of(tools)
@@ -124,8 +159,11 @@ def backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
         return T.refused("backtest_input", stage="parameters", detail=str(exc)[:240])
 
     try:
-        workspace = SandboxWorkspace(tools)
-        code = workspace.read(path_to_strategy_file)
+        if snapshot is None:
+            workspace = SandboxWorkspace(tools)
+            code = workspace.read(path_to_strategy_file)
+        else:
+            workspace, code = snapshot
     except (OSError, TypeError, ValueError):
         return T.unknown("workspace_file_unavailable", stage="workspace_file")
 
@@ -171,6 +209,8 @@ def backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
         return T.unknown("workspace_report_unavailable", stage="workspace_report", coverage=coverage)
     except (ValueError, ReplayFailed) as exc:
         return T.refused("backtest_failed", stage="report", detail=str(exc)[:240])
+    if snapshot is not None:
+        return T.out(dict(state="known", backtest_id=identifier))
     curve = R.curve_points(doc)
     last_stats = doc["folds"][-1]["out_of_sample"]["stats"]
     return T.out(dict(state="known", backtest_id=identifier, files=files,
