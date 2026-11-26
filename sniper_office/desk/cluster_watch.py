@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS evm_identity(
     network TEXT NOT NULL, mint TEXT NOT NULL, pool TEXT NOT NULL, creator TEXT, wallets TEXT NOT NULL,
     holders INTEGER, holder_at REAL, at REAL NOT NULL, PRIMARY KEY(network,mint,pool)
 );
+CREATE TABLE IF NOT EXISTS evm_concentration(
+    network TEXT NOT NULL, mint TEXT NOT NULL, pool TEXT NOT NULL, at REAL NOT NULL,
+    top10_pct REAL NOT NULL, top10_incl_pool_pct REAL, PRIMARY KEY(network,mint,pool)
+);
 CREATE TABLE IF NOT EXISTS network_blacklist(
     network TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('creator','funder','wallet')),
     address TEXT NOT NULL, reason TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(network,address,kind,reason)
@@ -238,6 +242,27 @@ def record_evm_identity(conn, network, mint, pool, state, now):
             WHERE excluded.at>=evm_identity.at""",
             (network, mint.lower(), pool.lower(), state.get('creator'), json.dumps(state['wallets']),
              state['holders'], state['holder_at'], now))
+        top10, at = state.get('top10_pct'), state['holder_at']
+        if type(top10) in (int, float) and 0 <= top10 <= 100 and type(at) in (int, float) and 0 <= at <= now:
+            conn.execute("""INSERT INTO evm_concentration VALUES(?,?,?,?,?,?)
+                ON CONFLICT(network,mint,pool) DO UPDATE SET at=excluded.at,top10_pct=excluded.top10_pct,
+                    top10_incl_pool_pct=excluded.top10_incl_pool_pct WHERE excluded.at>=evm_concentration.at""",
+                (network, mint.lower(), pool.lower(), at, top10, state.get('top10_incl_pool_pct')))
+
+
+def evm_holders_for_sheet(network, mint, pool, path, now):
+    """Exact-pair concentration with its original observation time and holder TTL."""
+    if isinstance(mint, str) and isinstance(pool, str):
+        try:
+            with closing(_ro(path)) as conn:
+                row = conn.execute("""SELECT top10_pct,top10_incl_pool_pct,at FROM evm_concentration
+                                      WHERE network=? AND mint=? AND pool=? AND at BETWEEN ? AND ?""",
+                                   (network, mint.lower(), pool.lower(), now - HOLDER_TTL, now)).fetchone()
+                if row is not None:
+                    return dict(top10_pct=row[0], top10_incl_pool_pct=row[1], concentration_at=row[2])
+        except (OSError, sqlite3.Error):
+            pass
+    return {}
 
 
 def _network_address(value):

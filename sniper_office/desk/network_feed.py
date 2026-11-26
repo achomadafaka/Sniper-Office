@@ -167,7 +167,8 @@ class Scanner:
             if holders.get('status') == 'known':
                 with closing(CW.connect(self.watch_path)) as watch:
                     CW.record_evm_identity(watch, spec.id, mint, pool, dict(wallets=holders.get('wallets', []),
-                        holders=holders['holder_count'], holder_at=holders['holder_count_at']), self.clock())
+                        holders=holders['holder_count'], holder_at=holders['holder_count_at'],
+                        top10_pct=holders.get('top10_pct'), top10_incl_pool_pct=holders.get('top10_incl_pool_pct')), self.clock())
         now = self.clock()
         market_cut = dict(snap, fetched_at=fetched) if snap else None
         stored = CW.entry_checks(self.watch_path, spec.id, mint, pool, now)

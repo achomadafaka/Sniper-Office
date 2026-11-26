@@ -13,11 +13,15 @@ def test_evm_identity_is_not_shared_between_networks(tmp_path):
     path = tmp_path / 'watch.db'
     with closing(CW.connect(path)) as db:
         CW.record_evm_identity(db, 'base', MINT, POOL, dict(creator=None, wallets=[MINT],
-                               holders=200, holder_at=NOW), NOW)
+                               holders=200, holder_at=NOW, top10_pct=34., top10_incl_pool_pct=58.), NOW)
         with db:
             db.execute("INSERT INTO network_blacklist VALUES('base','wallet',?,'example',?)", (MINT, NOW))
             db.execute("INSERT INTO network_clusters VALUES('base',?,?,?,NULL,'[]',12)", (MINT, POOL, NOW))
     assert CW.evm_count_for_order('base', MINT, POOL, path, NOW) == (200, None)
+    assert CW.evm_holders_for_sheet('base', MINT, POOL, path, NOW) == dict(
+        top10_pct=34., top10_incl_pool_pct=58., concentration_at=NOW)
+    assert CW.evm_holders_for_sheet('base', MINT, POOL, path, NOW + 91) == {}
+    assert CW.evm_holders_for_sheet('ethereum', MINT, POOL, path, NOW) == {}
     assert CW.evm_count_for_order('ethereum', MINT, POOL, path, NOW)[0] is None
     assert CW.evm_count_for_order('base', MINT, POOL, path, NOW + 91)[0] is None
     assert CW.entry_checks(path, 'base', MINT, POOL, NOW)['blacklist']['hits'][0]['address'] == MINT

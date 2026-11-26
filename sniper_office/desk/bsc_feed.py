@@ -195,9 +195,12 @@ class Scanner:
             h['holder_count_at'] = self.clock()
         market_cut = dict(snap, fetched_at=fetched) if snap else None
         state = dict(creator=creator, wallets=h.get('wallets', []), holders=h.get('holder_count'),
-                     holder_at=h.get('holder_count_at'), block=h.get('through_block'))
+                     holder_at=h.get('holder_count_at'), block=h.get('through_block'),
+                     top10_pct=h.get('top10_pct'), top10_incl_pool_pct=h.get('top10_incl_pool_pct'))
         with closing(CW.connect(self.watch_path)) as watch:
             CW.record_bsc_identity(watch, mint, pool, state, self.clock())
+            if state['holders'] is not None and pool:
+                CW.record_evm_identity(watch, 'bsc', mint, pool, state, self.clock())
         stored = CW.entry_checks(self.watch_path, 'bsc', mint, pool, self.clock())
         checks = dict(holders=h, chart=dict(age_s=snap.get('pair_age_s') if snap else None),
                       flow=dict(buys_m5=((snap or {}).get('txns', {}).get('m5') or {}).get('buys'),
@@ -290,8 +293,12 @@ class Scanner:
                 _, mint, pool, start, raw = min(due)
                 h = holder_snapshot(self.rpc, mint, pool, start, head, now)
                 finished = self.clock()
-                CW.record_bsc_identity(watch, mint, pool, dict(creator=_launch(json.loads(raw))['creator'],
-                    wallets=h.get('wallets', []), holders=h['holder_count'], holder_at=finished), finished)
+                state = dict(creator=_launch(json.loads(raw))['creator'], wallets=h.get('wallets', []),
+                             holders=h['holder_count'], holder_at=finished, top10_pct=h.get('top10_pct'),
+                             top10_incl_pool_pct=h.get('top10_incl_pool_pct'))
+                CW.record_bsc_identity(watch, mint, pool, state, finished)
+                if state['holders'] is not None:
+                    CW.record_evm_identity(watch, 'bsc', mint, pool, state, finished)
 
 
 def main():

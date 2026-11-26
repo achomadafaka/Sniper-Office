@@ -241,8 +241,8 @@ def brain_note(tools, text, kind=None, topics=None):
 
 S = {'type': 'string'}
 TOOLS = (
-    ('paper', 'feed_list', 'Tickets open to a paper order, with holder, cluster and dump facts, through your own filter. include_hidden true also shows what your filter hides. Here: the stored hard-filter passes, state partial; a live feed with nothing passing is known and empty, with the feed heartbeat age and PASS/SKIP counts.',
-     {'include_hidden': {'type': 'boolean'}}, [], P.feed_list),
+    ('paper', 'feed_list', 'Recent scanner tickets with holder, cluster and dump facts. Omo sees all verdicts, with data-gap skips marked unverified; use next_before as before to page. Other seats see passes through their filter; include_hidden true shows hidden passes.',
+     {'include_hidden': {'type': 'boolean'}, 'before': {'type': 'integer'}}, [], P.feed_list),
     ('paper', 'feed_filter_set', 'Replace your own feed filter. It hides matching tickets from feed_list and from ticket wakes; every hidden ticket is logged. rules: up to 20 of {path,op,value}; path is dotted under the ticket checks, e.g. holders.top10_pct, cluster.status; op gt lt gte lte eq ne. A missing field never hides. Empty list clears it.',
      {'rules': {'type': 'array', 'items': {'type': 'object'}}, 'reason': S, 'after_case': {'type': 'string', 'description': 'Order id or coin that prompted this filter, if one did.'}}, ['rules', 'reason'], P.feed_filter_set),
     ('paper', 'sheet_read', 'The sheet for one ticket: decision-time facts stored with the ticket (run-up, volume, txns, reserves, liquidity, age, fdv) kept apart from a live re-read of the pool (now_read, with its own fetch time) and the last-60s trade count. state known when that core is complete, else partial with a missing list. cluster and dump_group are unknown (not collected here). Provider claims, not fills.', {'ticket_id': S}, ['ticket_id'], P.sheet_read),
