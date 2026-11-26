@@ -117,6 +117,18 @@ def page(*, office_db, ledgers, seals_path, j7_db, now, roles=None, limit=LIMIT,
     sealed, seal_state, cut1 = _sealed(seals_path, limit)
     asked, ask_state, cut2 = _requested(office_db, ledgers, limit)
     merged = dict(asked, **sealed)       # a sealed refusal wins: it never became a request
+    by_signal = {}
+    try:
+        from . import skips
+        with closing(_ro(office_db)) as conn:
+            for actor, at, tid, sid, kind, why in skips.rows(conn, limit):   # a recorded skip shows only where no order or refusal exists
+                row = dict(ticket_id=tid, signal_id=sid, at=at, decision='skipped' if kind == 'skip' else 'watching', reason=why, order_state=None, sealed=False, actor_id=actor)
+                if tid and tid not in merged:
+                    merged[tid] = row
+                elif sid and not tid:
+                    by_signal.setdefault(sid, row)
+    except (OSError, sqlite3.Error):
+        pass
     rows = sorted(merged.values(), key=lambda r: r['at'] or 0, reverse=True)[:limit]
     for r in rows:
         r['seat'] = roles.get(r.pop('actor_id'), None)
@@ -129,7 +141,9 @@ def page(*, office_db, ledgers, seals_path, j7_db, now, roles=None, limit=LIMIT,
         copy = dict(state='known', limited=len(sig) > limit, rows=[dict(signal_id=s, ticket_id=t, handle=h, trader_id=u, side=sd, usd=usd, symbol=sym, token=tok, chain=ch, trade_at=ta, recv_at=ra,
                                                                           age_s=round(now - (ta or ra)) if (ta or ra) else None,
                                                                           tier=tiers.get(t),
-                                                                          decision=merged[t]['decision'] if t in merged else None, reason=merged[t]['reason'] if t in merged else None,
+                                                                          decision=merged[t]['decision'] if t in merged else by_signal[s]['decision'] if s in by_signal else None,
+                                                                          reason=merged[t]['reason'] if t in merged else by_signal[s]['reason'] if s in by_signal else None,
+                                                                          seat=merged[t].get('seat') if t in merged else roles.get(by_signal[s]['actor_id']) if s in by_signal else None,
                                                                           order_state=merged[t]['order_state'] if t in merged else None)
                                                                      for s, t, h, u, sd, usd, sym, tok, ch, ta, ra in sig[:limit]])
     except (OSError, sqlite3.Error) as exc:

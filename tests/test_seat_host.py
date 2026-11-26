@@ -682,3 +682,9 @@ def test_pinned_workspace_files_are_read_in_the_sandbox_bounded_and_published():
     pins=seen[0]['refs']['pins']
     assert list(pins)==['SHORTLIST.md'] and pins['SHORTLIST.md'].startswith('1. ABC stalking') and len(__import__('json').dumps(seen[0]['refs']).encode())<=4096
     assert not any('passwd' in ' '.join(a) for a in calls)      # a name with a path or over 64 chars is never read
+
+
+def test_workspace_manifest_carries_marks_capped():
+    doc=H.workspace_manifest('12 NOTEBOOK.md','tail only',marks={'OMO':'OMO 2026-11-26T14:48:25Z fomo=20 '+'x'*500})
+    assert doc['marks']['OMO'].startswith('OMO 2026-11-26T14:48:25Z fomo=20') and len(doc['marks']['OMO'])==H.MARK_BYTES
+    assert H.MARK_PREFIX.match('OMO') and not H.MARK_PREFIX.match("OMO'; rm -rf /")

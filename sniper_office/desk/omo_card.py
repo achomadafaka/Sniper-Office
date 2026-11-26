@@ -19,7 +19,10 @@ def _at(stamp, fallback):
 
 def card(workspace):
     ws = workspace if isinstance(workspace, dict) else {}
-    text, pins = ws.get('notebook_tail'), ws.get('pins') if isinstance(ws.get('pins'), dict) else {}
+    marks = ws.get('marks') if isinstance(ws.get('marks'), dict) else {}
+    tail = ws.get('notebook_tail') if isinstance(ws.get('notebook_tail'), str) else ''
+    # the OMO heat line opens each long notebook entry, so it is usually outside the 1200-byte tail: the host publishes it as a mark
+    text, pins = '\n'.join([tail] + [v for v in (marks.get('OMO'),) if isinstance(v, str)]) or None, ws.get('pins') if isinstance(ws.get('pins'), dict) else {}
     heat = at = None
     if isinstance(text, str):
         hits = list(HEAT.finditer(text))

@@ -253,9 +253,11 @@ def scope_for(result,cfg,*,calibration=False):
 
 PIN_NAME=re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z')
 PIN_BYTES=1024   # each pinned file; all pins together take at most a quarter of the event budget
+MARK_PREFIX=re.compile(r'[A-Z]{2,8}\Z')   # config workspace_marks: the newest NOTEBOOK.md line starting '<PREFIX> ' is published even when it is far from the tail
+MARK_BYTES=300
 
 
-def workspace_manifest(listing,notebook,*,limit=4096,pins=None):
+def workspace_manifest(listing,notebook,*,limit=4096,pins=None,marks=None):
     """The UI's workspace view: file names, sizes and the notebook's end, inside the event's 4 KiB refs, measured as serialized, since escaping can multiply text.
     Tasks are not here: seats have no task tool yet, so the UI keeps them unknown."""
     files=[]
@@ -264,6 +266,7 @@ def workspace_manifest(listing,notebook,*,limit=4096,pins=None):
         if size.isdigit() and path:files.append(dict(path=path[:200],size_bytes=int(size)))
     text=(notebook or '')[-1200:]
     doc=dict(files=[],notebook_text=text,state='known',truncated=len(notebook or '')>1200)
+    if marks:doc['marks']={k:v[:MARK_BYTES] for k,v in marks.items()}
     if pins:   # small named files the seat keeps for the floor (config workspace_pins), cut to a quarter of the budget
         doc['pins']={k:v[:PIN_BYTES] for k,v in pins.items()}
         while len(json.dumps(doc['pins']).encode())>limit//4:
@@ -610,12 +613,17 @@ class Seat:
             for name in [n for n in ((getattr(self,'cfg',None) or {}).get('workspace_pins') or [])[:4] if isinstance(n,str) and PIN_NAME.match(n)]:
                 read=self._in_sandbox('/usr/bin/head','-c',str(PIN_BYTES),'/opt/workspace/'+name)
                 if read.returncode==0:pins[name]=read.stdout.decode('utf-8','replace')
+            marks={}
+            for prefix in [p for p in ((getattr(self,'cfg',None) or {}).get('workspace_marks') or [])[:2] if isinstance(p,str) and MARK_PREFIX.match(p)]:
+                read=self._in_sandbox('/bin/bash','-c',"/usr/bin/grep -a '^%s ' /opt/workspace/NOTEBOOK.md | /usr/bin/tail -n 1 | /usr/bin/head -c %d"%(prefix,MARK_BYTES))
+                line=read.stdout.decode('utf-8','replace').strip()
+                if line:marks[prefix]=line
         except (OSError,subprocess.SubprocessError):
             self.state['workspace_hash']='unknown';self._save();self._event('workspace',None,state='unknown');return
         # 141 is find killed by head closing the pipe: the listing was cut, not failed.
         if listing.returncode not in (0,141):
             self.state['workspace_hash']='unknown';self._save();self._event('workspace',None,state='unknown');return
-        doc=workspace_manifest(listing.stdout.decode('utf-8','replace'),notebook.stdout.decode('utf-8','replace') if notebook.returncode==0 else None,pins=pins)
+        doc=workspace_manifest(listing.stdout.decode('utf-8','replace'),notebook.stdout.decode('utf-8','replace') if notebook.returncode==0 else None,pins=pins,marks=marks)
         cut=listing.returncode==141 or len(listing.stdout)>=LISTING_BYTES   # find can finish writing before head closes, so 141 alone misses a cut
         if cut or notebook.returncode:doc.update(state='partial',truncated=doc['truncated'] or cut)
         self._event('workspace',None,state=doc['state'],refs=doc,web_tainted=1)

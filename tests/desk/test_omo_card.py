@@ -39,3 +39,11 @@ def test_an_exception_leaves_the_doc_and_says_unknown(monkeypatch):
     d = doc('OMO x fomo=10')
     OC.decorate(d)
     assert d['omo'] == dict(state='unknown', reason='ZeroDivisionError') and 'omo' not in d['desk_now']['seats'][0]
+
+
+def test_the_heat_line_counts_when_only_the_host_mark_carries_it():
+    # omo writes `OMO <time> fomo=N` first, then ~10 kB of verdict lines: the 1200-byte tail never holds the heat line.
+    ws = dict(at=1.0, notebook_tail='mint:abc pass checks=6 entry=... ' * 30, pins={}, marks={'OMO': 'OMO 2026-11-26T14:48:25Z fomo=20 basis=20 stored passes'})
+    doc = OC.card(ws)
+    assert doc['fomo_heat'] == 20 and doc['fomo_heat_at'] is not None
+    assert OC.card(dict(ws, marks={}))['fomo_heat'] is None

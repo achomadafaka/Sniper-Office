@@ -15,6 +15,7 @@ from ..seat_tools import MAX_OUTPUT, result
 from . import brain as BR, cluster_watch as CW, chain_data as C, copydesk as CD, market as M, paper as P, wakes as WK, wallet_network as N
 from . import chains as CH
 from . import watch as WATCH
+from . import skips as SK
 
 HINTS = {
     'chain_wallet_history': 'address is a Solana address; limit, before and as_of are optional, and as_of is Unix seconds',
@@ -246,6 +247,7 @@ TOOLS = (
      {'rules': {'type': 'array', 'items': {'type': 'object'}}, 'reason': S, 'after_case': {'type': 'string', 'description': 'Order id or coin that prompted this filter, if one did.'}}, ['rules', 'reason'], P.feed_filter_set),
     ('paper', 'sheet_read', 'The sheet for one ticket: decision-time facts stored with the ticket (run-up, volume, txns, reserves, liquidity, age, fdv) kept apart from a live re-read of the pool (now_read, with its own fetch time) and the last-60s trade count. state known when that core is complete, else partial with a missing list. cluster and dump_group are unknown (not collected here). Provider claims, not fills.', {'ticket_id': S}, ['ticket_id'], P.sheet_read),
     ('paper', 'book_policy_read', 'Any seat: the coin desk book policy your orders are filled under, read-only: frozen exit values (max_hold_s, catastrophe_pct, default sl/tp/trail), the sl/tp/trail bounds paper_order accepts, sizing, costs, rug rails, and a version hash of the file. defaulted names values the file does not state (the fill engine default applies).', {}, [], P.book_policy_read),
+    ('paper', 'decision_record', 'Record a decision that leaves no order: skip or watch one ticket_id (or a copy signal_id) with a one-line reason, so the floor shows it beside the ticket or signal. An order records itself.', {'decision': {'type': 'string', 'enum': ['skip', 'watch']}, 'reason': S, 'ticket_id': S, 'signal_id': S}, ['decision', 'reason'], SK.decision_record),
     ('paper', 'results_view', 'Every closed and censored paper order of the configured books, with epoch_id naming the book and net USD: learn from them. Modelled fills, no landing proof.', {}, [], P.results_view),
     ('paper', 'book_view', 'Head and the order seats (Judges, Copy desk, Scout). Your book now: open positions, equity with its state (unknown while a position is open: valuation is not built here), today\'s PnL against the daily-loss halt, and entry_halt: state halted, resumed or never_set (no receipt yet; entries open). paper_order enforces the same state.', {}, [], P.book_view),
     ('paper', 'candidate_register', 'Record a coin you are considering outside the feed, before any order. First registration keeps its time.', {'network_id': S, 'mint': S, 'pool': S}, ['network_id', 'mint'], P.candidate_register),

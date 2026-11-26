@@ -77,3 +77,27 @@ def test_the_route_answers_a_position_receipt_or_says_unknown(tmp_path):
     cfg = dict(office_db=str(tmp_path / 'office.db'), ledgers=[], host='127.0.0.1')
     gets, _ = routes.routes(cfg, routes.databases(cfg))
     assert gets['/api/office/decisions']({'pos_id': ['abc']}, 5) == dict(state='unknown', reason='markets_ledger_missing')
+
+
+def test_a_recorded_skip_shows_beside_its_ticket_and_signal_but_never_over_an_order(tmp_path, monkeypatch):
+    # omo wrote its copy/skip choices only in its notebook, so the floor said "No omo decision recorded".
+    import sys
+    sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
+    from test_desk_plugin import call, seat
+    t = seat(tmp_path, monkeypatch, role='omo')
+    office, j7 = t.db_path, str(tmp_path / 'j7.db')
+    office_with(office, dict(request('r2', at=160, mint='abc'), ticket_id='j7:abc'))
+    assert call(t, 'decision_record', decision='skip', reason='top10 82%, dump group unknown', ticket_id='j7:def')[1]['state'] == 'recorded'
+    assert call(t, 'decision_record', decision='skip', reason='late', ticket_id='j7:abc')[1]['state'] == 'recorded'      # ordered already: the order wins
+    assert call(t, 'decision_record', decision='skip', reason='tier cold', signal_id='s9')[1]['state'] == 'recorded'
+    assert call(t, 'decision_record', decision='ordered', reason='x', ticket_id='j7:x')[1]['reason'] == 'decision_invalid'
+    assert call(t, 'decision_record', decision='skip', reason='x')[1]['reason'] == 'ticket_or_signal_required'
+    with closing(sqlite3.connect(j7)) as conn, conn:
+        conn.executescript(J.SCHEMA)
+        for sid, tid in (('s1', 'j7:abc'), ('s2', 'j7:def'), ('s9', None)):
+            conn.execute("INSERT INTO j7_signals(signal_id,kind,trader_id,handle,chain,network_id,token,symbol,side,usd,trade_at,recv_at,ticket_id) VALUES(?,'trade','u','h','solana','solana','m','M','buy',10,150,151,?)", (sid, tid))
+    doc = DC.page(office_db=office, ledgers=[], seals_path=str(tmp_path / 'none.db'), j7_db=j7, now=200, roles={t.actor: 'omo'})
+    copy = {r['signal_id']: r for r in doc['copy']['rows']}
+    assert copy['s1']['decision'] == 'ordered'
+    assert copy['s2']['decision'] == 'skipped' and copy['s2']['reason'] == 'top10 82%, dump group unknown' and copy['s2']['seat'] == 'omo'
+    assert copy['s9']['decision'] == 'skipped' and copy['s9']['seat'] == 'omo'
