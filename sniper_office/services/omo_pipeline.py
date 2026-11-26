@@ -16,7 +16,7 @@ import sqlite3
 import time
 
 from .omo_prompt import SYSTEM
-from . import omo_dossiers, omo_events, omo_misses, omo_stalks
+from . import omo_dossiers, omo_events, omo_misses, omo_stalks, omo_summary
 from ..desk import fomo_reader as FR
 
 BOOK = 'omo-1'
@@ -298,6 +298,7 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
             elif source == 'scanner':
                 source_counts['scanner'] += 1
         package.update(at=now, book_id=BOOK, on_break=on_break, remember=memory, triggers=list(triggers))
+        package['self_summary'] = omo_summary.latest(conn)
         doc['candidates_preview'] = [{key: _text(candidate.get(key), cap) for key, cap in PREVIEW_FIELDS}
                                      for candidate in candidates[:PREVIEW_LIMIT]]
         doc['candidate_observations'] = [
@@ -395,6 +396,13 @@ def main():
                 omo_stalks.sync(conn, now)
                 runtime.sample_reviews(conn, now)
                 runtime.poll_events(queue, time.time())
+                if omo_summary.due(conn, time.time()):
+                    try:
+                        omo_summary.run(conn, time.time(), runtime.reason,
+                                        fills=omo_runtime._recent_fills(runtime.paper['ledger_db'], time.time()),
+                                        ledger_db=runtime.paper.get('ledger_db'))
+                    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+                        LOG.warning('omo_summary_failed %s', type(exc).__name__)
                 report = None
                 now = time.time()
                 triggers = queue.due(now, interval)
