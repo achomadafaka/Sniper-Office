@@ -119,6 +119,16 @@ def lane_strategies(lane):
     return guarded(fn)
 
 
+@guarded
+def strategy_results(tools, feed, led, pol, role, now, strategy_id):
+    if not isinstance(strategy_id, str) or not 1 <= len(strategy_id) <= 200 or strategy_id != strategy_id.strip():
+        return refused('strategy_id_invalid')
+    rows = ST.results(led, strategy_id=strategy_id)['strategies']
+    if not rows:
+        return unknown('strategy_unknown')
+    return out(dict(state='known', strategy=rows[0]))
+
+
 def lane_register(lane):
     def fn(tools, feed, led, pol, role, now, **raw):
         res = ST.register(led, role, lane, raw, now)
@@ -741,6 +751,8 @@ TOOLS = (
      ('news', 'review_add', 'Coach: record a desk review and priorities.', dict(review=S, priorities=S), ['review'], review_add),
      ('news', 'video_rule_add', 'Record a trading rule read from a public video page (its https url, title, the rule in your words) as a paper rule under test.', dict(rule_text=S, source_url=S, title=S, instrument=S), ['rule_text'], video_rule_add),
      ('news', 'video_rules', 'Recorded video rules.', {}, [], video_rules),
+     ('office', 'strategy_results', 'Paper status and results for one exact strategy ID: settled and open counts, net returns in percent of margin, verdict, and any registered test or kill criteria.',
+      dict(strategy_id=S), ['strategy_id'], strategy_results),
      ('office', 'lane_halt', 'Coordinator: halt or resume one lane book (book_id, action halt|resume, reason). A halted book refuses every new order with book_halted; open positions keep running. Recorded as an event.',
       dict(book_id=S, action=dict(S, enum=['halt', 'resume']), reason=S), ['book_id', 'action', 'reason'], lane_halt)]
 )

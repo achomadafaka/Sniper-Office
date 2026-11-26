@@ -432,3 +432,35 @@ def test_tracker_history_pages_closed_windows_of_comparable_length_with_hourly_c
     pages = [call('tracker_history', FakeTools(tmp), handle='elonmusk', window_h=48, page=p)[0] for p in range(d['pages'])]
     assert sum(len(p['windows']) for p in pages) == 6 and all(len(json.dumps(p)) < 16000 for p in pages)
     assert call('tracker_history', FakeTools(tmp), handle='elonmusk', window_h=168)[0]['comparable_n'] == 1
+
+
+@pytest.mark.parametrize('role,sid', [
+    ('pm_trader', 'pm-news-scalp'),
+    ('perps_trader', 'perps-level-break'),
+    ('stocks_trader', 'stock-level-break'),
+])
+def test_strategy_results_returns_exact_id_for_each_trader(dbs, role, sid):
+    _, _, tmp = dbs
+    tools = FakeTools(tmp, role=role)
+    doc, err = call('strategy_results', tools, strategy_id=sid)
+    assert not err and doc['state'] == 'known'
+    assert doc['strategy']['strategy_id'] == sid and doc['strategy']['settled_n'] == 0
+    missing, err = call('strategy_results', tools, strategy_id='no-such-id')
+    assert err and missing['reason'] == 'strategy_unknown'
+
+
+def test_strategy_results_retains_registered_summary_and_open_counts(dbs):
+    feed, _, tmp = dbs
+    put_perp(feed)
+    tools = FakeTools(tmp, role='perps_trader')
+    registered, err = call('perp_strategy_register', tools, hypothesis='test pullback', entry_rule='paper',
+                           exit_rule='rails', kill_criterion='negative mean', min_n=20, kill_mean_lt=0)
+    assert not err
+    sid = registered['strategy_id']
+    filled, err = call('perp_order', tools, coin='BTC', side='long', margin_usd=20, leverage=2,
+                       tp_pct=4, sl_pct=2, strategy=sid, **PLAN)
+    assert not err and filled['state'] == 'filled'
+    doc, err = call('strategy_results', tools, strategy_id=sid)
+    assert not err
+    row = doc['strategy']
+    assert (row['owner'], row['min_n'], row['kill_mean_lt'], row['open_n'], row['settled_n']) == ('perps_trader', 20, 0, 1, 0)

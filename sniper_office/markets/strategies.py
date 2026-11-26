@@ -123,19 +123,39 @@ def verdict(n, mean):
     return 'works' if mean > EVEN_BAND else 'does not work' if mean < -EVEN_BAND else 'even'
 
 
-def results(led, lane=None):
+def results(led, lane=None, *, strategy_id=None):
     """Per strategy: records, settled count, mean result in percent of margin (net of both fees and funding), open count, verdict. Totals are per lane, never added across lanes."""
     rows = {}
-    specs = {**STRATEGIES, **{r['strategy_id']: dict(name=r['hypothesis'][:60], book=r['lane'], status=r['status'], thesis=r['hypothesis'], entry=r['entry_rule'], exit=r['exit_rule'], fails_when=r['kill_criterion'],
-                                                     owner=r['owner_role'], min_n=r['min_n'], kill_mean_lt=r['kill_mean_lt'], kill_winrate_lt=r['kill_winrate_lt'], retired_at=r['retired_at'],
-                                                     retired_stats=json.loads(r['stats_json']) if r['stats_json'] else None, **test_status(led, r['strategy_id'])) for r in led.execute('SELECT * FROM bk_strategies')}}
-    for p in led.execute('SELECT * FROM bk_positions' + (' WHERE lane=?' if lane else ''), (lane,) if lane else ()).fetchall():
+    base_id = strategy_id.partition('@')[0] if strategy_id is not None else None
+    registry_sql = 'SELECT * FROM bk_strategies'
+    args = (base_id,) if base_id is not None else ()
+    if base_id is not None:
+        registry_sql += ' WHERE strategy_id=?'
+    specs = STRATEGIES.copy() if base_id is None else {base_id: STRATEGIES[base_id]} if base_id in STRATEGIES else {}
+    for r in led.execute(registry_sql, args):
+        specs[r['strategy_id']] = dict(
+            name=r['hypothesis'][:60], book=r['lane'], status=r['status'], thesis=r['hypothesis'],
+            entry=r['entry_rule'], exit=r['exit_rule'], fails_when=r['kill_criterion'], owner=r['owner_role'],
+            min_n=r['min_n'], kill_mean_lt=r['kill_mean_lt'], kill_winrate_lt=r['kill_winrate_lt'],
+            retired_at=r['retired_at'], retired_stats=json.loads(r['stats_json']) if r['stats_json'] else None,
+            **test_status(led, r['strategy_id']))
+    clauses, bindings = [], []
+    if lane is not None:
+        clauses.append('lane=?')
+        bindings.append(lane)
+    if base_id is not None:
+        clauses.append('strategy_id=?')
+        bindings.append(base_id)
+    positions = 'SELECT * FROM bk_positions' + (' WHERE ' + ' AND '.join(clauses) if clauses else '')
+    for p in led.execute(positions, bindings):
         sid = p['strategy_id'] or 'unclassified'
         if sid in rules.CATALOG and p['book_id'] != rules.BOOKS[p['lane']]:
             original, sid = sid, sid + '@' + p['book_id']
             specs[sid] = {**specs.get(original, {}), 'owner': p['book_id'], 'status': 'manual copy',
                           'min_n': None, 'kill_mean_lt': None, 'fails_when': None, 'retired_at': None,
                           'retired_stats': None}
+        if strategy_id is not None and sid != strategy_id:
+            continue
         row = rows.setdefault(sid, dict(strategy_id=sid, **{k: specs.get(sid, {}).get(k) for k in KEYS}, settled=[], open=0))
         row['book'] = row['book'] or p['lane']
         if p['status'] == 'closed':
@@ -144,7 +164,7 @@ def results(led, lane=None):
             row['open'] += 1
     out, totals = [], {}
     for sid, spec in specs.items():
-        if (not lane or spec['book'] == lane) and sid not in rows:
+        if (strategy_id is None or sid == strategy_id) and (not lane or spec['book'] == lane) and sid not in rows:
             rows[sid] = dict(strategy_id=sid, **{k: spec.get(k) for k in KEYS}, settled=[], open=0)
     for row in rows.values():
         s = row.pop('settled')
