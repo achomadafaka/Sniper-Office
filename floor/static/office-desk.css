@@ -898,10 +898,24 @@
 @media (min-width: 1051px) {
   #office-desk .od-floor-view .vo-board-wall:not(:empty) { height: 57px; }
 }
-.od-target-pips .od-pip-unknown { border-style: dashed; opacity: .7; }
 @media (min-width: 1600px) {
   #office-desk .od-floor-view .od-floor-room .od-room-open { font-size: 18px; }
   .od-game-speech { font-size: 14px; line-height: 18px; }
 }
 /* Moving stations stay in the stage and never extend the mobile scroll area. */
 #office-desk .od-floor-view .od-grid { overflow: clip; }
+
+#office-desk .od-floor-view .od-game-figure .vo-agent-status {
+  white-space: nowrap; overflow-wrap: normal; max-width: none;
+}
+#office-desk .od-floor-view .od-merged-room {
+  align-self: start; margin-top: 4px; padding: 1px 5px; font-size: 13px;
+}
+@media (min-width: 1051px) {
+  #office-desk .od-floor-view .od-grid[data-room-count="6"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+#office-desk .od-floor-view .od-grid[data-room-count="7"] > :last-child {
+  grid-column: span 2;
+}

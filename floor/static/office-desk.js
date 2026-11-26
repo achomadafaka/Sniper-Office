@@ -119,8 +119,8 @@
     for (const item of grid.querySelectorAll('[data-sleep-until]')) {
       const seconds = Math.max(0, Math.ceil(Number(item.dataset.sleepUntil) - now / 1000));
       item.textContent = seconds === 0 ? 'Sleep ended' : seconds >= 3600
-        ? 'Sleeping · ' + Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm'
-        : 'Sleeping · ' + Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's';
+        ? 'Sleep ' + Math.floor(seconds / 3600) + 'h' + Math.floor(seconds % 3600 / 60) + 'm'
+        : 'Sleep ' + Math.floor(seconds / 60) + 'm' + (seconds % 60) + 's';
     }
   }
   function seatState(row) {
@@ -132,18 +132,13 @@
   const sentences = new Intl.Segmenter('en', {granularity: 'sentence'});
   const statement = text => text && (/[.!?]$/.test(text) ? text : text + '.');
   function actionOptions(row, thought) {
-    const options = [...sentences.segment(thought)].map(part => part.segment.trim()).filter(Boolean);
-    const useful = options.find(sentence => sentence.length >= 16) ?? options[0];
+    const options = [...sentences.segment(thought)].map(part => part.segment.trim())
+      .filter(line => /^["“‘'(]*[\p{Lu}\d]/u.test(line) && /[.!?]["”’')]*$/.test(line) && !/(?:…|\.\.\.)$/.test(line))
+      .reverse();
     const tool = clean(row.current_tool);
-    if (!useful && !tool && !seatState(row)) {
-      const at = data.seats?.[row.role]?.last_at ?? row.last_output?.at;
-      return [Number.isFinite(at) ? 'Idle since ' + localClock(at) : 'No activity since restart'];
-    }
-    return [...new Set([
-      statement(useful?.split(/;\s/)[0]), useful, statement(useful?.split(/:\s/)[0]),
-      statement(tool ? toolLabel(tool) : ''), ...options.slice(1),
-      thought ? 'Work recorded.' : '',
-    ].filter(Boolean))];
+    const at = row.last_activity_at ?? data.seats?.[row.role]?.last_at ?? row.last_output?.at;
+    return [...options, statement(tool ? toolLabel(tool) : ''),
+      Number.isFinite(at) ? 'Last active at ' + localClock(at) + '.' : ''].filter(Boolean);
   }
   let activityLines = [];
   function fitActions() {
@@ -167,22 +162,22 @@
       : /^(work )?outputs?$/i.test(unit) ? 'outputs'
       : /^(mails?|messages?)$/i.test(unit) ? 'mails'
       : ({calls: 'news_call', briefs: 'brief', strategies: 'strategy', reviews: 'review'})[unit.toLowerCase()];
-    const count = today[key] ?? today.by_kind?.[key];
-    const shortUnit = unit.length <= 27 ? unit : '';
-    const wording = Number.isInteger(count) ? count + ' of ' + target.count + ' ' + unit
-      : shortUnit ? 'Target: ' + target.count + ' ' + shortUnit : 'Target from Head';
+    if (!key) return null;
+    const count = ['orders', 'outputs', 'mails'].includes(key) ? today[key]
+      : today.by_kind ? (today.by_kind[key] ?? 0) : null;
+    if (!Number.isInteger(count)) return null;
+    const wording = count + '/' + target.count + ' ' + unit;
     const panel = el('div', null, 'od-seat-target');
     panel.append(el('span', wording));
     if (target.count > 0) {
       const bar = el('span', null, 'od-target-pips');
       bar.setAttribute('role', 'progressbar');
-      const measured = Number.isInteger(count);
-      bar.setAttribute('aria-label', measured ? wording : 'Head target recorded, progress unavailable');
+      bar.setAttribute('aria-label', wording);
       bar.setAttribute('aria-valuemax', String(target.count));
-      if (measured) bar.setAttribute('aria-valuenow', String(Math.min(count, target.count)));
+      bar.setAttribute('aria-valuenow', String(Math.min(count, target.count)));
       const n = Math.min(8, target.count);
       for (let i = 0; i < n; i++) bar.append(el('i', null,
-        !measured ? 'od-pip-unknown' : i < Math.floor(n * count / target.count) ? 'od-pip-done' : ''));
+        i < Math.floor(n * count / target.count) ? 'od-pip-done' : ''));
       panel.append(bar);
     }
     return panel;
@@ -660,6 +655,7 @@
     if (row.status !== 'working') return seatHome[row.role];
     const tool = row.current_tool ?? '';
     if (/^(pm_|perp_|stock_|paper_|book_view|results_view|office_books)/.test(tool)) return 'trading';
+    if (tool === 'story_debate') return 'debate';
     if (/^story_|^news_/.test(tool)) return 'newsroom';
     if (/^explorer_|^wallet_/.test(tool)) return 'explorer';
     if (/^review_|^lesson_|^skill_/.test(tool)) return 'coach';
@@ -691,7 +687,10 @@
     figureName.textContent = {head: 'Head', perps_trader: 'Perps'}[row.role] ?? seatName(row.role);
     const state = station.querySelector('.vo-agent-status');
     state.textContent = seatState(row) || 'Idle';
-    if (row.status === 'sleeping' && Number.isFinite(row.sleep_until)) state.dataset.sleepUntil = row.sleep_until;
+    if (row.status === 'sleeping' && Number.isFinite(row.sleep_until)) {
+      state.dataset.sleepUntil = row.sleep_until;
+      state.title = state.textContent;
+    }
     const hit = el('button', null, 'od-figure-hit');
     hit.type = 'button';
     hit.setAttribute('aria-label', 'Details for ' + seatName(row.role));
@@ -732,7 +731,11 @@
     }
     activityLines = [];
 
-    grid.replaceChildren(...stage.map(room => {
+    const merged = new Map([['debate', 'newsroom'], ['explorer', 'research']]
+      .filter(([room, parent]) => locations.has(room) && !locations.get(room).length && locations.has(parent)));
+    const visible = stage.filter(room => !merged.has(room.id));
+    grid.dataset.roomCount = visible.length;
+    grid.replaceChildren(...visible.map(room => {
       const tile = el('article', null, 'od-tile od-floor-room');
       tile.dataset.tile = room.id;
       if (changedRooms.has(room.id)) tile.classList.add('od-new-event');
@@ -772,6 +775,14 @@
         tile.append(mapLink);
       }
 
+      for (const [id, parent] of merged) {
+        if (parent !== room.id) continue;
+        const link = el('button', rooms.get(id).title, 'od-merged-room');
+        link.type = 'button';
+        link.dataset.room = id;
+        link.addEventListener('click', () => open(id, link));
+        tile.append(link);
+      }
       const roomBadge = askBadge(room.seats ?? []);
       if (roomBadge) tile.append(roomBadge);
       tile.addEventListener('click', event => {
