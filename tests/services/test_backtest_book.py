@@ -36,3 +36,26 @@ def test_round_trip_matches_paper_book():
     [trade] = result["trades"]
     for name in ("entry_price", "exit_price", "entry_fee", "exit_fee", "funding_paid", "realized"):
         assert trade[name] == pytest.approx(expected[name])
+
+
+def test_intrabar_stop_wins_when_stop_and_target_touch():
+    bars = [Bar("BTC", 60, 120, 100, 100, 100, 100, 1),
+            Bar("BTC", 120, 180, 100, 135, 90, 105, 1)]
+    entry = dict(side="long", margin_usd=25, leverage=3, sl_pct=5, tp_pct=10)
+    result = run(bars, lambda at, completed: {120: {"BTC": entry}}.get(at, {}),
+                 terms=lambda symbol, at: (0, 20))
+    [trade] = result["trades"]
+    assert trade["exit_reason"] == "stop_loss"
+    assert trade["exit_at"] == 180
+    assert trade["exit_price"] == pytest.approx(trade["entry_price"] * 0.95)
+
+
+def test_intrabar_liquidation_uses_the_paper_liquidation_price():
+    bars = [Bar("BTC", 60, 120, 100, 100, 100, 100, 1),
+            Bar("BTC", 120, 180, 100, 101, 20, 100, 1)]
+    entry = dict(side="long", margin_usd=25, leverage=5, sl_pct=5, tp_pct=10)
+    result = run(bars, lambda at, completed: {120: {"BTC": entry}}.get(at, {}),
+                 terms=lambda symbol, at: (0, 20))
+    [trade] = result["trades"]
+    assert trade["exit_reason"] == "liquidated"
+    assert trade["exit_price"] == pytest.approx(B.perp_liq_price(trade["entry_price"], "long", 5, 20))

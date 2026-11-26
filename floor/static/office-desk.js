@@ -459,6 +459,8 @@
     }
     const ordered = field => books.flatMap(book => book[field]);
     const strategies = data.mk?.strategies?.strategies;
+    const backtests = data.mk?.strategies?.backtests;
+    const backtestRows = backtests?.rows?.filter(row => !lane || row.lane === lane);
     const strategyNames = new Map((strategies ?? []).map(row => [row.strategy_id, row.name]));
     const opens = ordered('open').sort((a, b) => b.opened - a.opened);
     const closes = ordered('closes').sort((a, b) => b.closed - a.closed);
@@ -479,12 +481,17 @@
         row => [row.book, row.label, row.side, row.entry, row.exit, amount(row.net), clock(row.closed),
           strategyNames.get(row.strategy) ?? row.strategy, coinTrace(row)], row => row.id),
       deskTable('Strategies', Array.isArray(strategies) ? 'No strategies recorded.' : 'Strategy results unavailable.',
-        ['Name', 'Lane', 'Owner', 'Status', 'Settled trades', 'Open trades', 'Win rate', 'Sum of net returns (% of margin)'],
+        ['Name', 'Lane', 'Owner', 'Status', 'Backtest', 'Settled trades', 'Open trades', 'Win rate', 'Sum of net returns (% of margin)'],
         strategies?.filter(row => !row.owner || activeRoles().has(row.owner)).filter(row => row.book !== 'stocks' && (!lane || row.book === lane))
           .sort((a, b) => Number(Boolean(b.owner)) - Number(Boolean(a.owner))),
         row => [row.name ?? row.strategy_id, row.book, row.owner ? seatName(row.owner) : null, row.status ?? 'Catalog',
-          row.settled_n, row.open_n, row.settled_n > 0 ? returnPct(100 * row.wins / row.settled_n) : 'Unscored',
+          row.backtest_status, row.settled_n, row.open_n, row.settled_n > 0 ? returnPct(100 * row.wins / row.settled_n) : 'Unscored',
           row.settled_n > 0 ? returnPct(row.settled_sum_pct) : 'No closes'], row => row.book + ':' + row.strategy_id),
+      deskTable('Backtests', backtests?.state === 'known' ? 'No backtests recorded.' : 'Backtest history unavailable.',
+        ['Symbols', 'Owner', 'Holdout trades', 'Mean net return', 'Verdict', 'Equity curve'],
+        backtestRows, row => [row.symbols.join(', '), seatName(row.role), row.stats.n,
+          Number.isFinite(row.stats.mean_return) ? returnPct(100 * row.stats.mean_return) : null,
+          row.verdict, window.OfficeBacktestCurve?.(row)], row => row.id),
     );
     limitTables(records, 'desk-records');
   }

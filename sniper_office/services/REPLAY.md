@@ -14,12 +14,14 @@ fresh assessment after inspecting a previous holdout. Workbook files contain
 every fold, each trade, a verdict and a separate equity SVG. Profit factor,
 Sharpe, Sortino and cost share can be null when sample data do not define them.
 
-The replay executor supports native perpetual candles. Opens and closes are
-mark observations for the paper risk engine. Candle extremes do not establish a
-sequence of intrabar stops or liquidation. PM price history, closing-line
+Execution is perps only. Opens handle gaps. A completed candle's range can
+prove a stop, liquidation or target was touched. When a stop and a target
+share a candle, the stop wins. The fill time is the candle's completion time
+when the exact intrabar time is unknown. PM price history, closing-line
 samples and stock candles remain research inputs. No historical quotes are
 manufactured from midpoint or OHLC data. Coverage must include past funding
 and leverage terms, every symbol and a flat end to support a tested receipt.
+Registration requires the minimum holdout trade count and positive mean net return.
 
 ## Service configuration
 

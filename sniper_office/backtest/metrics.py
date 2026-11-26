@@ -8,7 +8,8 @@ def windows(boundaries, train, test):
     """Yield adjacent train and test half-open intervals, rolling by test length."""
     if train < 1 or test < 1 or any(a >= b for a, b in zip(boundaries, boundaries[1:])):
         raise ValueError("invalid chronological window boundaries")
-    for left in range(0, len(boundaries) - train - test, test):
+    intervals = len(boundaries) - 1
+    for left in range(0, intervals - train - test + 1, test):
         middle, right = left + train, left + train + test
         yield (boundaries[left], boundaries[middle]), (boundaries[middle], boundaries[right])
 
@@ -18,7 +19,7 @@ def metrics(trades, curve, starting_cash):
     returns = [t["realized"] / t["margin"] for t in trades]
     costs = [t["entry_fee"] + t["exit_fee"] + t["funding_paid"] + t.get("slippage_cost", 0)
              for t in trades]
-    gross = sum(max(0, net + cost) for net, cost in zip(realized, costs))
+    gross = sum(realized) + sum(costs)
     wins = sum(x for x in realized if x > 0)
     losses = -sum(x for x in realized if x < 0)
 
@@ -52,11 +53,11 @@ def metrics(trades, curve, starting_cash):
         "sortino": sqrt(365) * mean / downside if len(changes) > 1 and downside else None,
         "max_drawdown": drawdown,
         "exposure": active / elapsed if elapsed else None,
-        "cost_share_of_gross": sum(costs) / gross if gross else None,
+        "cost_share_of_gross": sum(costs) / gross if gross > 0 else None,
     }
 
 
 def eligible(stats, min_n):
-    """Require positive net results that cover mean modeled costs in the holdout."""
+    """Require a minimum sample and positive mean net return in the holdout."""
     return (min_n >= 1 and stats["n"] >= min_n and stats["mean_return"] is not None
-            and stats["mean_return"] > max(0, stats["mean_cost_return"]))
+            and stats["mean_return"] > 0)

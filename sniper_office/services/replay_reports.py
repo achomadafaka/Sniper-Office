@@ -104,9 +104,9 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n):
     cost_stats = metrics(trades, combined, starting_cash)
     complete = all(run["coverage_complete"] for run in sampled)
     passed = complete and eligible(cost_stats, min_n)
-    verdict = ("Holdout cleared the sample and modeled cost thresholds." if passed else
+    verdict = ("Holdout met the minimum trade count with positive mean net return." if passed else
                "Holdout coverage is incomplete." if not complete else
-               "Holdout did not clear the sample and modeled cost thresholds.")
+               "Holdout needs the minimum trade count and positive mean net return.")
     return {
         "symbols": symbols, "code_sha256": hashlib.sha256(code).hexdigest(),
         "folds": folds, "out_of_sample": cost_stats, "equity_curve": combined, "coverage_complete": complete,

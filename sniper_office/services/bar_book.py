@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import json
+from math import inf, nextafter
 
 from sniper_office.backtest import replay
 from sniper_office.markets import books as B, common as C
@@ -14,8 +15,8 @@ REQUIRED = {"side", "margin_usd", "leverage", "sl_pct", "tp_pct"}
 def run(bars, on_bar, *, terms, policy=None):
     """Replay orders on a private ledger, with point-in-time funding and leverage.
 
-    Marks and automatic exits use the candle open and close. The unknown
-    intrabar path cannot establish when a stop or liquidation was touched.
+    Opening observations handle gaps. At completion, the known range can
+    trigger a rail, using the adverse rail first when the order is ambiguous.
     """
     with closing(C.connect(":memory:", C.LEDGER_SCHEMA)) as ledger, closing(
         C.connect(":memory:", C.FEED_SCHEMA)
@@ -30,22 +31,37 @@ def run(bars, on_bar, *, terms, policy=None):
         curve = []
         positions_sql = "SELECT * FROM bk_positions WHERE status='open'"
 
-        def mark(at, symbol, price):
+        def positions(symbol):
+            return ledger.execute(positions_sql + " AND instrument=?",
+                                  ("hyperliquid:" + symbol,)).fetchall()
+
+        def quote_at(at, symbol, price, mark):
             funding, max_leverage = terms(symbol, at)
             feed.execute("DELETE FROM mk_perp_ticks WHERE venue='hyperliquid' AND coin=?",
                          (symbol,))
             feed.execute(
                 "INSERT INTO mk_perp_ticks(venue,coin,mark,mid,funding,funding_h,"
                 "max_leverage,source,fetched_at) VALUES ('hyperliquid',?,?,?, ?,1,?,'replay',?)",
-                (symbol, price, price, funding, max_leverage, at),
+                (symbol, mark, price, funding, max_leverage, at),
             )
-            for pos in ledger.execute(positions_sql + " AND instrument=?",
-                                      ("hyperliquid:" + symbol,)).fetchall():
-                with C.txn(ledger):
-                    B.step(ledger, feed, pos, at, pol)
+
+        def step(pos, at):
+            with C.txn(ledger):
+                B.step(ledger, feed, pos, at, pol)
+
+        def mark(at, symbol, price):
+            quote_at(at, symbol, price, price)
+            for pos in positions(symbol):
+                step(pos, at)
 
         def completed(at, bars):
             for bar in bars:
+                for pos in positions(bar.symbol):
+                    if (trigger := intrabar_price(pos, bar, pol)) is not None:
+                        # The model knows the range now. Use its triggering price
+                        # for the rail while accruing funding at the observed close.
+                        quote_at(at, bar.symbol, trigger, bar.close)
+                        step(pos, at)
                 mark(at, bar.symbol, bar.close)
             return on_bar(at, bars)
 
@@ -61,9 +77,7 @@ def run(bars, on_bar, *, terms, policy=None):
 
         def fill(at, symbol, price, order):
             if order == "close":
-                positions = ledger.execute(positions_sql + " AND instrument=?",
-                                           ("hyperliquid:" + symbol,)).fetchall()
-                for pos in positions:
+                for pos in positions(symbol):
                     B.manual_exit(ledger, feed, pos["pos_id"], BOOK, "replay", at, pol)
             elif isinstance(order, dict) and order.keys() == REQUIRED:
                 B.place(ledger, feed, BOOK, "perps", {
@@ -90,3 +104,19 @@ def run(bars, on_bar, *, terms, policy=None):
         refusals = ledger.execute("SELECT count(*) FROM bk_events WHERE kind='refused'").fetchone()[0]
         return {"trades": trades, "equity_curve": curve, "refusals": refusals,
                 "price_model": "bar_open_close", "starting_cash": pol["start_cash"]}
+
+
+def intrabar_price(pos, bar, pol):
+    """Choose the first modeled observation that can trigger the paper engine."""
+    long = pos["side"] == "long"
+    adverse, favorable = (bar.low, bar.high) if long else (bar.high, bar.low)
+    adverse_px = B.exit_price(pos, {"price": adverse}, pol)
+    favorable_px = B.exit_price(pos, {"price": favorable}, pol)
+    mult = B.exit_price(pos, {"price": 1}, pol)
+    if (adverse_px <= pos["liq_price"] if long else adverse_px >= pos["liq_price"]):
+        return adverse
+    if (adverse_px <= pos["sl_price"] if long else adverse_px >= pos["sl_price"]):
+        return nextafter(pos["sl_price"] / mult, -inf if long else inf)
+    if (favorable_px >= pos["tp_price"] if long else favorable_px <= pos["tp_price"]):
+        return nextafter(pos["tp_price"] / mult, inf if long else -inf)
+    return None

@@ -111,7 +111,7 @@ TOOLS = (
      dict(PROPERTIES, venue=S, after={"type": "array"},
           dataset=dict(S, enum=["outcome_prices", "sports_lines", *A.SOURCES])), REQUIRED, history_read),
     ("backtest_run", "Replay a workspace Python Strategy(params). on_bar(ctx) receives only completed bars. "
-     "This version executes native perpetual candle strategies. Files and verdict are host-scored.",
+     "Execution is perps only, using native perpetual candles. Files and verdict are host-scored.",
      dict(PROPERTIES, path_to_strategy_file=S, params=O, sweep={"type": "array", "items": O},
           train=I, test=I, min_n=I), ["path_to_strategy_file", *REQUIRED], backtest_run),
 )
