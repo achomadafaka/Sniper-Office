@@ -105,7 +105,7 @@
 
   const hasSeat = (d, role) => Array.isArray(d.desk_now?.seats)
     ? d.desk_now.seats.some(seat => seat.role === role) : Boolean(d.seats?.[role]);
-  const traderRole = {polymarket: 'pm_trader', perps: 'perps_trader', stocks: 'stocks_trader'};
+  const traderRole = {polymarket: 'pm_trader', perps: 'perps_trader', stocks: 'perps_trader'};
   const staffedLane = (d, lane) => hasSeat(d, traderRole[lane]);
   const staffedBooks = d => (d.mk?.paper_labs?.books ?? []).filter(book => staffedLane(d, book.lane));
 
@@ -258,6 +258,13 @@
   // ---- rooms
   const noMarkets = (d, key) => section('Markets', el('p', 'Unknown: ' + (d.mkUnknown?.[key] ?? d.mk?.[key]?.reason
     ?? (d.mk ? 'this room source could not be read.' : 'the markets database is not readable.'))));
+  function newsCalls(d) {
+    const n = d.mk?.newsroom;
+    return [
+      T('News calls (forced picks with a control arm)', n?.news_calls, CALL_COLS, 'No news calls yet.'),
+      T('Calls on stories', n?.calls, [['Market', r => r.label ?? r.instrument], ['Side', r => r.side], ['Entry', r => px(r.entry_price)], ['Live', r => r.live?.state === 'unknown' ? 'unpriced' : money(r.live?.value)], ['Unrealized', r => colored(usd(r.live?.unrealized), r.live?.unrealized)], ['Lane', r => r.lane]], 'No position names a story.'),
+    ];
+  }
   function newsroom(d) {
     const n = d.mk?.newsroom;
     if (n?.state === 'unknown' || !Array.isArray(n?.wire)) return [noMarkets(d, 'newsroom')];
@@ -267,8 +274,6 @@
       T('Stories', n.wire, [['When', r => when(r.fetched_at)], ['Source', r => r.source], ['Story', r => short(r.title, 200)], ['Routed to', r => r.routes.map(x => x.room + ' ' + Math.round(x.score)).join(', ') || 'not routed'], ['Also from', r => r.also_from?.length ? r.also_from.join(', ') : null]],
         'No stories fetched yet.', r => r.news_id),
       section('Debates', ...(debated.length ? debated.map(([id, turns]) => { const box = block(el('h4', short(titleOf(id), 120))); for (const t of turns) box.append(line(nameOf(t.role), t.stance, short(t.text, 400), ageText(t.at))); return box; }) : [el('p', 'No story debates recorded yet.')])),
-      T('News calls (forced picks with a control arm)', n.news_calls, CALL_COLS, 'No news calls yet.'),
-      T('Calls on stories (open positions naming a story)', n.calls, [['Market', r => r.label ?? r.instrument], ['Side', r => r.side], ['Entry', r => px(r.entry_price)], ['Live', r => r.live?.state === 'unknown' ? 'unpriced' : money(r.live?.value)], ['Unrealized', r => colored(usd(r.live?.unrealized), r.live?.unrealized)], ['Lane', r => r.lane]], 'No open position names a story.'),
       Array.isArray(n.sources) ? T('News sources', n.sources, [['Source', r => r.source], ['Newest story', r => ageOf(r.age_s)], ['Stories, 24 h', r => r.n_24h]], 'No source has a story.') : null,
       T('Feeds', n.feeds, [['Feed', r => r.feed], ['Age', r => ageOf(r.age_s)], ['OK', r => feedState(r) === 'ok' ? 'yes' : feedState(r) === 'external' ? 'external block' : 'NO'], ['Detail', r => feedLabel(r) ?? short(r.detail, 100)]], 'No feed has reported.'),
     ];
@@ -514,6 +519,8 @@
       c ? T('Timed jobs (markets)', c.jobs, [['Job', r => r.name], ['Every', r => r.every_s + ' s']], 'No jobs.') : null,
       c ? section('Universe', line(Object.entries(c.universe ?? {}).map(([k, v]) => human(k) + ' ' + v).join(' · '))) : null,
       haltPanel(d),
+      section('Prediction market records', ...newsCalls(d), laneSection(d, 'polymarket', 'PM paper')),
+      section('Sports edges', ...sports(d)),
       c ? T('Book events', c.events, [['When', r => when(r.at)], ['Book', r => r.book_id], ['Kind', r => r.kind], ['Detail', eventDetail]], 'No event yet.') : null,
       c ? T('Operator notes', c.operator_chat, [['When', r => when(r.at)], ['From', r => r.sender],
         ['To', r => r.to_role ?? 'All seats'], ['Text', r => short(r.text, 300)],
@@ -625,7 +632,7 @@
     if (id === 'explorer') sections.push(T('Explorer briefs' + archive, history.explorer,
       [['When', r => when(r.at)], ['By', r => nameOf(r.role)], ['Topic', r => r.topic],
         ['Notebook', r => short(r.notebook, 500)]], 'No archived briefs.', r => r.id));
-    if (id === 'paper-labs') sections.push(T('Cashless news calls' + archive, history.calls,
+    if (id === 'control') sections.push(T('Cashless news calls' + archive, history.calls,
       [['When', r => when(r.at)], ['Market', r => r.question], ['Side', r => r.side],
         ['Entry ask', r => cents(r.entry_ask)]], 'No archived calls.', r => r.call_id));
     return sections;

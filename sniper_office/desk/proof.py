@@ -84,11 +84,13 @@ def _row(conn, office, ledgers, raw):
                 fill=fill, outcome=outcome, fomo=_fomo(decision.get('network_id'), decision.get('mint')))
 
 
-def page(path, office_path, ledger_paths, *, before=None, limit=20):
+def page(path, office_path, ledger_paths, *, before=None, limit=20, book_id=None):
     """Newest sealed decisions first, paged by the immutable decision sequence."""
     if type(limit) is not int or not 1 <= limit <= 50 or before is not None and (
             type(before) is not int or not 1 <= before <= MAX_CURSOR):
         raise ValueError('proof_page_invalid')
+    if book_id is not None and (not isinstance(book_id, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', book_id)):
+        raise ValueError('proof_book_invalid')
     with ExitStack() as stack:
         conn = _open(stack, path)
         if conn is None:
@@ -103,9 +105,17 @@ def page(path, office_path, ledger_paths, *, before=None, limit=20):
                     pass
             return dict(state='unknown', reason='seal_store_unavailable', rows=[], next_before=None)
         try:
-            clause, args = ('', ()) if before is None else (' WHERE seq<?', (before,))
+            clauses, args = [], []
+            if before is not None:
+                clauses.append('seq<?')
+                args.append(before)
+            if book_id is not None:
+                # The request epoch is the coin-book identity captured before queueing.
+                clauses.append("CASE WHEN json_valid(preimage) THEN json_extract(preimage, '$.request.epoch_id') END = ?")
+                args.append(book_id)
+            where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
             raw = conn.execute('SELECT seq,request_id,version,sha256,nonce,preimage FROM seals'
-                               + clause + ' ORDER BY seq DESC LIMIT ?', (*args, limit + 1)).fetchall()
+                               + where + ' ORDER BY seq DESC LIMIT ?', (*args, limit + 1)).fetchall()
         except sqlite3.Error:
             return dict(state='unknown', reason='seal_store_unavailable', rows=[], next_before=None)
         if not raw:
@@ -113,4 +123,7 @@ def page(path, office_path, ledger_paths, *, before=None, limit=20):
         office = _open(stack, office_path)
         ledgers = [_open(stack, p) for p in dict.fromkeys(ledger_paths)]
         rows = [_row(conn, office, ledgers, entry) for entry in raw[:limit]]
+        if book_id is not None:
+            for row in rows:
+                row['book_id'] = book_id
         return dict(state='known', rows=rows, next_before=raw[limit - 1][0] if len(raw) > limit else None)

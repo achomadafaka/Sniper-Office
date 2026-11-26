@@ -6,8 +6,8 @@ import sqlite3
 from sniper_office.desk import filler, paper, proof, seals
 
 
-def request(rid, at=100, mint='abc'):
-    return dict(request_id=rid, kind='order', epoch_id='epoch', actor_id='scout', at=at,
+def request(rid, at=100, mint='abc', book='epoch'):
+    return dict(request_id=rid, kind='order', epoch_id=book, actor_id='scout', at=at,
         ticket_id='ticket', network_id='solana', mint=mint, pool='pool', order_id=None,
         reason='entry reason', detail_json=json.dumps(dict(plan=dict(thesis='thesis', disproof='invalidate',
         exit_plan='exit'), rails=dict(tp_pct=20), rug=dict(holders=110))))
@@ -69,11 +69,17 @@ def test_route_checks_paging_and_disables_proof_for_public_bind(tmp_path):
     office = str(tmp_path / 'office.db')
     ledger = str(tmp_path / 'ledger.db')
     store = tmp_path / 'seals.db'
-    seals.persist(store, request('one'), {}, {}, verdict='refused', outcome_reason='blocked')
+    for rid, book in [('one', 'omo-1'), ('two', 'scout-1'), ('three', 'omo-1'), ('four', 'scout-1')]:
+        seals.persist(store, request(rid, book=book), [], {}, verdict='refused', outcome_reason='blocked')
     cfg = dict(office_db=office, ledgers=[ledger], host='127.0.0.1')
     gets, _ = routes.routes(cfg, routes.databases(cfg))
     read = gets['/api/office/proof']
-    assert read({'limit':['1']}, 100)['rows'][0]['decision_id'] == 1
+    page = read({'limit':['1']}, 100)
+    assert page['rows'][0]['decision_id'] == page['next_before'] == 3
+    older = read({'before':['3'], 'limit':['1']}, 100)
+    assert older['rows'][0]['decision_id'] == 1 and older['next_before'] is None
+    assert read({'book_id':['scout-1'], 'limit':['1']}, 100)['rows'][0]['decision_id'] == 4
+    assert len(read({'book_id':['all']}, 100)['rows']) == 4
     assert read({'before':['1']}, 100)['rows'] == []
     try:
         read({'limit':['51']}, 100)

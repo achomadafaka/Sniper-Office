@@ -491,8 +491,10 @@ def routes(cfg, dbs):
             return dict(state='unknown', reason='operator_view_only', rows=[], next_before=None)
         before = query.get('before', [None])[0]
         limit = query.get('limit', ['20'])[0]
+        book = query.get('book_id', ['omo-1'])[0]
         return proof.page(seal_store, cfg['office_db'], ledgers,
-                          before=int(before) if before is not None else None, limit=int(limit))
+                          before=int(before) if before is not None else None, limit=int(limit),
+                          book_id=None if book == 'all' else book)
 
     gets = {'/api/office/tool-requests': lambda q, now: tool_requests(cfg['office_db'], now=now),
             '/api/office/proof': decision_proof,

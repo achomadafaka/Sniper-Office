@@ -247,7 +247,12 @@
       panel.append(section);
     }
   }
-  const laneBooks = {polymarket: ['PM paper', 'pm_trader'], perps: ['Perps paper', 'perps_trader']};
+  const marketBooks = [
+    ['Perps paper', 'perps', 'perps-perps_trader'],
+    ['Stocks paper', 'stocks', 'stocks-perps_trader'],
+    ['perps-rules', 'perps', 'perps-rules'],
+    ['stocks-rules', 'stocks', 'stocks-rules'],
+  ];
   const paperStartUsd = 1000; // default start_cash for the floor's markets policy
   const amount = (n, digits = 2) => Number.isFinite(n)
     ? new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: digits}).format(n) : null;
@@ -277,36 +282,39 @@
   function paperBooks(includeCopy = false) {
     const books = [];
     const labs = data.mk?.paper_labs;
-    for (const [lane, [title, role]] of Object.entries(laneBooks)) {
-      if (!activeRoles().has(role)) continue;
-      const sameLane = (labs?.books ?? []).filter(book => book.lane === lane);
-      const orders = data.desk_now?.seats.find(seat => seat.role === role)?.today?.orders;
-      if (!sameLane.length) {
+    for (const [title, lane, id] of marketBooks) {
+      const metadata = data.mk?.control?.books?.find(book => book.lane === lane && book.role === 'perps_trader');
+      const book = labs?.books?.find(row => row.book_id === id
+        || (!id.endsWith('-rules') && row.book_id === metadata?.book_id));
+      if (!book) {
         const empty = Array.isArray(labs?.books);
         books.push({title, lane, start: empty ? paperStartUsd : null, equity: empty ? paperStartUsd : null,
           realized: empty ? 0 : null, today: empty ? 0 : null, unrealized: empty ? 0 : null, orders: empty ? 0 : null,
           open: [], closes: [], empty, known: empty});
         continue;
       }
-      for (const book of sameLane) {
-        const label = sameLane.length === 1 ? title : title + ' · ' + book.book_id;
-        books.push({title: label, start: book.start_cash, equity: book.equity, realized: book.realized_total, today: book.realized_today, lane,
-          unrealized: book.unrealized_total, orders: sameLane.length === 1 ? orders : null, known: true,
-          open: (book.open ?? []).map(row => marketPosition(row, label)),
-          closes: (book.closed_recent ?? []).map(row => marketPosition(row, label))});
-      }
+      const open = (book.open ?? []).map(row => marketPosition(row, title));
+      const closes = (book.closed_recent ?? []).map(row => marketPosition(row, title));
+      const dayStart = data.desk_now?.day_start;
+      const orders = Number.isFinite(dayStart) && (book.closed_n === closes.length || closes[0]?.opened < dayStart)
+        ? [...open, ...closes].filter(row => row.opened >= dayStart).length : null;
+      books.push({title, start: book.start_cash, equity: book.equity, realized: book.realized_total, today: book.realized_today, lane,
+        unrealized: book.unrealized_total, orders, known: true, open, closes, empty: !open.length && book.closed_n === 0});
     }
     const coin = data.sources?.orders;
     const starts = (data.floor?.capital ?? []).filter(row => row.kind === 'initial');
-    const current = starts.filter(row => activeRoles().has('scout') && row.book_id === data.office?.epoch);
-    if (activeRoles().has('scout') && !current.length) books.push({title: 'Coin desk paper', open: [], closes: [], known: false});
-    const copies = includeCopy ? starts.filter(row => row.book_id !== data.office?.epoch
+    const coinSeats = [['scout', data.office?.epoch, 'Coin desk paper'], ['omo', 'omo-1', 'omo-1']]
+      .filter(([role]) => activeRoles().has(role));
+    const current = coinSeats.flatMap(([role, id, title]) => {
+      const matched = starts.filter(row => row.book_id === id);
+      if (!matched.length) books.push({title, role, open: [], closes: [], known: false});
+      return matched.map(start => ({start, role, title: matched.length > 1 ? title + ' · ' + start._source : title}));
+    });
+    const copies = includeCopy ? starts.filter(row => row.book_id !== data.office?.epoch && row.book_id !== 'omo-1'
       && (window.OfficeLive?.state().books ?? []).some(book => book.book_id === row.book_id)) : [];
-    for (const start of [...current, ...copies]) {
+    for (const {start, role, title} of [...current, ...copies.map(start => ({start, title: 'J7 copy paper · ' + start.book_id}))]) {
       const rows = (coin?.rows ?? []).filter(row => row.book_id === start.book_id && row._source === start._source);
       if (copies.includes(start) && !rows.some(row => row.state === 'open' || row.state === 'closed')) continue;
-      const title = copies.includes(start) ? 'J7 copy paper · ' + start.book_id
-        : current.length === 1 ? 'Coin desk paper' : 'Coin desk · ' + start._source;
       const open = rows.filter(row => row.state === 'open').map(row => coinPosition(row, title));
       const closes = rows.filter(row => row.state === 'closed').map(row => coinPosition(row, title));
       const flows = data.floor.capital.filter(row => row.book_id === start.book_id && row._source === start._source);
@@ -318,7 +326,7 @@
       const priced = [capital, realized, unrealized].every(Number.isFinite);
       const dayStart = data.desk_now?.day_start;
       const orders = complete && Number.isFinite(dayStart) ? rows.filter(row => row.filled_at >= dayStart).length : null;
-      books.push({title, start: start.usd, equity: priced ? capital + realized + unrealized : null,
+      books.push({title, role, start: start.usd, equity: priced ? capital + realized + unrealized : null,
         realized, today: complete && Number.isFinite(dayStart) ? add(closes.filter(row => row.closed >= dayStart), 'net') : null, unrealized, orders, open, closes, empty: complete && !rows.length, known: complete,
         chartCapital: flows.length === 1 ? start.usd : null,
         olderMark: open.length ? Math.min(...open.map(row => row.markAt ?? Infinity)) : null});
@@ -377,6 +385,14 @@
     }
     card.append(top, metrics);
     if (book.empty) card.append(el('span', 'No trades yet', 'od-pnl-note'));
+    if (book.role === 'omo') {
+      const omo = data.desk_now?.seats.find(seat => seat.role === 'omo')?.omo;
+      const heat = el('span', 'Fomo heat ' + (Number.isFinite(omo?.fomo_heat) ? omo.fomo_heat : 'unavailable'), 'od-pnl-note');
+      if (Number.isFinite(omo?.fomo_heat) && Number.isFinite(omo.fomo_heat_at)) heat.append(' · ', clock(omo.fomo_heat_at));
+      const names = Array.isArray(omo?.shortlist) ? omo.shortlist.slice(0, 3)
+        .map(row => clean(typeof row === 'string' ? row : row?.symbol ?? row?.ticker ?? row?.name ?? row?.mint)).filter(Boolean) : null;
+      card.append(heat, el('span', 'Shortlist ' + (names?.length ? names.join(' · ') : names ? 'empty' : 'unavailable'), 'od-pnl-note'));
+    }
     return card;
   }
   function deskTable(title, empty, columns, rows, values, key) {
@@ -394,7 +410,7 @@
     journal.addEventListener('click', () => renderBookRecords(paperBooks(true),
       drawer('Paper desk', () => pnl.querySelector('[data-game-journal]'))));
     buttons.append(journal);
-    if (activeRoles().has('scout')) {
+    if (activeRoles().has('omo')) {
       const proof = el('button', 'Coin desk proof');
       proof.type = 'button';
       proof.dataset.coinProof = 'true';
@@ -488,7 +504,7 @@
     return entry;
   }
   async function openProof() {
-    const panel = drawer('Coin desk proof', () => pnl.querySelector('[data-coin-proof]'));
+    const panel = drawer('omo-1 decision proof', () => pnl.querySelector('[data-coin-proof]'));
     const status = el('p');
     status.setAttribute('role', 'status');
     const rows = el('div');
@@ -499,7 +515,7 @@
       more.disabled = true;
       status.textContent = 'Loading paper decisions…';
       try {
-        const query = new URLSearchParams({limit: '10'});
+        const query = new URLSearchParams({limit: '10', book_id: 'omo-1'});
         if (before !== null) query.set('before', String(before));
         const response = await fetch('/api/office/proof?' + query, {cache: 'no-store', signal: AbortSignal.timeout(8000)});
         const page = response.ok ? await response.json() : null;
@@ -510,11 +526,13 @@
           return;
         }
         if (page?.state !== 'known' || !Array.isArray(page.rows)) throw new Error('Proof unavailable');
-        rows.append(...page.rows.map(proofDecision));
-        status.textContent = rows.childElementCount ? '' : 'No sealed paper decisions recorded.';
+        const matching = page.rows.filter(row => (row.book_id ?? row.seal?.preimage?.request?.epoch_id) === 'omo-1');
+        rows.append(...matching.map(proofDecision));
         before = page.rows.length && Number.isSafeInteger(page.next_before) && page.next_before > 0
           && (before === null || page.next_before < before) ? page.next_before : null;
         more.hidden = before === null;
+        status.textContent = rows.childElementCount ? '' : before !== null
+          ? 'No omo-1 decisions on this page.' : 'No sealed omo-1 paper decisions recorded.';
         more.textContent = 'Load older decisions';
       } catch {
         status.textContent = before === null ? 'Paper decision proof is unavailable.' : 'Older decisions could not be loaded.';
@@ -613,7 +631,7 @@
           strategyNames.get(row.strategy) ?? row.strategy, coinTrace(row)], row => row.id),
       deskTable('Strategies', Array.isArray(strategies) ? 'No strategies recorded.' : 'Strategy results unavailable.',
         ['Name', 'Lane', 'Owner', 'Status', 'Backtest', 'Settled trades', 'Open trades', 'Win rate', 'Sum of net returns (% of margin)'],
-        strategies?.filter(row => !row.owner || activeRoles().has(row.owner)).filter(row => row.book !== 'stocks' && (!lane || row.book === lane))
+        strategies?.filter(row => !row.owner || activeRoles().has(row.owner)).filter(row => !lane || row.book === lane)
           .sort((a, b) => Number(Boolean(b.owner)) - Number(Boolean(a.owner))),
         row => [row.name ?? row.strategy_id, row.book, row.owner ? seatName(row.owner) : null, row.status ?? 'Catalog',
           row.backtest_status, row.settled_n, row.open_n, row.settled_n > 0 ? returnPct(100 * row.wins / row.settled_n) : 'Unscored',
