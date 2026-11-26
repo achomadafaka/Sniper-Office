@@ -294,10 +294,17 @@ class Reader:
                 return dict(state='refused', reason='rug_pass_required')
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
             return dict(state='unknown', reason='rug_evidence_unavailable')
-        return self._read_after_rug_pass(mint, network)
+        return self._read_budgeted_board(mint, network)
 
     def theses_for_order(self, mint, now, *, network='solana'):
         """Host order path only: call after the current network rug gate passes."""
+        return self._validated_board(mint, now, network)
+
+    def theses_for_evidence(self, mint, now, *, network='solana'):
+        """Host model input only. No seat tool or order admission consumes this result."""
+        return self._validated_board(mint, now, network)
+
+    def _validated_board(self, mint, now, network):
         network = network_slug(network)
         if network not in NETWORKS:
             return dict(state='unknown', reason='unsupported_network')
@@ -306,7 +313,7 @@ class Reader:
             return dict(state='unknown', reason='invalid_network_mint')
         if numeric(now) is None:
             return dict(state='unknown', reason='clock_unavailable')
-        return self._read_after_rug_pass(mint, network)
+        return self._read_budgeted_board(mint, network)
 
     def score_for_order(self, mint, now, *, network='solana'):
         data = self.theses_for_order(mint, now, network=network)
@@ -324,7 +331,7 @@ class Reader:
         written = data['thesis_total']
         return min(100, 20 + written * 8), data['fetched_at'], None
 
-    def _read_after_rug_pass(self, mint, network):
+    def _read_budgeted_board(self, mint, network):
         with self.lock:
             hit = self.cache.get((network, mint))
             wall_now = self.clock()

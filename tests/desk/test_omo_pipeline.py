@@ -65,7 +65,9 @@ def test_golden_cycle_gates_seals_and_queues_to_the_paper_book(tmp_path, monkeyp
     evidence = fresh(real('jacket'), 300)
     evidence['market']['listed_links'] = [dict(kind='social', url='https://x.com/project')]
     evidence['symbol'] = 'JACKET'
-    seat = env(tmp_path, monkeypatch, evidence, omo=dict(OMO, gate=True), heat=Heat(50))
+    heat = Heat(50)
+    heat.theses_for_evidence = lambda *a, **kw: dict(state='known', theses=[])
+    seat = env(tmp_path, monkeypatch, evidence, omo=dict(OMO, gate=True), heat=heat)
     with sqlite3.connect(seat.db_path) as conn:
         conn.execute("UPDATE office_v2_roster SET role='omo'")
     from datetime import datetime, timezone
@@ -89,8 +91,8 @@ def test_golden_cycle_gates_seals_and_queues_to_the_paper_book(tmp_path, monkeyp
         return 'a', writer_verdict, 'fixture_hard_filter'
 
     monkeypatch.setattr(TicketWriter, 'ticket_for_pair', write_candidate)
-    monkeypatch.setattr(omo_runtime.watch, 'sheet', lambda seat, network, mint, now, *, pool, include_theses:
-                        dict(state='observed', pool=pool, fomo_theses=dict(state='known', theses=[])))
+    monkeypatch.setattr(omo_runtime.watch, 'sheet', lambda seat, network, mint, now, *, pool, pipeline_heat:
+                        dict(state='observed', pool=pool))
 
     def model(system, package):
         candidate, = package['candidates']

@@ -418,24 +418,33 @@ class Runtime:
                 candidate['traders'] = traders[:TRADERS_MAX]
         signals = {key: value for key, value in signals.items() if key != 'items'}  # per-candidate traders carry the rows
         _labels(candidates)
+        fomo_reader = P.FR.reader_for_config(self.paper)
         for index, candidate in enumerate(candidates):
             network, mint, pool = (candidate[key] for key in ('network', 'mint', 'pool'))
+            board = dict(state='unknown', reason='reader_unavailable')
+            if fomo_reader:
+                board = fomo_reader.theses_for_evidence(mint, now, network=network)
+                retry = board.get('retry_after_s')
+                if board.get('reason') == 'rate_limited' and type(retry) in (int, float) and 0 < retry <= 10:
+                    time.sleep(retry)
+                    board = fomo_reader.theses_for_evidence(mint, now, network=network)
             snapshot = candidate.pop('snapshot', None)
             if snapshot is not None:
                 candidate['market'] = dict(state='observed', pool=pool, market_fetched_at=snapshot['fetched_at'],
                                            price_usd=snapshot.get('price_usd'), liquidity_usd=snapshot.get('liquidity_usd'),
                                            flow=dict(txns=snapshot.get('txns'), volume_usd=snapshot.get('volume_usd')),
-                                           run_up_pct=snapshot.get('run_up_pct'), listed_links=snapshot.get('listed_links'),
-                                           fomo_theses=dict(state='unknown', reason='outside_research_shortlist'))
+                                           run_up_pct=snapshot.get('run_up_pct'), listed_links=snapshot.get('listed_links'))
             try:
                 if seat and pool and (index < 4 or snapshot is None):
-                    fresh = watch.sheet(seat, network, mint, now, pool=pool, include_theses=index < 4)
+                    fresh = watch.sheet(seat, network, mint, now, pool=pool, pipeline_heat=index < 4)
                     if fresh.get('state') == 'observed' or snapshot is None:
                         candidate['market'] = fresh
                     else:
                         candidate['market']['fresh_read_failure'] = fresh.get('reason')
             except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                 candidate.setdefault('market', dict(state='unknown', reason='market_read_failed'))
+            # Thesis reads are research evidence, independent of pool identity and the rug verdict.
+            candidate.setdefault('market', dict(state='unknown', reason='market_unavailable'))['fomo_theses'] = board
             candidate['story_matches'] = _story_matches(self.cfg, candidate, now)
             if index < self.search_max:
                 candidate['research'] = omo_screen.research(get, network, mint)
