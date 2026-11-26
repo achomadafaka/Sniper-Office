@@ -2,6 +2,8 @@ import json
 import sqlite3
 from types import SimpleNamespace
 
+import pytest
+
 from sniper_office import plugins, seat_events
 from sniper_office.desk import watch
 
@@ -56,17 +58,28 @@ def test_watch_reschedules_caps_and_wakes_with_fresh_sheet(tmp_path, monkeypatch
     assert len(watch.list_active(tools)['watches']) == 19
 
 
-def test_watch_sheet_reads_candidate_heat_only_after_rails_pass(monkeypatch):
+@pytest.mark.parametrize('collector, expected', [
+    ({}, (25, 17, 940)),
+    (dict(top10_pct=30, top10_incl_pool_pct=55, concentration_at=990), (30, 25, 990)),
+    (dict(top10_pct=30, top10_incl_pool_pct=None, concentration_at=990), (30, None, 990)),
+])
+def test_watch_sheet_reads_candidate_heat_only_after_rails_pass(monkeypatch, collector, expected):
     mint, pool = '0x' + 'a' * 40, '0x' + 'b' * 40
     market = dict(pair=pool, liquidity_usd=50000, pair_created_at_ms=10000,
                   volume_usd=dict(h24=90000), market_cap_usd=100000,
                   txns=dict(h1=dict(buys=20, sells=10)),
                   listed_links=[dict(kind='social', url='https://x.com/project')])
     monkeypatch.setattr(watch.M, 'read_pair', lambda **kwargs: (market, 1000, None))
-    monkeypatch.setattr(watch, '_recent_holders', lambda *args: dict(top10_pct=25, top10_incl_pool_pct=42))
+    monkeypatch.setattr(watch, '_recent_holders', lambda *args: dict(top10_pct=25, top10_incl_pool_pct=42, at=940))
+
+    def exact_concentration(network, actual_mint, actual_pool, path, now):
+        assert (network, actual_mint, actual_pool, now) == ('base', mint, pool, 1000)
+        return collector
+
+    monkeypatch.setattr(watch.CW, 'evm_holders_for_sheet', exact_concentration)
     monkeypatch.setattr(watch.CW, 'evm_count_for_order', lambda *args: (200, None))
     monkeypatch.setattr(watch.CW, 'entry_checks', lambda *args: dict(blacklist={'hits': []}, bundle={}))
-    monkeypatch.setattr(watch.P, 'policy_of', lambda seat: dict(rug_rails={}))
+    monkeypatch.setattr(watch.P, 'policy_of', lambda seat: dict(rug_rails={'young_pool_s': 0}))
     calls = []
 
     def heat(mint, now, *, network):
@@ -76,7 +89,8 @@ def test_watch_sheet_reads_candidate_heat_only_after_rails_pass(monkeypatch):
     monkeypatch.setattr(watch.FR, 'reader_for_config', lambda cfg: SimpleNamespace(score_for_order=heat))
     seat = SimpleNamespace(cfg={'office_db': 'office.db'})
     doc = watch.sheet(seat, 'base', mint, 1000)
-    assert doc['holders'] == 200 and doc['top10_pct'] == 25 and doc['pool_share_pct'] == 17
+    assert doc['holders'] == 200
+    assert (doc['top10_pct'], doc['pool_share_pct'], doc['concentration_at']) == expected
     assert doc['flow']['txns']['h1'] == dict(buys=20, sells=10)
     assert doc['omo_inputs']['socials'] == ['https://x.com/project']
     assert doc['market_fetched_at'] == 1000

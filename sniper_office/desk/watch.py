@@ -106,6 +106,7 @@ def sheet(seat, network, mint, now, *, pool=None):
             holders = dict(_recent_holders(desk, network, mint, pool, now))
             if holders:
                 holders['concentration_at'] = holders.get('at', holders.get('holder_count_at'))
+            holders.update(CW.evm_holders_for_sheet(network, mint, pool, store, now))
             count, count_reason = CW.evm_count_for_order(network, mint, pool, store, now)
             if count is not None:
                 # The cache API certifies age but does not give the observation timestamp.
