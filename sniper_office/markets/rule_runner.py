@@ -138,6 +138,10 @@ def seed(led, now):
         [(sid, lane, S.OWNER, f'{thesis}: {side} ({seconds // 60}m)', thesis, S.EXIT, S.KILL, now)
          for sid, (_, lane, seconds, side, _, thesis) in S.CATALOG.items()])
 
+    led.executemany("""UPDATE bk_strategies SET kill_criterion=?
+                       WHERE strategy_id=? AND owner_role=? AND kill_criterion IS NOT ?""",
+                    [(S.KILL, sid, S.OWNER, S.KILL) for sid in S.CATALOG])
+
 
 def order_quote(feed, lane, instrument, now, pol):
     full = f'hyperliquid:{instrument}' if lane == 'perps' else instrument
@@ -162,6 +166,22 @@ def plan(family, lane, side, bars, features, q, pol):
         costs += 100 * max(0, adverse) / q['funding_h'] * (pol['perp_max_hold_s'] / 3600)
     if low <= risk <= high and min_tp <= reward <= max_tp and reward > 3 * costs:
         return risk, reward, costs
+    return None
+
+
+def book_block(led, book_id, lane, margin, leverage, stop, quote, pol):
+    """Suppress routine refusals, with final enforcement inside books.place."""
+    book = led.execute("""SELECT b.*, (SELECT COUNT(*) FROM bk_positions p
+                          WHERE p.book_id=b.book_id AND p.status='open') AS open_count
+                          FROM bk_books b WHERE b.book_id=?""", (book_id,)).fetchone()
+    if book['halted']:
+        return 'book_halted'
+    pol = B.entry_policy(book, pol)
+    if lane == 'perps':
+        applied = B.perp_entry_leverage(quote, leverage, stop, pol)
+        margin += B.perp_entry_fee(margin, applied, pol)
+    if book['open_count'] >= pol['max_open'] or margin > book['cash'] + 1e-9:
+        return 'book_full'
     return None
 
 
@@ -218,6 +238,12 @@ def evaluate(feed, led, cfg, now):
                 outcome['atr_rails_or_target_cost_floor'] += 1
                 continue
             sl, tp, costs = rails
+            blocked = book_block(led, book_id, lane, cfg['margin_usd'], leverage, sl, q, pol)
+            if blocked:
+                outcome[blocked] += 1
+                if blocked == 'book_halted':
+                    break
+                continue
             args = dict(strategy=sid, side=side, margin_usd=cfg['margin_usd'], leverage=leverage, sl_pct=sl, tp_pct=tp,
                         thesis=f'{thesis}. Estimated round-trip cost {costs:.4g}% of notional.',
                         disproof='The price reaches the ATR stop or the host time stop.', exit_plan=S.EXIT,

@@ -77,6 +77,14 @@ def test_service_fills_current_quote_and_respects_rails(dbs):
     led.execute("UPDATE bk_books SET halted=1 WHERE book_id='perps-rules'")
     assert json.loads(R.tick(cfg, end+3601))['strategies'][sid] == {'book_halted': 1}
     led.execute("UPDATE bk_books SET halted=0 WHERE book_id='perps-rules'")
+    cash = led.execute("SELECT cash FROM bk_books WHERE book_id='perps-rules'").fetchone()[0]
+    # Enough margin, but no room for the modeled entry fee.
+    led.execute("UPDATE bk_books SET cash=20 WHERE book_id='perps-rules'")
+    refused_before = led.execute("SELECT COUNT(*) FROM bk_events WHERE kind='refused'").fetchone()[0]
+    for offset in (1, 31):
+        assert json.loads(R.tick(cfg, end+3600+offset))['strategies'][sid] == {'book_full': 1}
+    assert led.execute("SELECT COUNT(*) FROM bk_events WHERE kind='refused'").fetchone()[0] == refused_before
+    led.execute("UPDATE bk_books SET cash=? WHERE book_id='perps-rules'", (cash,))
     assert json.loads(R.tick(cfg, end+3601))['strategies'][sid] == {'filled': 1}
 
 
@@ -127,3 +135,19 @@ def test_formation_excludes_future_and_funding_after_the_signal(dbs):
     bars = [S.Bar(0, 1800, 100, 101, 99, 100, 10), S.Bar(1800, 3600, 100, 103, 99, 102, 10)]
     data = R.signal_features(feed, 'funding', 'perps', 'BTC', bars, 1800)
     assert data.funding_apr == pytest.approx(-.00005 * 8760)
+
+def test_rules_capacity_override_is_book_and_owner_scoped(dbs):
+    _, led, _ = dbs
+    R.seed(led, 1000)
+    sid = next(iter(S.CATALOG))
+    led.execute("UPDATE bk_strategies SET status='retired', kill_criterion='old' WHERE strategy_id=?", (sid,))
+    R.seed(led, 1001)
+    assert tuple(led.execute('SELECT status,kill_criterion FROM bk_strategies WHERE strategy_id=?', (sid,)).fetchone()) == ('retired', S.KILL)
+    B = R.B
+    base = B.policy()
+    for lane, book_id in S.BOOKS.items():
+        rules_book = B.book(led, book_id, lane)
+        seat_book = B.book(led, lane + '-seat', lane, role='perps_trader')
+        assert B.entry_policy(rules_book, base)['max_open'] == 28
+        assert not B.entry_policy(rules_book, base)['review_gate']
+        assert B.entry_policy(seat_book, base) == base

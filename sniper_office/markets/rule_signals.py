@@ -26,7 +26,7 @@ CATALOG = {
     for family, lane, seconds, leverage, thesis in SPECS for side in ('long', 'short')
 }
 EXIT = '1 ATR stop, 2 ATR target (RSI and gap-fill capped by the reference); host liquidation, stock session flat and perp maximum 4h by default.'
-KILL = 'Retire after at least 20 closes if mean net realized USD per trade is below zero.'
+KILL = 'Retire after at least 20 closes if mean net realized USD per trade is below zero. Retirement disables this catalog ID in runner and seat books.'
 
 NEEDED = {'opening_range': 15, 'vwap': 15, 'ema': 22, 'rsi': 21, 'donchian': 21,
           'funding': 15, 'gap_go': 15, 'gap_fill': 15}

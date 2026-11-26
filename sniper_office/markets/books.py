@@ -38,6 +38,13 @@ def policy(cfg=None):
     return {**POLICY, **{k: v for k, v in (cfg or {}).items() if k in POLICY}}
 
 
+def entry_policy(book_row, pol):
+    from . import rule_signals as rules
+    if book_row['role'] == rules.OWNER and rules.BOOKS.get(book_row['lane']) == book_row['book_id']:
+        return {**pol, 'max_open': 28, 'review_gate': False}
+    return pol
+
+
 # ---- pure math -------------------------------------------------------------------------------------------------------------
 
 def pm_fee(rate, exp, price):
@@ -63,6 +70,15 @@ def stock_liq_price(entry, side, leverage, loss_pct):
 def clamp_leverage(lev, cap, sl_pct, max_loss_pct):
     """Leverage cut so a stop loses at most max_loss_pct of margin (the source desk's rule); at least 1."""
     return max(1.0, min(float(lev), float(cap), float(int(max_loss_pct // sl_pct)) or 1.0))
+
+
+def perp_entry_leverage(q, lev, sl, pol):
+    cap = min(pol['perp_max_leverage'], q['max_leverage'] or pol['perp_max_leverage'])
+    return clamp_leverage(lev, cap, sl, pol['max_loss_on_margin_pct'])
+
+
+def perp_entry_fee(margin, applied_leverage, pol):
+    return margin * applied_leverage * pol['perp_fee_bps'] / 1e4
 
 
 # ---- ledger ----------------------------------------------------------------------------------------------------------------
@@ -201,13 +217,12 @@ def open_perps(led, feed, b, now, args, pol):
     sl, tp, margin, lev = C.num(args.get('sl_pct')), C.num(args.get('tp_pct')), C.num(args.get('margin_usd')), C.num(args.get('leverage'))
     if None in (sl, tp, margin, lev) or margin <= 0 or lev < 1 or not (pol['perp_sl_pct'][0] <= sl <= pol['perp_sl_pct'][1] and pol['perp_tp_pct'][0] <= tp <= pol['perp_tp_pct'][1]):
         raise Refused('order_fields', rule='margin_usd > 0, leverage >= 1, sl_pct %s, tp_pct %s (percent of price)' % (pol['perp_sl_pct'], pol['perp_tp_pct']))
-    cap = min(pol['perp_max_leverage'], q['max_leverage'] or pol['perp_max_leverage'])
-    lev_applied = clamp_leverage(lev, cap, sl, pol['max_loss_on_margin_pct'])
+    lev_applied = perp_entry_leverage(q, lev, sl, pol)
     s = 1.0 if side == 'long' else -1.0
     fill = q['price'] * (1.0 + s * pol['perp_slip_bps'] / 1e4)
     notional = margin * lev_applied
     qty = notional / fill
-    fee = notional * pol['perp_fee_bps'] / 1e4
+    fee = perp_entry_fee(margin, lev_applied, pol)
     _gate(led, b, pol, margin + fee, 'perps')
     liq = perp_liq_price(fill, side, lev_applied, q['max_leverage'] or 20.0)
     proof = dict(model='perp-mid-v1', mid=q['price'], mark=q['mark'], slip_bps=pol['perp_slip_bps'], fee_bps=pol['perp_fee_bps'], quote_at=q['at'], source=q['source'], filled_at=now, leverage_asked=lev,
@@ -258,7 +273,8 @@ def place(led, feed, book_id, lane, args, now, pol, actor=None, role=None, *, ru
             catalog = sid in rules.CATALOG if isinstance(sid, str) else False
             if rule_signal is not None and (not rule_book or not catalog or role != rules.OWNER):
                 raise Refused('rule_signal_scope')
-            if pol['review_gate'] and not rule_book and not b['halted'] and (owed := unreviewed(led, b, role)):
+            pol = entry_policy(b, pol)
+            if pol['review_gate'] and not b['halted'] and (owed := unreviewed(led, b, role)):
                 raise Refused('review_pending', unreviewed=owed, next='call lesson_add for each pos_id: pos_id, cause (what went wrong), change (what you will do differently); then order again')
             if catalog and led.execute("SELECT 1 FROM bk_positions WHERE book_id=? AND strategy_id=? AND status='open'", (book_id, sid)).fetchone():
                 raise Refused('strategy_position_open')
