@@ -296,22 +296,33 @@ class Reader:
             return dict(state='unknown', reason='rug_evidence_unavailable')
         return self._read_after_rug_pass(mint, network)
 
-    def score_for_order(self, mint, now, *, network='solana'):
+    def theses_for_order(self, mint, now, *, network='solana'):
         """Host order path only: call after the current network rug gate passes."""
         network = network_slug(network)
         if network not in NETWORKS:
-            return None, None, 'unsupported_network'
+            return dict(state='unknown', reason='unsupported_network')
         mint = token_key(mint, network)
         if mint is None:
-            return None, None, 'invalid_network_mint'
+            return dict(state='unknown', reason='invalid_network_mint')
         if numeric(now) is None:
-            return None, None, 'clock_unavailable'
-        data = self._read_after_rug_pass(mint, network)
+            return dict(state='unknown', reason='clock_unavailable')
+        return self._read_after_rug_pass(mint, network)
+
+    def score_for_order(self, mint, now, *, network='solana'):
+        data = self.theses_for_order(mint, now, network=network)
         if data['state'] != 'known':
             return None, None, data['reason']
         at = data['fetched_at']
         score = heat_score(heat_inputs(data['theses'], max(now, at)))
         return score, at, 'heat_inputs_incomplete' if score is None else None
+
+    def score_for_pipeline(self, mint, now, *, network='solana'):
+        """omo-pipeline-crowdheat-v1: upstream 20 + 8 × (sample count + board total), capped at 100."""
+        data = self.theses_for_order(mint, now, network=network)
+        if data['state'] != 'known':
+            return None, None, data['reason']
+        written = len(data['theses']) + data['thesis_total']
+        return min(100, 20 + written * 8), data['fetched_at'], None
 
     def _read_after_rug_pass(self, mint, network):
         with self.lock:
@@ -368,6 +379,7 @@ class Reader:
         if envelope.get('networkId') is not None and str(envelope['networkId']) != str(chain_id):
             return dict(state='unknown', reason='mint_unverified')
         rows = []
+        beyond_sample = 0
         for item in items[:10]:
             if not isinstance(item, dict) or token_key(item.get('tokenAddress'), network) != mint:
                 continue
@@ -377,6 +389,9 @@ class Reader:
             trade, comment = item.get('authorTrade'), item.get('comment')
             trade = trade if isinstance(trade, dict) else {}
             comment = comment if isinstance(comment, dict) else {}
+            if not rows:
+                beyond_sample = sum(value for key in ('olderThesis', 'newerThesis')
+                                    if type(value := comment.get(key)) is int and value >= 0)
             private = (access, refresh, rotated)
             pnl_field = 'percentageRealizedPnl' if trade.get('closedAt') else 'percentageUnrealizedPnl'
             rows.append(dict(author=_text(item.get('userHandle') or item.get('displayName'), 100, private),
@@ -387,6 +402,7 @@ class Reader:
         if items and not rows:
             return dict(state='unknown', reason='mint_unverified')
         out = dict(state='known', network=network, network_id=chain_id, mint=mint, fetched_at=self.clock(), theses=rows,
+                   thesis_total=len(rows) + beyond_sample,
                    limited=len(items) >= 10 or len(rows) != len(items), note='Provider-reported position and thesis data.')
         if len(self.cache) >= 64 and (network, mint) not in self.cache:
             self.cache.pop(next(iter(self.cache)))
