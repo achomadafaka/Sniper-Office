@@ -26,7 +26,7 @@ def test_host_only_and_opt_in(tmp_path):
     cfg = dict(plugins=['sniper_office.desk.fomo_reader'], desk_db=str(tmp_path / 'desk.db'),
                fomo_env=str(tmp_path / 'fomo.env'))
     assert not load(dict(cfg, role='researcher')).tools
-    assert not load(dict(cfg, role='omo')).tools
+    assert set(load(dict(cfg, role='omo')).tools) == {'fomo_theses', 'fomo_heat_inputs'}
     assert F.reader_for_config(dict(cfg, role='omo')) is F.reader_for_config(dict(cfg, role='scout'))
     assert not load(dict(cfg, role='scout', fomo_env=None)).tools
     assert set(load(dict(cfg, role='scout')).tools) == {'fomo_theses', 'fomo_heat_inputs'}
@@ -151,3 +151,18 @@ def test_readers_sharing_a_credential_share_the_http_budget(tmp_path):
     now[0] += 10
     assert second.score_for_order(OTHER, now[0]) == (0, AT+10, None)
     assert len(calls) == 4
+
+
+def test_omo_thesis_registration_checks_current_role(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from sniper_office.desk import paper
+
+    cfg = dict(plugins=['sniper_office.desk.fomo_reader'], role='omo',
+               desk_db=str(tmp_path / 'desk.db'), fomo_env=str(tmp_path / 'fomo.env'))
+    tools = SimpleNamespace(actor=ACTOR, epoch=EPOCH, clock=lambda: AT)
+    monkeypatch.setattr(paper, 'role_of', lambda _: 'scout')
+    monkeypatch.setattr(F.Reader, 'read', lambda self, mint, actor, epoch, now: dict(state='known', mint=mint))
+    read = load(cfg).tools['fomo_theses'].handler
+    assert read(tools, MINT)['state'] == 'refused'
+    monkeypatch.setattr(paper, 'role_of', lambda _: 'omo')
+    assert read(tools, MINT) == dict(state='known', mint=MINT)

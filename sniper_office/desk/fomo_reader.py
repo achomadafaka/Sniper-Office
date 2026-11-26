@@ -152,7 +152,7 @@ def lifetime(token, now):
 
 
 def eligible(path, actor, epoch, mint, now):
-    """Require a recent sealed, exact-mint rug pass from this Scout and epoch."""
+    """Require a recent sealed, exact-mint rug pass from this seat actor and epoch."""
     with closing(seals.readonly(path)) as conn:
         for row in conn.execute('SELECT request_id,version,sha256,nonce,preimage FROM seals ORDER BY seq DESC LIMIT 128'):
             status, doc = seals.inspect_record(*row)
@@ -373,16 +373,15 @@ def reader_for_config(cfg):
 
 
 def register(host):
-    if host.cfg.get('role') != 'scout':
-        return
+    role = host.cfg.get('role')
     reader = reader_for_config(host.cfg)
     if reader is None:
         return
 
     def read(tools, mint):
         from .paper import role_of
-        if role_of(tools) != 'scout':
-            return dict(state='refused', reason='scout_only')
+        if role_of(tools) != role:
+            return dict(state='refused', reason='fomo_seat_required')
         return reader.read(mint, tools.actor, tools.epoch, tools.clock())
 
     def summary(tools, mint):
