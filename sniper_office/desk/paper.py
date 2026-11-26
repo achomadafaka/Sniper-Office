@@ -174,6 +174,17 @@ def _now(tools):
     return K.corrected_now(tools.cfg.get('clock_file') or '', host_now=tools.clock())
 
 
+def _holder_count_fields(checks, now):
+    holders = checks.get('holders') if isinstance(checks, dict) else None
+    if not isinstance(holders, dict):
+        return dict(holder_count=None, holder_count_at=None)
+    seen_at = holders.get('holder_count_at')
+    if type(seen_at) not in (int, float):
+        seen_at = None
+    fresh = now is not None and seen_at is not None and 0 <= now - seen_at <= HOLDER_COUNT_MAX_AGE_S
+    return dict(holder_count=holders.get('holder_count') if fresh else None, holder_count_at=seen_at)
+
+
 def feed_list(tools, include_hidden=False):
     role = role_of(tools)
     if role is None:
@@ -191,7 +202,8 @@ def feed_list(tools, include_hidden=False):
         for ticket_id, mint, pool, ts, blob, network_id in rows[:FEED_MAX * 2]:
             checks = _checks(blob)
             item = dict(ticket_id=ticket_id, network_id=network_id or 'solana', mint=mint, pool=pool, known_at=_stamp(ts), age_s=round(now - (_stamp(ts) or now)),
-                        facts={k: checks.get(a, {}).get(b) if isinstance(checks.get(a), dict) else None for k, (a, b) in FEED_FACTS.items()})
+                        facts={k: checks.get(a, {}).get(b) if isinstance(checks.get(a), dict) else None for k, (a, b) in FEED_FACTS.items()},
+                        **_holder_count_fields(checks, now))
             rule = next((r for r in rules if rule_hides(r, checks)), None)
             if rule is not None:
                 hidden += 1
@@ -288,14 +300,15 @@ def sheet_read(tools, ticket_id):
         evidence = None
     if not isinstance(evidence, dict):
         return unknown('ticket_evidence_unreadable', ticket_id=ticket_id)
-    doc = dict(ticket_id=ticket_id, network_id=row[6] or 'solana', mint=row[0], pool=row[1], hard_filter=dict(verdict=row[2], reason=row[3], at=row[4]), **_sheet(tools, evidence, row))
+    holder_fields = _holder_count_fields(evidence.get('checks'), _now(tools))
+    doc = dict(ticket_id=ticket_id, network_id=row[6] or 'solana', mint=row[0], pool=row[1], hard_filter=dict(verdict=row[2], reason=row[3], at=row[4]), **holder_fields, **_sheet(tools, evidence, row))
     doc['evidence'] = evidence
     text = json.dumps(doc, default=str, separators=(',', ':'))
     if len(text) > MAX_SHEET:
         doc.pop('evidence')   # the sheet parts are the bounded ones; the full stored evidence is what overflows
         text = json.dumps(dict(doc, evidence_omitted='too_large'), default=str, separators=(',', ':'))
         if len(text) > MAX_SHEET:
-            text = json.dumps(dict(state='partial', reason='sheet_too_large', sheet_bytes=len(text)))
+            text = json.dumps(dict(state='partial', reason='sheet_too_large', sheet_bytes=len(text), **holder_fields))
     return result(text, False)
 
 

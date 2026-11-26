@@ -126,6 +126,24 @@ def test_sheet_read_is_partial_stored_evidence_and_an_unknown_ticket_is_refused(
     assert call(t, 'sheet_read', ticket_id='')[1] == 'bad_arguments'
 
 
+def test_ticket_tools_expose_only_fresh_holder_counts(tmp_path, monkeypatch):
+    def counted(tid, age):
+        row = ticket(tid, 5)
+        blob = json.loads(row[-1])
+        blob['evidence']['checks']['holders'].update(holder_count=432, holder_count_at=NOW - age)
+        return (*row[:-1], json.dumps(blob))
+
+    path = desk(tmp_path / 'd.db', [counted('fresh', 90), counted('stale', 91),
+                                    counted('future', -1), ticket('unknown', 5)])
+    t = seat(tmp_path, monkeypatch, role='scout', cfg=dict(desk_db=path, sheet_live=False))
+    items = {item['ticket_id']: item for item in call(t, 'feed_list')[1]['items']}
+    for tid, count, at in [('fresh', 432, NOW - 90), ('stale', None, NOW - 91),
+                           ('future', None, NOW + 1), ('unknown', None, None)]:
+        sheet = call(t, 'sheet_read', ticket_id=tid)[1]
+        for view in (items[tid], sheet):
+            assert (view['holder_count'], view['holder_count_at']) == (count, at)
+
+
 ORDERS = [('o1', 'ep', 'ep', 'm1', 'p1', 'closed', None, NOW - 900, NOW - 880, NOW - 100, 25., 30., 1., 'tp', 'modelled', None),
           ('o2', 'ep', 'ep', 'm2', 'p2', 'open', None, NOW - 300, NOW - 280, None, 25., None, None, None, None, None)]
 
