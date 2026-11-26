@@ -28,7 +28,8 @@
       "young_pool_share_max": 80.0,
       "young_pool_holders_exempt": 500,
       "sheet_max_age_s": 120.0,
-      "round_trip_loss_pct_max": 8.0
+      "round_trip_loss_pct_max": 8.0,
+      "round_trip_unknown_refuses": ["solana", "ethereum", "bsc", "base"]
     },
     "omo": {
       "since": null,
