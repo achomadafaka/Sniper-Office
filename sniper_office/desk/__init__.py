@@ -124,6 +124,13 @@ FACT_LINE = re.compile(r'^\[[^\]]+\] ([0-9a-f]{8}) (\w+): ')
 NO_MATCH = dict(state='known', facts=0, hint='No matching facts. This is not an outage: nothing is recorded on that yet. Try fewer or other words, a topic (lane:perps, strategy:<id>, coin:BTC), or drop the kind filter; broaden the query.')
 
 
+def _down(done=None, exc=None):
+    """brain_unavailable with how it died: the exit code and stderr tail, or the exception name (a timeout is TimeoutExpired)."""
+    if exc is not None:
+        return P.unknown('brain_unavailable', error=type(exc).__name__)
+    return P.unknown('brain_unavailable', rc=done.returncode, detail=(done.stderr or '').strip()[-200:] or None)
+
+
 def _read(tools, text, topic, kind):
     if topic is not None and not (isinstance(topic, str) and TOPIC.match(topic)):
         return P.refused('topic_invalid')
@@ -134,14 +141,14 @@ def _read(tools, text, topic, kind):
     kind = 'finding' if kind == 'lesson' else kind
     try:
         done = _brain_run(tools, 'entity', '--', *topic.split(':', 1)) if topic else _brain_run(tools, 'ask', '--', text)
-    except (OSError, subprocess.SubprocessError):
-        return P.unknown('brain_unavailable')
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _down(exc=exc)
     if topic and done.returncode == 2 and 'no such entity' in done.stdout:
         return P.out(NO_MATCH)
     if done.returncode == 2:
         return P.refused('brain_refused', detail=(done.stdout + done.stderr).strip()[-300:])
     if done.returncode:
-        return P.unknown('brain_unavailable')
+        return _down(done)
     lines = done.stdout.splitlines()
     if kind:   # the CLI has no kind filter: keep the fact lines of that kind
         lines = [x for x in lines if (m := FACT_LINE.match(x)) and m.group(2) == kind]
@@ -178,7 +185,7 @@ def _note(tools, text, kind, topics):
         if ep.returncode == 2:   # the brain answered and refused: say why, it is not an outage
             return P.refused('brain_refused', detail=(ep.stdout + ep.stderr).strip()[-300:])
         if ep.returncode or not m:
-            return P.unknown('brain_unavailable')
+            return _down(ep)
         args = ['write', '--role', role, '--kind', brain_kind, '--entity', 'actor:' + role]   # the author stays attached
         for t in dict.fromkeys(topics):
             args += ['--entity', t]
@@ -186,12 +193,12 @@ def _note(tools, text, kind, topics):
         if brain_kind != 'observation':   # only an observation may rest on its episode alone
             args += ['--evidence', 'episode:' + m.group(1)]
         done = _brain_run(tools, *args, '--section', tools.cfg.get('brain_section', 'general'), '--', text)
-    except (OSError, subprocess.SubprocessError):
-        return P.unknown('brain_unavailable')
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _down(exc=exc)
     if done.returncode == 2:
         return P.refused('brain_refused', detail=(done.stdout + done.stderr).strip()[-300:])
     if done.returncode not in (0, 3) or not done.stdout:
-        return P.unknown('brain_unavailable')
+        return _down(done)
     if done.returncode == 3:   # needs judgement: nothing was created, so the note stays as the episode and the seat is told what to do
         return result('Saved as an episode, not as a new fact: a similar fact exists (below). If yours adds something, note it again and say what is different.\n' + done.stdout[-1500:])
     return result(done.stdout[-MAX_OUTPUT:])
