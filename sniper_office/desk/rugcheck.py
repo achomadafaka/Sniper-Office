@@ -320,4 +320,6 @@ def cluster_check(net, clock, book, cfg):
     attempted = metrics['attempted_supply'] or 1
     shares = dict(clustered_pct=round(metrics['clustered_supply'] / attempted * 100., 4), top_funder_pct=round(metrics['largest_funder_supply'] / attempted * 100., 4))
     status = 'pass' if allowed else 'kill' if reason in ('cluster_share_high', 'cluster_top_funder_high') else 'unknown'
-    return check(status, reason, 'rpc:funder_trace', clock(), **shares, **metrics)
+    return check(status, reason, 'rpc:funder_trace', clock(), **shares, **metrics,
+                 coverage='complete' if metrics['resolved'] == metrics['eligible'] and metrics['eligible'] else 'incomplete',
+                 seller_basis=dict(state='unknown', reason='seller_cost_basis_not_collected'))

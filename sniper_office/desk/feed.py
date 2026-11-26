@@ -77,7 +77,8 @@ def http_fetch(url, body=None):
         return None, None, None
     req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), headers={'User-Agent': 'sniper-office-desk/1', 'Content-Type': 'application/json', 'Accept': 'application/json'})
     try:
-        with _OPENER.open(req, timeout=10) as r:
+        timeout = 3 if req.host == 'api.geckoterminal.com' and req.selector.endswith('/info') else 10
+        with _OPENER.open(req, timeout=timeout) as r:
             raw = r.read(MAX_BODY + 1)
             return (r.status, json.loads(raw), None) if len(raw) <= MAX_BODY else (r.status, None, None)
     except urllib.error.HTTPError as exc:
@@ -209,6 +210,38 @@ def listed_links(pair):
             if isinstance(url, str) and url.startswith(('https://', 'http://')) and len(url) <= 300:
                 out.append(dict(kind=kind, label=str(row.get('label') or row.get('type') or '')[:40], url=url))
     return out[:10]
+
+
+def public_presence(snapshot, mint, network, *, net=None):
+    """Public profile claims for this exact token. Metadata is a bounded fallback."""
+    snapshot = snapshot or {}
+    links = snapshot.get('listed_links')
+    sources = {'dexscreener': 'known' if isinstance(links, list) else 'info_missing'}
+    gecko = CH.gecko_network(network)
+    if not links and net is not None and gecko and CH.valid_address(mint):
+        doc, why = net.get('https://api.geckoterminal.com/api/v2/networks/%s/tokens/%s/info'
+                           % (gecko, urllib.parse.quote(mint, safe='')))
+        row = doc.get('data') if isinstance(doc, dict) else None
+        attrs = row.get('attributes') if isinstance(row, dict) else None
+        if isinstance(attrs, dict) and CH.same_address(attrs.get('address'), mint):
+            websites = attrs.get('websites')
+            profiles = [dict(url=url) for url in websites[:10]] if isinstance(websites, list) else []
+            socials = []
+            for key, host in (('twitter_handle', 'x.com'), ('telegram_handle', 't.me')):
+                handle = attrs.get(key)
+                if isinstance(handle, str) and re.fullmatch(r'[A-Za-z0-9_]{1,64}', handle):
+                    socials.append(dict(url='https://' + host + '/' + handle))
+            links = listed_links(dict(info=dict(websites=profiles, socials=socials)))
+            sources['geckoterminal_token_info'] = 'known'
+        else:
+            links = None
+            sources['geckoterminal_token_info'] = why or 'token_identity_unavailable'
+    presence = dict(listed_links=links, presence_state='known' if isinstance(links, list) else 'unknown',
+                    presence_sources=sources)
+    if network == 'solana' and isinstance(mint, str) and B58.fullmatch(mint) and snapshot.get('dex') in ('pumpfun', 'pumpswap') and mint.endswith('pump'):
+        # Listing provenance has no bearing on the project presence gate.
+        presence['launchpad_url'] = 'https://pump.fun/coin/' + mint
+    return presence
 
 
 def market_checks(pair, now, cfg, at):
@@ -398,6 +431,7 @@ class Feed:
         if v == 'PASS':
             from . import cluster_watch as CW
 
+            market.update(public_presence(market, mint, 'solana', net=self.net))
             CW.enrich_ticket_holders(checks, mint, CW.config_path(self.cfg, self.cfg['desk_db']), self.clock)
         return self.row(mint, pool, source, claim, now, checks, v, reason, market)
 

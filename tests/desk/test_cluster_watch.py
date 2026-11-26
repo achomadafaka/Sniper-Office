@@ -38,6 +38,18 @@ def test_blacklist_persists_only_confirmed_watched_drain(tmp_path):
     assert W.report(path, address(8), address(9), 1795690001)['creator_prior_rugs'] == 1
 
 
+def test_partial_trace_and_seller_basis_are_explicit_unknown(tmp_path):
+    path = tmp_path / 'watch.db'
+    trace = dict(state='partial', resolved=1, attempted=4, scope='pool_creator_and_top_holder_sample')
+    with closing(W.connect(path)) as conn:
+        W.record(conn, MINT, POOL, dict(funding_trace=trace), 100)
+    see = W.report(path, MINT, POOL, 100)
+    assert see['funding_trace'] == trace
+    assert see['seller_basis'] == dict(state='unknown', reason='seller_cost_basis_not_collected')
+    assert see['coverage_policy'] == 'advisory; observed blacklist and configured bundle rails still apply'
+    assert W.report(path, MINT, OTHER, 100)['funding_trace']['state'] == 'unknown'
+
+
 def test_holder_count_filters_empty_accounts_and_deduplicates_owners():
     def row(account, owner, amount):
         raw = RC._decode(owner) + amount.to_bytes(8, 'little')

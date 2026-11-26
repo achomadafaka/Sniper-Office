@@ -130,10 +130,11 @@ def read_holders(spec, mint, pool, now):
 
 class Scanner:
     def __init__(self, db, watch_path, *, rails=None, clock=time.time, pair_reader=market.read_pair,
-                 holder_reader=read_holders):
+                 holder_reader=read_holders, metadata_net=None):
         self.db, self.watch_path = db, watch_path
         self.rails = {**rugrails.RUG_DEFAULTS, **(rails or {})}
         self.clock, self.pair_reader, self.holder_reader = clock, pair_reader, holder_reader
+        self.metadata_net = metadata_net
         self.db.execute(ATTEMPTS)
 
     def scan(self, spec, rows, limit=2):
@@ -189,6 +190,8 @@ class Scanner:
         else:
             hit = rugrails.rug_refusal(self.rails, rugrails.rug_numbers(evidence, market_cut, now))
             reason = hit[0] if hit else None
+        if reason is None and not refresh:
+            market_cut.update(feed.public_presence(market_cut, mint, spec.id, net=self.metadata_net))
         # Retry SKIPs and refresh holder observations without rewriting prior tickets.
         self.db.execute('BEGIN IMMEDIATE')
         with self.db:
@@ -228,7 +231,7 @@ def main():
         watch_path = CW.config_path(cfg, desk)
         CW.connect(watch_path).close()
         with closing(feed.open_db(desk)) as db:
-            scanner = Scanner(db, watch_path, rails=policy, clock=clock)
+            scanner = Scanner(db, watch_path, rails=policy, clock=clock, metadata_net=market.net())
             run(scanner, specs, args.once)
 
 

@@ -19,7 +19,7 @@ from ..services.creator._proofs import _hex, _quantity
 from ..services.creator.rpc import ResearchRpc
 from ..services.creator.venue_watch import FOUR, FOUR_CREATED, decode_venue_log
 from . import cluster_watch as CW, market, rugrails
-from .feed import open_db
+from .feed import open_db, public_presence
 
 LOG = logging.getLogger(__name__)
 ZERO = '0x' + '0' * 40
@@ -165,9 +165,10 @@ class PublicBsc:
 
 
 class Scanner:
-    def __init__(self, db, watch_path, rpc, *, clock=time.time, pair_reader=market.read_pair, rails=None):
+    def __init__(self, db, watch_path, rpc, *, clock=time.time, pair_reader=market.read_pair, rails=None, metadata_net=None):
         self.db, self.watch_path, self.rpc = db, watch_path, rpc
         self.clock, self.pair_reader = clock, pair_reader
+        self.metadata_net = metadata_net
         self.rails = dict(rugrails.RUG_DEFAULTS, **(rails or {}))
         self.db.executescript(SCHEMA)
 
@@ -218,6 +219,8 @@ class Scanner:
         else:
             hit = rugrails.rug_refusal(self.rails, rugrails.rug_numbers(evidence, market_cut, self.clock()))
             reason = hit[0] if hit else None
+        if reason is None:
+            market_cut.update(public_presence(market_cut, mint, 'bsc', net=self.metadata_net))
         tid = 'office:bsc:' + event['event_id']
         return (tid, 'bsc', mint, pool, 'SKIP' if reason else 'PASS', reason or 'four_meme_hard_filter_pass',
                 datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(), json.dumps(dict(evidence=evidence, market_reason=why)))
@@ -317,7 +320,7 @@ def main():
             rails = common.load_config(policy_path)['policy']['rug_rails'] if policy_path else cfg.get('bsc_rug_rails')
             if rails is not None and not isinstance(rails, dict):
                 raise ValueError('bsc_rug_policy_invalid')
-            scanner = Scanner(db, CW.config_path(cfg, desk), rpc, clock=clock, rails=rails)
+            scanner = Scanner(db, CW.config_path(cfg, desk), rpc, clock=clock, rails=rails, metadata_net=market.net())
             if args.replay_capture:
                 with args.replay_capture.open('rb') as fh:
                     raw = fh.read(5_000_001)

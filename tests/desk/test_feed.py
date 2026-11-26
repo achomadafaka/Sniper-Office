@@ -21,6 +21,30 @@ RPC = 'https://rpc.example.test/?api-key=SECRETKEY'
 SECRET = 'SECRETKEY'
 
 
+def test_public_presence_uses_exact_token_metadata_without_treating_unknown_as_empty():
+    class Metadata:
+        def __init__(self, attrs):
+            self.attrs = attrs
+            self.urls = []
+
+        def get(self, url):
+            self.urls.append(url)
+            return {'data': {'attributes': self.attrs}}, None
+
+    net = Metadata(dict(address=MINT, websites=['https://example.org', 'javascript:bad'],
+                        twitter_handle='ExampleCoin', telegram_handle=None))
+    presence = F.public_presence(dict(listed_links=None), MINT, 'solana', net=net)
+    assert presence['presence_state'] == 'known'
+    assert net.urls == [f'https://api.geckoterminal.com/api/v2/networks/solana/tokens/{MINT}/info']
+    assert [r['url'] for r in presence['listed_links']] == ['https://example.org', 'https://x.com/ExampleCoin']
+    net.attrs['address'] = addr(9)
+    assert F.public_presence(dict(listed_links=None), MINT, 'solana', net=net)['presence_state'] == 'unknown'
+    original = [dict(kind='website', label='Main', url='https://example.org')]
+    net.urls.clear()
+    assert F.public_presence(dict(listed_links=original), MINT, 'solana', net=net)['listed_links'] == original
+    assert net.urls == []
+
+
 class World:
     """Fake providers by url. Knobs are plain attributes; every call is counted per kind."""
     def __init__(self):

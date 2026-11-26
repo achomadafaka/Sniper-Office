@@ -40,6 +40,8 @@ MIN_RESERVE = 10_000_000_000
 DRAIN_RESERVE = 10_000_000
 SIGNATURE_LIMIT = 40
 LAUNCH_TX_LIMIT = 5
+SELLER_BASIS = dict(state='unknown', reason='seller_cost_basis_not_collected')
+COVERAGE_POLICY = 'advisory; observed blacklist and configured bundle rails still apply'
 # Sniper memecoin_known_group_canary.py APPROVED_ROOTS, known-group-launch-v1.
 # This is known-group membership evidence, not a claim of a specific rug.
 SEEDS = frozenset({
@@ -141,7 +143,9 @@ def record(conn, mint, pool, observed, now):
 
 def report(path, mint, pool, now):
     empty = dict(state='unknown', reason='cluster_observation_unavailable', bundled_pct=None, cluster_wallets=[],
-                 funder=None, known_group_hit=None, creator_prior_launches=None, creator_prior_rugs=None, blacklist_hits=[])
+                 funder=None, known_group_hit=None, creator_prior_launches=None, creator_prior_rugs=None, blacklist_hits=[],
+                 funding_trace=dict(state='unknown', reason='trace_coverage_not_recorded'),
+                 seller_basis=SELLER_BASIS, coverage_policy=COVERAGE_POLICY)
     try:
         with closing(_ro(path)) as conn:
             row = conn.execute('SELECT at,doc,drained_at FROM observations WHERE mint=? AND pool=?', (mint, pool)).fetchone()
@@ -166,7 +170,7 @@ def report(path, mint, pool, now):
                 cluster_wallets=doc.get('cluster_wallets', []), funder=doc.get('funder'), funders=doc.get('funders', []),
                 creator_funder=doc.get('creator_funder'), known_group_hit=True if identities & SEEDS else None,
                 creator_prior_launches=history[0], creator_prior_rugs=history[1], observed_drain_at=drained,
-                blacklist_hits=blacklisted,
+                blacklist_hits=blacklisted, funding_trace=doc.get('funding_trace') or empty['funding_trace'],
                 note='Pool creator and confirmed reserve depletion, not proof of token authorship or fraud. Creator history is Office-observed only.')
 
 
@@ -252,10 +256,12 @@ def network_cluster(path, network, mint, pool, now):
                 if row is not None:
                     wallets = json.loads(row[1])
                     if isinstance(wallets, list) and all(isinstance(w, str) for w in wallets):
-                        return dict(status='known', funder=row[0], wallets=wallets, bundled_pct=row[2], at=row[3])
+                        return dict(status='known', funder=row[0], wallets=wallets, bundled_pct=row[2], at=row[3],
+                                    seller_basis=SELLER_BASIS, coverage_policy=COVERAGE_POLICY)
         except (OSError, sqlite3.Error, ValueError):
             pass
-    return dict(status='unknown', reason='network_cluster_not_observed')
+    return dict(status='unknown', reason='network_cluster_not_observed',
+                seller_basis=SELLER_BASIS, coverage_policy=COVERAGE_POLICY)
 
 
 def evm_hits(path, network, mint, pool, now, cluster):
@@ -588,17 +594,23 @@ def observe(rpc, mint, pool, prior):
         creator = facts['creator']
         excluded = RC.known_funders() | {RC.SYSTEM_PROGRAM, RC.INCINERATOR}
         groups = defaultdict(list)
+        attempted = resolved = 0
         for wallet in dict.fromkeys([creator,*sorted(eligible)[:3]]):
             if RC.on_curve(wallet) is not True:
                 continue
+            attempted += 1
             try:
                 funder, state = RC.trace_first_funder(net,wallet,max_pages=1)
             except (RuntimeError,ValueError,KeyError,TypeError):
                 continue
-            if state=='resolved' and funder not in excluded:
-                groups[funder].append(wallet)
-                if wallet == creator:
-                    facts['creator_funder'] = funder
+            if state == 'resolved':
+                resolved += 1
+                if funder not in excluded:
+                    groups[funder].append(wallet)
+                    if wallet == creator:
+                        facts['creator_funder'] = funder
+        facts['funding_trace'] = dict(state='unknown' if not resolved else 'partial' if resolved < attempted else 'known',
+                                      attempted=attempted, resolved=resolved, scope='pool_creator_and_top_holder_sample')
         shared = sorted((f for f in groups if len(groups[f]) >= 2),key=lambda f:(-len(groups[f]),f))
         facts.update(funders=sorted(groups), top_funders=shared[:2], cluster_wallets=sorted({a for f in shared for a in groups[f]}),
                      funder=shared[0] if shared else facts.get('creator_funder'))
