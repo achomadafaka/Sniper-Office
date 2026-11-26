@@ -506,7 +506,11 @@ def routes(cfg, dbs):
                 roles = dict(conn.execute('SELECT actor_id,role FROM office_v2_roster'))
         except sqlite3.Error:
             roles = {}
-        return DC.page(office_db=cfg['office_db'], ledgers=ledgers, seals_path=str(seal_store), j7_db=dbs.get('j7'), now=now, roles=roles)
+        from sniper_office.services import story_windows as SW
+        doc = DC.page(office_db=cfg['office_db'], ledgers=ledgers, seals_path=str(seal_store), j7_db=dbs.get('j7'), now=now, roles=roles,
+                      desk_db=dbs.get('desk') or str(Path(cfg['office_db']).with_name('desk.db')))
+        doc['stories'] = SW.windows(dbs.get('narrative'), now=now)
+        return doc
 
     gets = {'/api/office/tool-requests': lambda q, now: tool_requests(cfg['office_db'], now=now),
             '/api/office/proof': decision_proof,
