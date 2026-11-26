@@ -5,7 +5,7 @@ from sniper_office.desk import omo
 
 def good_entry():
     return dict(liquidity_usd=15000, vol1h_usd=8000, buys1h=11, sells1h=10,
-                chg1h_pct=-15, age_h=2, socials=['https://example.org/social'], has_site=False)
+                chg1h_pct=-15, fomo=50, age_h=2, socials=['https://example.org/social'], has_site=False)
 
 
 def rules(inputs):
@@ -16,14 +16,14 @@ def test_entry_uses_audited_thresholds():
     assert all(item['pass'] for item in rules(good_entry()).values())
     rows = rules(dict(good_entry(), liquidity_usd=14999, vol1h_usd=7999, buys1h=10,
                       chg1h_pct=-15.01, socials=[]))
-    assert list(rows) == ['liquidity_floor', 'volume_alive', 'buy_pressure', 'not_newborn_fade', 'public_presence']
-    assert not any(item['pass'] for item in rows.values())
+    assert list(rows) == ['liquidity_floor', 'volume_alive', 'buy_pressure', 'not_newborn_fade', 'public_presence', 'crowd_heat']
+    assert [key for key, item in rows.items() if item['pass']] == ['crowd_heat']
 
 
 @pytest.mark.parametrize('field,rule', [
     ('liquidity_usd', 'liquidity_floor'), ('vol1h_usd', 'volume_alive'), ('buys1h', 'buy_pressure'),
     ('age_h', 'not_newborn_fade'), ('chg1h_pct', 'not_newborn_fade'), ('socials', 'public_presence'),
-    ('has_site', 'public_presence'),
+    ('has_site', 'public_presence'), ('fomo', 'crowd_heat'),
 ])
 def test_entry_unknown_is_never_a_pass(field, rule):
     assert rules(dict(good_entry(), **{field: None}))[rule] == {'id': rule, 'pass': False, 'detail': 'unknown'}
@@ -53,3 +53,8 @@ def test_subthreshold_peak_and_profit_alone_do_not_exit():
                 {'chg6h':-40, 'buys':None, 'sells':300}, {'chg6h':-40, 'buys':0, 'sells':0},
                 {'liquidityUsd':4001}):
         assert omo.evaluate_exit(profile, obs) == (0, [], None)
+
+
+@pytest.mark.parametrize('score,passed', [(0,False), (24.9,False), (25,True), (90,True), (90.1,False), (100,False)])
+def test_crowd_heat_band(score, passed):
+    assert rules(dict(good_entry(), fomo=score))['crowd_heat']['pass'] is passed

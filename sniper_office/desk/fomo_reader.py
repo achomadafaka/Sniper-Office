@@ -23,6 +23,8 @@
 
 import base64
 from contextlib import closing
+from datetime import datetime
+from functools import lru_cache
 import json
 import math
 import os
@@ -30,6 +32,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+from statistics import median
 import tempfile
 from threading import Lock
 import time
@@ -153,6 +156,55 @@ def _text(value, size, secrets):
     return ' '.join(value.split())[:size] or None
 
 
+def _posted_at(row, now):
+    try:
+        stamp = datetime.fromisoformat(row['time'])
+        at = stamp.timestamp() if stamp.tzinfo is not None else None
+        return at if at is not None and 0 <= at <= now else None
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return None
+
+
+def heat_inputs(theses, now):
+    """Most recent sampled thesis per recognizable author for exposure and P&L."""
+    authors, timestamps = {}, []
+    for row in theses:
+        at = _posted_at(row, now)
+        if at is not None:
+            timestamps.append(at)
+        if not row.get('author'):
+            continue
+        author = row['author'].casefold()
+        rank = at if at is not None else -1
+        if author not in authors or rank > authors[author][0]:
+            authors[author] = rank, row
+    sizes, pnl = [], []
+    for _, row in authors.values():
+        size, percentage = numeric(row.get('position_size_usd')), numeric(row.get('pnl_pct'))
+        if size is not None and size >= 0:
+            sizes.append(size)
+        if percentage is not None:
+            pnl.append(percentage)
+    return dict(thesis_count=len(theses), distinct_authors=len(authors),
+                total_position_usd=numeric(sum(sizes)) if sizes or not theses else None,
+                median_pnl_pct=numeric(median(pnl)) if pnl else None,
+                newest_age_s=round(now - max(timestamps)) if timestamps else None,
+                position_sample_n=len(sizes), pnl_sample_n=len(pnl))
+
+
+def heat_score(summary):
+    """Office heuristic. Use only observed provider inputs. Empty is cold."""
+    count, authors = summary['thesis_count'], summary['distinct_authors']
+    if count == 0:
+        return 0
+    size, pnl, age = (numeric(summary[k]) for k in ('total_position_usd', 'median_pnl_pct', 'newest_age_s'))
+    sufficient = summary['position_sample_n'] == summary['pnl_sample_n'] == authors
+    if not authors or not sufficient or None in (size, pnl, age) or size < 0 or age < 0:
+        return None
+    return round(min(12, 3 * count) + min(38, 6 * authors) + min(20, 5 * math.log10(1 + size))
+                 + min(15, max(0, (pnl + 20) / 4)) + 15 * max(0, 1 - age / 3600))
+
+
 class Reader:
     def __init__(self, secret_path, seal_path, *, request=fetch, clock=time.time, timer=time.monotonic):
         self.secret_path, self.seal_path = secret_path, seal_path
@@ -196,6 +248,22 @@ class Reader:
                 return dict(state='refused', reason='rug_pass_required')
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
             return dict(state='unknown', reason='rug_evidence_unavailable')
+        return self._read_after_rug_pass(mint)
+
+    def score_for_order(self, mint, now):
+        """Host order path only: call after the current Solana rug gate passes."""
+        if not isinstance(mint, str) or not MINT.fullmatch(mint):
+            return None, None, 'invalid_solana_mint'
+        if numeric(now) is None:
+            return None, None, 'clock_unavailable'
+        data = self._read_after_rug_pass(mint)
+        if data['state'] != 'known':
+            return None, None, data['reason']
+        at = data['fetched_at']
+        score = heat_score(heat_inputs(data['theses'], max(now, at)))
+        return score, at, 'heat_inputs_incomplete' if score is None else None
+
+    def _read_after_rug_pass(self, mint):
         with self.lock:
             hit = self.cache.get(mint)
             wall_now = self.clock()
@@ -234,11 +302,12 @@ class Reader:
                 trade = trade if isinstance(trade, dict) else {}
                 comment = comment if isinstance(comment, dict) else {}
                 private = (access, refresh, rotated)
+                pnl_field = 'percentageRealizedPnl' if trade.get('closedAt') else 'percentageUnrealizedPnl'
                 rows.append(dict(author=_text(item.get('userHandle') or item.get('displayName'), 100, private),
                                  text=_text(comment.get('comment'), 400, private),
                                  time=_text(item.get('createdAt'), 48, private), position_size_usd=numeric(trade.get('usdValue')),
                                  unrealized_pnl_usd=numeric(trade.get('unrealizedPnlUsd')),
-                                 realized_pnl_usd=numeric(trade.get('realizedPnlUsd'))))
+                                 realized_pnl_usd=numeric(trade.get('realizedPnlUsd')), pnl_pct=numeric(trade.get(pnl_field))))
             if items and not rows:
                 return dict(state='unknown', reason='mint_unverified')
             out = dict(state='known', mint=mint, fetched_at=self.clock(), theses=rows,
@@ -249,11 +318,21 @@ class Reader:
             return out
 
 
-def register(host):
-    cfg = host.cfg
+@lru_cache(maxsize=8)
+def _reader(secret_path, seal_path):
+    return Reader(secret_path, seal_path)
+
+
+def reader_for_config(cfg):
     if cfg.get('role') != 'scout' or not cfg.get('fomo_env') or not cfg.get('desk_db'):
+        return None
+    return _reader(Path(cfg['fomo_env']).absolute(), seals.config_path(cfg, cfg['desk_db']).absolute())
+
+
+def register(host):
+    reader = reader_for_config(host.cfg)
+    if reader is None:
         return
-    reader = Reader(cfg['fomo_env'], seals.config_path(cfg, cfg['desk_db']))
 
     def read(tools, mint):
         from .paper import role_of
@@ -261,5 +340,15 @@ def register(host):
             return dict(state='refused', reason='scout_only')
         return reader.read(mint, tools.actor, tools.epoch, tools.clock())
 
+    def summary(tools, mint):
+        data = read(tools, mint)
+        if data['state'] != 'known':
+            return data
+        as_of = max(tools.clock(), data['fetched_at'])
+        return dict(state='known', mint=mint, fetched_at=data['fetched_at'], as_of=as_of,
+                    limited=data['limited'], **heat_inputs(data['theses'], as_of))
+
     host.add_tool(NAME, 'Read provider-reported FOMO theses for an exact Solana mint with a recent sealed rug pass.',
                   dict(mint={'type': 'string'}), ['mint'], read)
+    host.add_tool('fomo_heat_inputs', 'Summarize sampled FOMO theses after a verified rug pass: count, distinct authors, exposure, median P&L and recency.',
+                  dict(mint={'type': 'string'}), ['mint'], summary)

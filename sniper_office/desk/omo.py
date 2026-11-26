@@ -22,8 +22,8 @@
 """Office paper gates and optional full exits adapted from omo 48a86f9.
 
 Entry thresholds come from audit.server.ts. Office cash, duplicate-position,
-and halt checks stay in the desk engine. FOMO holder reads require Privy login,
-so this port provides neither fomo_theses nor crowd_heat.
+and halt checks stay in the desk engine. Crowd heat uses a host-computed score
+from authenticated thesis observations. Its scoring formula is Office-specific.
 
 The exit implementation and public limits were unavailable on 2026-11-26.
 The optional profile uses conservative sufficient conditions from positive
@@ -52,6 +52,8 @@ def entry_rules(n):
     sells = _number(n.get('sells1h'))
     age = _number(n.get('age_h'))
     change = _number(n.get('chg1h_pct'), signed=True)
+    heat = _number(n.get('fomo'))
+    heat = heat if heat is not None and heat <= 100 else None
     socials, site = n.get('socials'), n.get('has_site')
     presence_known = isinstance(socials, (list, tuple)) and all(
         isinstance(url, str) and bool(url.strip()) for url in socials
@@ -67,6 +69,8 @@ def entry_rules(n):
               f'age {age}h, 1h price change {change}%'),
         _rule('public_presence', bool(socials or site) if presence_known else None,
               'provider lists public links' if socials or site else 'provider lists no public links'),
+        _rule('crowd_heat', None if heat is None else 25 <= heat <= 90,
+              f'host crowd heat {heat} (range 25 to 90)'),
     ]
 
 

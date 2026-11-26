@@ -5,3 +5,17 @@ Opt in by appending `sniper_office.desk.fomo_reader` to the trusted Scout seat's
 `fomo_theses(mint)` requires a recent verified Office seal with a passing rug gate for the exact Solana mint, Scout actor, and current epoch. The lookback is 120 seconds. The provider call uses its fixed read URL and the pinned Privy exchange. The host makes at most one thesis request per ten seconds, starts a one-minute backoff on a rate limit, and keeps successful responses in memory for up to a minute. A provider rejection is surfaced as unavailable.
 
 Results report the provider's author, thesis text, position size, realized and unrealized P&L, and post time. Missing values remain null. Results are provider observations and can include untrusted text. A known empty feed is distinct from an unknown or refused read. The reader uses no signing or execution endpoints. It does not participate in entry or exit decisions.
+
+## Office crowd heat
+
+`fomo_heat_inputs(mint)` reports the sampled thesis count, distinct case-folded author names, total reported position USD, median reported P&L percentage and age of the newest dated thesis. Exposure and P&L use one latest sampled row per identifiable author. Coverage counts show how many authors contributed to each aggregate. The provider response is capped at ten rows. These figures describe that sample.
+
+The order host computes its own score after a current Solana rug pass. The Office heuristic sums these components and rounds to the nearest integer:
+
+- `min(12, 3 × thesis count)`
+- `min(38, 6 × distinct authors)`
+- `min(20, 5 × log10(1 + total position USD))`
+- `clamp((median P&L percent + 20) / 4, 0, 15)`
+- `15 × max(0, 1 − newest age in seconds / 3600)`
+
+A verified empty feed scores zero. Unavailable reads and nonempty samples missing recency or lacking exposure or P&L coverage for any identifiable author leave heat unknown. The Omo gate accepts 25 through 90 inclusive. The seat cannot submit an order score. It may describe its own interpretation in thesis text.

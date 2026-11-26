@@ -27,7 +27,7 @@ def test_host_only_and_opt_in(tmp_path):
                fomo_env=str(tmp_path / 'fomo.env'))
     assert not load(dict(cfg, role='researcher')).tools
     assert not load(dict(cfg, role='scout', fomo_env=None)).tools
-    assert set(load(dict(cfg, role='scout')).tools) == {'fomo_theses'}
+    assert set(load(dict(cfg, role='scout')).tools) == {'fomo_theses', 'fomo_heat_inputs'}
 
 
 def test_gate_rotation_rate_cache_and_redaction(tmp_path):
@@ -89,3 +89,41 @@ def test_failed_rug_or_insecure_file_never_makes_a_request(tmp_path):
     r = F.Reader(env, store, request=fail)
     assert r.read(MINT, ACTOR, EPOCH, AT)['reason'] == 'rug_pass_required'
     assert r.read(OTHER, ACTOR, EPOCH, AT)['reason'] == 'session_unavailable'
+
+
+def test_heat_inputs_deduplicate_authors_and_preserve_unknowns():
+    rows = [
+        dict(author='Alice', time='1970-01-01T00:16:00Z', position_size_usd=2000, pnl_pct=-20),
+        dict(author='alice', time='1970-01-01T00:16:30Z', position_size_usd=3000, pnl_pct=2),
+        dict(author='Bob', time='1970-01-01T00:16:20Z', position_size_usd=1000, pnl_pct=8),
+        dict(author=None, time='1970-01-01T00:16:39Z', position_size_usd=9000, pnl_pct=60),
+    ]
+    summary = F.heat_inputs(rows, 1000)
+    assert summary == dict(thesis_count=4, distinct_authors=2, total_position_usd=4000,
+                           median_pnl_pct=5, newest_age_s=1, position_sample_n=2, pnl_sample_n=2)
+    assert F.heat_score(summary) == 63
+    assert F.heat_score(F.heat_inputs([], 1000)) == 0
+    assert F.heat_score(F.heat_inputs([dict(author='a')], 1000)) is None
+    assert F.heat_score(dict(summary, distinct_authors=9, position_sample_n=9, pnl_sample_n=9,
+                             median_pnl_pct=70, total_position_usd=100000)) > 90
+    assert F.heat_score(dict(summary, pnl_sample_n=1)) is None
+
+
+def test_host_score_shares_cache_without_requiring_a_prior_seal(tmp_path):
+    store = tmp_path / 'seals.db'
+    env = secret(tmp_path)
+    calls = []
+    def request(url, headers, body=None):
+        calls.append(url)
+        if url == F.SESSIONS:
+            return 200, dict(token='test-access')
+        return 200, {'responseObject': {'items': [
+            {'tokenAddress': MINT, 'userHandle': 'tester', 'createdAt': '1970-01-01T00:16:30Z',
+             'authorTrade': {'usdValue': 200, 'percentageUnrealizedPnl': 10}},
+        ]}}
+    r = F.Reader(env, store, request=request, clock=lambda: AT, timer=lambda: AT)
+    score, fetched_at, reason = r.score_for_order(MINT, AT)
+    assert score is not None and fetched_at == AT and reason is None
+    assert r.read(MINT, ACTOR, EPOCH, AT)['reason'] == 'rug_evidence_unavailable'
+    add_seal(store)
+    assert r.read(MINT, ACTOR, EPOCH, AT)['theses'][0]['pnl_pct'] == 10 and len(calls) == 2
