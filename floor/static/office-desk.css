@@ -969,7 +969,7 @@
 @media (min-width: 1280px) {
   .od-pnl-cards { grid-template-columns: repeat(var(--od-book-count, 5), minmax(0, 1fr)); }
   #office-desk .od-floor-view .od-floor-room[data-tile="trading"] { flex-basis: 50%; }
-  #office-desk .od-floor-view .od-floor-room[data-tile="trading"] .od-live-boards { grid-template-columns: 2fr 1fr 1fr; }
+  #office-desk .od-floor-view .od-floor-room[data-tile="trading"] .od-live-boards { grid-template-columns: 2fr 1fr; }
 }
 @media (max-width: 1050px) {
   #office-desk .od-floor-view .od-floor-room { flex-basis: 44%; }
@@ -999,3 +999,26 @@
   .od-market-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .od-market-strip > :last-child { grid-column: 1 / -1; }
 }
+
+.od-position-charts > h3 { font-size: 16px; margin: 4px 0 5px; color: #f6e8bf; }
+.od-position-chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 6px; }
+.od-position-chart {
+  min-width: 0; margin: 0; padding: 7px; display: grid; align-content: start; gap: 5px;
+  background: #13272e; border: 1px solid #557674; border-radius: 5px;
+}
+.od-position-chart figcaption { color: #f1f6e7; font-size: 15px; font-weight: 650; overflow-wrap: break-word; }
+.od-position-chart svg { display: block; width: 100%; height: auto; max-height: 160px; background: #102329; }
+.od-series-price { stroke: #8de1f5; stroke-width: 2; vector-effect: non-scaling-stroke; }
+polyline.od-series-price { fill: none; }
+circle.od-series-price { fill: #8de1f5; }
+.od-series-fill { stroke: #102329; fill: #fff2cf; stroke-width: 1.5; }
+.od-rail { stroke: currentColor; stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
+.od-rail-entry { color: #e2d7b5; }
+.od-rail-stop { color: #ffae9d; }
+.od-rail-target { color: #b5eea4; }
+.od-rail-catastrophe { color: #f7c37c; }
+.od-rail-liquidation { color: #e1c4fc; }
+.od-position-legend { display: flex; flex-wrap: wrap; gap: 3px 9px; font-size: 13px; }
+.od-rail-key::before { content: ""; display: inline-block; width: 10px; border-top: 1px dashed currentColor; margin-inline-end: 4px; vertical-align: middle; }
+.od-fill-key { color: #fff2cf; }
+.od-position-status { font-size: 13px; margin: 0; color: #bfd4cb; }

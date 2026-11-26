@@ -116,6 +116,10 @@
       const reading = remaining ? Math.floor(remaining / 60) + 'h ' + remaining % 60 + 'm left' : 'Watch ended';
       if (item.textContent !== reading) item.textContent = reading;
     }
+    for (const item of grid.querySelectorAll('[data-held-since]')) {
+      const reading = heldLabel(now / 1000 - Number(item.dataset.heldSince));
+      if (item.textContent !== reading) item.textContent = reading;
+    }
     for (const item of grid.querySelectorAll('[data-sleep-until]')) {
       const seconds = Math.max(0, Math.ceil(Number(item.dataset.sleepUntil) - now / 1000));
       item.textContent = seconds === 0 ? 'Sleep ended' : seconds >= 3600
@@ -248,10 +252,10 @@
     }
   }
   const marketBooks = [
-    ['Perps paper', 'perps', 'perps-perps_trader'],
-    ['Stocks paper', 'stocks', 'stocks-perps_trader'],
-    ['perps-rules', 'perps', 'perps-rules'],
-    ['stocks-rules', 'stocks', 'stocks-rules'],
+    ['Perps Trader (AI)', 'perps', 'perps-perps_trader'],
+    ['Stocks Trader (AI)', 'stocks', 'stocks-perps_trader'],
+    ['Rules: perps', 'perps', 'perps-rules'],
+    ['Rules: stocks', 'stocks', 'stocks-rules'],
   ];
   const paperStartUsd = 1000; // default start_cash for the floor's markets policy
   const amount = (n, digits = 2) => Number.isFinite(n)
@@ -259,12 +263,13 @@
   const returnPct = n => Number.isFinite(n) ? n.toFixed(2) + '%' : null;
   const add = (rows, field) => rows.every(row => Number.isFinite(row[field]))
     ? rows.reduce((total, row) => total + row[field], 0) : null;
-  function marketPosition(position, book) {
+  function marketPosition(position, book, bookId) {
     const quote = position.live;
     const price = n => Number.isFinite(n) ? position.lane === 'polymarket' ? (n * 100).toFixed(1) + '¢'
       : amount(n, n < 1 ? 6 : 2) : null;
-    return {id: position.pos_id, label: position.label ?? position.instrument, book, side: position.side, entry: price(position.entry_price),
-      mark: price(quote?.price), markAt: quote?.mark_at, unrealized: quote?.unrealized, pct: quote?.pnl_pct_of_margin,
+    return {id: position.pos_id, label: position.label ?? position.instrument, book, bookId, side: position.side, entry: price(position.entry_price),
+      entryPrice: position.entry_price, stopPrice: position.sl_price, targetPrice: position.tp_price,
+      liquidationPrice: position.leverage > 1 ? position.liq_price : null, mark: price(quote?.price), markAt: quote?.mark_at, unrealized: quote?.unrealized, pct: quote?.pnl_pct_of_margin,
       opened: position.entry_at, closed: position.exit_at, exit: price(position.exit_price), net: position.realized,
       strategy: position.strategy_id};
   }
@@ -275,7 +280,7 @@
       ? row.exit_usd - row.spend_usd - (row.costs_usd ?? 0) : null;
     const price = n => Number.isFinite(n) ? amount(n, Math.abs(n) < 1 ? 8 : 2) : null;
     return {id: row.order_id, label: window.OfficeNames.text(row.network_id, row.mint, row.ticker), book, side: 'Long',
-      entry: price(row.entry_price_usd), mark: price(row.mark_price), markAt: row.mark_at, unrealized: mark,
+      entryPrice: row.entry_price_usd, entry: price(row.entry_price_usd), mark: price(row.mark_price), markAt: row.mark_at, unrealized: mark,
       pct: Number.isFinite(mark) && row.spend_usd > 0 ? 100 * mark / row.spend_usd : null, opened: row.filled_at,
       closed: row.closed_at, net: closed, strategy: row.strategy_id, coin: row};
   }
@@ -293,8 +298,8 @@
           open: [], closes: [], empty, known: empty});
         continue;
       }
-      const open = (book.open ?? []).map(row => marketPosition(row, title));
-      const closes = (book.closed_recent ?? []).map(row => marketPosition(row, title));
+      const open = (book.open ?? []).map(row => marketPosition(row, title, book.book_id));
+      const closes = (book.closed_recent ?? []).map(row => marketPosition(row, title, book.book_id));
       const dayStart = data.desk_now?.day_start;
       const orders = Number.isFinite(dayStart) && (book.closed_n === closes.length || closes[0]?.opened < dayStart)
         ? [...open, ...closes].filter(row => row.opened >= dayStart).length : null;
@@ -303,7 +308,7 @@
     }
     const coin = data.sources?.orders;
     const starts = (data.floor?.capital ?? []).filter(row => row.kind === 'initial');
-    const coinSeats = [['scout', data.office?.epoch, 'Coin desk paper'], ['omo', 'omo-1', 'omo-1']]
+    const coinSeats = [['scout', data.office?.epoch, 'Coin desk paper'], ['omo', 'omo-1', 'omo']]
       .filter(([role]) => activeRoles().has(role));
     const current = coinSeats.flatMap(([role, id, title]) => {
       const matched = starts.filter(row => row.book_id === id);
@@ -1061,6 +1066,159 @@
     if (rule.lane === 'stocks' && stockSession === 'closed' && [undefined, 'unknown', 'no_trigger'].includes(status)) return 'Market closed';
     return ({no_trigger: 'No setup', fired: 'Fired', open: 'Open', closed: 'Closed', inactive: 'Inactive'})[status];
   }
+  function positionPlot(points, rails, fills) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 320 112');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'USD price since entry with fill markers and price rails');
+    const shape = (tag, attrs) => {
+      const node = document.createElementNS(svg.namespaceURI, tag);
+      for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+      svg.append(node);
+      return node;
+    };
+    const times = [...points.map(([at]) => at), ...fills.map(fill => fill.at)];
+    const values = [...points.map(([, price]) => price), ...fills.map(fill => fill.price), ...rails.map(([, price]) => price)];
+    const minTime = Math.min(...times), timeSpan = Math.max(...times) - minTime;
+    const min = Math.min(...values), max = Math.max(...values);
+    const x = at => timeSpan ? 6 + 308 * (at - minTime) / timeSpan : 160;
+    const y = price => max > min ? 102 - 92 * ((price - min) / (max - min)) : 56;
+    for (const [label, price, kind] of rails) {
+      const line = shape('line', {x1: 6, x2: 314, y1: y(price), y2: y(price), class: 'od-rail od-rail-' + kind});
+      const title = document.createElementNS(svg.namespaceURI, 'title');
+      title.textContent = label + ' ' + price + ' USD';
+      line.append(title);
+    }
+    if (points.length === 1) shape('circle', {cx: x(points[0][0]), cy: y(points[0][1]), r: 3, class: 'od-series-price'});
+    if (points.length > 1) {
+      shape('polyline', {points: points.map(([at, price]) => x(at).toFixed(2) + ',' + y(price).toFixed(2)).join(' '),
+        class: 'od-series-price'});
+    }
+    for (const fill of fills) {
+      const marker = shape('circle', {cx: x(fill.at), cy: y(fill.price), r: 4, class: 'od-series-fill'});
+      const title = document.createElementNS(svg.namespaceURI, 'title');
+      title.textContent = fill.kind + ' fill at ' + fill.price + ' USD' + (fill.reason ? ' (' + fill.reason + ')' : '');
+      marker.append(title);
+    }
+    return svg;
+  }
+  function heldLabel(seconds) {
+    const minutes = Math.max(0, Math.floor(seconds / 60));
+    return 'Held ' + (minutes < 1 ? '<1 min' : minutes < 60 ? minutes + ' min' : Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm');
+  }
+  function positionChart(card) {
+    const {row, payload} = card;
+    const points = (payload?.points ?? []).filter(point => Array.isArray(point)
+      && Number.isFinite(point[0]) && Number.isFinite(point[1]));
+    const rails = [
+      ['Entry', payload?.levels?.entry ?? row.entryPrice, 'entry'],
+      ['Stop', payload?.levels?.stop ?? row.stopPrice, 'stop'],
+      ['Target', payload?.levels?.target ?? row.targetPrice, 'target'],
+      ['Catastrophe', payload?.levels?.catastrophe, 'catastrophe'],
+      ['Liquidation', payload?.levels?.liquidation ?? row.liquidationPrice, 'liquidation'],
+    ].filter(([, price]) => Number.isFinite(price) && price > 0);
+    const fills = (payload?.fills ?? []).filter(fill => Number.isFinite(fill.at) && Number.isFinite(fill.price));
+    if (!fills.length && Number.isFinite(row.opened) && Number.isFinite(row.entryPrice)) {
+      fills.push({at: row.opened, price: row.entryPrice, kind: 'Entry'});
+    }
+    const net = payload ? payload.pnl?.usd : row.unrealized;
+    const pct = payload ? payload.pnl?.pct : row.pct;
+    const markAt = payload?.mark?.at ?? points.at(-1)?.[0] ?? row.markAt;
+    const markPrice = payload?.mark?.price ?? points.at(-1)?.[1];
+    const unpricedAt = payload?.mark?.last_unpriced_at;
+    const status = card.failed ? (card.payload ? 'Last available series' : 'Price history unavailable')
+      : points.length ? '' : payload ? 'No price marks since entry' : 'Loading price history…';
+    const heldStopped = payload?.status === 'closed' && Number.isFinite(payload.held_s) ? payload.held_s : null;
+    const key = JSON.stringify([points, rails, fills, net, pct, markAt, markPrice, unpricedAt, status, heldStopped, row.label, row.side, row.book, row.opened]);
+    if (key === card.key) return;
+    card.key = key;
+    const caption = el('figcaption', row.label);
+    const meta = el('div', null, 'od-live-meta');
+    const duration = heldStopped ?? (Number.isFinite(row.opened) ? Date.now() / 1000 - row.opened : null);
+    const held = el('time', duration === null ? 'Open time unavailable' : heldLabel(duration));
+    if (heldStopped === null && duration !== null) held.dataset.heldSince = row.opened;
+    meta.append(el('span', [row.book, row.side].filter(Boolean).join(' · ')),
+      liveChip([pnlAmount(net), returnPct(pct)].filter(Boolean).join(' · ') || 'P&L unavailable', pnlTone(net)),
+      held, floorTime(markAt, 'Mark'));
+    if (Number.isFinite(pct)) {
+      const bar = el('meter', null, 'od-live-meter is-' + pnlTone(pct));
+      bar.max = 25;
+      bar.value = Math.min(25, Math.abs(pct));
+      bar.setAttribute('aria-label', 'Absolute unrealized return, percent, scaled to 25');
+      meta.append(bar);
+    }
+    const quoteLabel = price => price < 0.01 ? '$' + price.toPrecision(5) : amount(price, 4);
+    if (Number.isFinite(markPrice)) meta.append(el('span', 'Mark ' + quoteLabel(markPrice)));
+    if (Number.isFinite(unpricedAt) && (!Number.isFinite(markAt) || unpricedAt > markAt)) {
+      meta.append(floorTime(unpricedAt, 'Unpriced update'));
+    }
+    const legend = el('div', null, 'od-position-legend');
+    for (const [label, price, kind] of rails) {
+      const approximate = payload?.kind === 'paper' && kind !== 'entry' ? ' ≈' : ' ';
+      legend.append(el('span', label + approximate + quoteLabel(price), 'od-rail-key od-rail-' + kind));
+    }
+    if (fills.length) legend.append(el('span', '● Fill', 'od-fill-key'));
+    card.node.replaceChildren(caption, meta);
+    if (points.length || fills.length) card.node.append(positionPlot(points, rails, fills));
+    if (status) card.node.append(el('p', status, 'od-position-status'));
+    if (legend.childElementCount) card.node.append(legend);
+  }
+
+  const openCharts = new Map();
+  let fetchingCharts = false;
+  function syncOpenCharts(books) {
+    const active = new Set();
+    for (const book of books) {
+      if (!book.lane && book.role !== 'omo') continue;
+      const room = book.role === 'omo' ? 'memes' : 'trading';
+      for (const row of book.open) {
+        if (typeof row.id !== 'string' || !row.id) continue;
+        active.add(row.id);
+        const card = openCharts.get(row.id) ?? {node: el('figure', null, 'od-position-chart')};
+        card.node.dataset.position = row.id;
+        card.row = row;
+        card.room = room;
+        openCharts.set(row.id, card);
+        positionChart(card);
+      }
+    }
+    for (const id of openCharts.keys()) if (!active.has(id)) openCharts.delete(id);
+  }
+  function positionCharts(room) {
+    const cards = [...openCharts.values()].filter(card => card.room === room);
+    if (!cards.length) return null;
+    const section = el('section', null, 'od-position-charts');
+    const tiles = el('div', null, 'od-position-chart-grid');
+    tiles.append(...cards.map(card => card.node));
+    section.append(el('h3', 'Open position charts'), tiles);
+    return section;
+  }
+  async function refreshPositionCharts() {
+    if (fetchingCharts || document.hidden) return;
+    const due = [...openCharts];
+    if (!due.length) return;
+    fetchingCharts = true;
+    try {
+      for (let start = 0; start < due.length; start += 4) {
+        await Promise.all(due.slice(start, start + 4).map(async ([id, card]) => {
+          if (openCharts.get(id) !== card) return;
+          try {
+            const query = new URLSearchParams({pos_id: id});
+            const response = await fetch('/api/office/position_series?' + query, {cache: 'no-store', signal: AbortSignal.timeout(3000)});
+            const payload = response.ok ? await response.json() : null;
+            if (!['known', 'partial'].includes(payload?.state) || !Array.isArray(payload.points)) throw new Error('Series unavailable');
+            card.payload = payload;
+            card.failed = false;
+          } catch {
+            card.failed = true;
+          }
+          if (openCharts.get(id) === card) positionChart(card);
+        }));
+      }
+    } finally {
+      fetchingCharts = false;
+    }
+  }
   function tradeBoards() {
     const books = paperBooks();
     const opens = books.flatMap(book => book.open).sort((a, b) => b.opened - a.opened);
@@ -1070,8 +1228,8 @@
     const strategies = runtime?.rules ?? data.mk?.strategies?.strategies?.filter(row => row.owner === 'rules');
     return [
       floorBoard('rules', 'Rule runner', keyed(strategies, 'strategy_id', 50), rule => {
-        const position = opens.find(row => ruleBooks.has(row.book) && row.strategy === rule.strategy_id);
-        const close = closes.find(row => ruleBooks.has(row.book) && row.strategy === rule.strategy_id);
+        const position = opens.find(row => ruleBooks.has(row.bookId) && row.strategy === rule.strategy_id);
+        const close = closes.find(row => ruleBooks.has(row.bookId) && row.strategy === rule.strategy_id);
         const state = position ? 'Open' : ruleTileState(rule, runtime?.stock_session?.state) ?? (close ? 'Closed' : 'Awaiting runner status');
         const net = position?.unrealized ?? (state === 'Closed' ? close?.net ?? rule.last_close?.pnl_usd : null);
         const gross = rule.position?.unrealized_usd;
@@ -1084,16 +1242,6 @@
           Number.isFinite(closedAt) ? liveChip('Last close ' + (pnlAmount(rule.last_close?.pnl_usd ?? close?.net) ?? 'Unpriced'),
             pnlTone(rule.last_close?.pnl_usd ?? close?.net)) : '', floorTime(closedAt));
       }, 'No rule runtime observations yet.'),
-      floorBoard('positions', 'Open positions', keyed(opens.length || books.every(b => b.known) ? opens : null, 'id'), row => {
-        const bar = Number.isFinite(row.pct) ? el('meter', null, 'od-live-meter is-' + pnlTone(row.pct)) : '';
-        if (bar) {
-          bar.max = 25;
-          bar.value = Math.min(25, Math.abs(row.pct));
-          bar.setAttribute('aria-label', 'Absolute unrealized return, percent');
-        }
-        return floorLine(row.label, row.book, liveChip(pnlAmount(row.unrealized) ?? 'Unpriced', pnlTone(row.unrealized)),
-          returnPct(row.pct), bar, floorTime(row.markAt));
-      }, 'No open paper positions.'),
       floorBoard('closes', 'Recent closes', keyed(closes.length || books.every(b => b.known) ? closes : null, 'id'), row =>
         floorLine(row.label, row.book, liveChip(pnlAmount(row.net) ?? 'Unpriced', pnlTone(row.net)), floorTime(row.closed)), 'No recent paper closes.'),
     ];
@@ -1154,6 +1302,7 @@
     const merged = new Map([['debate', 'newsroom'], ['explorer', 'research']]
       .filter(([room, parent]) => locations.has(room) && !locations.get(room).length && locations.has(parent)));
     const visible = stage.filter(room => !merged.has(room.id));
+    syncOpenCharts(paperBooks());
     grid.replaceChildren(...visible.map(room => {
       const tile = el('article', null, 'od-tile od-floor-room');
       tile.dataset.tile = room.id;
@@ -1187,7 +1336,12 @@
         const board = el('div', null, 'od-floor-board vo-situation-wall');
         board.append(map);
         tile.append(button, board);
-      } else tile.append(button, boards, stations);
+      } else {
+        tile.append(button, boards);
+        const charts = positionCharts(room.id);
+        if (charts) tile.append(charts);
+        tile.append(stations);
+      }
       for (const [id, parent] of merged) {
         if (parent !== room.id) continue;
         const link = el('button', rooms.get(id).title, 'od-merged-room');
@@ -1484,6 +1638,7 @@
       busy = false;
       render();
       refreshLatestProof();
+      refreshPositionCharts();
       if (firstRead && !active && location.hash) followHash();
       if (active === 'control') refreshToolRequests();
       incoming.clear();
