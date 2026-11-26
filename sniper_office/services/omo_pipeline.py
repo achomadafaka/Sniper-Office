@@ -23,6 +23,8 @@ SCHEMA = '''CREATE TABLE IF NOT EXISTS cycles(
 );
 CREATE TABLE IF NOT EXISTS memory(topic TEXT PRIMARY KEY, note TEXT NOT NULL, cycle_id INTEGER NOT NULL);'''
 CALLS = {'buying', 'stalking', 'pass'}
+PREVIEW_FIELDS = (('symbol', 32), ('network', 32), ('mint', 256), ('source', 32))
+PREVIEW_LIMIT = 16
 
 
 def _json(value):
@@ -104,6 +106,14 @@ def _save(conn, doc):
         conn.execute('UPDATE cycles SET payload=? WHERE id=?', (_json(doc), doc['id']))
 
 
+def abort_interrupted(conn, now):
+    """Close abandoned running rows once the service owns the journal lock."""
+    with conn:
+        return conn.execute("""UPDATE cycles SET payload=json_set(payload, '$.state', 'aborted',
+                             '$.reason', 'service_restarted', '$.completed_at', ?)
+                             WHERE json_extract(payload, '$.state')='running'""", (now,)).rowcount
+
+
 def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
     now = clock()
     conn.executescript(SCHEMA)
@@ -114,7 +124,8 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
     with conn:
         doc = dict(id=conn.execute('INSERT INTO cycles(at,payload) VALUES(?,?)', (now, '{}')).lastrowid,
                    at=now, completed_at=None, state='running', model=MODEL, screen_count=0,
-                   verdicts=[], orders=[], cost_usd=None, triggers=list(triggers))
+                   verdicts=[], orders=[], cost_usd=None, triggers=list(triggers),
+                   candidates_preview=[], thinking_at=None)
         conn.execute('UPDATE cycles SET payload=? WHERE id=?', (_json(doc), doc['id']))
         if triggers:
             omo_events.consume(conn, triggers, now)
@@ -124,6 +135,10 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
         doc['screen_count'] = len(candidates)
         package.update(at=now, book_id=BOOK, on_break=on_break, remember=memory, triggers=list(triggers),
                        prior_verdicts=[dict(at=p['at'], verdicts=p['verdicts']) for p in history[:3]])
+        doc['candidates_preview'] = [{key: _text(candidate.get(key), cap) for key, cap in PREVIEW_FIELDS}
+                                     for candidate in candidates[:PREVIEW_LIMIT]]
+        doc['thinking_at'] = clock()
+        _save(conn, doc)
         reply = reason(SYSTEM, package)
         doc['cost_usd'] = _number(reply.get('cost_usd'), 0, 10_000)
         if reply.get('reason'):
@@ -189,11 +204,12 @@ def main():
         poll = cfg.get('event_poll_s', 30)
         if type(poll) is not int or not 10 <= poll <= 60:
             raise ValueError('invalid_event_poll_interval')
-        runtime.start()
         with closing(sqlite3.connect(path, timeout=5)) as conn:
             conn.executescript(SCHEMA)
+            abort_interrupted(conn, time.time())
             runtime.rotation = conn.execute('SELECT COALESCE(MAX(id),0) FROM cycles').fetchone()[0]
             queue = omo_events.Queue(conn, time.time())
+            runtime.start()
             while True:
                 start = time.monotonic()
                 runtime.poll_events(queue, time.time())

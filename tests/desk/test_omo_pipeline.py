@@ -174,3 +174,42 @@ def test_pipeline_partial_snapshot_matches_existing_seat_admission(tmp_path, mon
     monkeypatch.setattr(runtime, '_reason', lambda *args: dict(text='model admitted'))
     expected = dict(text='model admitted') if uncapped else dict(reason='account_windows_unknown')
     assert runtime.reason('system', {}) == expected
+
+
+def test_running_cycle_exposes_bounded_preview_before_reasoning(tmp_path):
+    path = tmp_path / 'cycles.db'
+    times = iter((1000, 1030, 1100))
+    exact = dict(symbol='TOKEN', network='base', mint='0x' + 'a' * 40, source='j7')
+    candidates = [dict(exact, model_symbol=f'TOKEN-{i}', internal='not for preview') for i in range(20)]
+
+    def gather(now):
+        running, = P.recent(path)['cycles']
+        assert running['thinking_at'] is None and running['candidates_preview'] == []
+        return dict(candidates=candidates)
+
+    def reason(system, package):
+        running, = P.recent(path)['cycles']
+        assert running['state'] == 'running' and running['completed_at'] is None
+        assert running['thinking_at'] == 1030 and running['screen_count'] == 20
+        assert running['candidates_preview'] == [exact] * 16
+        return dict(text='{"verdicts":[],"fomo":0}')
+
+    with closing(sqlite3.connect(path)) as conn:
+        result = P.cycle(conn, gather=gather, reason=reason, place=None, clock=lambda: next(times))
+    assert result['completed_at'] == 1100
+    assert result['thinking_at'] == 1030
+
+
+def test_startup_aborts_interrupted_cycles_and_preserves_completed_history(tmp_path):
+    path = tmp_path / 'cycles.db'
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript(P.SCHEMA)
+        for id, state in enumerate(('completed', 'running', 'running'), 1):
+            payload = dict(id=id, at=id, state=state, fomo=30 if id == 1 else None)
+            conn.execute('INSERT INTO cycles VALUES(?,?,?)', (id, id, json.dumps(payload)))
+        assert P.abort_interrupted(conn, 1000) == 2
+        assert P.abort_interrupted(conn, 2000) == 0
+    latest, older, completed = P.recent(path)['cycles']
+    for row in (latest, older):
+        assert (row['state'], row['reason'], row['completed_at']) == ('aborted', 'service_restarted', 1000)
+    assert completed == dict(id=1, at=1, state='completed', fomo=30)
