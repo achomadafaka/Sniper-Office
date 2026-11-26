@@ -483,3 +483,7 @@ def test_a_ticket_carries_the_traders_tier_stats_and_the_roster_protocol(tmp_pat
     assert lis.handle(0, 'fomo_event', trade()) == 'accepted'
     ev = json.loads(lis.db.execute('SELECT inputs_json FROM desk_tickets').fetchone()[0])['evidence']
     assert ev['trader'] == dict(tier='armed', stats=dict(signals_n=120, median_15m_pct=4.2)) and ev['protocol'] == dict(max_signal_age_s=15, chase_max_pct=40)
+
+
+def test_omo_takes_the_copy_signal_wakes():
+    assert {'scout', 'omo'} <= set(CD.SIGNAL_WAKE_ROLES) and 'omo' in CD.READ_ROLES
