@@ -1791,8 +1791,13 @@
       floorBoard('video', 'Video Lab rules', keyed(data.mk?.lab?.rules, 'rule_id', 3), row =>
         floorLine(displayLink(row.title ?? row.rule_text, row.source_url), row.instrument, humanValue(row.status), floorTime(row.at)), 'No video rules recorded.'),
       floorBoard('backtests', 'Backtests', keyed(data.mk?.strategies?.backtests?.rows, 'id', 4), row =>
-        floorLine(row.symbols?.join(', ') || 'Backtest', liveChip(humanValue(row.verdict) || 'Verdict unavailable'),
-          window.OfficeBacktestCurve?.(row), floorTime(row.at)), 'No backtests recorded.'));
+        floorLine(row.symbols?.join(', ') || 'Backtest',
+          liveChip(row.verdict === 'Holdout coverage is incomplete.' ? 'Incomplete coverage'
+            : row.verdict?.startsWith('Holdout met') ? 'Holdout passed'
+            : row.verdict?.startsWith('Holdout needs') ? 'Holdout criteria unmet' : humanValue(row.verdict) || 'Verdict unavailable'),
+          Number.isInteger(row.stats?.n) ? row.stats.n + ' holdout trades' : '',
+          Number.isFinite(row.stats?.mean_return) ? returnPct(100 * row.stats.mean_return) + ' mean net return' : '',
+          row.stats?.n === 0 ? '' : window.OfficeBacktestCurve?.(row), floorTime(row.at)), 'No backtests recorded.'));
     else if (room === 'coach') box.append(floorBoard('lesson', 'Latest lesson', keyed(data.mk?.coach?.lessons, 'id', 1), row =>
       floorLine(clean(row.lesson ?? row.change), floorTime(row.at)), 'No lesson recorded.'));
     else if (room === 'decision') {

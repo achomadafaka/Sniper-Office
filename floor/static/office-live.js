@@ -315,7 +315,8 @@
   function backtestCurve(row) {
     const equity = (row.equity_curve ?? []).map(point => point.equity).filter(Number.isFinite);
     if (equity.length < 2) return 'Too few equity marks';
-    const low = Math.min(...equity), range = Math.max(...equity) - low || 1;
+    const low = Math.min(...equity), range = Math.max(...equity) - low;
+    if (range === 0) return 'Equity unchanged';
     const ns = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('viewBox', '0 0 120 32');
@@ -323,9 +324,6 @@
     svg.setAttribute('height', '32');
     svg.setAttribute('role', 'img');
     svg.setAttribute('aria-label', 'Out-of-sample equity curve');
-    const title = document.createElementNS(ns, 'title');
-    title.textContent = 'Out-of-sample equity curve';
-    svg.append(title);
     const line = document.createElementNS(ns, 'polyline');
     line.setAttribute('points', equity.map((v, i) => (2 + 116 * i / (equity.length - 1)) + ',' + (30 - 28 * (v - low) / range)).join(' '));
     line.setAttribute('fill', 'none');
