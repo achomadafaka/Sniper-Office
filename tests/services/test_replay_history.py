@@ -84,3 +84,18 @@ def test_stock_history_honors_cache_and_only_keeps_completed_rows(tmp_path):
         assert len(called) == 8
         assert [item.end for item in H.read_bars(db, "twelvedata", ["SPY"], "1m", 0, now)][-1] == now
         assert len(list(H.read_bars(db, "twelvedata", ["SPY"], "5m", 0, now))) == 1
+
+
+def test_price_timeout_skips_token_and_keeps_others(tmp_path, capsys):
+    import urllib.error
+
+    def request(url):
+        if "token_id=bad" in url:
+            raise urllib.error.URLError("timed out")
+        return {"data": [{"timestamp": 4, "price": "0.2", "resolution_seconds": 3600}], "pagination": {"has_more": False}}
+
+    with closing(H.writer(tmp_path / "history.db")) as db:
+        assert H.collect_prices(db, ["bad", "good"], request) == 1
+        assert [r[0] for r in db.execute("SELECT token FROM outcome_prices")] == ["good"]
+        assert H.collect_prices(db, ["bad"], request) == 1
+    assert '"token": "bad"' in capsys.readouterr().out

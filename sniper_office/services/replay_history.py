@@ -152,24 +152,35 @@ def office_snapshot(db, path, now):
 
 
 def collect_prices(db, tokens, request):
+    """Each token's price history; a token whose fetch fails is logged and skipped. Returns the failed count."""
+    failed = 0
     for token in tokens:
-        params = {"token_id": token, "interval": "max"}
-        seen = set()
-        while True:
-            doc = request("https://data-api.polymarket.com/v2/prices-history?" + urlencode(params))
-            points = [(token, int(item["timestamp"]), int(item["resolution_seconds"]),
-                       float(item["price"]), "polymarket:data-api-v2")
-                      for item in doc["data"] if 0 <= float(item["price"]) <= 1]
-            with C.txn(db):
-                db.executemany("INSERT OR IGNORE INTO outcome_prices VALUES (?,?,?,?,?)", points)
-            pagination = doc["pagination"]
-            if not pagination["has_more"]:
-                break
-            cursor = pagination["next_cursor"]
-            if not cursor or cursor in seen:
-                raise ValueError("price history cursor did not advance")
-            seen.add(cursor)
-            params["cursor"] = cursor
+        try:
+            _collect_token_prices(db, token, request)
+        except (OSError, ValueError, KeyError) as e:     # URLError/timeout, bad JSON or cursor, malformed doc
+            failed += 1
+            print(json.dumps({"token": token, "error": repr(e)}), flush=True)
+    return failed
+
+
+def _collect_token_prices(db, token, request):
+    params = {"token_id": token, "interval": "max"}
+    seen = set()
+    while True:
+        doc = request("https://data-api.polymarket.com/v2/prices-history?" + urlencode(params))
+        points = [(token, int(item["timestamp"]), int(item["resolution_seconds"]),
+                   float(item["price"]), "polymarket:data-api-v2")
+                  for item in doc["data"] if 0 <= float(item["price"]) <= 1]
+        with C.txn(db):
+            db.executemany("INSERT OR IGNORE INTO outcome_prices VALUES (?,?,?,?,?)", points)
+        pagination = doc["pagination"]
+        if not pagination["has_more"]:
+            break
+        cursor = pagination["next_cursor"]
+        if not cursor or cursor in seen:
+            raise ValueError("price history cursor did not advance")
+        seen.add(cursor)
+        params["cursor"] = cursor
 
 
 def paced_request(get_json):
@@ -260,7 +271,9 @@ def main():
             print(json.dumps({"stock_samples": replay_stocks.collect(db, cfg["twelvedata"], stocks, now)}))
         if not args.import_only and not args.stocks_only:
             PublicHistory().collect(db, now, int(cfg.get("funding_days", 30)))
-            collect_prices(db, cfg.get("outcome_tokens", tokens), paced_request(C.get_json))
+            tokens = cfg.get("outcome_tokens", tokens)
+            if tokens and collect_prices(db, tokens, paced_request(C.get_json)) == len(tokens):
+                raise SystemExit("every outcome token's price history failed")
 
 
 if __name__ == "__main__":
