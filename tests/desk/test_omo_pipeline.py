@@ -318,6 +318,30 @@ def test_prompt_budgets_feed_before_memory_and_reports_drops(monkeypatch):
     assert 'remember' in dropped
 
 
+def test_gather_puts_followed_trader_buys_before_keyword_filler(tmp_path, monkeypatch):
+    from sniper_office.services import omo_runtime as R
+
+    paper = tmp_path / 'paper.json'
+    paper.write_text(json.dumps(dict(actor='old-omo', role='omo', ledger_epoch='omo-1',
+                                    desk_db=str(tmp_path / 'desk.db'), ledger_db=str(tmp_path / 'ledger.db'))))
+    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0))
+    monkeypatch.setattr(runtime, '_seat', lambda: None)
+    mint = lambda i: '0x' + format(i, '040x')
+    signals = [dict(signal_id=f's{i}', chain='base', token=mint(i), symbol=f'J{i}', side='buy',
+                    tier=('tracked', 'armed', 'watch')[i % 3]) for i in range(10)]
+    monkeypatch.setattr(R, '_copy_signals', lambda *a: dict(state='known', items=signals))
+    monkeypatch.setattr(R, '_screen', lambda *a: [])
+    monkeypatch.setattr(R.market, 'read_pair', lambda mint, chain, pool=None: (dict(pair=mint), 1000, None))
+    screened = [dict(source='omo_screen', network='base', mint=mint(100 + i), pool=mint(100 + i), symbol=f'K{i}')
+                for i in range(10)]
+    monkeypatch.setattr(R.omo_screen, 'scan', lambda *a: screened)
+    candidates = runtime.gather(1000)['candidates']
+    sources = [c['source'] for c in candidates]
+    assert sources == ['j7'] * R.J7_MAX + ['omo_screen'] * R.SCREEN_FILLER
+    assert R.J7_MAX == 8 and R.SCREEN_FILLER <= 4
+    assert {c['tier'] for c in candidates[:8]} == {'tracked', 'armed', 'watch'}
+
+
 def test_due_heartbeat_runs_a_full_look_even_with_an_overdue_stalk():
     from sniper_office.services.omo_pipeline import full_look_first
     overdue = dict(next_check_at=0)

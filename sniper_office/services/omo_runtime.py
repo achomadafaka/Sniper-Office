@@ -22,6 +22,8 @@ from .omo_pipeline import BOOK, MODEL
 SYMBOL = re.compile(r'[^\w$.-]', re.UNICODE)
 ACTOR = re.compile(r'[a-zA-Z0-9_-]{1,48}\Z')
 SCREEN_MAX = 16
+J7_MAX = 8  # followed-trader buys per cycle, taken before the keyword screen
+SCREEN_FILLER = 4  # keyword-screen rows only fill what J7 leaves
 PROMPT_BYTES = 80 * 1024
 STALK_PROMPT_BYTES = 8 * 1024
 DOSSIER_BYTES = 24 * 1024
@@ -226,7 +228,7 @@ def _copy_signals(cfg, now):
             for row in rows:
                 raw = conn.execute("SELECT inputs_json FROM desk_tickets WHERE ticket_id=? LIMIT 1", (row['ticket_id'],)).fetchone()
                 trader = (json.loads(raw[0]).get('evidence') or {}).get('trader') if raw else None
-                if not isinstance(trader, dict) or trader.get('tier') not in ('armed', 'watch'):
+                if not isinstance(trader, dict) or trader.get('tier') not in ('armed', 'watch', 'tracked'):
                     continue
                 key = row['trader_id']
                 if key not in history:
@@ -360,18 +362,8 @@ class Runtime:
                                    market=dict(state='unknown', reason=why or 'trigger_pair_unavailable'),
                                    snapshot=dict(snap, fetched_at=fetched) if snap else None))
             seen.add(key)
-        screened = omo_screen.scan(get, now, rotation, self.networks)
-        board = omo_screen.quota([row for row in screened if
-                                  omo_screen._identity(row['network'], row['mint']) not in seen], self.screen_max)
-        solana_slots = max(0, 6 - sum(row['network'] == 'solana' for row in candidates))
-        for row in board:
-            if row['network'] == 'solana':
-                if solana_slots <= 0:
-                    continue
-                solana_slots -= 1
-            candidates.append(row)
-            seen.add(omo_screen._identity(row['network'], row['mint']))
         signals = _copy_signals(self.paper, now)
+        solana_slots = max(0, 6 - sum(row['network'] == 'solana' for row in candidates))
         j7_added = 0
         for signal in signals.get('items', []):
             network, mint = signal['chain'], signal['token']
@@ -383,15 +375,25 @@ class Runtime:
             snap, fetched, _ = market.read_pair(mint=mint, chain=network)
             if snap is None or not CH.valid_address(snap.get('pair')):
                 continue
-            candidates.append(dict(source='j7', signal_id=signal['signal_id'], network=network, mint=mint,
+            candidates.append(dict(source='j7', signal_id=signal['signal_id'], tier=signal['tier'], network=network, mint=mint,
                                    pool=snap['pair'], symbol=str(signal['symbol'] or mint[:8])[:30],
                                    snapshot=dict(snap, fetched_at=fetched)))
             seen.add(key)
             if network == 'solana':
                 solana_slots -= 1
             j7_added += 1
-            if j7_added == 3:
+            if j7_added == J7_MAX:
                 break
+        screened = omo_screen.scan(get, now, rotation, self.networks)
+        board = omo_screen.quota([row for row in screened if
+                                  omo_screen._identity(row['network'], row['mint']) not in seen], self.screen_max)[:SCREEN_FILLER]
+        for row in board:
+            if row['network'] == 'solana':
+                if solana_slots <= 0:
+                    continue
+                solana_slots -= 1
+            candidates.append(row)
+            seen.add(omo_screen._identity(row['network'], row['mint']))
         try:
             supplements = _screen(self.paper['desk_db'], now, self.cfg.get('screen_max_age_s', 1800), 3)
         except (OSError, sqlite3.Error):
