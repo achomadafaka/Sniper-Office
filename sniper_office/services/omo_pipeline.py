@@ -82,6 +82,30 @@ def _reject_constant(_):
     raise ValueError('non_finite_json')
 
 
+def _thesis_fields(row):
+    fields = {}
+    thesis = row.get('my_thesis')
+    if isinstance(thesis, dict) and (claim := _text(thesis.get('claim'), 240)):
+        horizon = thesis.get('horizon_min')
+        fields['my_thesis'] = dict(claim=claim, catalyst=_text(thesis.get('catalyst'), 160),
+                                   horizon_min=horizon if type(horizon) is int and 1 <= horizon <= 1440 else None,
+                                   proves_wrong=_text(thesis.get('proves_wrong'), 160))
+    if isinstance(row.get('thesis_checks'), list):
+        checks = []
+        for check in _rows(row, 'thesis_checks', 4):
+            if not isinstance(check, dict):
+                continue
+            source, claim = _text(check.get('source'), 80), _text(check.get('claim'), 180)
+            if not source or not claim:
+                continue
+            status, evidence = check.get('status'), _text(check.get('evidence'), 180)
+            if status not in ('verified', 'refuted') or not evidence:
+                status = 'uncheckable'
+            checks.append(dict(source=source, claim=claim, status=status, evidence=evidence))
+        fields['thesis_checks'] = checks
+    return fields
+
+
 def _parse(raw, candidates, *, stalk=False):
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError('empty_model_text')
@@ -123,6 +147,7 @@ def _parse(raw, candidates, *, stalk=False):
                              reason=_text(row.get('reason')), entry=_text(row.get('entry')),
                              invalidation=_text(row.get('invalidation')), model=MODEL,
                              required_verdict=bool(candidate.get('required_verdict')),
+                             **_thesis_fields(row),
                              **({'trigger': trigger, 'cancel': omo_stalks.valid_trigger(row.get('cancel'))}
                                 if call == 'stalking' and (trigger := omo_stalks.valid_trigger(row.get('trigger'))) else {})))
     if single and not verdicts:
@@ -367,7 +392,8 @@ def host_trigger_buy(stalk, observed):
     trigger = stalk['trigger']
     verdict = dict(call='buying', reason=f"host trigger {trigger['kind']} {trigger['value']:g} fired (observed {observed})",
                    checks=[f"exact-pool read: {trigger['kind']} observed {observed}"],
-                   entry=stalk.get('entry'), invalidation=stalk.get('invalidation'))
+                   entry=stalk.get('entry'), invalidation=stalk.get('invalidation'),
+                   **_thesis_fields(stalk.get('prior_verdict') or {}))
     return lambda system, package: dict(text=json.dumps(dict(verdict=verdict)), cost_usd=0., model_usage=None)
 
 

@@ -56,6 +56,7 @@ def _store(conn, cycle):
         if not identity:
             continue
         entry = {key: verdict.get(key) for key in ('status', 'reason', 'entry', 'invalidation', 'pool')}
+        entry.update({key: verdict[key] for key in ('my_thesis', 'thesis_checks') if key in verdict})
         evidence = observations.get(identity, {})
         entry.update(at=cycle.get('completed_at') or cycle['at'], cycle_id=cycle['id'],
                      market={key: evidence[key] for key in ('price_at', 'price_usd', 'flow') if key in evidence})
@@ -124,6 +125,19 @@ def _price_outcome(entry, review, now):
                                          'mark_pending' if mark else 'review_unavailable'))
         marks[label] = dict(return_pct=None, reason=reason)
     return marks
+
+
+def _thesis_grade(thesis, outcome):
+    """Grade observable price and gate evidence. Neither identifies the cause of a move."""
+    horizon = thesis.get('horizon_min')
+    marks = {}
+    for key, mark in outcome['price_change_pct'].items():
+        change = mark['return_pct']
+        direction = None if change is None else 'up' if change > 0 else 'down' if change < 0 else 'flat'
+        marks[key] = dict(mark, direction=direction)
+    horizon_mark = {15: '15m', 60: '60m'}.get(horizon)
+    return dict(horizon_min=horizon, horizon_mark=horizon_mark, marks=marks, gate=outcome.get('order'),
+                reason=None if horizon_mark else 'no_exact_horizon_mark', causal_claim='not_assessed')
 
 
 def _order_outcome(entry, ledger, now):
@@ -224,6 +238,8 @@ def _read(conn, candidates, now, ledger):
                 outcome['order'] = _order_outcome(entry, ledger, now)
             elif entry['status'] == 'stalking':
                 outcome['stalk'] = _stalk_outcome(conn, entry, identity, now)
+            if entry.get('my_thesis'):
+                outcome['thesis_grade'] = _thesis_grade(entry['my_thesis'], outcome)
             entry['outcome'] = outcome
             calls.append(entry)
         if calls:

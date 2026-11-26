@@ -74,6 +74,14 @@ go above their current readings. Use supplied levels and readings only. If eithe
 be expressed from the evidence, leave the machine fields out and keep the plain-text conditions.
 
 
+Give every verdict a my_thesis object: claim (why the name runs or stalls, including your own inference),
+catalyst (observed driver, or null if unknown), horizon_min (choose 15 or 60 for a measured price check),
+and proves_wrong (one observable falsifier). Include thesis_checks (up to four) for outside claims:
+source (supplied handle or "fomo"), claim, status (verified, refuted, or uncheckable), and evidence
+(the supplied field or number that supports the status, or null when unavailable). Use an empty list
+when there are no outside claims. Do not mark a claim verified just because someone posted it.
+Use only supplied evidence. Never invent an outside claim, source, fact or measurement.
+
 WHICH NAMES DESERVE A CALL (hard rule):
 Rows marked REAL PROJECT have actual people attached: a public account, a site, and a tape that lasted
 the whole day rather than one candle. Those are the names you grade and build theses on. At least two of
@@ -185,7 +193,7 @@ number you write must be copied exactly from the snapshot below (volume,
 
 Return ONLY minified JSON:
 {"thoughts":["..."],"actions":[{"kind":"read|did|refused","text":"..."}],
-"verdicts":[{"symbol":"TICKER","call":"buying|stalking|pass","checks":["buyers led the hour and the 6h base held","hourly volume halved into the second hour — fails","the account behind it has posted since launch and the site is live","fomo thesis says the movie date carries it, the chart already faded twice since that post","followed traders bought while hourly volume held","if the base breaks and volume stays halved, i am wrong about the accumulation"],"entry":"one condition or null","invalidation":"what kills it or null","trigger":{"kind":"price_above","value":0.001,"within_min":20},"cancel":{"kind":"price_below","value":0.0008,"within_min":20},"reason":"one line why"}],
+"verdicts":[{"symbol":"TICKER","call":"buying|stalking|pass","checks":["buyers led the hour and the 6h base held","hourly volume halved into the second hour — fails","the account behind it has posted since launch and the site is live","fomo thesis says the movie date carries it, the chart already faded twice since that post","followed traders bought while hourly volume held","if the base breaks and volume stays halved, i am wrong about the accumulation"],"my_thesis":{"claim":"why it runs or stalls","catalyst":null,"horizon_min":15,"proves_wrong":"one observable falsifier"},"thesis_checks":[{"source":"fomo","claim":"outside claim","status":"uncheckable","evidence":null}],"entry":"one condition or null","invalidation":"what kills it or null","trigger":{"kind":"price_above","value":0.001,"within_min":20},"cancel":{"kind":"price_below","value":0.0008,"within_min":20},"reason":"one line why"}],
 "theses":[{"who":"name or archetype you are reading","role":"leaderboard trader|caller|whale wallet|insider|the crowd","claim":"their thesis in one line","stance":"agree|fade|watch","reason":"the number that makes you take that side"}],
 "screen":{"view":"portfolio|token|feed|leaderboard","symbol":"TICKER or null","caption":"what the page shows and the number you went there for"},
 

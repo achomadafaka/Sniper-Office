@@ -32,9 +32,13 @@ Otherwise return stalking. Unknown market evidence cannot confirm a buy.
 Use market.crowd_heat.score as advisory context. Unknown or out-of-range heat alone does not
 rule out buying. A prior blocking gate refusal that remains unresolved still rules out buying.
 Never substitute your fomo commentary for the host score.
+Include my_thesis with claim, catalyst (null when unknown), horizon_min (15 or 60), and proves_wrong.
+For outside claims include at most four thesis_checks: source (supplied handle or fomo), claim,
+status (verified, refuted, or uncheckable), and evidence (supplied field or number, or null).
+Use [] when there are no outside claims. Check claims only against supplied evidence.
 Return exactly one complete JSON object. No Markdown or explanation outside it:
 {"verdicts":[{"symbol":"exact required label","call":"buying|stalking|pass",
-"checks":["observed evidence"],"reason":"why","entry":"entry condition","invalidation":"condition that kills it"}],
+"checks":["observed evidence"],"my_thesis":{"claim":"why it runs or stalls","catalyst":null,"horizon_min":15,"proves_wrong":"observable falsifier"},"thesis_checks":[],"reason":"why","entry":"entry condition","invalidation":"condition that kills it"}],
 "fomo":0}. Use the supplied label exactly. Fomo, 0 to 100, is commentary."""
 
 
