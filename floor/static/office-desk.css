@@ -740,7 +740,7 @@
 .od-control-link { margin-inline-start: 0; padding: 4px 8px; }
 #office-desk > .od-body { display: flex; flex: 1; flex-direction: column; gap: 7px; padding: 8px 12px 10px; min-height: 0; }
 #office-desk .od-desk-pnl { display: flex; gap: 7px; align-items: stretch; }
-.od-pnl-cards { flex: 1; min-width: 0; gap: 6px; }
+.od-pnl-cards { flex: 1; min-width: 0; gap: 6px; align-items: start; }
 #office-desk .od-pnl-card {
   padding: 6px 9px; min-width: 0; text-align: left;
   background: #152e35; border: 1px solid #52786f; box-shadow: inset 0 2px 0 #234851;
@@ -1024,6 +1024,7 @@ circle.od-series-price { fill: #8de1f5; }
 .od-position-status { font-size: 13px; margin: 0; color: #bfd4cb; }
 
 .od-omo-latest-cycle { display: grid; gap: 3px; padding-top: 5px; font-size: 13px; overflow-wrap: anywhere; }
+.od-omo-latest-cycle .od-omo-latest-cycle { max-height: 140px; overflow-y: auto; align-content: start; }
 .od-omo-latest-cycle > span:first-child { color: #f6e8bf; font-weight: 650; }
 .od-omo-verdicts { display: flex; flex-wrap: wrap; gap: 3px; }
 .od-omo-verdicts:empty { display: none; }
