@@ -243,7 +243,7 @@
   }
   function roomContent(room, mode) {
     try {
-      return room[mode](data);
+      return room[mode](data) ?? el("div");   // a room with nothing to show returns null
     } catch (error) {
       console.error('Office room failed', room.id, error);
       return el('p', unknown);

@@ -739,6 +739,16 @@ def _joined_thought(messages):
     return dict(messages[0], text=''.join(m['text'] for m in reversed(run)).strip())
 
 
+def _grouped_mail(mail):
+    """Newest first; one text a sender sent to several seats is one row, `to_all` naming every recipient newest first (`to` stays the newest one)."""
+    rows = {}
+    for m in sorted(mail, key=lambda m: m['at'], reverse=True):
+        row = rows.setdefault((m['from'], m['text']), dict(m, to_all=[]))
+        if m['to'] not in row['to_all']:
+            row['to_all'].append(m['to'])
+    return list(rows.values())
+
+
 def _per_seat(items, n, cap, key='seat'):
     """The newest `n` per seat always, then the newest of the rest up to `cap`, newest first."""
     count, keep = {}, []
@@ -792,13 +802,13 @@ def newsroom(office_db, quota_db, *, now, ledgers=(), layout=NO_ROOMS, queries=N
         else:
             continue
         activity.append(dict(kind=kind, room=room_of(e['actor_id']), item_id=e['event_id'], at=e['corrected_at'], title=title, seat=named(e['actor_id'])))
-    mail = [dict(**{'from': named(m['from_actor_id']), 'to': named(m['to_actor_id'])}, at=m['created_at'], text=_title(m['text'], 600), id=m['message_id']) for m in feed['mail']['items']]
+    mail = [dict(**{'from': named(m['from_actor_id']), 'to': named(m['to_actor_id'])}, at=m['created_at'], text=_title(m['text'], 4000), id=m['message_id']) for m in feed['mail']['items']]
     for m, raw in zip(mail, feed['mail']['items']):
         activity.append(dict(kind='mail', room=room_of(raw['from_actor_id'], raw['to_actor_id']), item_id=m['id'], at=m['at'], title='%s to %s: %s' % (m['from'], m['to'], _title(m['text'], 100)), seat=m['to'] if m['from'] == 'operator' else m['from'], **{'from': m['from'], 'to': m['to']}))
     activity.sort(key=lambda e: e['at'], reverse=True)
     requests = [dict(seat=named(q['actor_id']), at=q['corrected_at'], text=_title(q['text'], 600)) for q in feed['questions']['items']]
     out.update(tasks=[dict(seat=named(t['actor_id']), **{k: t[k] for k in ('task_id', 'status', 'title', 'note')}) for t in feed['tasks']['items']] if feed['tasks']['state'] != 'unknown' else None,
-               seats=seats, activity=_per_seat(activity, 10, 80), mail=_per_seat(sorted(mail, key=lambda m: m['at'], reverse=True), 10, MAIL, key='from'), requests=requests[:40],
+               seats=seats, activity=_per_seat(activity, 10, 80), mail=_per_seat(_grouped_mail(mail), 10, MAIL, key='from'), requests=requests[:40],
                stats=dict(requests=len(requests), tool_calls_1h=_tool_calls(office_db, now)),
                office=dict(state='running' if any(v['status'] == 'working' for v in seats.values()) else 'quiet', epoch=feed['roster']['items'][0]['epoch_id'] if feed['roster']['items'] else None,
                          heartbeat_at=max((v['last_at'] for v in seats.values() if v['last_at'] is not None), default=None)))

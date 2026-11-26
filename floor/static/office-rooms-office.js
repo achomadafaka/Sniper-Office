@@ -31,7 +31,7 @@
   const thoughts = (title, id, material) => [title, material, d => seatsOf(d, id).filter(s => d.seats[s].last_thought).map(s => join(name(s), short(d.seats[s].last_thought, 90), age(d.seats[s].last_thought_at)))];
   const mail = (title, id, material) => [title, material, d => {
     const set = mine(d, id);
-    return (d.floor?.mail ?? []).filter(m => set.has(m.from) || set.has(m.to)).slice(0, 4).map(m => join((m.from === 'operator' ? 'operator' : name(m.from)) + ' to ' + (m.to === 'operator' ? 'operator' : name(m.to)), short(m.text, 80), age(m.at)));
+    return (d.floor?.mail ?? []).filter(m => set.has(m.from) || (m.to_all ?? [m.to]).some(t => set.has(t))).slice(0, 4).map(m => join((m.from === 'operator' ? 'operator' : name(m.from)) + ' to ' + (m.to_all ?? [m.to]).map(t => t === 'operator' ? 'operator' : name(t)).join(', '), short(mailParts(m.text).first, 80), age(m.at)));
   }];
   const requests = (title, id, material) => [title, material, d => {
     const set = mine(d, id), rows = (d.floor?.requests ?? []).filter(r => set.has(r.seat));
@@ -81,9 +81,22 @@
   // ---- inside
   const seatTable = (d, roles) => table('Seats', ['Seat', 'State', 'Doing', 'Model', 'Last event', 'Wakes today', 'Tokens today', 'Unread mail', 'Last tool'],
     roles.filter(r => d.seats?.[r]), r => { const s = d.seats[r]; return [name(r), s.office_status, s.last_action, s.model, stamp(s.last_at), s.wakes_today, s.tokens_today, s.unread_mail, s.last_tool]; });
+  const mailParts = (value, n = 200) => { const clean = String(value ?? '').replace(/\s+/g, ' ').trim(), cut = clean.search(/[.!?](\s|$)/), first = cut < 0 ? clean : clean.slice(0, cut + 1), rest = clean.slice(first.length).trim(); return {first, rest, preview: rest.length > n ? rest.slice(0, n - 1).trimEnd() + '…' : rest}; };
+  const who = role => role === 'operator' ? 'operator' : name(role);
+  const mailBody = value => {          // first sentence bold, the rest cut to ~200 chars; click opens the whole text. text() keeps the address Copy buttons.
+    const {first, rest, preview} = mailParts(value);
+    const lead = text('b', first);
+    if (rest === preview) return block(lead, rest ? text('span', ' ' + rest) : null);
+    const box = text('details'), summary = text('summary'), more = text('span', ' ' + preview);
+    summary.append(lead, more);
+    box.append(summary, text('p', rest));
+    box.addEventListener('toggle', () => { more.hidden = box.open; });
+    return box;
+  };
   const mailTable = (d, roles) => {
     const set = new Set(roles);
-    return table('Mail', ['When', 'From', 'To', 'Text'], (d.floor?.mail ?? []).filter(m => !roles || set.has(m.from) || set.has(m.to)), m => [stamp(m.at), m.from === 'operator' ? 'operator' : name(m.from), m.to === 'operator' ? 'operator' : name(m.to), short(m.text, 500)]);
+    return table('Mail', ['When', 'From', 'To', 'Text'], (d.floor?.mail ?? []).filter(m => !roles || set.has(m.from) || (m.to_all ?? [m.to]).some(t => set.has(t))),
+      m => [stamp(m.at), who(m.from), (m.to_all ?? [m.to]).map(who).join(', '), mailBody(m.text)]);
   };
   const requestTable = (d, roles) => {
     const set = new Set(roles);
@@ -160,7 +173,7 @@
       const added = build(d, d.rooms?.[id] ?? []).filter(node => node?.textContent.trim());
       const first = original?.tagName === 'DIV' ? [...original.children] : [];
       box.append(...(id === 'trading' ? [...first, ...added] : [...added, ...first]));
-      return box.children.length ? box : original;
+      return box.children.length || !original ? box : original;   // a base detail may return null (nothing to show); the desk needs a node
     }});
   }
 })();
