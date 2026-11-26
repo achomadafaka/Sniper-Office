@@ -50,7 +50,11 @@ BROWSER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36')
 SESSIONS = 'https://auth.privy.io/api/v1/sessions'
 THESES = 'https://prod-api.fomo.family/feed/token/thesis'
-CHAIN = 1399811149
+# FOMO public web client's spot network enum. Office uses bsc for its bnb slug.
+NETWORKS = dict(solana=1399811149, bsc=56, base=8453, ethereum=1,
+                monad=143, robinhood=4663, arc=5042, elysium=99901)
+ALIASES = dict(bnb='bsc', eth='ethereum', robinhood_chain='robinhood')
+EVM_ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}\Z')
 MINT = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}\Z')
 SECRET = re.compile(r'[A-Za-z0-9._~+/=-]{1,4096}\Z')
 MAX_AGE_S = 120
@@ -151,7 +155,22 @@ def lifetime(token, now):
     return now + 45 * 60
 
 
-def eligible(path, actor, epoch, mint, now):
+def network_slug(network):
+    if not isinstance(network, str):
+        return None
+    key = network.lower()
+    return ALIASES.get(key, key)
+
+
+def token_key(mint, network):
+    if not isinstance(mint, str):
+        return None
+    if network == 'solana':
+        return mint if MINT.fullmatch(mint) else None
+    return mint.lower() if EVM_ADDRESS.fullmatch(mint) else None
+
+
+def eligible(path, actor, epoch, mint, now, network):
     """Require a recent sealed, exact-mint rug pass from this seat actor and epoch."""
     with closing(seals.readonly(path)) as conn:
         for row in conn.execute('SELECT request_id,version,sha256,nonce,preimage FROM seals ORDER BY seq DESC LIMIT 128'):
@@ -161,9 +180,9 @@ def eligible(path, actor, epoch, mint, now):
             request = doc['request']
             accepted_at = numeric(request.get('at'))
             if (accepted_at is not None and 0 <= now - accepted_at <= MAX_AGE_S
-                    and request.get('kind') == 'order' and request.get('network_id') == 'solana'
+                    and request.get('kind') == 'order' and network_slug(request.get('network_id')) == network
                     and request.get('actor_id') == actor and request.get('epoch_id') == epoch
-                    and request.get('mint') == mint and request.get('pool')):
+                    and token_key(request.get('mint'), network) == mint and request.get('pool')):
                 results = [rule for rule in doc.get('gate_results', [])
                            if isinstance(rule, dict) and rule.get('id') == 'rug_rails']
                 return len(results) == 1 and results[0].get('pass') is True
@@ -261,34 +280,42 @@ class Reader:
         self.access_token = token if self.expires_at > now else None
         return self.access_token, rotated or refresh
 
-    def read(self, mint, actor, epoch, now):
+    def read(self, mint, actor, epoch, now, *, network='solana'):
         if numeric(now) is None:
             return dict(state='unknown', reason='clock_unavailable')
-        if not isinstance(mint, str) or not MINT.fullmatch(mint):
-            return dict(state='refused', reason='invalid_solana_mint')
+        network = network_slug(network)
+        if network not in NETWORKS:
+            return dict(state='refused', reason='unsupported_network')
+        mint = token_key(mint, network)
+        if mint is None:
+            return dict(state='refused', reason='invalid_network_mint')
         try:
-            if not eligible(self.seal_path, actor, epoch, mint, now):
+            if not eligible(self.seal_path, actor, epoch, mint, now, network):
                 return dict(state='refused', reason='rug_pass_required')
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
             return dict(state='unknown', reason='rug_evidence_unavailable')
-        return self._read_after_rug_pass(mint)
+        return self._read_after_rug_pass(mint, network)
 
-    def score_for_order(self, mint, now):
-        """Host order path only: call after the current Solana rug gate passes."""
-        if not isinstance(mint, str) or not MINT.fullmatch(mint):
-            return None, None, 'invalid_solana_mint'
+    def score_for_order(self, mint, now, *, network='solana'):
+        """Host order path only: call after the current network rug gate passes."""
+        network = network_slug(network)
+        if network not in NETWORKS:
+            return None, None, 'unsupported_network'
+        mint = token_key(mint, network)
+        if mint is None:
+            return None, None, 'invalid_network_mint'
         if numeric(now) is None:
             return None, None, 'clock_unavailable'
-        data = self._read_after_rug_pass(mint)
+        data = self._read_after_rug_pass(mint, network)
         if data['state'] != 'known':
             return None, None, data['reason']
         at = data['fetched_at']
         score = heat_score(heat_inputs(data['theses'], max(now, at)))
         return score, at, 'heat_inputs_incomplete' if score is None else None
 
-    def _read_after_rug_pass(self, mint):
+    def _read_after_rug_pass(self, mint, network):
         with self.lock:
-            hit = self.cache.get(mint)
+            hit = self.cache.get((network, mint))
             wall_now = self.clock()
             if hit is not None and 0 <= wall_now - hit['fetched_at'] < 60:
                 return hit
@@ -300,13 +327,13 @@ class Reader:
                     remaining = deadline - self.clock()
                     if remaining > 0:
                         return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(remaining))
-                    return self._read_uncached(mint, budget, wall_now)
+                    return self._read_uncached(mint, network, budget, wall_now)
             except BlockingIOError:
                 return dict(state='unknown', reason='rate_limited', retry_after_s=10)
             except (OSError, ValueError):
                 return dict(state='unknown', reason='rate_budget_unavailable')
 
-    def _read_uncached(self, mint, budget, wall_now):
+    def _read_uncached(self, mint, network, budget, wall_now):
         elapsed = self.timer()
         if elapsed < self.next_read:
             return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(self.next_read - elapsed))
@@ -321,13 +348,14 @@ class Reader:
             return dict(state='unknown', reason='session_unavailable')
         if not access:
             return dict(state='unknown', reason='session_unavailable')
-        params = urlencode(dict(tokenAddress=mint, networkId=CHAIN, limit=10, threshold=0))
+        chain_id = NETWORKS[network]
+        params = urlencode(dict(tokenAddress=mint, networkId=chain_id, limit=10, threshold=0))
         self.next_read = self.timer() + 10
         set_budget(budget, self.clock() + 10)
         status, data = self.request(THESES + '?' + params,
                                     {'authorization': 'Bearer ' + access, 'accept': 'application/json',
                                      'user-agent': BROWSER_UA,
-                                     'origin': 'https://fomo.family', 'x-supported-chains': str(CHAIN)})
+                                     'origin': 'https://fomo.family', 'x-supported-chains': str(chain_id)})
         if status == 429:
             self.next_read = self.timer() + 60
             set_budget(budget, self.clock() + 60)
@@ -337,9 +365,14 @@ class Reader:
         items = envelope.get('items') if isinstance(envelope, dict) else None
         if status != 200 or not isinstance(items, list):
             return dict(state='unknown', reason='thesis_feed_unavailable')
+        if envelope.get('networkId') is not None and str(envelope['networkId']) != str(chain_id):
+            return dict(state='unknown', reason='mint_unverified')
         rows = []
         for item in items[:10]:
-            if not isinstance(item, dict) or item.get('tokenAddress') != mint:
+            if not isinstance(item, dict) or token_key(item.get('tokenAddress'), network) != mint:
+                continue
+            claim = item.get('networkId')
+            if claim is not None and str(claim) != str(chain_id):
                 continue
             trade, comment = item.get('authorTrade'), item.get('comment')
             trade = trade if isinstance(trade, dict) else {}
@@ -353,11 +386,11 @@ class Reader:
                              realized_pnl_usd=numeric(trade.get('realizedPnlUsd')), pnl_pct=numeric(trade.get(pnl_field))))
         if items and not rows:
             return dict(state='unknown', reason='mint_unverified')
-        out = dict(state='known', mint=mint, fetched_at=self.clock(), theses=rows,
+        out = dict(state='known', network=network, network_id=chain_id, mint=mint, fetched_at=self.clock(), theses=rows,
                    limited=len(items) >= 10 or len(rows) != len(items), note='Provider-reported position and thesis data.')
-        if len(self.cache) >= 64 and mint not in self.cache:
+        if len(self.cache) >= 64 and (network, mint) not in self.cache:
             self.cache.pop(next(iter(self.cache)))
-        self.cache[mint] = out
+        self.cache[network, mint] = out
         return out
 
 
@@ -378,21 +411,21 @@ def register(host):
     if reader is None:
         return
 
-    def read(tools, mint):
+    def read(tools, mint, network='solana'):
         from .paper import role_of
         if role_of(tools) != role:
             return dict(state='refused', reason='fomo_seat_required')
-        return reader.read(mint, tools.actor, tools.epoch, tools.clock())
+        return reader.read(mint, tools.actor, tools.epoch, tools.clock(), network=network)
 
-    def summary(tools, mint):
-        data = read(tools, mint)
+    def summary(tools, mint, network='solana'):
+        data = read(tools, mint, network)
         if data['state'] != 'known':
             return data
         as_of = max(tools.clock(), data['fetched_at'])
-        return dict(state='known', mint=mint, fetched_at=data['fetched_at'], as_of=as_of,
+        return dict(state='known', mint=data['mint'], network=data['network'], network_id=data['network_id'], fetched_at=data['fetched_at'], as_of=as_of,
                     limited=data['limited'], **heat_inputs(data['theses'], as_of))
 
-    host.add_tool(NAME, 'Read provider-reported FOMO theses for an exact Solana mint with a recent sealed rug pass.',
-                  dict(mint={'type': 'string'}), ['mint'], read)
+    host.add_tool(NAME, 'Read provider-reported FOMO theses for an exact network and mint with a recent sealed rug pass; network defaults to solana.',
+                  dict(mint={'type': 'string'}, network={'type': 'string'}), ['mint'], read)
     host.add_tool('fomo_heat_inputs', 'Summarize sampled FOMO theses after a verified rug pass: count, distinct authors, exposure, median P&L and recency.',
-                  dict(mint={'type': 'string'}), ['mint'], summary)
+                  dict(mint={'type': 'string'}, network={'type': 'string'}), ['mint'], summary)

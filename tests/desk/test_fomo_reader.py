@@ -161,8 +161,39 @@ def test_omo_thesis_registration_checks_current_role(tmp_path, monkeypatch):
                desk_db=str(tmp_path / 'desk.db'), fomo_env=str(tmp_path / 'fomo.env'))
     tools = SimpleNamespace(actor=ACTOR, epoch=EPOCH, clock=lambda: AT)
     monkeypatch.setattr(paper, 'role_of', lambda _: 'scout')
-    monkeypatch.setattr(F.Reader, 'read', lambda self, mint, actor, epoch, now: dict(state='known', mint=mint))
+    monkeypatch.setattr(F.Reader, 'read', lambda self, mint, actor, epoch, now, **kw: dict(state='known', mint=mint))
     read = load(cfg).tools['fomo_theses'].handler
     assert read(tools, MINT)['state'] == 'refused'
     monkeypatch.setattr(paper, 'role_of', lambda _: 'omo')
     assert read(tools, MINT) == dict(state='known', mint=MINT)
+
+
+def test_evm_networks_keep_caches_and_provider_claims_separate(tmp_path):
+    mint = '0x' + 'aB' * 20
+    env = secret(tmp_path)
+    store = tmp_path / 'seals.db'
+    seals.persist(store, dict(request_id='bsc', kind='order', mint=mint, network_id='bsc',
+                              actor_id=ACTOR, epoch_id=EPOCH, pool='pool', at=AT),
+                  [{'id':'rug_rails', 'pass':True}], {})
+    now = [AT]
+    calls = []
+
+    def request(url, headers, body=None):
+        calls.append(url)
+        if url == F.SESSIONS:
+            return 200, dict(token='test-access')
+        assert headers['x-supported-chains'] in ('56', '8453')
+        return 200, {'responseObject': {'items': [
+            {'tokenAddress': mint.lower(), 'networkId': 56},
+        ]}}
+
+    r = F.Reader(env, store, request=request, clock=lambda: now[0], timer=lambda: now[0])
+    assert r.score_for_order(mint, AT, network='unsupported') == (None, None, 'unsupported_network')
+    assert r.read(mint, ACTOR, EPOCH, AT, network='base')['reason'] == 'rug_pass_required'
+    assert not calls
+    data = r.read(mint.lower(), ACTOR, EPOCH, AT, network='bnb')
+    assert data['network'] == 'bsc' and data['network_id'] == 56 and 'networkId=56' in calls[-1]
+    assert r.score_for_order(mint, AT, network='base')[2] == 'rate_limited'
+    now[0] += 10
+    assert r.score_for_order(mint, now[0], network='base')[2] == 'mint_unverified'
+    assert 'networkId=8453' in calls[-1]
