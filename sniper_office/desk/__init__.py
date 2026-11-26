@@ -13,6 +13,7 @@ import sys
 
 from ..seat_tools import MAX_OUTPUT, result
 from . import brain as BR, cluster_watch as CW, chain_data as C, copydesk as CD, market as M, paper as P, wakes as WK, wallet_network as N
+from . import chains as CH
 
 HINTS = {
     'chain_wallet_history': 'address is a Solana address; limit, before and as_of are optional, and as_of is Unix seconds',
@@ -67,15 +68,22 @@ def chain_token_holders(tools, mint):
     return _chain_call(tools, 'token_holders', mint=mint)
 
 
-def cluster_check(tools, mint, pool):
-    if P.role_of(tools) != 'scout':
+def cluster_check(tools, mint, pool, network='solana'):
+    if P.role_of(tools) not in ('scout', 'omo'):
         return P.refused('role_cannot_read_cluster')
-    if CW.RC._decode(mint) is None or CW.RC._decode(pool) is None:
+    if not CH.valid_chain(network) or not CH.valid_address(mint) or not CH.valid_address(pool):
+        return P.refused('bad_arguments')
+    if network == 'solana' and (CW.RC._decode(mint) is None or CW.RC._decode(pool) is None):
         return P.refused('bad_arguments')
     desk = P.path_of(tools, 'desk_db')
     if desk is None:
         return P.unknown('desk_config_unknown')
-    return P.out(CW.report(CW.config_path(tools.cfg, desk), mint, pool, tools.clock()))
+    path, now = CW.config_path(tools.cfg, desk), tools.clock()
+    if network == 'solana':
+        return P.out(CW.report(path, mint, pool, now))
+    checks = CW.entry_checks(path, network, mint, pool, now)
+    return P.out(dict(state='partial' if checks['blacklist']['hits'] else checks['cluster']['status'],
+                      network=network, mint=mint, pool=pool, **checks))
 
 
 def market_data(tools, mint=None, pool=None, chain='solana'):
@@ -251,8 +259,8 @@ TOOLS = (
      {'address': S, 'page_token': S, 'limit': {'type': 'integer'}, 'before': S, 'as_of': {'type': 'number'}}, ['address'], chain_wallet_history),
     ('chain', 'chain_transaction', 'One finalized Solana transaction: signer, fee, SOL and token balance changes. No names, memos or logs.', {'signature': S}, ['signature'], chain_transaction),
     ('chain', 'chain_funding_trace', 'Candidate funding evidence for a Solana wallet: the first SOL payer by a named rule, up to 3 hops, slow on purpose. Needs the research key; unknown without it.', {'wallet': S, 'hops': {'type': 'integer'}}, ['wallet'], chain_funding_trace),
-    ('chain', 'cluster_check', 'Scout: saved public observations for a Solana mint and exact pool: launch-slot buy percentage proxy, shared funding, known group hits, and observed pool creator history. Missing coverage is unknown. No orders.',
-     {'mint': S, 'pool': S}, ['mint', 'pool'], cluster_check),
+    ('chain', 'cluster_check', 'Scout and Omo: saved cluster and blacklist observations for an exact mint and pool. Supply the ticket network for non-Solana pools. Missing coverage is unknown. No orders.',
+     {'mint': S, 'pool': S, 'network': S}, ['mint', 'pool'], cluster_check),
     ('chain', 'chain_token_holders', 'Largest token accounts of a mint with their owners, now only. owners says known, partial or unknown; a pool or exchange can be an owner.', {'mint': S}, ['mint'], chain_token_holders),
     ('market', 'market_data', 'Current public market numbers for a pool on any DexScreener chain (chain: solana by default, base, bsc, ethereum, ...; DexScreener, no key): price, run-up m5/h1/h6/h24, volume, txns, pool reserves, liquidity, age, fdv. Give a pool, or a mint for its deepest pool. A provider claim with its fetch time, not a fill price.',
      {'mint': S, 'pool': S, 'chain': S}, [], market_data),

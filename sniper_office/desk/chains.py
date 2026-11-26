@@ -15,11 +15,18 @@ TABLE = (
     (('10', 'optimism'), 'optimism', 'optimism'),
     (('43114', 'avalanche', 'avax'), 'avalanche', 'avax'),
     (('146', 'sonic'), 'sonic', 'sonic'),
+    (('99901', 'elysium'), 'elysium', 'elysium'),
+    (('143', 'monad'), 'monad', 'monad'),
+    (('999', 'hyperevm'), 'hyperevm', 'hyperevm'),
+    (('sui',), 'sui', 'sui-network'),
 )
 BY_KEY = {k: (d, g) for keys, d, g in TABLE for k in keys}
 GECKO = {d: g for _, d, g in TABLE}
+FOMO = dict(solana='solana', bsc='bnb', base='base', ethereum='ethereum', monad='monad',
+            robinhood='robinhood', arc='arc', elysium='elysium')
 CHAIN = re.compile(r'[a-z0-9][a-z0-9_-]{1,31}\Z')
 ADDRESS = re.compile(r'(?:0x[0-9a-fA-F]{40}|[A-Za-z0-9]{20,70})\Z')
+MOVE_TYPE = re.compile(r'(0x[0-9a-fA-F]{1,64})(::[A-Za-z_][A-Za-z0-9_]{0,63}::[A-Za-z_][A-Za-z0-9_]{0,63})\Z')
 DEFAULT_MIN_USD = 200.   # the source project's absolute source-buy floor (MEMECOIN_REAL_MIN_SOURCE_BUY_USD, $200), the same on every chain
 
 
@@ -38,12 +45,22 @@ def valid_chain(chain):
 
 
 def valid_address(addr):
-    return isinstance(addr, str) and bool(ADDRESS.match(addr))
+    return isinstance(addr, str) and bool(ADDRESS.match(addr) or MOVE_TYPE.match(addr))
+
+
+def fomo_url(chain, mint):
+    slug = FOMO.get(chain)
+    return f'https://fomo.family/tokens/{slug}/{mint}' if slug and valid_address(mint) else None
 
 
 def same_address(a, b):
     """EVM addresses compare case-insensitively (checksummed vs lowercase); others exactly."""
-    return isinstance(a, str) and isinstance(b, str) and (a == b or (a[:2].lower() == '0x' and a.lower() == b.lower()))
+    if not isinstance(a, str) or not isinstance(b, str):
+        return False
+    if '::' in a or '::' in b:
+        left, right = MOVE_TYPE.fullmatch(a), MOVE_TYPE.fullmatch(b)
+        return bool(left and right and int(left[1], 16) == int(right[1], 16) and left[2] == right[2])
+    return a == b or (a[:2].lower() == '0x' and a.lower() == b.lower())
 
 
 def gecko_network(chain):

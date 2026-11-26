@@ -17,6 +17,7 @@ import time
 from types import SimpleNamespace
 
 from . import chain_data as C, rugcheck as RC
+from .chains import MOVE_TYPE
 from .onchain import b58
 
 TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
@@ -62,6 +63,18 @@ CREATE INDEX IF NOT EXISTS blacklist_address ON blacklist(address);
 CREATE TABLE IF NOT EXISTS bsc_identity(
     mint TEXT NOT NULL, pool TEXT NOT NULL, creator TEXT NOT NULL, wallets TEXT NOT NULL,
     holders INTEGER, holder_at REAL, at REAL NOT NULL, PRIMARY KEY(mint,pool)
+);
+CREATE TABLE IF NOT EXISTS evm_identity(
+    network TEXT NOT NULL, mint TEXT NOT NULL, pool TEXT NOT NULL, creator TEXT, wallets TEXT NOT NULL,
+    holders INTEGER, holder_at REAL, at REAL NOT NULL, PRIMARY KEY(network,mint,pool)
+);
+CREATE TABLE IF NOT EXISTS network_blacklist(
+    network TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('creator','funder','wallet')),
+    address TEXT NOT NULL, reason TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(network,address,kind,reason)
+);
+CREATE TABLE IF NOT EXISTS network_clusters(
+    network TEXT NOT NULL, mint TEXT NOT NULL, pool TEXT NOT NULL, at REAL NOT NULL,
+    funder TEXT, wallets TEXT NOT NULL, bundled_pct REAL, PRIMARY KEY(network,mint,pool)
 );
 """
 
@@ -158,9 +171,13 @@ def report(path, mint, pool, now):
 
 
 def entry_checks(path, network, mint, pool, now):
-    if network == 'bsc':
-        return dict(blacklist=dict(hits=bsc_hits(path, mint, pool, now)), bundle=dict(bundled_pct=None))
-    doc = report(path, mint, pool, now) if network == 'solana' else {}
+    if network != 'solana':
+        cluster = network_cluster(path, network, mint, pool, now)
+        hits = evm_hits(path, network, mint, pool, now, cluster)
+        if network == 'bsc':
+            hits += [hit for hit in bsc_hits(path, mint, pool, now) if hit not in hits]
+        return dict(blacklist=dict(hits=hits), bundle=dict(bundled_pct=cluster.get('bundled_pct')), cluster=cluster)
+    doc = report(path, mint, pool, now)
     return dict(blacklist=dict(hits=doc.get('blacklist_hits', [])), bundle=dict(bundled_pct=doc.get('bundled_pct')))
 
 
@@ -206,6 +223,80 @@ def bsc_count_for_order(mint, pool, path, now):
                 return hit[0], None
     except (OSError, sqlite3.Error):
         pass
+    return None, 'holder_observation_missing_or_stale'
+
+
+def record_evm_identity(conn, network, mint, pool, state, now):
+    with conn:
+        conn.execute("""INSERT INTO evm_identity VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(network,mint,pool) DO UPDATE SET creator=coalesce(excluded.creator,evm_identity.creator),
+                wallets=excluded.wallets,holders=excluded.holders,holder_at=excluded.holder_at,at=excluded.at
+            WHERE excluded.at>=evm_identity.at""",
+            (network, mint.lower(), pool.lower(), state.get('creator'), json.dumps(state['wallets']),
+             state['holders'], state['holder_at'], now))
+
+
+def _network_address(value):
+    move = MOVE_TYPE.fullmatch(value)
+    if move:
+        return move[1].lower() + move[2]
+    return value.lower() if value.startswith(('0x', '0X')) else value
+
+
+def network_cluster(path, network, mint, pool, now):
+    if isinstance(mint, str) and isinstance(pool, str):
+        try:
+            with closing(_ro(path)) as conn:
+                row = conn.execute('SELECT funder,wallets,bundled_pct,at FROM network_clusters WHERE network=? AND mint=? AND pool=? AND at<=?',
+                                   (network, _network_address(mint), _network_address(pool), now)).fetchone()
+                if row is not None:
+                    wallets = json.loads(row[1])
+                    if isinstance(wallets, list) and all(isinstance(w, str) for w in wallets):
+                        return dict(status='known', funder=row[0], wallets=wallets, bundled_pct=row[2], at=row[3])
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+    return dict(status='unknown', reason='network_cluster_not_observed')
+
+
+def evm_hits(path, network, mint, pool, now, cluster):
+    if not isinstance(mint, str):
+        return []
+    try:
+        with closing(_ro(path)) as conn:
+            addresses = {_network_address(mint): ['wallet']}
+            for wallet in cluster.get('wallets', []):
+                addresses.setdefault(_network_address(wallet), []).append('wallet')
+            if cluster.get('funder'):
+                addresses.setdefault(_network_address(cluster['funder']), []).append('funder')
+            for p, creator, wallets in conn.execute('SELECT pool,creator,wallets FROM evm_identity WHERE network=? AND mint=? AND at<=?',
+                                                   (network, _network_address(mint), now)):
+                if creator:
+                    addresses.setdefault(creator.lower(), []).append('creator')
+                if isinstance(pool, str) and p == _network_address(pool):
+                    for wallet in json.loads(wallets):
+                        addresses.setdefault(wallet.lower(), []).extend(('wallet', 'funder'))
+            return [dict(kind=k, address=a, reason=r, at=t)
+                    for a in sorted(addresses)
+                    for k, r, t in conn.execute('SELECT kind,reason,at FROM network_blacklist WHERE network=? AND address=? AND at<=? ORDER BY kind,at',
+                                                (network, a, now))
+                    if k in addresses[a]]
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return []
+
+
+def evm_count_for_order(network, mint, pool, path, now):
+    if not isinstance(mint, str) or not isinstance(pool, str):
+        return None, 'holder_observation_missing'
+    try:
+        with closing(_ro(path)) as conn:
+            row = conn.execute('SELECT holders,holder_at FROM evm_identity WHERE network=? AND mint=? AND pool=? AND at<=?',
+                               (network, mint.lower(), pool.lower(), now)).fetchone()
+            if row and type(row[0]) is int and row[1] is not None and 0 <= now - row[1] <= HOLDER_TTL:
+                return row[0], None
+    except (OSError, sqlite3.Error):
+        pass
+    if network == 'bsc':
+        return bsc_count_for_order(mint, pool, path, now)
     return None, 'holder_observation_missing_or_stale'
 
 

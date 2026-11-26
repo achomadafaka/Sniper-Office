@@ -75,16 +75,16 @@ def _confirmed(rpc, event):
     return _quantity(block['timestamp'])
 
 
-def holder_snapshot(rpc, mint, pool, start, through, now):
+def holder_snapshot(rpc, mint, pool, start, through, now, *, network='bsc', max_span=HOLDER_SPAN, page_blocks=HOLDER_PAGE):
     """Reconcile a bounded launch-to-cut Transfer replay to totalSupply at that block."""
     unknown = dict(holder_count=None, holder_count_at=now, top10_pct=None, pool_share_pct=None,
-                   status='unknown', source='bsc:erc20_transfer_replay')
-    if type(start) is not int or type(through) is not int or not 0 <= through - start < HOLDER_SPAN:
+                   status='unknown', source=network + ':erc20_transfer_replay')
+    if type(start) is not int or type(through) is not int or not 0 <= through - start < max_span:
         return dict(unknown, reason='holder_history_outside_bound')
     balance, ids = defaultdict(int), set()
     try:
-        for lo in range(start, through + 1, HOLDER_PAGE):
-            hi = min(through, lo + HOLDER_PAGE - 1)
+        for lo in range(start, through + 1, page_blocks):
+            hi = min(through, lo + page_blocks - 1)
             rows = rpc('eth_getLogs', [dict(address=mint, topics=[TRANSFER], fromBlock=hex(lo), toBlock=hex(hi))])
             if not isinstance(rows, list) or len(ids) + len(rows) > MAX_TRANSFERS:
                 raise ValueError('holder_log_budget')
@@ -109,12 +109,13 @@ def holder_snapshot(rpc, mint, pool, start, through, now):
         # Use only the complete standard, unpaginated log responses within the explicit cut.
         if total <= 0 or any(n < 0 for n in balance.values()) or sum(balance.values()) != total:
             raise ValueError('holder_supply_mismatch')
-        pool_pct = 100 * balance.get(pool, 0) / total
+        pool_pct = 100 * balance.get(pool, 0) / total if pool is not None else None
         eligible = sorted(((n, a) for a, n in balance.items() if n > 0 and a not in (pool, BURN)), reverse=True)
         top = sum(n for n, _ in eligible[:10]) * 100 / total
         return dict(status='known', source=unknown['source'], reason='launch_to_block_supply_reconciled',
                     holder_count=len(eligible), holder_count_at=now, top10_pct=top, pool_share_pct=pool_pct,
-                    top10_incl_pool_pct=top + pool_pct, wallets=[a for _, a in eligible[:10]],
+                    top10_incl_pool_pct=top + pool_pct if pool_pct is not None else None,
+                    wallets=[a for _, a in eligible[:10]],
                     from_block=start, through_block=through, supply_atomic=str(total))
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         reason = str(exc) if type(exc) is ValueError and re.fullmatch(r'[a-z0-9_]{1,55}', str(exc)) else 'holder_evidence_invalid'
