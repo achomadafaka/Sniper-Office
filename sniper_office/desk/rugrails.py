@@ -24,8 +24,20 @@ def rug_numbers(evidence, snap, now):
                 pool_share_pct=incl - top10 if incl is not None and top10 is not None else None)
 
 
-def rug_refusal(rails, n):
-    """The first rug rail an entry breaks, as (reason, detail), or None. An unknown number a rail needs refuses: rug_check_unknown:<field>."""
+ADVISORY_RAILS = ('young_pool_share', 'holders_min', 'vol24h_mcap_max')   # the only rails a book may make advisory (book policy rug_rails_advisory)
+
+
+def rug_refusal(rails, n, advisory=(), notes=None):
+    """The first rug rail an entry breaks, as (reason, detail), or None. An unknown number a rail needs refuses: rug_check_unknown:<field>.
+    advisory: rails of ADVISORY_RAILS this book only records: a hit is appended to notes as 'would_block:<reason>' and does not refuse. An unknown holder count or
+    pool share is advisory with them; an unknown vol24h/mcap is missing market data and still refuses."""
+    soft = set(advisory) & set(ADVISORY_RAILS)
+    def block(name, reason, detail):
+        if name in soft:
+            if notes is not None:
+                notes.append(dict(reason='would_block:' + reason, **detail))
+            return None
+        return reason, detail
     r = dict(RUG_DEFAULTS, **rails)
     if n.get('blacklisted'):
         return 'blacklisted:' + n['blacklisted'][0], dict(kinds=n['blacklisted'])
@@ -34,18 +46,22 @@ def rug_refusal(rails, n):
             return 'rug_check_unknown:bundled_pct', {}
         if n['bundled_pct'] > r['bundled_pct_max']:
             return 'rug_rail:bundled_pct', dict(value=round(n['bundled_pct'], 4), limit=r['bundled_pct_max'])
-    for field, bad, limit in (('top10_pct', lambda v: v > r['top10_pct_max'], r['top10_pct_max']), ('holders', lambda v: v < r['holders_min'], r['holders_min']),
-                              ('liquidity_usd', lambda v: v < r['liquidity_usd_min'], r['liquidity_usd_min']), ('vol24h_mcap', lambda v: v > r['vol24h_mcap_max'], r['vol24h_mcap_max']),
-                              ('pool_age_s', lambda v: False, None)):
+    for field, rail, bad, limit in (('top10_pct', 'top10_pct_max', lambda v: v > r['top10_pct_max'], r['top10_pct_max']), ('holders', 'holders_min', lambda v: v < r['holders_min'], r['holders_min']),
+                                    ('liquidity_usd', 'liquidity_usd_min', lambda v: v < r['liquidity_usd_min'], r['liquidity_usd_min']), ('vol24h_mcap', 'vol24h_mcap_max', lambda v: v > r['vol24h_mcap_max'], r['vol24h_mcap_max']),
+                                    ('pool_age_s', None, lambda v: False, None)):
         if field != 'pool_age_s' and limit is None:
             continue   # a rail set to null is off
         if n[field] is None:
-            return 'rug_check_unknown:' + field, {}
-        if bad(n[field]):
-            return 'rug_rail:' + field, dict(value=round(n[field], 4), limit=limit)
+            hit = block(rail if field == 'holders' else None, 'rug_check_unknown:' + field, {})
+        elif bad(n[field]):
+            hit = block(rail, 'rug_rail:' + field, dict(value=round(n[field], 4), limit=limit))
+        else:
+            hit = None
+        if hit:
+            return hit
     if n['pool_age_s'] < r['young_pool_s']:
         if n['pool_share_pct'] is None:
-            return 'rug_check_unknown:pool_share_pct', {}
+            return block('young_pool_share', 'rug_check_unknown:pool_share_pct', {})
         if n['pool_share_pct'] > r['young_pool_share_max'] and not (n['holders'] is not None and r.get('young_pool_holders_exempt') is not None and n['holders'] > r['young_pool_holders_exempt']):
-            return 'rug_rail:young_pool_share', dict(pool_age_s=round(n['pool_age_s']), pool_share_pct=round(n['pool_share_pct'], 2), limit=[r['young_pool_s'], r['young_pool_share_max']])
+            return block('young_pool_share', 'rug_rail:young_pool_share', dict(pool_age_s=round(n['pool_age_s']), pool_share_pct=round(n['pool_share_pct'], 2), limit=[r['young_pool_s'], r['young_pool_share_max']]))
     return None

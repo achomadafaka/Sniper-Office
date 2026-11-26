@@ -226,3 +226,20 @@ def test_a_mapped_non_solana_chain_with_no_score_refuses(tmp_path, monkeypatch):
     pol = dict(omo=dict(OMO, gate=True), rug_rails=dict(holders_min=None))
     t = seat(tmp_path, monkeypatch, role='scout', cfg=dict(desk_db=desk(tmp_path / 'd.db', rows), ledger_db=ledger(tmp_path / 'l.db', []), book_policy=write_json(tmp_path / 'bp.json', dict(policy=pol))))
     assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'omo_gate:crowd_heat'
+
+
+def test_on_an_advisory_book_the_would_block_is_sealed_and_the_order_queues_and_fills(tmp_path, monkeypatch):
+    ev = fresh(real('jacket'), 40)                                                   # 40 holders, a 97 s old pool with 90 % in the pool
+    t = env(tmp_path, monkeypatch, ev, rug={})
+    pol = json.loads(Path(t.cfg['book_policy']).read_text())
+    pol['policy']['rug_rails_advisory'] = ['young_pool_share', 'holders_min', 'vol24h_mcap_max']
+    Path(t.cfg['book_policy']).write_text(json.dumps(pol))
+    assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
+    doc = json.loads(seals_rows(tmp_path)[0][1])
+    assert [g['detail'] for g in doc['gate_results'] if g['id'] == 'rug_advisory'] == ['would_block:rug_rail:holders']
+    seen = json.loads(sqlite3.connect(t.db_path).execute('SELECT detail_json FROM desk_paper_requests').fetchone()[0])['rug']
+    r = Rig(tmp_path / 'fill') if (tmp_path / 'fill').mkdir() is None else None
+    Path(r.cfg['book_policy']).write_text(json.dumps(dict(policy=dict(POLICY, rug_rails={}, rug_rails_advisory=pol['policy']['rug_rails_advisory']))))
+    r.f = r.start()
+    r.request(rug=dict(seen, at=NOW))
+    assert r.tick()['results'][0] == 'filled'                                         # the filler applies the same advisory list

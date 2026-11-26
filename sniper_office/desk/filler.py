@@ -278,7 +278,8 @@ class Filler:
             fill_seen['blacklisted'] = [*(seen.get('blacklisted') or []), *[str(h.get('kind'))[:32] for h in stored['blacklist']['hits']]]
             if stored['bundle']['bundled_pct'] is not None:
                 fill_seen['bundled_pct'] = stored['bundle']['bundled_pct']
-            hit = RR.rug_refusal(rails, fill_seen)
+            adv = self.policies[book].get('rug_rails_advisory')
+            hit = RR.rug_refusal(rails, fill_seen, adv if isinstance(adv, list) else ())
             if hit:
                 self.outcome(req, 'refused', hit[0], now)
                 return 'refused'

@@ -549,7 +549,7 @@ def omo_inputs(market, now):
 HOLDER_COUNT_MAX_AGE_S = 90.
 
 
-def _rug_gate(tools, rails, inputs_json, chain, mint, pool):
+def _rug_gate(tools, rails, inputs_json, chain, mint, pool, advisory=()):
     """Hard rug rails on an entry (book policy rug_rails). Returns (refusal or None, numbers seen, pool to record).
     A J7 copy ticket carries no checks: its holder and market evidence is collected now (cluster_watch.j7_order_evidence) and its pool is the one resolved there.
     Other tickets: the ticket's numbers, a holder count fetched now when the holders rail is on and the ticket has none, and the market part re-read live when older than sheet_max_age_s.
@@ -602,7 +602,11 @@ def _rug_gate(tools, rails, inputs_json, chain, mint, pool):
         checks['bundle'] = stored['bundle']
     n = rug_numbers(dict(evidence, checks=checks), snap, now)
     n['omo'] = omo_inputs(snap if snap is not None else evidence.get('market'), now)
-    return rug_refusal(rails, n), dict(n, at=now), pool
+    notes = []
+    hit = rug_refusal(rails, n, advisory, notes)
+    if notes:
+        n['would_block'] = notes   # advisory rails of this book: evaluated, recorded, not refusing
+    return hit, dict(n, at=now), pool
 
 
 NOT_FILLED = 'recorded as a paper request only: there is no fill, position or result until the desk filler process (python3 -m sniper_office.desk.filler) picks it up; it may never fill if the price is unknown'
@@ -664,8 +668,10 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     sealed = omo_active(policy, _now(tools) or tools.clock())
     gate_results = []
     if isinstance(rug, dict):   # hard rails, configured per book (book_policy.json rug_rails); absent means this book has none
-        hit, rug_seen, pool = _rug_gate(tools, rug, inputs_json, network_id, mint, pool)
+        advisory = policy.get('rug_rails_advisory') if isinstance(policy.get('rug_rails_advisory'), list) else ()
+        hit, rug_seen, pool = _rug_gate(tools, rug, inputs_json, network_id, mint, pool, advisory)
         gate_results.append({'id': 'rug_rails', 'pass': hit is None, 'detail': hit[0] if hit else 'pass'})
+        gate_results += [{'id': 'rug_advisory', 'pass': True, 'detail': w['reason']} for w in (rug_seen or {}).get('would_block') or []]
         if hit:
             if sealed:
                 return _seal_refusal(tools, hit[0], hit[1], gate_results, dict(rug=rug_seen, detail=hit[1]), ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,

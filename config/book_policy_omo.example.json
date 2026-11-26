@@ -1,7 +1,7 @@
 {
   "label": "omo-1",
   "evaluation": false,
-  "note": "Book omo-1 (omo seat): exits are omo's (omo.exit_profile, frozen per order). Office sl/tp/trail are off (0); the only Office exits are the catastrophe backstop at -50% (omo documents no catastrophe level and its hard stop is unported) and max_hold. No rail_bounds: the seat cannot set sl/tp/trail. Set omo.since to the publish epoch seconds.",
+  "note": "Book omo-1 (omo seat): exits are omo's (omo.exit_profile, frozen per order). Office sl/tp/trail are off (0); the only Office exits are the catastrophe backstop at -50% (omo documents no catastrophe level and its hard stop is unported) and max_hold. No rail_bounds: the seat cannot set sl/tp/trail. Set omo.since to the publish epoch seconds. rug_rails_advisory: young_pool_share, holders_min and vol24h_mcap_max are evaluated and sealed as would_block:<rule> but do not refuse (operator 2026-11-26); blacklist, bundle, liquidity, top10, missing market data, omo's entry rules and crowd heat still refuse.",
   "policy": {
     "enabled": true,
     "clip_usd": 25.0,
@@ -33,6 +33,11 @@
       "gate": true,
       "seal": true,
       "exit": true
-    }
+    },
+    "rug_rails_advisory": [
+      "young_pool_share",
+      "holders_min",
+      "vol24h_mcap_max"
+    ]
   }
 }

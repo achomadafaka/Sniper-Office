@@ -209,3 +209,19 @@ def test_feed_list_and_sheet_read_name_the_ticket_network(tmp_path, monkeypatch)
     t = seat(tmp_path, monkeypatch, role='scout', cfg=dict(desk_db=desk(tmp_path / 'd.db', rows), sheet_live=False))
     assert [i['network_id'] for i in j(P.feed_list(t))['items']] == ['bsc']
     assert json.loads(P.sheet_read(t, 'b')['content'][0]['text'])['network_id'] == 'bsc'
+
+
+def test_advisory_rails_record_would_block_and_the_hard_rails_still_refuse():
+    adv = ('young_pool_share', 'holders_min', 'vol24h_mcap_max')
+    young = dict(GOOD, holders=20., vol24h_mcap=30., pool_age_s=600., pool_share_pct=90.)
+    notes = []
+    assert P.rug_refusal({}, young, adv, notes) is None
+    assert [x['reason'] for x in notes] == ['would_block:rug_rail:holders', 'would_block:rug_rail:vol24h_mcap', 'would_block:rug_rail:young_pool_share']
+    assert P.rug_refusal({}, young)[0] == 'rug_rail:holders'                                  # other books: unchanged
+    notes = []
+    assert P.rug_refusal({}, dict(young, holders=None, pool_share_pct=None), adv, notes) is None   # unknown holder data is advisory too
+    assert [x['reason'] for x in notes][0] == 'would_block:rug_check_unknown:holders'
+    for hard in (dict(top10_pct=60.), dict(liquidity_usd=1000.), dict(vol24h_mcap=None), dict(blacklisted=['creator'])):
+        assert P.rug_refusal({}, dict(young, **hard), adv, []) is not None, hard                # top10, liquidity, missing market data, blacklist still block
+    assert P.rug_refusal(dict(bundled_pct_max=20.), dict(young, bundled_pct=30.), adv, [])[0] == 'rug_rail:bundled_pct'
+    assert P.rug_refusal({}, dict(young, top10_pct=60.), ('top10_pct_max',), []) is not None     # only the three tuning rails can be made advisory
