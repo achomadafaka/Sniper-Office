@@ -14,7 +14,7 @@ import sqlite3
 import time
 
 from .omo_prompt import SYSTEM
-from . import omo_events, omo_misses
+from . import omo_events, omo_misses, omo_stalks
 
 BOOK = 'omo-1'
 MODEL = 'claude-opus-5-5'
@@ -42,6 +42,9 @@ def recent(path, *, limit=10, before_id=None):
         with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as conn:
             rows = conn.execute('SELECT payload FROM cycles WHERE (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?',
                                 (before_id, before_id, limit + 1)).fetchall()
+            if before_id is None:
+                base['active_stalks'] = [{k: v for k, v in row.items() if k != 'prior_verdict'}
+                                         for row in omo_stalks.active(conn, time.time())]
         reports = [json.loads(row[0]) for row in rows[:limit]]
         return dict(base, state='known', cycles=reports, next_before_id=reports[-1]['id'] if len(rows) > limit else None)
     except (OSError, sqlite3.Error, ValueError):
@@ -123,7 +126,7 @@ def abort_interrupted(conn, now):
                              WHERE json_extract(payload, '$.state')='running'""", (now,)).rowcount
 
 
-def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
+def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False):
     now = clock()
     conn.executescript(SCHEMA + omo_misses.SCHEMA)
     history = [json.loads(row[0]) for row in conn.execute('SELECT payload FROM cycles ORDER BY id DESC LIMIT 30')]
@@ -136,7 +139,7 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
                    verdicts=[], orders=[], cost_usd=None, triggers=list(triggers),
                    candidates_preview=[], thinking_at=None, screen_counts_by_chain={})
         conn.execute('UPDATE cycles SET payload=? WHERE id=?', (_json(doc), doc['id']))
-        if triggers:
+        if triggers and not stalk:
             omo_events.consume(conn, triggers, now)
     try:
         package = gather(now)
@@ -158,7 +161,7 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
         ]
         doc['thinking_at'] = clock()
         _save(conn, doc)
-        reply = reason(SYSTEM, package)
+        reply = reason(system, package)
         doc['cost_usd'] = _number(reply.get('cost_usd'), 0, 10_000)
         if 'model_usage' in reply:
             doc['model_usage'] = reply['model_usage']
@@ -181,7 +184,7 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=()):
         with conn:
             conn.executemany('''INSERT INTO memory VALUES(?,?,?)
                                 ON CONFLICT(topic) DO UPDATE SET note=excluded.note,cycle_id=excluded.cycle_id''',
-                             [(item['topic'], item['note'], doc['id']) for item in doc['remember']])
+                             [(item['topic'], item['note'], doc['id']) for item in doc['remember']] if not stalk else [])
         by_label = {entry['model_symbol']: entry for entry in candidates}
         for verdict in doc['verdicts']:
             if verdict['status'] != 'buying':
@@ -228,7 +231,7 @@ def main():
         if type(poll) is not int or not 10 <= poll <= 60:
             raise ValueError('invalid_event_poll_interval')
         with closing(sqlite3.connect(path, timeout=5)) as conn:
-            conn.executescript(SCHEMA + omo_misses.SCHEMA)
+            conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_stalks.SCHEMA)
             now = time.time()
             abort_interrupted(conn, now)
             runtime.rotation = conn.execute('SELECT COALESCE(MAX(id),0) FROM cycles').fetchone()[0]
@@ -239,15 +242,31 @@ def main():
                 start = time.monotonic()
                 now = time.time()
                 omo_misses.sync(conn, now)
+                omo_stalks.sync(conn, now)
                 runtime.sample_reviews(conn, now)
                 runtime.poll_events(queue, time.time())
-                if triggers := queue.due(time.time(), interval):
+                report = None
+                now = time.time()
+                triggers = queue.due(now, interval)
+                stalk_row = omo_stalks.due(conn, now)
+                if triggers and (not stalk_row or now - stalk_row['next_check_at'] < poll):
                     report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers),
                                    reason=runtime.reason, place=runtime.place, triggers=triggers)
+                elif stalk_row:
+                    trigger = dict(kind='stalk', stalk_id=stalk_row['id'], network=stalk_row['network'],
+                                   mint=stalk_row['mint'], pool=stalk_row['pool'], symbol=stalk_row['symbol'])
+                    report = cycle(conn, gather=lambda at: runtime.gather_stalk(stalk_row, at),
+                                   reason=runtime.reason, place=runtime.place, triggers=[trigger],
+                                   system=omo_stalks.SYSTEM, stalk=True)
+                if report:
+                    omo_stalks.sync(conn, time.time())
                     print(_json({key: report[key] for key in ('id', 'state', 'screen_count', 'screen_counts_by_chain', 'model')}), flush=True)
                 if args.once:
                     return
-                time.sleep(max(1, poll - (time.monotonic() - start)))
+                if report and omo_stalks.due(conn, time.time()):
+                    time.sleep(1)
+                else:
+                    time.sleep(max(1, poll - (time.monotonic() - start)))
 
 
 if __name__ == '__main__':

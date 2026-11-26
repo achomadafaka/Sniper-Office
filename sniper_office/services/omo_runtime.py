@@ -23,6 +23,7 @@ SYMBOL = re.compile(r'[^\w$.-]', re.UNICODE)
 ACTOR = re.compile(r'[a-zA-Z0-9_-]{1,48}\Z')
 SCREEN_MAX = 16
 PROMPT_BYTES = 24 * 1024
+STALK_PROMPT_BYTES = 8 * 1024
 LOG = logging.getLogger(__name__)
 
 
@@ -40,6 +41,14 @@ def bounded_prompt(package):
     """Keep every verdict identity and admit optional evidence under a UTF-8 budget."""
     encode = lambda doc: json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     raw = package['candidates']
+    if 'follow_up' in package:
+        row, = raw
+        payload = dict(candidates=[_compact(row)], follow_up=_compact(package['follow_up']),
+                       required_verdict_symbols=[row['model_symbol']])
+        text = encode(payload)
+        if len(text.encode()) > STALK_PROMPT_BYTES:
+            raise ValueError('stalk_package_too_large')
+        return text
     keys = ('symbol', 'model_symbol', 'network', 'mint', 'pool', 'source', 'ticket_id', 'signal_id', 'required_verdict',
             'boosted', 'age_h', 'vol1h', 'vol24h', 'buys1h', 'sells1h', 'chg1h', 'chg6h')
     price_keys = ('state', 'reason', 'market_fetched_at', 'price_usd', 'liquidity_usd', 'market_cap_usd', 'fdv_usd')
@@ -415,6 +424,19 @@ class Runtime:
                 return dict(reason=exc.reason)
             return self._reason(quota, system, package, started)
 
+    def gather_stalk(self, stalk, now):
+        seat = self._seat()
+        candidate = {key: stalk[key] for key in ('network', 'mint', 'pool', 'symbol')}
+        evidence = (watch.sheet(seat, stalk['network'], stalk['mint'], now, pool=stalk['pool'])
+                    if seat else dict(state='unknown', reason='paper_identity_unavailable'))
+        market_fields = ('state', 'reason', 'pool', 'market_fetched_at', 'price_usd', 'liquidity_usd',
+                         'flow', 'run_up_pct', 'omo_inputs', 'crowd_heat', 'holders', 'top10_pct', 'pool_share_pct')
+        candidate.update(market={key: evidence[key] for key in market_fields if key in evidence},
+                         source='omo_screen', required_verdict=True, stalk_expires_at=stalk['expires_at'])
+        _labels([candidate])
+        return dict(candidates=[candidate], follow_up={key: stalk[key] for key in
+                    ('entry', 'invalidation', 'prior_verdict', 'expires_at')})
+
     def _reason(self, quota, system, package, started):
         cfg = self.model_cfg
         wake_id = uuid.uuid4().hex
@@ -455,6 +477,9 @@ class Runtime:
         return reply
 
     def place(self, candidate, verdict, cycle_id):
+        expires = candidate.get('stalk_expires_at')
+        if expires is not None and self.clock() >= expires:
+            return dict(state='refused', reason='stalk_expired')
         market = candidate.get('market', {})
         if market.get('state') != 'observed' or not CH.same_address(market.get('pool'), candidate['pool']):
             return dict(state='refused', reason='bound_market_unavailable')
@@ -476,4 +501,6 @@ class Runtime:
         elif source != 'scanner' or candidate.get('scanner_verdict') != 'PASS' or not ticket:
             return dict(state='refused', reason='scanner_ticket_not_pass')
         plan = dict(verdict, thesis=verdict.get('reason'))
+        if expires is not None and self.clock() >= expires:
+            return dict(state='refused', ticket_id=ticket, reason='stalk_expired')
         return dict(P.host_order(self.paper, self.paper_actor, ticket, plan, str(cycle_id), clock=self.clock), ticket_id=ticket)

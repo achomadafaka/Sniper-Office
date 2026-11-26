@@ -13,3 +13,5 @@ Sources are the vendored `pipeline.server.ts` and `omo-brain.server.ts` at `48a8
 The review journals passes, interrupted cycles, and order refusals. It records exact-pool USD observations at +15m, +1h, and +4h, within 120 seconds after each target. Missing observations stay unknown. A marked gain above 50% enters the next cycle's memory for up to 24 hours with its recorded decision reason.
 
 The Opus input package is capped at 24 KiB of UTF-8 JSON. The cycle row records the input byte count and the provider quota receipt, including on an absolute-ceiling refusal.
+
+An exact-pool stalking verdict with entry and invalidation conditions starts a follow-up watch. Up to eight remain active. Each is due after 150 seconds and expires after one hour. A check sends only that coin's fresh sheet and prior verdict to Opus in an 8 KiB package. Cycles share one model path, so a check waits if another cycle is running. A pass or accepted paper order ends the watch. The cycle journal records each check and its cost.
