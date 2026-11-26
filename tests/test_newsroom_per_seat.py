@@ -146,7 +146,7 @@ def test_desk_now_carries_the_newest_workspace_notebook_and_pins(tmp_path):
     import sqlite3
     conn = sqlite3.connect(office, isolation_level=None)
     E.record_event(conn, epoch_id='first-run', actor_id=RESEARCHER, generation=1, incarnation=1, at=demo.NOW - 10, kind='workspace', text=None,
-                   refs=dict(files=[], notebook_text='LOG heat=40', state='known', truncated=False, pins={'LIST.md': '1. A'}))
+                   refs=dict(files=[], notebook_text='LOG heat=40', state='known', truncated=False, pins={'LIST.md': '1. A'}, marks={'OMO': 'OMO t fomo=60', 'BAD': 9}))
     doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=LAYOUT)
     r = {x['role']: x for x in doc['desk_now']['seats']}['researcher']
-    assert r['workspace'] == dict(at=demo.NOW - 10, notebook_tail='LOG heat=40', pins={'LIST.md': '1. A'})
+    assert r['workspace'] == dict(at=demo.NOW - 10, notebook_tail='LOG heat=40', pins={'LIST.md': '1. A'}, marks={'OMO': 'OMO t fomo=60'})      # non-text marks dropped

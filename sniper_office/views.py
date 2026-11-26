@@ -870,7 +870,8 @@ def _seat_trail(conn, actor):
     ws = conn.execute("SELECT corrected_at,refs_json FROM office_v2_events WHERE actor_id=? AND kind='workspace' AND refs_json IS NOT NULL ORDER BY seq DESC LIMIT 1", (actor,)).fetchone()
     refs = _refs(ws[1]) if ws else {}
     workspace = dict(at=ws[0], notebook_tail=refs.get('notebook_text') if isinstance(refs.get('notebook_text'), str) else None,
-                     pins={k: v for k, v in refs['pins'].items() if isinstance(k, str) and isinstance(v, str)} if isinstance(refs.get('pins'), dict) else {}) if ws else None
+                     pins={k: v for k, v in refs['pins'].items() if isinstance(k, str) and isinstance(v, str)} if isinstance(refs.get('pins'), dict) else {},
+                     marks={k: v for k, v in refs['marks'].items() if isinstance(k, str) and isinstance(v, str)} if isinstance(refs.get('marks'), dict) else {}) if ws else None
     return dict(last_activity_at=last, thought=thought, thought_at=end, last_evidence=ev, workspace=workspace)
 
 
