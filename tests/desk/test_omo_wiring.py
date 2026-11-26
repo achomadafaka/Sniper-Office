@@ -13,8 +13,18 @@ from test_rug_rails import PLAN, fresh, j, real, ticket_row
 OMO = dict(since=NOW - 3600, seal=True)
 
 
-def env(tmp_path, monkeypatch, evidence, omo=OMO, rug=None):
+class Heat:
+    def __init__(self, score=50., why=None):
+        self.score, self.why, self.calls = score, why, []
+
+    def score_for_order(self, mint, now):
+        self.calls.append(mint)
+        return (self.score, NOW - 5, None) if self.score is not None else (None, None, self.why)
+
+
+def env(tmp_path, monkeypatch, evidence, omo=OMO, rug=None, heat=None):
     monkeypatch.setattr(P.CW, 'entry_checks', lambda *a: dict(blacklist=dict(hits=[]), bundle=dict(bundled_pct=None)))
+    monkeypatch.setattr(P.FR, 'reader_for_config', lambda cfg: heat if heat is not None else Heat())
     pol = dict(rail_bounds=dict(sl_pct=[10, 40], tp_pct=[15, 150]), omo=omo, rug_rails=rug if rug is not None else dict(holders_min=None))
     cfg = dict(desk_db=desk(tmp_path / 'd.db', [ticket_row('a', evidence)]), ledger_db=ledger(tmp_path / 'l.db', []), book_policy=write_json(tmp_path / 'bp.json', dict(policy=pol)))
     return seat(tmp_path, monkeypatch, role='scout', cfg=cfg)
@@ -115,7 +125,7 @@ def test_the_omo_gate_runs_after_the_rug_rails_and_names_the_first_failing_rule(
     t = gate_env(tmp_path, monkeypatch, dict(listed_links=[dict(kind='social', url='https://x.com/a')]))
     assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
     doc = json.loads(seals_rows(tmp_path)[0][1])
-    assert [r['id'] for r in doc['gate_results'] if r.get('rule') == 'omo'] == ['liquidity_floor', 'volume_alive', 'buy_pressure', 'not_newborn_fade', 'public_presence']
+    assert [r['id'] for r in doc['gate_results'] if r.get('rule') == 'omo'] == ['liquidity_floor', 'volume_alive', 'buy_pressure', 'not_newborn_fade', 'public_presence', 'crowd_heat']
     (tmp_path / 'b').mkdir()
     t = gate_env(tmp_path / 'b', monkeypatch, dict(listed_links=None))             # no info block: known empty, so no public presence
     d = j(P.paper_order(t, 'a', **PLAN))
@@ -169,3 +179,21 @@ def test_the_omo_book_refuses_seat_rails(tmp_path, monkeypatch):
     t = env(tmp_path, monkeypatch, fresh(real('jacket'), 300), omo=dict(OMO, gate=False))
     Path(t.cfg['book_policy']).write_text(json.dumps(dict(doc, policy=dict(doc['policy'], omo=dict(OMO, gate=False)))))
     assert j(P.paper_order(t, 'a', sl_pct=20, **PLAN))['reason'] == 'rail_out_of_bounds:sl_pct'
+
+
+def test_crowd_heat_is_host_computed_after_the_rug_rails_and_sealed(tmp_path, monkeypatch):
+    ev = fresh(real('jacket'), 300)
+    ev['market']['listed_links'] = [dict(kind='social', url='https://x.com/a')]
+    heat = Heat(95.)
+    t = env(tmp_path, monkeypatch, ev, omo=dict(OMO, gate=True), heat=heat)
+    d = j(P.paper_order(t, 'a', **PLAN))
+    assert d['reason'] == 'omo_gate:crowd_heat' and heat.calls == ['mint_a']
+    assert json.loads(seals_rows(tmp_path)[0][1])['inputs']['rug']['fomo'] == dict(score=95., fetched_at=NOW - 5, reason=None)
+    (tmp_path / 'b').mkdir()
+    t = env(tmp_path / 'b', monkeypatch, ev, omo=dict(OMO, gate=True), heat=Heat(None, 'fomo_unavailable'))
+    d = j(P.paper_order(t, 'a', **PLAN))
+    assert d['reason'] == 'omo_gate:crowd_heat' and next(r for r in d['rules'] if r['id'] == 'crowd_heat')['detail'] == 'unknown'
+    (tmp_path / 'c').mkdir()
+    heat = Heat(50.)
+    t = env(tmp_path / 'c', monkeypatch, ev, omo=dict(OMO, gate=True), rug=dict(holders_min=500), heat=heat)
+    assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'rug_rail:holders' and heat.calls == []     # never read before the rug rails pass
