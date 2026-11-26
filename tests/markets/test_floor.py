@@ -75,6 +75,7 @@ def test_markets_route_carries_every_room_and_says_unknown_when_the_database_is_
     (fx['dir'] / 'markets.db').unlink()
     status, doc = get(fx, '/api/office/markets')
     assert status == 200 and doc['state'] == 'known'          # each room is gated on its own database only
+    assert doc['ledger_boundary']['state'] in ('known', 'unknown')          # carried with every response that has a ledger path
     assert {k for k, v in doc['rooms'].items() if v.get('state') == 'unknown'} == {'newsroom', 'situation', 'paper_labs', 'sports', 'explorer', 'memes', 'control'}
     assert all(v['reason'] == 'markets_db_missing' for v in doc['rooms'].values() if v.get('state') == 'unknown') and doc['rooms']['coach']['lessons']      # said, not zeroed
     (fx['dir'] / 'markets_ledger.db').unlink()
