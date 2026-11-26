@@ -299,6 +299,34 @@ def sheet_read(tools, ticket_id):
     return result(text, False)
 
 
+def book_policy_read(tools):
+    """Any seat in the epoch: the coin desk book policy this seat's orders are filled under, read-only. The frozen per-order exit values come from the
+    fill engine's own resolution (filler.pol_of with no seat rails), so they are what a fill would record; 'defaulted' names the values the file does not state."""
+    from .filler import pol_of
+    if role_of(tools) is None:
+        return refused('seat_not_in_epoch')
+    path = path_of(tools, 'book_policy')
+    if path is None:
+        return unknown('book_policy_unconfigured')
+    try:
+        raw = path.read_bytes()
+        doc = json.loads(raw)
+        policy = doc['policy']
+    except (OSError, ValueError, KeyError, TypeError):
+        return unknown('book_policy_unreadable')
+    if not isinstance(policy, dict):
+        return unknown('book_policy_unreadable')
+    frozen = pol_of(policy, {})
+    return out(dict(state='known', label=doc.get('label'), evaluation=doc.get('evaluation'), note=doc.get('note'),
+                    version=hashlib.sha256(raw).hexdigest()[:16], book_id=book_id(tools),
+                    exits=dict(max_hold_s=frozen['max_hold_s'], catastrophe_pct=frozen['catastrophe_pct'], sl_pct=frozen['sl_pct'], tp_pct=frozen['tp_pct'], trail_pct=frozen['trail_pct'],
+                               entry_timeout_s=frozen['entry_timeout_s'], mark_max_age_s=frozen['mark_max_age_s']),
+                    seat_rail_bounds=policy.get('rail_bounds'), sizing=dict(clip_usd=frozen['clip_usd'], max_concurrent=frozen['max_concurrent'], daily_loss_usd=frozen['daily_loss_usd']),
+                    costs=dict(fill_model_version=frozen['fill_model_version'], slippage_bps=frozen['slippage_bps'], fee_bps=frozen['fee_bps'], max_impact_bps=frozen['max_impact_bps']),
+                    rug_rails=dict(RUG_DEFAULTS, **policy['rug_rails']) if isinstance(policy.get('rug_rails'), dict) else None, defaulted=frozen['defaulted'],
+                    note_exits='frozen into each order at fill (orders.policy_json); sl_pct/tp_pct/trail_pct you pass on paper_order replace the defaults inside seat_rail_bounds'))
+
+
 def results_view(tools):
     role = role_of(tools)
     if role is None:

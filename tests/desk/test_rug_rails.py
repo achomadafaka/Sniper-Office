@@ -168,3 +168,16 @@ def test_a_stored_hit_refuses_before_any_network_read(tmp_path, monkeypatch):
     t, calls = env(tmp_path, monkeypatch, ev, rug={})
     monkeypatch.setattr(P.CW, 'entry_checks', lambda *a: dict(blacklist=dict(hits=[dict(kind='wallet', address='W')]), bundle=dict(bundled_pct=None)))
     assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'blacklisted:wallet' and calls == []    # no pair read, no holder count (that stub fails if called)
+
+
+def test_book_policy_read_shows_the_frozen_exit_policy_to_any_seat(tmp_path, monkeypatch):
+    pol = dict(max_hold_s=1800., catastrophe_pct=55., rail_bounds=dict(sl_pct=[10, 40], tp_pct=[15, 150]), clip_usd=25., rug_rails=dict(holders_min=None))
+    cfg = dict(book_policy=write_json(tmp_path / 'bp.json', dict(label='pilot', policy=pol)))
+    d = j(P.book_policy_read(seat(tmp_path, monkeypatch, role='researcher', cfg=cfg)))
+    assert d['state'] == 'known' and d['label'] == 'pilot' and len(d['version']) == 16
+    assert d['exits']['max_hold_s'] == 1800. and d['exits']['catastrophe_pct'] == 55. and d['exits']['sl_pct'] == 30.     # sl from the fill engine default
+    assert 'sl_pct' in d['defaulted'] and 'max_hold_s' not in d['defaulted'] and d['seat_rail_bounds']['tp_pct'] == [15, 150]
+    assert d['rug_rails']['holders_min'] is None and d['rug_rails']['liquidity_usd_min'] == 20000.
+    assert j(P.book_policy_read(seat(tmp_path, monkeypatch, role='researcher', cfg={})))['reason'] == 'book_policy_unconfigured'
+    Path(cfg['book_policy']).write_text('{')
+    assert j(P.book_policy_read(seat(tmp_path, monkeypatch, role='researcher', cfg=cfg)))['reason'] == 'book_policy_unreadable'
