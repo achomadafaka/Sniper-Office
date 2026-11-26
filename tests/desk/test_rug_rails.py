@@ -73,6 +73,8 @@ def env(tmp_path, monkeypatch, evidence, role='scout', rug=None, read=None):
         calls.append(kw)
         return read if read is not None else (None, NOW, 'pair_not_found')
     monkeypatch.setattr(P.M, 'read_pair', fake_read)
+    monkeypatch.setattr(P.F, 'public_presence', lambda snap, mint, network, net=None: dict(listed_links=snap.get('listed_links'), presence_state='known' if isinstance(snap.get('listed_links'), list) else 'unknown', presence_sources={}))
+    monkeypatch.setattr(P.M, 'net', lambda: None)
     monkeypatch.setattr(P.CW, 'entry_checks', lambda *a: dict(blacklist=dict(hits=[]), bundle=dict(bundled_pct=None)))   # no store, no network in tests
     monkeypatch.setattr(P.CW, 'count_for_order', lambda *a: pytest.fail('holder count fetched'))
     monkeypatch.setattr(P.CW, 'j7_order_evidence', lambda *a: pytest.fail('j7 evidence fetched'))

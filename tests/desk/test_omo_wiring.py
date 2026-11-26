@@ -243,3 +243,24 @@ def test_on_an_advisory_book_the_would_block_is_sealed_and_the_order_queues_and_
     r.f = r.start()
     r.request(rug=dict(seen, at=NOW))
     assert r.tick()['results'][0] == 'filled'                                         # the filler applies the same advisory list
+
+
+def test_omo_presence_on_a_live_reread_uses_the_presence_helper_and_unknown_is_not_empty(tmp_path, monkeypatch):
+    ev = fresh(real('jacket'), 300)
+    ev['market']['fetched_at'] = NOW - 600                                       # stale: re-read live
+    snap = dict(ev['market'], fetched_at=NOW - 1, listed_links=None)
+    def run(name, presence):
+        (tmp_path / name).mkdir()
+        t = env(tmp_path / name, monkeypatch, ev, omo=dict(OMO, gate=True))
+        monkeypatch.setattr(P.M, 'read_pair', lambda **kw: (snap, NOW, None))
+        monkeypatch.setattr(P.M, 'net', lambda: 'NET')
+        calls = []
+        monkeypatch.setattr(P.F, 'public_presence', lambda s, mint, network, net=None: calls.append((mint, network, net)) or presence)
+        d = j(P.paper_order(t, 'a', **PLAN))
+        return d, calls
+    d, calls = run('known', dict(listed_links=[dict(kind='social', url='https://x.com/a')], presence_state='known', presence_sources={}))
+    assert d['state'] == 'queued' and calls == [('mint_a', 'solana', 'NET')]
+    d, _ = run('unknown', dict(listed_links=None, presence_state='unknown', presence_sources=dict(geckoterminal_token_info='http_503')))
+    assert d['reason'] == 'omo_gate:public_presence' and next(r for r in d['rules'] if r['id'] == 'public_presence')['detail'] == 'unknown'
+    d, _ = run('empty', dict(listed_links=[], presence_state='known', presence_sources={}))
+    assert d['reason'] == 'omo_gate:public_presence' and next(r for r in d['rules'] if r['id'] == 'public_presence')['detail'] != 'unknown'

@@ -14,7 +14,7 @@ import uuid
 from .. import clock as K
 from ..seat_tools import MAX_OUTPUT, result
 from . import market as M, ticks as TK
-from . import cluster_watch as CW, fomo_reader as FR, omo as OMO, seals as SL
+from . import cluster_watch as CW, feed as F, fomo_reader as FR, omo as OMO, seals as SL
 from .rugrails import RUG_DEFAULTS, rug_numbers, rug_refusal
 
 MAX_SHEET = 48000
@@ -545,7 +545,8 @@ def omo_inputs(market, now):
     links = m.get('listed_links') or []
     return dict(liquidity_usd=m.get('liquidity_usd'), vol1h_usd=g(m.get('volume_usd'), 'h1'), buys1h=g(h1, 'buys'), sells1h=g(h1, 'sells'), chg1h_pct=g(m.get('run_up_pct'), 'h1'),
                 age_h=(now - created / 1000.) / 3600. if type(created) in (int, float) else None,
-                socials=[x['url'] for x in links if isinstance(x, dict) and x.get('kind') == 'social' and x.get('url')], has_site=any(isinstance(x, dict) and x.get('kind') == 'website' for x in links))
+                socials=None if unknown_presence else [x['url'] for x in links if isinstance(x, dict) and x.get('kind') == 'social' and x.get('url')],
+                has_site=None if unknown_presence else any(isinstance(x, dict) and x.get('kind') == 'website' for x in links))
 
 
 HOLDER_COUNT_MAX_AGE_S = 90.
@@ -571,6 +572,7 @@ def _rug_gate(tools, rails, inputs_json, chain, mint, pool, advisory=()):
         if early:
             kinds = [str(h.get('kind'))[:32] for h in early]
             return ('blacklisted:' + kinds[0], dict(kinds=kinds)), None, pool
+    unknown_presence = m.get('presence_state') == 'unknown'   # a provider failure is unknown, not a known empty list
     if 'signal' in evidence and not (evidence.get('checks') or {}).get('holders'):   # a J7 copy ticket
         fresh, why = CW.j7_order_evidence(mint, pool, store, now)
         if fresh is None:
@@ -611,6 +613,7 @@ def _rug_gate(tools, rails, inputs_json, chain, mint, pool, advisory=()):
     return hit, dict(n, at=now), pool
 
 
+            snap = dict(snap, **F.public_presence(snap, mint, chain or 'solana', net=M.net()))   # the same presence reading the fresh sheet shows (DexScreener links, else one bounded token-info read)
 NOT_FILLED = 'recorded as a paper request only: there is no fill, position or result until the desk filler process (python3 -m sniper_office.desk.filler) picks it up; it may never fill if the price is unknown'
 
 
