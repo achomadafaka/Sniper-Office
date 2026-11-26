@@ -498,6 +498,28 @@ def routes(cfg, dbs):
                           before=int(before) if before is not None else None, limit=int(limit),
                           book_id=None if book == 'all' else book)
 
+    def omo_cycles_read(query, now):
+        """The omo pipeline's newest cycles (sniper_office.services.omo_pipeline.recent), paged by before_id. book_id omo-1 is always named, so the
+        floor keeps the book after the Hermes seat retires; an absent or failing pipeline reads unknown."""
+        empty = dict(book_id='omo-1', cycles=[], next_before_id=None)
+        try:
+            limit = int(query['limit'][0]) if 'limit' in query else 10
+            before = query.get('before_id')
+            if not 1 <= limit <= 50 or (before and (len(before) != 1 or not before[0].isdigit())):
+                raise ValueError
+            before = int(before[0]) if before else None
+        except (ValueError, TypeError, IndexError):
+            return dict(state='unknown', reason='paging_invalid', **empty)
+        try:
+            from sniper_office.services import omo_pipeline as OP
+        except ImportError:
+            return dict(state='unknown', reason='pipeline_not_installed', **empty)
+        path = dbs.get('omo_pipeline') or cfg.get('omo_pipeline_db') or str(Path(cfg['office_db']).with_name('omo_pipeline.db'))
+        try:
+            return OP.recent(path, limit=limit, before_id=before)
+        except Exception as exc:     # the floor's read must not fail over the pipeline store
+            return dict(state='unknown', reason='pipeline_unreadable:' + type(exc).__name__, **empty)
+
     def position_series_read(query, now):
         """One open or closed position's chart series: pos_<id> is a lane position (markets ledger), any other id a paper order (the paper ledgers). Read-only."""
         ids = query.get('pos_id') or []
@@ -542,6 +564,7 @@ def routes(cfg, dbs):
             '/api/office/proof': decision_proof,
             '/api/office/decisions': decisions_read,
             '/api/office/position_series': position_series_read,
+            '/api/office/omo-cycles': omo_cycles_read,
             '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, internal=internal,
                                                         epoch=active_epoch(cfg['office_db'])),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),
