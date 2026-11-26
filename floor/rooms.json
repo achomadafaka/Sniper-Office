@@ -1,9 +1,9 @@
 {
  "rooms": {
-  "newsroom": ["scout", "newsdesk", "narrative"],
+  "newsroom": ["newsdesk", "narrative", "pm_trader", "judge_gpt"],
   "research": ["researcher"],
   "explorer": ["forensics", "researcher"],
-  "memes": ["narrative"],
+  "memes": ["narrative", "scout"],
   "debate": ["judge", "judge_gpt", "pm_trader"],
   "decision": ["head"],
   "trading": ["copy_desk", "perps_trader", "stocks_trader", "pm_trader", "judge", "judge_gpt"],

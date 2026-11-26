@@ -30,8 +30,9 @@ def markets(markets_db, ledger_db, *, now, cfg=None):
         except sqlite3.Error:
             return None, 'markets_db_unreadable'
     (feed, feed_bad), (led, led_bad) = open_ro(markets_db), open_ro(ledger_db)
+    boundary = MA.ledger_boundary(ledger_db) if ledger_db else None   # the active ledger's epoch start and archive, read apart from the feed
     if feed is None and led is None:
-        return dict(state='unknown', reason=feed_bad, as_of=now, rooms={})
+        return dict(state='unknown', reason=feed_bad, as_of=now, rooms={}, ledger_boundary=boundary)
     pol = MB.policy(cfg)
     rooms = {}
     try:   # each room is gated on the databases it reads, and a failed room says why instead of looking empty
@@ -49,7 +50,7 @@ def markets(markets_db, ledger_db, *, now, cfg=None):
     finally:
         for c in (feed, led):
             c and c.close()
-    return dict(state='known', as_of=now, rooms=rooms)
+    return dict(state='known', as_of=now, rooms=rooms, ledger_boundary=boundary)
 
 
 def halt_book(ledger_db, book_id, halted, reason, *, now):

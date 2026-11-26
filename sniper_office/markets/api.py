@@ -15,13 +15,13 @@ def feeds(feed, now):
 
 
 def wire(feed, now, n=25, room=None):
-    """Newest stories (duplicates folded), each with its routes: the Newsroom wire."""
-    rows = feed.execute('SELECT * FROM mk_news WHERE dup_of IS NULL ORDER BY fetched_at DESC LIMIT ?', (n,)).fetchall()
+    """Newest stories (duplicates folded), each with its real routes ('other' is "no rule matched", not a route). A room filter applies before the limit."""
+    sql, args = 'SELECT * FROM mk_news WHERE dup_of IS NULL', ()
+    if room:
+        sql, args = sql + " AND news_id IN (SELECT news_id FROM mk_routes WHERE room=? AND room!='other')", (room,)
     out = []
-    for r in rows:
-        routes = [dict(room=x['room'], score=x['score'], why=x['reason'], classifier=x['classifier'], meme=x['meme_name'], ticker=x['meme_ticker']) for x in feed.execute('SELECT * FROM mk_routes WHERE news_id=?', (r['news_id'],))]
-        if room and room not in {x['room'] for x in routes}:
-            continue
+    for r in feed.execute(sql + ' ORDER BY fetched_at DESC LIMIT ?', args + (n,)).fetchall():
+        routes = [dict(room=x['room'], score=x['score'], why=x['reason'], classifier=x['classifier'], meme=x['meme_name'], ticker=x['meme_ticker']) for x in feed.execute("SELECT * FROM mk_routes WHERE news_id=? AND room!='other'", (r['news_id'],))]
         out.append(dict(news_id=r['news_id'], source=r['source'], title=r['title'], url=r['url'], published=r['published'], fetched_at=r['fetched_at'], age_s=_age(now, r['fetched_at']), routes=routes,
                         also_from=[x[0] for x in feed.execute('SELECT source FROM mk_news WHERE dup_of=?', (r['news_id'],))]))
     return out
@@ -39,7 +39,8 @@ def newsroom(feed, led, now, pol, wire_n=25):
     for d in led.execute('SELECT * FROM bk_debates ORDER BY id DESC LIMIT 200'):
         debates.setdefault(d['news_id'], []).append(dict(role=d['role'], stance=d['stance'], text=d['text'], at=d['at']))
     return dict(as_of=now, wire=wire(feed, now, wire_n), calls=calls, news_calls=T.call_scores(feed, led, now)[:40], debates=debates, memes=meme_candidates(feed, now), feeds=feeds(feed, now),
-                room_counts={r[0]: r[1] for r in feed.execute('SELECT room,COUNT(*) FROM mk_routes r JOIN mk_news n USING(news_id) WHERE n.fetched_at>? GROUP BY room', (now - 86400,))})
+                sources=[dict(source=r[0], age_s=_age(now, r[1]), n_24h=r[2]) for r in feed.execute('SELECT source,MAX(fetched_at),SUM(fetched_at>?) FROM mk_news GROUP BY source ORDER BY MAX(fetched_at)', (now - 86400,))],
+                room_counts={r[0]: r[1] for r in feed.execute("SELECT room,COUNT(*) FROM mk_routes r JOIN mk_news n USING(news_id) WHERE n.fetched_at>? AND room!='other' GROUP BY room", (now - 86400,))})
 
 
 def meme_candidates(feed, now, n=20):
@@ -47,16 +48,20 @@ def meme_candidates(feed, now, n=20):
             for r in feed.execute("SELECT r.*,n.title,n.source,n.fetched_at FROM mk_routes r JOIN mk_news n USING(news_id) WHERE r.room='memes' ORDER BY n.fetched_at DESC LIMIT ?", (n,))]
 
 
-def situation(feed, now, since_s=86400):
-    """The Situation room: stories with the places they were placed at (rule match, or a seat's story_place), and the places with counts. A story with no place is not on the map."""
-    stories, places = [], {}
-    for n in feed.execute('SELECT * FROM mk_news WHERE fetched_at>? AND dup_of IS NULL AND news_id IN (SELECT news_id FROM mk_story_places) ORDER BY fetched_at DESC LIMIT 150', (now - since_s,)):
-        pl = [dict(code=p['code'], name=p['name'], lat=p['lat'], lon=p['lon'], classifier=p['classifier']) for p in feed.execute('SELECT * FROM mk_story_places WHERE news_id=?', (n['news_id'],))]
-        stories.append(dict(news_id=n['news_id'], title=n['title'], source=n['source'], url=n['url'], age_s=_age(now, n['fetched_at']), places=pl, rooms=[x[0] for x in feed.execute('SELECT room FROM mk_routes WHERE news_id=?', (n['news_id'],))]))
-        for p in pl:
-            d = places.setdefault(p['code'], dict(p, n=0))
-            d['n'] += 1
-    return dict(as_of=now, stories=stories, places=sorted(places.values(), key=lambda p: -p['n']), note='places are display anchors for countries and regions named in the headline, not event locations')
+def situation(feed, now, since_s=86400, n=150):
+    """The Situation room: the newest n placed stories (rule match, or a seat's story_place), with place counts over every placed story in the window. A story with no place is not on the map."""
+    since = now - since_s
+    stories = []
+    for r in feed.execute('SELECT * FROM mk_news WHERE fetched_at>? AND dup_of IS NULL AND news_id IN (SELECT news_id FROM mk_story_places) ORDER BY fetched_at DESC LIMIT ?', (since, n)):
+        pl = [dict(code=p['code'], name=p['name'], lat=p['lat'], lon=p['lon'], classifier=p['classifier']) for p in feed.execute('SELECT * FROM mk_story_places WHERE news_id=?', (r['news_id'],))]
+        stories.append(dict(news_id=r['news_id'], title=r['title'], source=r['source'], url=r['url'], age_s=_age(now, r['fetched_at']), places=pl,
+                            rooms=[x[0] for x in feed.execute("SELECT room FROM mk_routes WHERE news_id=? AND room!='other'", (r['news_id'],))]))
+    placed = 'SELECT news_id FROM mk_news WHERE fetched_at>? AND dup_of IS NULL'
+    places = [dict(code=p[0], name=p[1], lat=p[2], lon=p[3], n=p[4]) for p in feed.execute(
+        'SELECT code,name,lat,lon,COUNT(DISTINCT news_id) FROM mk_story_places WHERE news_id IN (%s) GROUP BY code ORDER BY 5 DESC' % placed, (since,))]
+    total = feed.execute('SELECT COUNT(DISTINCT news_id) FROM mk_story_places WHERE news_id IN (%s)' % placed, (since,)).fetchone()[0]
+    return dict(as_of=now, stories=stories, places=places, placed_total=total,
+                note='newest %d of %d placed stories; places are display anchors for countries and regions named in the headline, not event locations' % (len(stories), total))
 
 
 def strategy_lab(led):
@@ -73,7 +78,8 @@ def paper_labs(feed, led, now, pol):
     rule = dict(temperature=feed.execute("SELECT COUNT(*) FROM mk_pm_markets WHERE closed=0 AND question LIKE '%temperature%'").fetchone()[0],
                 posts=feed.execute("SELECT COUNT(*) FROM mk_pm_markets WHERE closed=0 AND (question LIKE '%tweet%' OR question LIKE '%post%')").fetchone()[0], trackers=trackers)
     return dict(as_of=now, news_calls=T.call_scores(feed, led, now), books=trading(feed, led, now, pol), strategies=ST.results(led)['totals_by_lane'], rule_markets=rule,
-                not_ported='algorithm lab (runs seat-written code in a jail), post-count lane (needs a post counter source), auto-fire lane (needs the source desk\'s rule feed)')
+                registered=[dict(r) for r in led.execute('SELECT strategy_id,lane,owner_role,status,entry_rule FROM bk_strategies WHERE retired_at IS NULL ORDER BY lane,strategy_id')],
+                not_ported='algorithm lab (runs seat-written code in a jail), auto-fire lane (needs the source desk\'s rule feed)')
 
 
 def explorer(feed, led, now):
