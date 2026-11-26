@@ -113,12 +113,12 @@
       const reading = (item.dataset.floorAgeLabel ?? '') + age(Number(item.dataset.floorAt));
       if (item.textContent !== reading) item.textContent = reading;
     }
-    for (const item of grid.querySelectorAll('[data-watch-until]')) {
+    for (const item of root.querySelectorAll('[data-watch-until]')) {
       const remaining = Math.max(0, Math.ceil((Number(item.dataset.watchUntil) - now / 1000) / 60));
       const reading = remaining ? Math.floor(remaining / 60) + 'h ' + remaining % 60 + 'm left' : 'Watch ended';
       if (item.textContent !== reading) item.textContent = reading;
     }
-    for (const item of grid.querySelectorAll('[data-held-since]')) {
+    for (const item of root.querySelectorAll('[data-held-since]')) {
       const reading = heldLabel(now / 1000 - Number(item.dataset.heldSince));
       if (item.textContent !== reading) item.textContent = reading;
     }
@@ -763,6 +763,17 @@
     box.append(summary, el('p', [cycleScreen(cycle), clean(cycle.model) || 'Model unavailable', cycleCost(cycle)].join(' · ')));
     if (clean(cycle.reason)) box.append(el('p', clean(cycle.reason)));
     if (Number.isFinite(cycle.fomo)) box.append(el('p', 'Fomo ' + cycle.fomo + '/100'));
+    const triggers = cycleRows(cycle.triggers);
+    if (triggers.length) {
+      box.append(el('h5', 'Triggers'));
+      for (const trigger of triggers) box.append(floorLine(
+        ({j7: 'Copy buy', dex: 'New boost', story: 'Story match', heartbeat: 'Scheduled cycle'})[trigger.kind] ?? humanValue(trigger.kind),
+        trigger.symbol ?? clean(trigger.mint), clean(trigger.network), floorTime(trigger.at ?? trigger.seen_at)));
+    }
+    const screen = cycleRows(cycle.candidates_preview);
+    if (screen.length) {
+      box.append(el('h5', 'Screen preview'), el('p', screen.map(cycleToken).join(' · ')));
+    }
     box.append(el('h5', 'Verdicts'));
     const verdicts = cycleRows(cycle.verdicts);
     if (!verdicts.length) box.append(el('p', 'No verdicts recorded.'));
@@ -1118,7 +1129,138 @@
     return form;
   }
 
+  let memesSnapshot = {}, readingMemes = false;
+  const memesMirrorCards = new Map();
+  async function readMemesSource(path, params) {
+    try {
+      const query = new URLSearchParams(params);
+      const response = await fetch('/api/office/' + path + '?' + query, {cache: 'no-store', signal: AbortSignal.timeout(4500)});
+      const payload = response.ok ? await response.json() : null;
+      if (payload?.state !== 'known') return null;
+      if (path === 'proof' && Array.isArray(payload.rows)) return {...payload, rows: payload.rows.filter(row => row.book_id === 'omo-1')};
+      return payload.book_id === 'omo-1' ? payload : null;
+    } catch {
+      return null;
+    }
+  }
+  async function refreshMemesDrawer() {
+    if (readingMemes || active !== 'memes') return;
+    readingMemes = true;
+    try {
+      const [cycles, book, misses, proof] = await Promise.all([
+        readMemesSource('omo-cycles', {limit: 10}), readMemesSource('omo-book', {limit: 20}),
+        readMemesSource('omo-misses', {limit: 20}), readMemesSource('proof', {limit: 10, book_id: 'omo-1'}),
+      ]);
+      memesSnapshot = {cycles, book, misses, proof};
+      const ids = new Set(book?.positions?.map(row => row.order_id));
+      for (const id of memesMirrorCards.keys()) if (!ids.has(id)) memesMirrorCards.delete(id);
+      if (active === 'memes') renderDetail();
+    } finally {
+      readingMemes = false;
+    }
+  }
+  function memesTab(title, ...children) {
+    const tab = el('section');
+    tab.append(el('h3', title), ...children);
+    return tab;
+  }
+  function memesHistory(key, title, endpoint, listKey, cursorKey, queryKey, render, params, empty) {
+    const snapshot = memesSnapshot[key];
+    const rows = snapshot[listKey] ?? [];
+    const tab = memesTab(title, ...rows.map(render));
+    if (!rows.length) tab.append(el('p', empty));
+    const before = snapshot[cursorKey];
+    if (!Number.isSafeInteger(before) || before <= 0) return tab;
+    const more = el('button', 'Load older ' + title.toLowerCase());
+    more.type = 'button';
+    more.addEventListener('click', async () => {
+      more.disabled = true;
+      const page = await readMemesSource(endpoint, {...params, [queryKey]: before});
+      if (!page) {
+        more.textContent = 'Retry';
+        more.disabled = false;
+        return;
+      }
+      if (memesSnapshot[key] !== snapshot) return;
+      const next = Number.isSafeInteger(page[cursorKey]) && page[cursorKey] < before ? page[cursorKey] : null;
+      memesSnapshot[key] = {...page, [listKey]: rows.concat(page[listKey] ?? []), [cursorKey]: next};
+      if (active === 'memes') renderDetail();
+    });
+    tab.append(more);
+    return tab;
+  }
+  function memesPositions(book) {
+    const tab = memesTab('Positions');
+    const tiles = el('div', null, 'od-position-chart-grid');
+    for (const order of book.positions ?? []) {
+      const row = coinPosition(order, 'omo');
+      const card = openCharts.get(order.order_id);
+      let mirror = memesMirrorCards.get(order.order_id);
+      if (!mirror) {
+        const node = el('figure', null, 'od-position-chart');
+        node.dataset.memesPosition = order.order_id;
+        mirror = {row, room: 'memes', tf: 300, payload: null, node};
+        memesMirrorCards.set(order.order_id, mirror);
+      }
+      mirror.row = row;
+      if (card && card.mirror !== mirror.node) {
+        card.mirror = mirror.node;
+        card.key = null;
+      }
+      positionChart(card ?? mirror);
+      tiles.append(mirror.node);
+      if (!card && !mirror.readAbort) readPositionChart(order.order_id, mirror);
+
+    }
+    if (tiles.childElementCount) tab.append(tiles);
+    else tab.append(el('p', 'No open positions.'));
+    const coin = row => window.OfficeNames.node(row.network_id, row.mint);
+    tab.append(deskTable('Recent closes', 'No closed positions.',
+      ['Coin', 'Closed', 'Net P&L', 'Exit'], book.closes,
+      row => [coin(row), clock(row.closed_at), pnlAmount(row.net_usd), humanValue(row.exit_reason)], row => row.order_id));
+    const pending = (book.orders ?? []).filter(row => row.state !== 'open' && row.state !== 'closed');
+    if (pending.length) tab.append(deskTable('Other recent orders', '', ['Coin', 'Requested', 'State', 'Paper spend'], pending,
+      row => [coin(row), clock(row.requested_at), humanValue(row.state), amount(row.spend_usd)], row => row.order_id));
+    return tab;
+  }
+  function missDetail(row) {
+    const facts = el('div', null, 'od-live-meta');
+    for (const horizon of ['15m', '1h', '4h']) {
+      const mark = row.marks?.[horizon];
+      const value = mark?.state === 'known' && Number.isFinite(mark.return_pct) ? returnPct(mark.return_pct)
+        : mark?.state === 'pending' ? 'Pending' : 'No price';
+      facts.append(liveChip(horizon + ' ' + value, pnlTone(mark?.return_pct)));
+    }
+    const item = floorLine(cycleToken(row), clean(row.network), humanValue(row.decision), floorTime(row.at),
+      row.missed ? liveChip('Ran >50%', 'warm') : '', clean(row.reason));
+    item.append(facts);
+    return item;
+  }
+  function memesStoryWatch(row) {
+    const timer = el('span', null, 'od-live-chip');
+    if (Number.isFinite(row.watch_until)) timer.dataset.watchUntil = row.watch_until;
+    const item = floorLine(clean(row.title), clean(row.name), timer, floorTime(row.watch_started_at));
+    for (const launch of row.launches ?? []) {
+      item.append(floorLine(window.OfficeNames.node(launch.network_id, launch.mint, launch.symbol),
+        humanValue(launch.match_kind), Number.isFinite(launch.latency_s) ? launch.latency_s + ' s after headline' : '', floorTime(launch.seen_at)));
+    }
+    return item;
+  }
+  function omoMemesDetail() {
+    const box = el('div');
+    if (memesSnapshot.cycles) box.append(memesHistory('cycles', 'Cycles', 'omo-cycles',
+      'cycles', 'next_before_id', 'before_id', omoCycleDetail, {limit: 10}, 'No cycles recorded.'));
+    if (memesSnapshot.book) box.append(memesPositions(memesSnapshot.book));
+    if (memesSnapshot.misses) box.append(memesHistory('misses', 'Misses', 'omo-misses',
+      'misses', 'next_before_id', 'before_id', missDetail, {limit: 20}, 'No misses recorded.'));
+    if (memesSnapshot.proof) box.append(memesHistory('proof', 'Proof', 'proof',
+      'rows', 'next_before', 'before', proofDecision, {limit: 10, book_id: 'omo-1'}, 'No sealed paper decisions.'));
+    if (storyWatches) box.append(memesTab('Story watches',
+      ...storyWatches.map(memesStoryWatch), ...(storyWatches.length ? [] : [el('p', 'No open story watches.')])));
+    return box;
+  }
   function roomContent(room, mode) {
+    if (room.id === 'memes' && mode === 'detail') return omoMemesDetail();
     try {
       return room[mode](data) ?? el("div");   // a room with nothing to show returns null
     } catch (error) {
@@ -1347,39 +1489,88 @@
     if (rule.lane === 'stocks' && stockSession === 'closed' && [undefined, 'unknown', 'no_trigger'].includes(status)) return 'Market closed';
     return ({no_trigger: 'No setup', fired: 'Fired', open: 'Open', closed: 'Closed', inactive: 'Inactive'})[status];
   }
-  function positionPlot(points, rails, fills) {
+  const chartPrice = price => price !== 0 && Math.abs(price) < 0.01 ? '$' + price.toPrecision(4) : amount(price, 4);
+  const chartTimeframes = [[60, '1m'], [300, '5m'], [900, '15m'], [3600, '1h'], [14400, '4h']];
+  function positionPlot(points, rails, fills, candles = [], windowRange = {}, timeframe = 300) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 320 112');
+    svg.setAttribute('viewBox', '0 0 340 155');
     svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', 'USD price since entry with fill markers and price rails');
-    const shape = (tag, attrs) => {
+    svg.setAttribute('aria-label', 'USD candles with fill markers and price rails');
+    const shape = (tag, attrs, value) => {
       const node = document.createElementNS(svg.namespaceURI, tag);
-      for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+      for (const [name, part] of Object.entries(attrs)) node.setAttribute(name, part);
+      if (value !== undefined) node.textContent = value;
       svg.append(node);
       return node;
     };
-    const times = [...points.map(([at]) => at), ...fills.map(fill => fill.at)];
-    const values = [...points.map(([, price]) => price), ...fills.map(fill => fill.price), ...rails.map(([, price]) => price)];
-    const minTime = Math.min(...times), timeSpan = Math.max(...times) - minTime;
-    const min = Math.min(...values), max = Math.max(...values);
-    const x = at => timeSpan ? 6 + 308 * (at - minTime) / timeSpan : 160;
-    const y = price => max > min ? 102 - 92 * ((price - min) / (max - min)) : 56;
-    for (const [label, price, kind] of rails) {
-      const line = shape('line', {x1: 6, x2: 314, y1: y(price), y2: y(price), class: 'od-rail od-rail-' + kind});
+    const area = {left: 8, right: 272, top: 12, bottom: 125};
+    const times = [...points.map(([at]) => at), ...fills.map(fill => fill.at), ...candles.map(candle => candle.t)];
+    const first = Math.min(...times), last = Math.max(...times);
+    const start = Number.isFinite(windowRange.start) ? Math.min(windowRange.start, first) : first;
+    const end = Number.isFinite(windowRange.end) ? Math.max(windowRange.end, last) : last;
+    const values = [
+      ...points.map(([, price]) => price), ...fills.map(fill => fill.price),
+      ...candles.flatMap(({h, l}) => [h, l]),
+      ...rails.filter(([, , kind]) => !['liquidation', 'catastrophe'].includes(kind)).map(([, price]) => price),
+    ];
+    const low = Math.min(...values), high = Math.max(...values);
+    const spread = high - low || Math.max(Math.abs(high) * .01, Number.EPSILON);
+    const min = Math.max(0, low - spread * .08);
+    const max = high + spread * .08;
+    const x = at => end > start ? area.left + (area.right - area.left) * (at - start) / (end - start) : 140;
+    const y = price => area.bottom - (area.bottom - area.top) * (price - min) / (max - min);
+    const line = (x1, x2, y1, y2, cls) => shape('line', {x1, x2, y1, y2, class: cls});
+    const label = (xPos, yPos, text, attrs = {}) => shape('text', {x: xPos, y: yPos, class: 'od-candle-label', ...attrs}, text);
+    const tooltip = (node, text) => {
       const title = document.createElementNS(svg.namespaceURI, 'title');
-      title.textContent = label + ' ' + price + ' USD';
-      line.append(title);
+      title.textContent = text;
+      node.append(title);
+    };
+    for (const fraction of [0, .25, .5, .75, 1]) {
+      const price = min + (max - min) * fraction;
+      const yy = y(price);
+      line(area.left, area.right, yy, yy, 'od-candle-gridline');
+      label(area.right + 4, yy + 3, chartPrice(price));
     }
-    if (points.length === 1) shape('circle', {cx: x(points[0][0]), cy: y(points[0][1]), r: 3, class: 'od-series-price'});
-    if (points.length > 1) {
-      shape('polyline', {points: points.map(([at, price]) => x(at).toFixed(2) + ',' + y(price).toFixed(2)).join(' '),
-        class: 'od-series-price'});
+    const formatTime = new Intl.DateTimeFormat(undefined, end - start >= 86400
+      ? {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}
+      : {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
+    for (const [fraction, anchor] of [[0, 'start'], [.5, 'middle'], [1, 'end']]) {
+      const at = start + (end - start) * fraction;
+      if (Number.isFinite(at)) label(x(at), 145, formatTime.format(new Date(at * 1000)), {'text-anchor': anchor});
+    }
+    for (const [name, price, kind] of rails) {
+      const style = 'od-rail od-rail-' + kind;
+      const yy = y(price);
+      if (yy < area.top || yy > area.bottom) {
+        const above = yy < area.top;
+        const xPos = kind === 'catastrophe' ? area.left + 7 : area.left + 100;
+        label(xPos, above ? area.top + 10 : area.bottom - 4,
+          (above ? '↑ ' : '↓ ') + name + ' ' + chartPrice(price), {class: 'od-candle-label od-rail-' + kind});
+      } else {
+        tooltip(line(area.left, area.right, yy, yy, style), name + ' ' + chartPrice(price));
+      }
+    }
+    const entry = windowRange.entry ?? fills.find(fill => fill.kind === 'entry')?.at;
+    if (Number.isFinite(entry)) tooltip(line(x(entry), x(entry), area.top, area.bottom, 'od-candle-entry'), 'Entry ' + formatTime.format(new Date(entry * 1000)));
+    if (candles.length) {
+      const width = Math.max(1, Math.min(10, (area.right - area.left) * timeframe / Math.max(timeframe, end - start) * .65));
+      for (const {t, o, h, l, c} of candles) {
+        const center = x(Math.max(start, Math.min(end, t + timeframe / 2)));
+        const cls = c >= o ? 'od-candle-up' : 'od-candle-down';
+        line(center, center, y(h), y(l), cls);
+        const body = shape('rect', {x: center - width / 2, y: y(Math.max(o, c)), width,
+          height: Math.max(1, Math.abs(y(o) - y(c))), class: cls});
+        tooltip(body, [formatTime.format(new Date(t * 1000)), 'O ' + chartPrice(o), 'H ' + chartPrice(h), 'L ' + chartPrice(l), 'C ' + chartPrice(c)].join(' · '));
+      }
+    } else if (points.length === 1) {
+      shape('circle', {cx: x(points[0][0]), cy: y(points[0][1]), r: 3, class: 'od-series-price'});
+    } else if (points.length > 1) {
+      shape('polyline', {points: points.map(([at, price]) => x(at).toFixed(2) + ',' + y(price).toFixed(2)).join(' '), class: 'od-series-price'});
     }
     for (const fill of fills) {
-      const marker = shape('circle', {cx: x(fill.at), cy: y(fill.price), r: 4, class: 'od-series-fill'});
-      const title = document.createElementNS(svg.namespaceURI, 'title');
-      title.textContent = fill.kind + ' fill at ' + fill.price + ' USD' + (fill.reason ? ' (' + fill.reason + ')' : '');
-      marker.append(title);
+      const marker = shape('circle', {cx: x(fill.at), cy: y(fill.price), r: 3.5, class: 'od-series-fill'});
+      tooltip(marker, fill.kind + ' fill at ' + chartPrice(fill.price) + (fill.reason ? ' (' + fill.reason + ')' : ''));
     }
     return svg;
   }
@@ -1389,6 +1580,7 @@
   }
   function positionChart(card) {
     const {row, payload} = card;
+    const candles = cycleRows(payload?.candles).filter(candle => ['t', 'o', 'h', 'l', 'c'].every(key => Number.isFinite(candle[key])));
     const points = (payload?.points ?? []).filter(point => Array.isArray(point)
       && Number.isFinite(point[0]) && Number.isFinite(point[1]));
     const rails = [
@@ -1408,9 +1600,11 @@
     const markPrice = payload?.mark?.price ?? points.at(-1)?.[1];
     const unpricedAt = payload?.mark?.last_unpriced_at;
     const status = card.failed ? (card.payload ? 'Last available series' : 'Price history unavailable')
-      : points.length ? '' : payload ? 'No price marks since entry' : 'Loading price history…';
+      : candles.length || points.length ? '' : payload ? 'No price marks since entry' : 'Loading price history…';
+    const windowRange = payload?.window ?? {};
+    const preEntry = payload?.pre_entry?.state === 'unavailable' ? 'No data before the fill.' : '';
     const heldStopped = payload?.status === 'closed' && Number.isFinite(payload.held_s) ? payload.held_s : null;
-    const key = JSON.stringify([points, rails, fills, net, pct, markAt, markPrice, unpricedAt, status, heldStopped, row.label, row.side, row.book, row.opened]);
+    const key = JSON.stringify([points, candles, rails, fills, windowRange, card.tf, net, pct, markAt, markPrice, unpricedAt, status, heldStopped, preEntry, row.label, row.side, row.book, row.opened]);
     if (key === card.key) return;
     card.key = key;
     const caption = el('figcaption', row.label);
@@ -1428,7 +1622,7 @@
       bar.setAttribute('aria-label', 'Absolute unrealized return, percent, scaled to 25');
       meta.append(bar);
     }
-    const quoteLabel = price => price < 0.01 ? '$' + price.toPrecision(5) : amount(price, 4);
+    const quoteLabel = chartPrice;
     if (Number.isFinite(markPrice)) meta.append(el('span', 'Mark ' + quoteLabel(markPrice)));
     if (Number.isFinite(unpricedAt) && (!Number.isFinite(markAt) || unpricedAt > markAt)) {
       meta.append(floorTime(unpricedAt, 'Unpriced update'));
@@ -1439,10 +1633,35 @@
       legend.append(el('span', label + approximate + quoteLabel(price), 'od-rail-key od-rail-' + kind));
     }
     if (fills.length) legend.append(el('span', '● Fill', 'od-fill-key'));
-    card.node.replaceChildren(caption, meta);
-    if (points.length || fills.length) card.node.append(positionPlot(points, rails, fills));
-    if (status) card.node.append(el('p', status, 'od-position-status'));
-    if (legend.childElementCount) card.node.append(legend);
+    const group = el('div', null, 'od-chart-timeframes');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Candle timeframe');
+    for (const [seconds, name] of chartTimeframes) {
+      const button = el('button', name);
+      button.type = 'button';
+      button.dataset.timeframe = seconds;
+      button.setAttribute('aria-pressed', String(seconds === (card.tf ?? 300)));
+      group.append(button);
+    }
+    const contents = [caption, meta, group];
+    if (candles.length || points.length || fills.length) contents.push(positionPlot(points, rails, fills, candles, windowRange, payload?.tf_s ?? card.tf ?? 300));
+    if (status) contents.push(el('p', status, 'od-position-status'));
+    if (preEntry) contents.push(el('p', preEntry, 'od-position-status'));
+    if (legend.childElementCount) contents.push(legend);
+    for (const node of [card.node, card.mirror].filter(Boolean)) {
+      const focus = node.contains(document.activeElement) ? document.activeElement.dataset.timeframe : null;
+      node.replaceChildren(...contents.map(part => part.cloneNode(true)));
+      for (const control of node.querySelectorAll('[data-timeframe]')) control.addEventListener('click', () => {
+        const seconds = Number(control.dataset.timeframe);
+        if (seconds === (card.tf ?? 300)) return;
+        card.tf = seconds;
+        card.payload = null;
+        card.failed = false;
+        positionChart(card);
+        readPositionChart(row.id, card);
+      });
+      if (focus) node.querySelector(`[data-timeframe="${CSS.escape(focus)}"]`)?.focus({preventScroll: true});
+    }
   }
 
   const openCharts = new Map();
@@ -1474,27 +1693,37 @@
     section.append(el('h3', 'Open position charts'), tiles);
     return section;
   }
+  async function readPositionChart(id, card) {
+    card.readAbort?.abort();
+    const abort = new AbortController();
+    card.readAbort = abort;
+    try {
+      const query = new URLSearchParams({pos_id: id, tf: card.tf ?? 300});
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(3500)]);
+      const response = await fetch('/api/office/position_series?' + query, {cache: 'no-store', signal});
+      const payload = response.ok ? await response.json() : null;
+      if (!['known', 'partial'].includes(payload?.state) || !Array.isArray(payload.points)) throw new Error('Series unavailable');
+      if (abort.signal.aborted) return;
+      card.payload = payload;
+      card.failed = false;
+    } catch {
+      if (abort.signal.aborted) return;
+      card.failed = true;
+    }
+    positionChart(card);
+  }
   async function refreshPositionCharts() {
     if (fetchingCharts || document.hidden) return;
     const due = [...openCharts];
+    if (active === 'memes') {
+      for (const [id, chart] of memesMirrorCards) if (!openCharts.has(id) && chart.node.isConnected) due.push([id, chart]);
+    }
     if (!due.length) return;
     fetchingCharts = true;
     try {
       for (let start = 0; start < due.length; start += 4) {
-        await Promise.all(due.slice(start, start + 4).map(async ([id, card]) => {
-          if (openCharts.get(id) !== card) return;
-          try {
-            const query = new URLSearchParams({pos_id: id});
-            const response = await fetch('/api/office/position_series?' + query, {cache: 'no-store', signal: AbortSignal.timeout(3000)});
-            const payload = response.ok ? await response.json() : null;
-            if (!['known', 'partial'].includes(payload?.state) || !Array.isArray(payload.points)) throw new Error('Series unavailable');
-            card.payload = payload;
-            card.failed = false;
-          } catch {
-            card.failed = true;
-          }
-          if (openCharts.get(id) === card) positionChart(card);
-        }));
+        await Promise.all(due.slice(start, start + 4).map(([id, card]) =>
+          openCharts.get(id) === card || card.node.isConnected ? readPositionChart(id, card) : null));
       }
     } finally {
       fetchingCharts = false;
@@ -1806,6 +2035,7 @@
     if (!detail.open) detail.showModal();
     back.focus({preventScroll: true});
     if (id === 'control') refreshToolRequests();
+    if (id === 'memes') refreshMemesDrawer();
     if (itemId != null) {
       const target = [...detail.querySelectorAll('[data-item-id]')].find(node => node.dataset.itemId === String(itemId));
       target?.scrollIntoView({block: 'nearest'});

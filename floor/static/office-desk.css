@@ -1083,3 +1083,14 @@ circle.od-series-price { fill: #8de1f5; }
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) { .od-omo-animate .od-omo-watch .od-omo-tape-card { animation: none; } }
+
+.od-position-chart svg { max-height: 195px; }
+.od-chart-timeframes { display: flex; flex-wrap: wrap; gap: 3px; }
+#office-desk .od-chart-timeframes button { padding: 2px 6px; font-size: 13px; }
+#office-desk .od-chart-timeframes button[aria-pressed="true"] { background: #355968; border-color: #a9dddc; color: #fff; }
+.od-candle-gridline { stroke: #32505a; stroke-width: .6; }
+.od-candle-label { fill: #d0e0dd; font-size: 9px; font-variant-numeric: tabular-nums; }
+.od-candle-label.od-rail-catastrophe, .od-candle-label.od-rail-liquidation { fill: currentColor; }
+.od-candle-entry { stroke: #f8ead0; stroke-width: 1; stroke-dasharray: 2 2; }
+.od-candle-up { fill: #91deb2; stroke: #91deb2; stroke-width: .7; }
+.od-candle-down { fill: #ff9c94; stroke: #ff9c94; stroke-width: .7; }
