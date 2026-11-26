@@ -218,6 +218,10 @@ def evaluate(feed, led, cfg, now):
             if q is None:
                 outcome['closed_session_or_quote_unavailable'] += 1
                 continue
+            if led.execute("SELECT 1 FROM bk_positions WHERE book_id=? AND instrument LIKE ? AND side!=? AND status='open'",
+                           (book_id, f'%:{instrument}', side)).fetchone():
+                outcome['opposite_side_open'] += 1
+                continue
             if cache_key not in cache:
                 make = stock_bars if lane == 'stocks' else perp_bars
                 cache[cache_key] = contiguous(make(feed, instrument, seconds, now))

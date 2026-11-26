@@ -180,3 +180,22 @@ def test_each_tick_persists_every_rules_outcome_for_the_floor(dbs):
     out = json.loads(R.tick(cfg, 1800000000))
     rows = dict((sid, (at, json.loads(o))) for sid, at, o in led.execute('SELECT strategy_id,at,outcome_json FROM bk_rule_state'))
     assert set(rows) == set(out['strategies']) == set(S.CATALOG) and all(at == 1800000000 and o == out['strategies'][sid] for sid, (at, o) in rows.items())
+
+
+def test_no_entry_against_an_open_opposite_position(dbs):
+    import json
+    from conftest import put_perp
+
+    feed, led, tmp = dbs
+    end = 1800000000 // 3600 * 3600
+    sid = 'catalog-v1-perps-funding-3600-long'
+    cfg = dict(R.DEFAULTS, enabled=True, coins=['BTC'], symbols=[],
+               markets_db=str(tmp / 'feed.db'), ledger_db=str(tmp / 'ledger.db'))
+    for hour in range(15):
+        for minute in (0, 20, 59):
+            put_perp(feed, mid=100 + hour * .2 + minute / 60, funding=-.00005, at=end - (15-hour)*3600 + minute*60)
+    put_perp(feed, mid=104, funding=-.00005, at=end+1)
+    assert json.loads(R.tick(cfg, end+1))['strategies'][sid] == {'filled': 1}
+    # Same coin now held short by another strategy: the long must not open beside it.
+    led.execute("UPDATE bk_positions SET side='short', strategy_id='other-short' WHERE strategy_id=?", (sid,))
+    assert json.loads(R.tick(cfg, end+2))['strategies'][sid] == {'opposite_side_open': 1}
