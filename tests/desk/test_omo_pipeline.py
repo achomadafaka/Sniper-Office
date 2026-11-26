@@ -272,3 +272,31 @@ def test_trigger_on_unconfigured_chain_survives_missing_market_and_budget(tmp_pa
     model_input = json.loads(R.bounded_prompt(package))
     assert model_input['required_verdict_symbols'] == [candidate['model_symbol']]
     assert model_input['candidates'][0]['mint'] == mint
+
+
+def test_stalk_accepts_fenced_single_verdict_without_optional_fomo():
+    c = dict(symbol='A', model_symbol='A', network='base', mint='a', pool='p', required_verdict=True)
+    raw = '```json\n{"verdict":{"status":"stalking","reason":"waiting"}}\n```'
+    verdict, = P._parse(raw, [c], stalk=True)['verdicts']
+    assert verdict['status'] == 'stalking' and verdict['fomo'] is None
+
+
+def test_invalid_output_retries_once_and_keeps_redacted_receipts(tmp_path):
+    path = tmp_path / 'cycles.db'
+    calls = []
+    secret = 'sk-secret-fixture-123'
+    replies = iter([dict(text='{"unknown":"' + secret, cost_usd=.01, model_usage={'charged_tokens': 200}),
+                    dict(text='{"verdicts":[],"fomo":30}', cost_usd=.02, model_usage={'charged_tokens': 300})])
+
+    def reason(system, package):
+        calls.append(system)
+        return next(replies)
+
+    with closing(sqlite3.connect(path)) as conn:
+        row = P.cycle(conn, gather=lambda now: dict(candidates=[]), reason=reason, place=None, clock=lambda: 1000)
+    assert len(calls) == 2 and 'complete JSON object' in calls[1]
+    assert row['state'] == 'completed' and row['cost_usd'] == pytest.approx(.03)
+    assert [attempt['model_usage']['charged_tokens'] for attempt in row['model_attempts']] == [200, 300]
+    failure = row['model_attempts'][0]['parse_failure']
+    assert failure['reason'] == 'json_syntax'
+    assert failure['sample'] and secret not in json.dumps(row)

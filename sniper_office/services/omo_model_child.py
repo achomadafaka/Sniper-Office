@@ -16,11 +16,15 @@ async def reason(doc):
                                  strict_mcp_config=True, mcp_servers={}, allowed_tools=[],
                                  system_prompt=doc['system'], max_turns=1,
                                  env=dict(seat_forward.start(), HOME='/opt/workspace'))
+    assistant_text = []
     async for message in query(prompt=doc['prompt'], options=options):
         if isinstance(message, (AssistantMessage, ResultMessage)) and claude_seat_auth.message_reason(message):
             return dict(reason='claude_auth_failed')
+        if isinstance(message, AssistantMessage):
+            assistant_text.extend(block.text for block in message.content if type(block).__name__ == 'TextBlock')
         if isinstance(message, ResultMessage):
-            return dict(text=message.result if not message.is_error and message.num_turns == 1 else None,
+            text = message.result or ''.join(assistant_text)
+            return dict(text=text if not message.is_error and message.num_turns == 1 else None,
                         cost_usd=message.total_cost_usd, usage=message.usage, sdk_version=__version__,
                         session_id=message.session_id, result_id=getattr(message, 'uuid', None),
                         num_turns=message.num_turns, is_error=message.is_error)

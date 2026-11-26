@@ -8,8 +8,10 @@ import argparse
 from contextlib import closing
 import fcntl
 import json
+import logging
 import math
 from pathlib import Path
+import re
 import sqlite3
 import time
 
@@ -25,6 +27,10 @@ CREATE TABLE IF NOT EXISTS memory(topic TEXT PRIMARY KEY, note TEXT NOT NULL, cy
 CALLS = {'buying', 'stalking', 'pass'}
 PREVIEW_FIELDS = (('symbol', 32), ('network', 32), ('mint', 256), ('source', 32))
 PREVIEW_LIMIT = 16
+LOG = logging.getLogger(__name__)
+JSON_FENCE = re.compile(r'\A```(?:json)?\s*(.*?)\s*```\Z', re.IGNORECASE | re.DOTALL)
+RETRY_FORMAT = ('\n\nOutput exactly one complete JSON object and nothing else. No Markdown fences. '
+                'Use a verdicts array, the exact supplied model labels, and a numeric fomo field.')
 
 
 def _json(value):
@@ -71,32 +77,53 @@ def _ungraded(candidates, seen, reason):
             for row in candidates if row.get('required_verdict') and row['model_symbol'] not in seen]
 
 
-def _parse(raw, candidates):
-    if not isinstance(raw, str) or len(raw) > 60_000:
-        raise ValueError('invalid_model_output')
-    doc = json.loads(raw)
-    if not isinstance(doc, dict) or not isinstance(doc.get('verdicts'), list):
-        raise ValueError('invalid_model_output')
+def _reject_constant(_):
+    raise ValueError('non_finite_json')
+
+
+def _parse(raw, candidates, *, stalk=False):
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError('empty_model_text')
+    if len(raw) > 60_000:
+        raise ValueError('model_text_too_large')
+    text = raw.strip().removeprefix('\ufeff').strip()
+    fenced = JSON_FENCE.fullmatch(text)
+    doc = json.loads(fenced[1] if fenced else text, parse_constant=_reject_constant)
+    if not isinstance(doc, dict):
+        raise ValueError('model_json_not_object')
+    single = stalk and len(candidates) == 1
+    rows = doc.get('verdicts')
+    if single and not isinstance(rows, list):
+        shorthand = doc.get('verdict', doc)
+        if isinstance(shorthand, dict) and ('call' in shorthand or 'status' in shorthand):
+            rows = [shorthand]
+    if not isinstance(rows, list):
+        raise ValueError('missing_verdicts_array')
     labels = {entry['model_symbol']: entry for entry in candidates}
     verdicts, seen = [], set()
     fomo = _number(doc.get('fomo'), 0, 100)
-    if fomo is None:
+    if fomo is None and not single:
         raise ValueError('invalid_model_fomo')
-    for row in _rows(doc, 'verdicts', 32):
-        if not isinstance(row, dict) or not isinstance(row.get('symbol'), str) or not isinstance(row.get('call'), str):
+    for row in rows[:32]:
+        if not isinstance(row, dict):
             continue
-        label = row['symbol']
+        label = row.get('symbol', candidates[0]['model_symbol'] if single else None)
+        call = row.get('call', row.get('status') if single else None)
+        if not isinstance(label, str) or not isinstance(call, str):
+            continue
         candidate = labels.get(label)
-        if not candidate or label in seen or row['call'] not in CALLS:
+        if not candidate or label in seen or call not in CALLS:
             continue
         seen.add(label)
         verdicts.append(dict(symbol=candidate['symbol'], model_symbol=label,
                              network=candidate['network'], mint=candidate['mint'], pool=candidate['pool'],
-                             ticket_id=candidate.get('ticket_id'), status=row['call'], fomo=fomo,
+                             ticket_id=candidate.get('ticket_id'), status=call, fomo=fomo,
                              checks=[t for item in _rows(row, 'checks', 8) if (t := _text(item))],
                              reason=_text(row.get('reason')), entry=_text(row.get('entry')),
                              invalidation=_text(row.get('invalidation')), model=MODEL,
                              required_verdict=bool(candidate.get('required_verdict'))))
+    if single and not verdicts:
+        raise ValueError('stalk_verdict_unbound')
     verdicts.extend(_ungraded(candidates, seen, 'model_omitted_required_verdict'))
     remember = [dict(topic=topic, note=note) for row in _rows(doc, 'remember', 2) if isinstance(row, dict)
                 and (topic := _text(row.get('topic'), 64)) and (note := _text(row.get('note')))]
@@ -116,6 +143,44 @@ def _parse(raw, candidates):
 def _save(conn, doc):
     with conn:
         conn.execute('UPDATE cycles SET payload=? WHERE id=?', (_json(doc), doc['id']))
+
+
+def _parse_failure(raw, exc):
+    # Capture the raw boundary shape only. Text, addresses, numeric values and
+    # token characters are masked before either the journal or logs see them.
+    text = raw if isinstance(raw, str) else ''
+    fragment = text if len(text) <= 480 else text[:240] + '\n…\n' + text[-240:]
+    shape = re.sub(r'[^{}\[\]:,"`\s]+', 'x', fragment)
+    codes = {'empty_model_text', 'model_text_too_large', 'model_json_not_object', 'missing_verdicts_array',
+             'invalid_model_fomo', 'stalk_verdict_unbound', 'non_finite_json'}
+    reason = 'json_syntax' if isinstance(exc, json.JSONDecodeError) else (
+        str(exc) if str(exc) in codes else 'model_shape_invalid')
+    return dict(reason=reason, chars=len(text), offset=exc.pos if isinstance(exc, json.JSONDecodeError) else None,
+                sample=shape)
+
+
+def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
+    attempts = doc['model_attempts'] = []
+    for instruction in (system, system + RETRY_FORMAT):
+        reply = reason(instruction, package)
+        attempt = dict(cost_usd=_number(reply.get('cost_usd'), 0, 10_000))
+        attempts.append(attempt)
+        costs = [row['cost_usd'] for row in attempts if row['cost_usd'] is not None]
+        doc['cost_usd'] = sum(costs) if costs else None
+        if 'model_usage' in reply:
+            attempt['model_usage'] = doc['model_usage'] = reply['model_usage']
+        if reply.get('reason'):
+            attempt['reason'] = reply['reason']
+            return reply['reason']
+        raw = reply.get('text')
+        try:
+            doc.update(_parse(raw, candidates, stalk=stalk))
+            return None
+        except (ValueError, TypeError, OverflowError) as exc:
+            failure = attempt['parse_failure'] = _parse_failure(raw, exc)
+            LOG.warning('omo_parse_failed cycle=%s attempt=%s diagnostic=%s', doc['id'], len(attempts), _json(failure))
+            _save(conn, doc)
+    return 'invalid_model_output'
 
 
 def abort_interrupted(conn, now):
@@ -161,17 +226,8 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         ]
         doc['thinking_at'] = clock()
         _save(conn, doc)
-        reply = reason(system, package)
-        doc['cost_usd'] = _number(reply.get('cost_usd'), 0, 10_000)
-        if 'model_usage' in reply:
-            doc['model_usage'] = reply['model_usage']
-        if reply.get('reason'):
-            doc.update(state='unknown', reason=reply['reason'])
-        else:
-            try:
-                doc.update(_parse(reply.get('text'), candidates))
-            except (ValueError, TypeError, OverflowError):
-                doc.update(state='unknown', reason='invalid_model_output')
+        if failure := _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
+            doc.update(state='unknown', reason=failure)
         if doc['state'] == 'unknown':
             doc['verdicts'] = _ungraded(candidates, set(), doc['reason'])
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:

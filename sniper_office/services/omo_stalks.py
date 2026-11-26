@@ -20,7 +20,8 @@ SYSTEM = """Recheck one exact paper coin. Use only the supplied current sheet an
 If the stated invalidation hit or the thesis is broken, return pass and say why.
 If fresh evidence confirms the entry condition and the thesis still holds, return buying.
 Otherwise return stalking. Unknown market evidence cannot confirm a buy.
-Return only JSON: {"verdicts":[{"symbol":"exact required label","call":"buying|stalking|pass",
+Return exactly one complete JSON object. No Markdown or explanation outside it:
+{"verdicts":[{"symbol":"exact required label","call":"buying|stalking|pass",
 "checks":["observed evidence"],"reason":"why","entry":"entry condition","invalidation":"condition that kills it"}],
 "fomo":0}. Use the supplied label exactly. Fomo, 0 to 100, is commentary."""
 
