@@ -48,12 +48,12 @@ def _quota_text(text):
     return any(word in str(text).lower() for word in QUOTA_WORDS)
 
 
-def _rpc(url,method,params):
+def _rpc(url,method,params,*,timeout=TIMEOUT):
     """The URL carries the key, so nothing from a failure may quote it: only a status and a typed body flag leave here."""
     body=json.dumps(dict(jsonrpc='2.0',id=1,method=method,params=params)).encode()
     req=urllib.request.Request(url,data=body,headers={'Content-Type':'application/json','User-Agent':'sniper-office/1'})
     try:
-        with _OPENER.open(req,timeout=TIMEOUT) as r:return r.status,json.loads(r.read(READ_BOUND))
+        with _OPENER.open(req,timeout=timeout) as r:return r.status,json.loads(r.read(READ_BOUND))
     except urllib.error.HTTPError as exc:
         try:text=exc.read(2000).decode('utf-8','replace')
         except OSError:text=''
@@ -133,6 +133,8 @@ def research_url_of(env_file):
 
 
 class ChainData:
+    methods = METHODS
+
     def __init__(self,path,url_of,*,clock=time.time,rpc=_rpc,page=None,sleep=time.sleep,monotonic=time.monotonic):
         self.path,self.url_of,self.clock,self.rpc,self.page,self.sleep,self.monotonic=Path(path),url_of,clock,rpc,page,sleep,monotonic
         self._stream_connections=threading.local()
@@ -190,7 +192,7 @@ class ChainData:
 
     def call(self,method,params,*,ttl=TTL):
         """Returns (result, cached, at), or raises _Refused with a typed reason."""
-        if method not in METHODS:raise _Refused('method_refused')
+        if method not in self.methods:raise _Refused('method_refused')
         reference=method in ('getSlot','getBlockTime')
         if method=='getSlot':
             if (type(params) is not list or len(params)!=1 or type(params[0]) is not dict

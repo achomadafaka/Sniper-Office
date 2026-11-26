@@ -1,0 +1,22 @@
+[Unit]
+Description=Office public Solana cluster and reserve observer
+After=network-online.target
+
+[Service]
+Type=simple
+# Reuses desk_db and optional cluster_watch_db from the desk feed's JSON config.
+# This process reads no research environment file.
+ExecStart=/usr/bin/python3 -m sniper_office.desk.cluster_watch --config /etc/myproject/desk_feed.json
+Restart=on-failure
+RestartSec=30
+Nice=10
+MemoryMax=128M
+CPUQuota=25%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/sniper-office
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
