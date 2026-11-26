@@ -726,6 +726,7 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     rug, rug_seen = (policy or {}).get('rug_rails'), None
     if path_of(tools, 'book_policy') and policy is None:
         return unknown('book_policy_unknown')
+    heat_warnings = []
     sealed = omo_active(policy, _now(tools) or tools.clock())
     if isinstance(getattr(tools, 'host_detail', None), dict):   # a pipeline order needs the whole protocol in this same policy read: rug rails, the omo gate and an active seal
         o = (policy or {}).get('omo')
@@ -753,7 +754,7 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
             rug_seen = dict(rug_seen or {}, fomo=dict(score=heat, fetched_at=heat_at, reason=heat_why, formula=formula))
             inputs = dict((rug_seen or {}).get('omo') or {}, fomo=heat)
             defaulted = []
-            if isinstance(getattr(tools, 'host_detail', None), dict):   # the omo pipeline follows the original: a missing input reads as 0 (no links as none), recorded as defaulted:<field>
+            if pipeline:   # the omo pipeline follows the original: a missing input reads as 0 (no links as none), recorded as defaulted:<field>
                 for k, zero in OMO_ZERO.items():
                     if inputs.get(k) is None:
                         inputs[k] = zero
@@ -762,6 +763,11 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
             gate_results += [{'id': 'omo_input', 'pass': True, 'detail': 'defaulted:' + k} for k in defaulted]
             if heat is None and heat_why == 'unsupported_network':   # fomo does not cover this chain: crowd heat is skipped and says so, instead of refusing every order here
                 rules = [dict(r, **{'pass': True, 'detail': 'not_applicable:' + net}) if r['id'] == 'crowd_heat' else r for r in rules]
+            elif pipeline and policy.get('omo_heat_advisory') is True:
+                for rule in rules:
+                    if rule['id'] == 'crowd_heat' and not rule['pass']:
+                        rule.update({'pass': True, 'detail': 'would_block:' + rule['detail'], 'heat': heat})
+                        heat_warnings.append(rule)
             gate_results += [dict(r, rule='omo') for r in rules]
             failed = next((r for r in rules if not r['pass']), None)
             if failed:
@@ -791,7 +797,8 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
         return unknown('seal_store_unavailable', why=str(exc))
     except sqlite3.IntegrityError:
         return out(dict(state='duplicate', reason='coin_already_requested'), False)
-    return out(dict(state='queued', request_id=request_id, order_id=None, filled=False, note=NOT_FILLED))
+    return out(dict(state='queued', request_id=request_id, order_id=None, filled=False, note=NOT_FILLED,
+                    **({'rules': heat_warnings} if heat_warnings else {})))
 
 
 def paper_exit(tools, order_id, reason):

@@ -345,3 +345,36 @@ def test_the_pipeline_uses_the_original_crowd_heat_formula_and_seats_the_office_
     assert heat.calls == [('pipeline', 'mint_a')]
     fomo = json.loads(seals_rows(tmp_path)[0][1])['inputs']['rug']['fomo']
     assert fomo['formula'] == 'omo-pipeline-crowdheat-v1' and fomo['score'] == 50.
+
+
+@pytest.mark.parametrize('advisory,score,seat_call,queued', [
+    (True, 100, False, True),
+    (True, None, False, True),
+    (False, 100, False, False),
+    (True, 100, True, False),
+])
+def test_heat_advisory_only_applies_to_the_host_pipeline(tmp_path, monkeypatch, advisory, score, seat_call, queued):
+    ev = fresh(real('jacket'), 300)
+    ev['market']['listed_links'] = [dict(kind='social', url='https://x.com/a')]
+    t = env(tmp_path, monkeypatch, ev, omo=dict(OMO, gate=True), heat=Heat(score, 'rate_limited'))
+    path = Path(t.cfg['book_policy'])
+    policy = json.loads(path.read_text())
+    policy['policy']['omo_heat_advisory'] = advisory
+    path.write_text(json.dumps(policy))
+    with sqlite3.connect(t.db_path) as conn:
+        conn.execute("UPDATE office_v2_roster SET role='omo'")
+    reply = (j(P.paper_order(t, 'a', **PLAN)) if seat_call else
+             P.host_order(dict(t.cfg, office_db=str(t.db_path)), t.actor, 'a',
+                          dict(thesis='x', invalidation='y'), 'cyc-6', clock=lambda: NOW))
+    seal = json.loads(seals_rows(tmp_path)[0][1])
+    assert seal['inputs']['rug']['fomo']['score'] == score
+    heat_rule = next(r for r in seal['gate_results'] if r['id'] == 'crowd_heat')
+    if queued:
+        assert reply['state'] == 'queued'
+        warning, = reply['rules']
+        assert warning['pass'] is True and warning['heat'] == score
+        assert warning['detail'].startswith('would_block:')
+        assert heat_rule == dict(warning, rule='omo')
+    else:
+        assert reply['reason'] == 'omo_gate:crowd_heat'
+        assert heat_rule['pass'] is False
