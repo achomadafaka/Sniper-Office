@@ -15,18 +15,89 @@ CREATE TABLE IF NOT EXISTS omo_stalks(
     next_at REAL NOT NULL, expires_at REAL NOT NULL, payload TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS omo_one_active_stalk ON omo_stalks(identity) WHERE state='active';
+CREATE TABLE IF NOT EXISTS omo_trigger_checks(id INTEGER PRIMARY KEY, stalk_id INTEGER NOT NULL, at REAL NOT NULL,
+    kind TEXT NOT NULL, value REAL NOT NULL, observed REAL, outcome TEXT NOT NULL, reason TEXT);
+CREATE INDEX IF NOT EXISTS omo_trigger_checks_at ON omo_trigger_checks(at);
 '''
-SYSTEM = """Recheck one exact paper coin. Use only the supplied current sheet and prior verdict.
-If the stated invalidation hit or the thesis is broken, return pass and say why.
-If fresh evidence confirms the entry condition and the thesis still holds, return buying.
-Otherwise return stalking. Unknown market evidence cannot confirm a buy.
-Use market.crowd_heat.score as the current host gate reading. If the host score
-is unknown, outside 25–90, or the prior gate refusal remains unresolved, do not return buying.
-An explicitly unsupported network has no crowd-heat gate. Never substitute your fomo commentary for the host score.
-Return exactly one complete JSON object. No Markdown or explanation outside it:
-{"verdicts":[{"symbol":"exact required label","call":"buying|stalking|pass",
-"checks":["observed evidence"],"reason":"why","entry":"entry condition","invalidation":"condition that kills it"}],
-"fomo":0}. Use the supplied label exactly. Fomo, 0 to 100, is commentary."""
+TRIGGER_BOUNDS = dict(price_below=(1e-18, 1e9), price_above=(1e-18, 1e9), buyers_lead_5m=(1, 10), volume_up_1h=(1, 1e12))
+MAX_SNAPSHOT_AGE_S = 120   # mark_max_age_s: an older or other-pool read is not_checked, never fired
+RECEIPT_EVERY_S = 60       # an unchanged outcome is receipted at most once a minute
+RECEIPT_KEEP_S = 7 * 86400
+# Reads: one exact-pool DexScreener read per armed stalk per loop, so at most CAP per loop, paced per host by feed.Net.
+
+
+def valid_trigger(raw):
+    """A machine-checkable stalk condition (trigger or cancel), normalized, or None when absent or invalid."""
+    if not isinstance(raw, dict) or raw.get('kind') not in TRIGGER_BOUNDS:
+        return None
+    low, high = TRIGGER_BOUNDS[raw['kind']]
+    value, within = raw.get('value'), raw.get('within_min', 60)
+    if type(value) not in (int, float) or not low <= value <= high or type(within) not in (int, float) or not 1 <= within <= 60:
+        return None
+    return dict(kind=raw['kind'], value=float(value), within_min=float(within))
+
+
+def observe(condition, snap):
+    """(true, observed number, reason) from one exact-pool snapshot. An unknown number is never true."""
+    kind, value = condition['kind'], condition['value']
+    if kind in ('price_below', 'price_above'):
+        price = snap.get('price_usd')
+        if type(price) not in (int, float):
+            return False, None, 'price_unknown'
+        return (price <= value if kind == 'price_below' else price >= value), price, None
+    if kind == 'buyers_lead_5m':
+        m5 = (snap.get('txns') or {}).get('m5') or {}
+        buys, sells = m5.get('buys'), m5.get('sells')
+        if type(buys) not in (int, float) or type(sells) not in (int, float):
+            return False, None, 'txns_unknown'
+        return buys >= 3 and buys > sells * value, buys / max(sells, 1), None
+    volume = (snap.get('volume_usd') or {}).get('h1')
+    if type(volume) not in (int, float):
+        return False, None, 'volume_unknown'
+    return volume >= value, volume, None
+
+
+def check(stalk, snap, fetched_at, now):
+    """(outcome, observed, reason): not_checked | cancelled | trigger_invalid | fired | waiting.
+    The cancel is checked before the trigger. The first good read is the baseline: a trigger or cancel already true
+    there is invalid (a stale or mistyped number would otherwise buy at once), and the stalk returns to model rechecks."""
+    if (not snap or type(fetched_at) not in (int, float) or not 0 <= now - fetched_at <= MAX_SNAPSHOT_AGE_S
+            or not CH.same_address(snap.get('pair'), stalk['pool'])):
+        return 'not_checked', None, 'snapshot_stale_or_other_pool'
+    cancel = stalk.get('cancel')
+    cancelled, seen, why = observe(cancel, snap) if cancel else (False, None, None)
+    fired, observed, reason = observe(stalk['trigger'], snap)
+    if stalk.get('baseline') is None:
+        stalk['baseline'] = dict(at=now, price_usd=snap.get('price_usd'), volume_h1_usd=(snap.get('volume_usd') or {}).get('h1'))
+        if fired or cancelled:
+            return 'trigger_invalid', observed, 'already_true_at_baseline:' + ('cancel' if cancelled else 'trigger')
+    if cancelled:
+        return 'cancelled', seen, 'cancel:' + cancel['kind']
+    return ('fired' if fired else 'waiting'), observed, reason
+
+
+def armed(conn, now):
+    """Active stalks with a host trigger whose next check is due (at most CAP)."""
+    return [row for row in active(conn, now) if row.get('trigger') and row['next_check_at'] <= now]
+
+
+def record(conn, stalk, now, outcome, observed, reason, poll_s):
+    """Apply one host check to the stalk and receipt it (on a change of outcome, else at most once a minute)."""
+    trigger = stalk['trigger']
+    last = stalk.get('last_trigger_check') or {}
+    with conn:
+        if last.get('outcome') != outcome or now - (last.get('receipt_at') or 0) >= RECEIPT_EVERY_S:
+            conn.execute('INSERT INTO omo_trigger_checks(stalk_id,at,kind,value,observed,outcome,reason) VALUES(?,?,?,?,?,?,?)',
+                         (stalk['id'], now, trigger['kind'], trigger['value'], observed, outcome, reason))
+            conn.execute('DELETE FROM omo_trigger_checks WHERE at<?', (now - RECEIPT_KEEP_S,))
+            last = dict(receipt_at=now)
+        stalk['last_trigger_check'] = dict(last, at=now, outcome=outcome, observed=observed, reason=reason)
+        stalk['next_check_at'] = now + poll_s
+        if outcome == 'cancelled':
+            stalk.update(state='passed', last_status='pass', last_reason=reason)
+        elif outcome == 'trigger_invalid':
+            stalk.update(trigger=None, last_reason='trigger_invalid:' + reason)
+        _save(conn, stalk)
 
 
 def _decode(row):
@@ -46,7 +117,8 @@ def active(conn, now):
 
 
 def due(conn, now):
-    return next((row for row in active(conn, now) if row['next_check_at'] <= now), None)
+    """The next stalk the model rechecks. A stalk with a host trigger is not model-checked: the host polls it."""
+    return next((row for row in active(conn, now) if not row.get('trigger') and row['next_check_at'] <= now), None)
 
 
 def _new(conn, verdict, at, now):
@@ -64,8 +136,11 @@ def _new(conn, verdict, at, now):
     count = conn.execute("SELECT count(*) FROM omo_stalks WHERE state='active'").fetchone()[0]
     if count >= CAP:
         return dict(base, state='refused', last_reason='stalk_capacity')
-    doc = dict(base, state='active', prior_verdict=verdict, started_at=at, expires_at=at + TTL_S,
-               next_check_at=at + INTERVAL_S, last_checked_at=None, last_status=None, last_reason=None,
+    trigger = valid_trigger(verdict.get('trigger'))
+    cancel = valid_trigger(verdict.get('cancel')) if trigger else None
+    ttl = min(TTL_S, trigger['within_min'] * 60) if trigger else TTL_S
+    doc = dict(base, state='active', prior_verdict=verdict, started_at=at, expires_at=at + ttl, trigger=trigger, cancel=cancel, baseline=None,
+               next_check_at=at if trigger else at + INTERVAL_S, last_checked_at=None, last_status=None, last_reason=None,
                last_cost_usd=None, gate_refusals={})
     row = conn.execute("INSERT INTO omo_stalks(identity,state,next_at,expires_at,payload) VALUES(?,'active',?,?,?)",
                        (identity, doc['next_check_at'], doc['expires_at'], json.dumps(doc)))

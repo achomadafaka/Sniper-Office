@@ -122,7 +122,9 @@ def _parse(raw, candidates, *, stalk=False):
                              checks=[t for item in _rows(row, 'checks', 8) if (t := _text(item))],
                              reason=_text(row.get('reason')), entry=_text(row.get('entry')),
                              invalidation=_text(row.get('invalidation')), model=MODEL,
-                             required_verdict=bool(candidate.get('required_verdict'))))
+                             required_verdict=bool(candidate.get('required_verdict')),
+                             **({'trigger': trigger, 'cancel': omo_stalks.valid_trigger(row.get('cancel'))}
+                                if call == 'stalking' and (trigger := omo_stalks.valid_trigger(row.get('trigger'))) else {})))
     if single and not verdicts:
         raise ValueError('stalk_verdict_unbound')
     verdicts.extend(_ungraded(candidates, seen, 'model_omitted_required_verdict'))
@@ -360,8 +362,40 @@ def full_look_first(triggers, stalk_row, now, poll):
     return not stalk_row or now - stalk_row['next_check_at'] < poll
 
 
+def host_trigger_buy(stalk, observed):
+    """The verdict a fired host trigger stands in for: no model call, cost 0. The buy still goes through place (every gate)."""
+    trigger = stalk['trigger']
+    verdict = dict(call='buying', reason=f"host trigger {trigger['kind']} {trigger['value']:g} fired (observed {observed})",
+                   checks=[f"exact-pool read: {trigger['kind']} observed {observed}"],
+                   entry=stalk.get('entry'), invalidation=stalk.get('invalidation'))
+    return lambda system, package: dict(text=json.dumps(dict(verdict=verdict)), cost_usd=0., model_usage=None)
+
+
+def run_triggers(conn, runtime, read_pair, poll, clock=time.time):
+    """Host-check every armed stalk trigger once (cancel first); a fired trigger runs one stalk cycle that buys
+    through runtime.place. Returns the cycle reports."""
+    reports = []
+    for stalk in omo_stalks.armed(conn, clock()):
+        try:
+            snap, fetched, _ = read_pair(mint=stalk['mint'], pool=stalk['pool'], chain=stalk['network'])
+        except (OSError, ValueError, TypeError):
+            snap, fetched = None, None
+        now = clock()
+        outcome, observed, why = omo_stalks.check(stalk, snap, fetched, now)
+        omo_stalks.record(conn, stalk, now, outcome, observed, why, poll)
+        if outcome == 'fired':
+            trigger = dict(kind='stalk', stalk_id=stalk['id'], network=stalk['network'], mint=stalk['mint'],
+                           pool=stalk['pool'], symbol=stalk['symbol'], host_trigger=stalk['trigger'])
+            reports.append(cycle(conn, gather=lambda at, s=stalk: runtime.gather_stalk(s, at),
+                                 reason=host_trigger_buy(stalk, observed), place=runtime.place, triggers=[trigger],
+                                 system='host trigger', stalk=True, ledger_db=runtime.paper.get('ledger_db')))
+            omo_stalks.sync(conn, clock())   # close the stalk as ordered before the next check
+    return reports
+
+
 def main():
     from . import omo_runtime
+    from ..desk import market
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', required=True)
     parser.add_argument('--once', action='store_true', help='poll once and run a cycle only if due')
@@ -403,6 +437,7 @@ def main():
                                         ledger_db=runtime.paper.get('ledger_db'))
                     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
                         LOG.warning('omo_summary_failed %s', type(exc).__name__)
+                run_triggers(conn, runtime, market.read_pair, poll)
                 report = None
                 now = time.time()
                 triggers = queue.due(now, interval)

@@ -118,3 +118,71 @@ def test_rollout_uses_existing_refusals_for_active_stalk(tmp_path):
         row = json.loads(conn.execute('SELECT payload FROM cycles WHERE id=3').fetchone()[0])
         assert row['stalk_updates'][0]['last_gate_refusal']['count'] == 2
         assert row['stalk_updates'][0]['last_status'] == 'pass'
+
+
+POOL = '0x' + 'f' * 40
+
+
+def snap(price=1.0, buys=10, sells=2, h1=5000.0, pool=POOL):
+    return dict(pair=pool, price_usd=price, txns=dict(m5=dict(buys=buys, sells=sells)), volume_usd=dict(h1=h1))
+
+
+def test_trigger_is_kept_only_on_stalking_and_bounded():
+    c = dict(symbol='A', model_symbol='A', network='base', mint='0x' + 'a' * 40, pool=POOL, required_verdict=True)
+    t = {'kind': 'price_above', 'value': 1.2, 'within_min': 20}
+    doc = lambda call: P._parse(json.dumps(dict(verdict=dict(call=call, reason='r', entry='e', invalidation='i',
+                                                              trigger=t, cancel={'kind': 'price_below', 'value': .8}))), [c], stalk=True)
+    v, = doc('stalking')['verdicts']
+    assert v['trigger'] == dict(kind='price_above', value=1.2, within_min=20.) and v['cancel']['kind'] == 'price_below'
+    assert 'trigger' not in doc('buying')['verdicts'][0] and 'trigger' not in doc('pass')['verdicts'][0]
+    assert S.valid_trigger(dict(kind='buyers_lead_5m', value=50)) is None and S.valid_trigger(dict(kind='nope', value=1)) is None
+
+
+def test_check_needs_a_fresh_exact_pool_read_and_a_baseline():
+    stalk = dict(pool=POOL, trigger=dict(kind='price_above', value=1.2), cancel=dict(kind='price_below', value=.8), baseline=None)
+    assert S.check(stalk, snap(), 1000 - 121, 1000)[0] == 'not_checked'
+    assert S.check(stalk, snap(pool='0x' + 'e' * 40), 1000, 1000)[0] == 'not_checked'
+    assert S.check(dict(stalk), snap(price=1.3), 1000, 1000)[:1] == ('trigger_invalid',)   # already true at baseline
+    assert S.check(stalk, snap(price=1.0), 1000, 1000)[0] == 'waiting' and stalk['baseline']['price_usd'] == 1.0
+    assert S.check(dict(stalk), snap(price=.7), 1000, 1000)[0] == 'cancelled'
+    assert S.check(dict(stalk), snap(price=1.25), 1000, 1000)[0] == 'fired'
+    assert S.check(dict(stalk, trigger=dict(kind='buyers_lead_5m', value=2)), snap(buys=2, sells=0), 1000, 1000)[0] == 'waiting'
+
+
+class _Runtime:
+    paper = {}
+
+    def __init__(self):
+        self.placed = []
+
+    def gather_stalk(self, stalk, now):
+        return dict(candidates=[dict(network=stalk['network'], mint=stalk['mint'], pool=stalk['pool'], symbol=stalk['symbol'],
+                                     model_symbol=stalk['symbol'], source='omo_screen', required_verdict=True,
+                                     market=dict(state='observed', pool=stalk['pool']))])
+
+    def place(self, candidate, verdict, cycle_id):
+        self.placed.append((candidate['mint'], verdict['status']))
+        return dict(state='queued', request_id='r1')
+
+
+def test_fired_trigger_buys_through_place_once_and_closes_ordered(tmp_path):
+    with closing(sqlite3.connect(tmp_path / 'journal.db')) as conn:
+        conn.executescript(P.SCHEMA + S.SCHEMA)
+        v = dict(verdict(0), trigger=dict(kind='price_above', value=1.2, within_min=10.), cancel=None)
+        insert(conn, 1, 1000, verdicts=[v])
+        S.sync(conn, 1000)
+        stalk, = S.active(conn, 1000)
+        assert stalk['expires_at'] == 1600 and S.due(conn, 5000) is None   # host-checked: no model rechecks
+        runtime, price = _Runtime(), [1.0]
+        read = lambda **kw: (snap(price=price[0]), clock[0], None)
+        clock = [1000.]
+        assert P.run_triggers(conn, runtime, read, 30, clock=lambda: clock[0]) == []   # baseline, waiting
+        clock[0], price[0] = 1031., 1.3
+        report, = P.run_triggers(conn, runtime, read, 30, clock=lambda: clock[0])
+        assert runtime.placed == [(v['mint'], 'buying')] and report['cost_usd'] == 0
+        clock[0] = 1100.
+        assert P.run_triggers(conn, runtime, read, 30, clock=lambda: clock[0]) == [] and len(runtime.placed) == 1
+        assert S.active(conn, 1100) == []
+        row, = conn.execute("SELECT payload FROM omo_stalks").fetchall()
+        assert json.loads(row[0])['state'] == 'ordered'
+        assert [r[0] for r in conn.execute('SELECT outcome FROM omo_trigger_checks ORDER BY id')] == ['waiting', 'fired']
