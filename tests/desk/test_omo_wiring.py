@@ -127,7 +127,7 @@ def test_the_omo_gate_runs_after_the_rug_rails_and_names_the_first_failing_rule(
     t = gate_env(tmp_path, monkeypatch, dict(listed_links=[dict(kind='social', url='https://x.com/a')]))
     assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
     doc = json.loads(seals_rows(tmp_path)[0][1])
-    assert [r['id'] for r in doc['gate_results'] if r.get('rule') == 'omo'] == ['liquidity_floor', 'volume_alive', 'buy_pressure', 'not_newborn_fade', 'public_presence', 'crowd_heat']
+    assert [r['id'] for r in doc['gate_results'] if r.get('rule') == 'omo'] == ['liquidity_floor', 'volume_alive', 'buy_pressure', 'not_newborn_fade', 'public_presence', 'crowd_heat', 'cash_available', 'already_held']
     (tmp_path / 'b').mkdir()
     t = gate_env(tmp_path / 'b', monkeypatch, dict(listed_links=None))             # no info block: known empty, so no public presence
     d = j(P.paper_order(t, 'a', **PLAN))
@@ -283,3 +283,29 @@ def test_the_pipeline_orders_through_paper_order_with_the_cycle_sealed_and_model
     conn = sqlite3.connect(t.db_path)
     conn.execute("UPDATE office_v2_roster SET role='scout'"); conn.commit(); conn.close()
     assert P.host_order(cfg, t.actor, 'a', dict(thesis='x'), 'cyc-2', clock=lambda: NOW)['reason'] == 'pipeline_seat_not_omo'
+
+
+def test_the_pipeline_defaults_missing_omo_inputs_to_zero_like_the_original_and_seals_which(tmp_path, monkeypatch):
+    ev = fresh(real('jacket'), 300)
+    ev['market'].update(txns=dict(h1=dict(buys=None, sells=None)), listed_links=[dict(kind='social', url='https://x.com/a')])
+    t = env(tmp_path, monkeypatch, ev, omo=dict(OMO, gate=True), heat=Heat(50.))
+    assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'omo_gate:buy_pressure'        # a seat order: unknown fails as unknown
+    conn = sqlite3.connect(t.db_path)
+    conn.execute("UPDATE office_v2_roster SET role='omo'"); conn.commit(); conn.close()
+    d = P.host_order(dict(t.cfg, office_db=str(t.db_path)), t.actor, 'a', dict(thesis='x', invalidation='y'), 'cyc-9', clock=lambda: NOW)
+    assert d['reason'] == 'omo_gate:buy_pressure'                                          # the original: 0 buys vs 0 sells fails buy pressure
+    doc = json.loads(seals_rows(tmp_path)[-1][1])
+    assert {g['detail'] for g in doc['gate_results'] if g['id'] == 'omo_input'} == {'defaulted:buys1h', 'defaulted:sells1h'}
+
+
+def test_cash_and_already_held_read_the_live_book(tmp_path, monkeypatch):
+    ev = fresh(real('jacket'), 300)
+    ev['market']['listed_links'] = [dict(kind='social', url='https://x.com/a')]
+    t = env(tmp_path, monkeypatch, ev, omo=dict(OMO, gate=True))
+    with sqlite3.connect(t.cfg['ledger_db']) as c:
+        c.execute("INSERT INTO orders(order_id,book_id,mint,state) VALUES('o1','ep','mint_a','open')")
+        c.execute("INSERT INTO cashflows VALUES('o1',-990.,0)")
+    d = j(P.paper_order(t, 'a', **PLAN))
+    rules = {r['id']: r for r in d['rules']}
+    assert d['reason'] == 'omo_gate:cash_available' and rules['cash_available']['detail'] == 'cash 10.00, ticket 25.00'
+    assert rules['already_held'] == {'id': 'already_held', 'pass': False, 'detail': 'size already on'}

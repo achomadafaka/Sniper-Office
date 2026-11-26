@@ -584,7 +584,28 @@ def omo_inputs(market, now):
                 has_site=None if unknown_presence else any(isinstance(x, dict) and x.get('kind') == 'website' for x in links))
 
 
+def _omo_book_rules(tools, mint, policy):
+    """omo's cash_available and already_held against the live paper ledger: cash is the book's capital plus every cashflow of its orders (the filler's own sum),
+    the ticket is the book's clip. An unreadable ledger reads as no cash (fails)."""
+    clip = (policy or {}).get('clip_usd') if type((policy or {}).get('clip_usd')) in (int, float) else 25.
+    cash, held = None, None
+    ledger = path_of(tools, 'ledger_db')
+    if ledger is not None:
+        try:
+            with closing(ro(ledger)) as conn:
+                book = book_id(tools)
+                capital = conn.execute('SELECT COALESCE(SUM(usd),0) FROM capital_flows WHERE book_id=?', (book,)).fetchone()[0]
+                flows = conn.execute('SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=?', (book,)).fetchone()[0]
+                cash = capital + flows
+                held = conn.execute("SELECT 1 FROM orders WHERE book_id=? AND mint=? AND state IN ('pending','open') LIMIT 1", (book, mint)).fetchone() is not None
+        except (OSError, sqlite3.Error):
+            pass
+    return [{'id': 'cash_available', 'pass': cash is not None and cash >= clip, 'detail': 'unknown' if cash is None else 'cash %.2f, ticket %.2f' % (cash, clip)},
+            {'id': 'already_held', 'pass': held is False, 'detail': 'unknown' if held is None else ('size already on' if held else 'no size on')}]
+
+
 HOLDER_COUNT_MAX_AGE_S = 90.
+OMO_ZERO = dict(liquidity_usd=0., vol1h_usd=0., buys1h=0., sells1h=0., chg1h_pct=0., age_h=0., socials=[], has_site=False, fomo=0.)   # the original pipeline's `?? 0` defaults
 
 
 def _rug_gate(tools, rails, inputs_json, chain, mint, pool, advisory=()):
@@ -722,7 +743,15 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
             reader = FR.reader_for_config(tools.cfg)   # host-computed crowd heat, read only after the rug rails passed; the seat never supplies it
             heat, heat_at, heat_why = reader.score_for_order(mint, _now(tools) or tools.clock(), network=net) if reader is not None else (None, None, 'fomo_reader_unconfigured')
             rug_seen = dict(rug_seen or {}, fomo=dict(score=heat, fetched_at=heat_at, reason=heat_why))
-            rules = OMO.entry_rules(dict((rug_seen or {}).get('omo') or {}, fomo=heat))
+            inputs = dict((rug_seen or {}).get('omo') or {}, fomo=heat)
+            defaulted = []
+            if isinstance(getattr(tools, 'host_detail', None), dict):   # the omo pipeline follows the original: a missing input reads as 0 (no links as none), recorded as defaulted:<field>
+                for k, zero in OMO_ZERO.items():
+                    if inputs.get(k) is None:
+                        inputs[k] = zero
+                        defaulted.append(k)
+            rules = OMO.entry_rules(inputs) + _omo_book_rules(tools, mint, policy)
+            gate_results += [{'id': 'omo_input', 'pass': True, 'detail': 'defaulted:' + k} for k in defaulted]
             if heat is None and heat_why == 'unsupported_network':   # fomo does not cover this chain: crowd heat is skipped and says so, instead of refusing every order here
                 rules = [dict(r, **{'pass': True, 'detail': 'not_applicable:' + net}) if r['id'] == 'crowd_heat' else r for r in rules]
             gate_results += [dict(r, rule='omo') for r in rules]
