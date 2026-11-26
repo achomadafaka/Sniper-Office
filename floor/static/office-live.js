@@ -133,7 +133,7 @@
   const roomLabel = {debate: 'Debate', memes: 'Memes', sports: 'Sports', trading: 'Trading', newsroom: 'Newsroom'};
   function routed(d) {
     const wire = d.mk?.newsroom?.wire;
-    return wire == null ? null : wire.filter(w => w.routes?.length && (w.age_s ?? 0) < 86400).length;
+    return Array.isArray(wire) ? wire.filter(w => w.routes?.length && (w.age_s ?? 0) < 86400).length : null;
   }
   function header(d) {
     S.d = d;
@@ -233,7 +233,6 @@
   const EXTERNAL = {polymarket: 'Polymarket unreachable from this host (external block)'};
   const feedState = f => f.ok ? 'ok' : EXTERNAL[f.feed] && /timed out|URLError|unreachable|refused|unreachable/i.test(f.detail ?? '') ? 'external' : 'down';
   const feedLabel = f => feedState(f) === 'external' ? EXTERNAL[f.feed] : null;
-  const reasonOf = d => d.mk ? null : 'the markets database is not readable (is --markets-db set, and the feeds running?)';
   function T(title, rows, cols, empty, id, why) {
     if (rows == null) return section(title, el('p', 'Unknown: ' + (why ?? 'this source could not be read.')));
     if (!rows.length) return section(title, el('p', empty ?? 'Nothing recorded yet.'));
@@ -245,10 +244,11 @@
   const flat = v => v == null ? null : typeof v === 'object' ? short(JSON.stringify(v), 160) : v;
 
   // ---- rooms
-  const noMarkets = d => section('Markets', el('p', 'Unknown: ' + reasonOf(d)));
+  const noMarkets = (d, key) => section('Markets', el('p', 'Unknown: ' + (d.mkUnknown?.[key] ?? d.mk?.[key]?.reason
+    ?? (d.mk ? 'this room source could not be read.' : 'the markets database is not readable.'))));
   function newsroom(d) {
     const n = d.mk?.newsroom;
-    if (!n) return [noMarkets(d)];
+    if (n?.state === 'unknown' || !Array.isArray(n?.wire)) return [noMarkets(d, 'newsroom')];
     const titleOf = id => n.wire.find(w => w.news_id === id)?.title ?? id;
     const debated = Object.entries(n.debates ?? {});
     return [
@@ -257,43 +257,64 @@
       section('Debates', ...(debated.length ? debated.map(([id, turns]) => { const box = block(el('h4', short(titleOf(id), 120))); for (const t of turns) box.append(line(nameOf(t.role), t.stance, short(t.text, 400), ageText(t.at))); return box; }) : [el('p', 'No story debates recorded yet.')])),
       T('News calls (forced picks with a control arm)', n.news_calls, CALL_COLS, 'No news calls yet.'),
       T('Calls on stories (open positions naming a story)', n.calls, [['Market', r => r.label ?? r.instrument], ['Side', r => r.side], ['Entry', r => px(r.entry_price)], ['Live', r => r.live?.state === 'unknown' ? 'unpriced' : money(r.live?.value)], ['Unrealized', r => colored(usd(r.live?.unrealized), r.live?.unrealized)], ['Lane', r => r.lane]], 'No open position names a story.'),
+      Array.isArray(n.sources) ? T('News sources', n.sources, [['Source', r => r.source], ['Newest story', r => ageOf(r.age_s)], ['Stories, 24 h', r => r.n_24h]], 'No source has a story.') : null,
       T('Feeds', n.feeds, [['Feed', r => r.feed], ['Age', r => ageOf(r.age_s)], ['OK', r => feedState(r) === 'ok' ? 'yes' : feedState(r) === 'external' ? 'external block' : 'NO'], ['Detail', r => feedLabel(r) ?? short(r.detail, 100)]], 'No feed has reported.'),
     ];
   }
   function debate(d) {
     const n = d.mk?.newsroom;
-    if (!n) return [];
+    if (n?.state === 'unknown' || !Array.isArray(n?.wire)) return [noMarkets(d, 'newsroom')];
     const debated = Object.entries(n.debates ?? {});
     return [section('Story debates (newsdesk, trader, critic)', ...(debated.length ? debated.slice(0, 12).map(([id, turns]) => { const box = block(el('h4', short(n.wire.find(w => w.news_id === id)?.title ?? id, 120))); for (const t of turns) box.append(line(nameOf(t.role), t.stance, short(t.text, 400), ageText(t.at))); return box; }) : [el('p', 'No story debates recorded yet.')]))];
   }
   function sports(d) {
     const s = d.mk?.sports;
-    if (!s) return [noMarkets(d)];
+    if (!s) return [noMarkets(d, 'sports')];
     return [
       T('Games', s.games, [['Start', r => when(r.start_ts)], ['League', r => r.league], ['Away', r => r.away], ['Home', r => r.home], ['State', r => r.state], ['Score', r => fin(r.home_score) ? r.away_score + ' - ' + r.home_score : null], ['Fair home (de-vigged)', r => fin(r.fair_home) ? (100 * r.fair_home).toFixed(1) + '%' : null], ['Bookmaker', r => r.odds_provider]], 'No games fetched in the last hour.'),
       T('Edges (fair line against the market ask)', s.edges, [['Game', r => r.game ?? r.game_id ?? flat(r.teams)], ['Side', r => r.side ?? r.team], ['Fair', r => fin(r.fair) ? (100 * r.fair).toFixed(1) + '%' : flat(r.fair)], ['Ask', r => fin(r.ask) ? cents(r.ask) : flat(r.ask)], ['Gap', r => fin(r.gap_pp) ? colored(r.gap_pp.toFixed(1) + ' pp', r.gap_pp) : null], ['Market', r => short(r.question ?? r.market, 80)]], 'No game has an open market naming both teams.'),
       T('Feed', s.feeds, [['Feed', r => r.feed], ['Age', r => ageOf(r.age_s)], ['OK', r => feedState(r) === 'ok' ? 'yes' : feedState(r) === 'external' ? 'external block' : 'NO'], ['Detail', r => feedLabel(r) ?? short(r.detail, 100)]]),
     ];
   }
+  const strategyKey = r => r.book + ':' + r.strategy_id;
   function strategies(d) {
     const s = d.mk?.strategies;
-    if (!s) return [noMarkets(d)];
-    const lanes = Object.entries(s.totals_by_lane ?? {});
+    if (s?.state === 'unknown' || !Array.isArray(s?.strategies)) return [noMarkets(d, 'strategies')];
+    const lanes = s.totals_by_lane ? Object.entries(s.totals_by_lane) : null;
     return [
-      T('Strategies', s.strategies, [['Name', r => r.name ?? r.strategy_id], ['Book', r => r.book], ['Status', r => r.status], ['Settled', r => r.settled_n], ['Wins', r => r.wins], ['Mean %', r => pct(r.settled_mean_pct, 2)], ['Open', r => r.open_n], ['Verdict', r => r.verdict], ['Thesis', r => short(r.thesis, 140)], ['Fails when', r => short(r.fails_when, 100)]], 'No strategy registered yet.', r => r.strategy_id),
-      T('By lane', lanes, [['Lane', ([k]) => k], ['Settled', ([, v]) => v?.settled_n], ['Wins', ([, v]) => v?.wins], ['Open', ([, v]) => v?.open_n], ['Sum %', ([, v]) => pct(v?.settled_sum_pct, 2)], ['Other', ([, v]) => flat(Object.fromEntries(Object.entries(v ?? {}).filter(([k]) => !['settled_n', 'wins', 'open_n', 'settled_sum_pct'].includes(k))))]], 'No lane totals yet.'),
+      T('Strategies', s.strategies, [['Name', r => r.name ?? r.strategy_id], ['Lane', r => r.book],
+        ['Owner', r => r.owner ? nameOf(r.owner) : null],
+        ['Status', r => r.status === 'testing' && r.settled_n === 0 && r.open_n === 0 ? 'Registered, no entries' : r.status ?? (r.name ? 'Catalog' : null)],
+        ['Settled', r => r.settled_n], ['Wins', r => r.wins], ['Mean net return (% of margin)', r => pct(r.settled_mean_pct, 2)],
+        ['Open', r => r.open_n], ['Verdict', r => r.verdict], ['Thesis', r => r.thesis], ['Entry rule', r => r.entry],
+        ['Exit rule', r => r.exit], ['Fails when', r => r.fails_when], ['Automatic retirement', r => {
+          const conditions = [];
+          if (fin(r.kill_mean_lt)) conditions.push('mean realized USD/trade < ' + r.kill_mean_lt);
+          if (fin(r.kill_winrate_lt)) conditions.push('win rate < ' + pct(100 * r.kill_winrate_lt));
+          return conditions.length ? 'After ' + r.min_n + ' closes: ' + conditions.join(' or ') : 'None configured';
+        }]], 'No strategies in this ledger.', strategyKey),
+      T('By lane', lanes, [['Lane', ([k]) => k], ['Settled', ([, v]) => v.settled_n], ['Wins', ([, v]) => v.wins],
+        ['Open', ([, v]) => v.open_n], ['Sum of net returns (% of margin)', ([, v]) => v.settled_n ? pct(v.settled_sum_pct, 2) : '—']], 'No lane totals yet.'),
     ];
   }
   const bookTable = (title, books) => T(title, books, [['Book', r => r.book_id], ['Lane', r => r.lane], ['Cash', r => money(r.cash)], ['Equity', r => r.equity == null ? 'unknown (position unpriced)' : money(r.equity)], ['Realized', r => colored(usd(r.realized_total), r.realized_total)], ['Unrealized', r => r.unrealized_total == null ? 'unknown' : colored(usd(r.unrealized_total), r.unrealized_total)],
     ['Open', r => (r.open ?? []).length], ['Closed', r => r.closed_n], ['Wins', r => r.wins], ['Halted', r => r.halted ? 'YES' : 'no']], 'No book exists yet.');
   function paperLabs(d) {
     const p = d.mk?.paper_labs;
-    if (!p) return [noMarkets(d)];
+    const registry = d.mk?.strategies;
+    const registered = registry?.state !== 'unknown' && Array.isArray(registry?.strategies)
+      ? registry.strategies.filter(r => r.owner) : null;
+    const experiments = T('Registered experiments', registered, [['Name', r => r.name ?? r.strategy_id], ['Lane', r => r.book],
+      ['Owner', r => nameOf(r.owner)], ['Status', r => r.status], ['Entry rule', r => r.entry]], 'No experiments registered.', strategyKey, d.mkUnknown?.strategies ?? registry?.reason);
+    if (!p || p.state === 'unknown') return [noMarkets(d, 'paper_labs'), experiments];
     return [
       T('News-call lab', p.news_calls, CALL_COLS, 'No news call has been made yet.'),
       bookTable('Books (live)', p.books),
       T('Strategy totals by lane', Object.entries(p.strategies ?? {}), [['Lane', ([k]) => k], ['Totals', ([, v]) => flat(v)]], 'No strategy results yet.'),
-      section('Not ported', el('p', p.not_ported)),
+      T('Post-count trackers', p.rule_markets?.trackers, [['Market window', r => r.title], ['Account', r => r.handle],
+        ['Count so far', r => r.total], ['Pace at close', r => r.pace], ['Closes', r => when(r.end_ts)]], 'No active tracker windows.'),
+      experiments,
+      p.not_ported ? section('Not ported', el('p', p.not_ported)) : null,
     ];
   }
   const walletRows = d => d.sources?.wallet_findings?.state === 'known' ? d.sources.wallet_findings.rows : null;
@@ -301,7 +322,7 @@
     const e = d.mk?.explorer, c = d.svc?.creator;
     const launches = c?.state === 'known' ? c.launches : null;
     return [
-      e ? T('Briefs', e.notes, [['When', r => when(r.at)], ['Seat', r => nameOf(r.role)], ['Topic', r => r.topic], ['Why this', r => short(r.why_this, 160)], ['Notebook', r => short(r.notebook, 400)]], 'No explorer brief yet.', r => 'note-' + r.id) : noMarkets(d),
+      e ? T('Briefs', e.notes, [['When', r => when(r.at)], ['Seat', r => nameOf(r.role)], ['Topic', r => r.topic], ['Why this', r => short(r.why_this, 160)], ['Notebook', r => short(r.notebook, 400)]], 'No explorer brief yet.', r => 'note-' + r.id) : noMarkets(d, 'explorer'),
       e ? T('Leads (scored at resolution)', e.leads, [['Question', r => short(r.question, 120)], ['Side', r => r.side], ['Price at note', r => cents(r.price_at)], ['Bid now', r => cents(r.bid_now)], ['Resolved', r => fin(r.resolved_pp) ? r.resolved_pp.toFixed(1) + ' pp' : null]], 'No lead recorded yet.') : null,
       T('Wallet findings', walletRows(d), [['When', r => when(r.created_at)], ['Wallet', r => r.wallet], ['Finding', r => human(r.finding_type)], ['Severity', r => r.severity], ['Message', r => short(r.message, 240)]], 'No wallet finding recorded.', null, 'no wallet analyzer database (start office-ui with --wallet-db).'),
       T('Creator launches (BSC collector)', launches, [['Token', r => N.node('bsc', r.token)], ['Transaction', r => short(r.tx_hash, 20)]], c?.status ? 'The collector has seen no launch yet (' + c.status + ').' : 'No launch seen.', null, c?.reason ?? 'no creator checkpoint'),
@@ -313,7 +334,7 @@
     const m = d.mk?.memes;
     const guesses = rowsOf(d, 'narrative_guesses');
     return [
-      m ? T('Meme candidates (from routed stories)', m, [['When', r => ageOf(r.age_s)], ['Name', r => r.name], ['Ticker', r => r.ticker ? '$' + r.ticker : null], ['Score', r => r.score], ['Story', r => short(r.title, 140)], ['Why', r => short(r.why, 100)], ['Proposed by', r => r.proposed_by]], 'No story has been proposed as a meme.', r => r.news_id) : noMarkets(d),
+      m ? T('Meme candidates (from routed stories)', m, [['When', r => ageOf(r.age_s)], ['Name', r => r.name], ['Ticker', r => r.ticker ? '$' + r.ticker : null], ['Score', r => r.score], ['Story', r => short(r.title, 140)], ['Why', r => short(r.why, 100)], ['Proposed by', r => r.proposed_by]], 'No story has been proposed as a meme.', r => r.news_id) : noMarkets(d, 'memes'),
       T('Narrative guesses', guesses, [['Known', r => when(r.known_at)], ['Cohort', r => r.cohort], ['Source', r => r.source], ['Theme', r => r.theme_id], ['Confidence', r => r.confidence], ['Tickers', r => (json(r.ticker_candidates_json) ?? []).slice(0, 5).join(', ')], ['Names', r => (json(r.name_candidates_json) ?? []).slice(0, 4).join(', ')], ['Rationale', r => short(r.rationale, 200)]], 'No narrative guess recorded.', null, 'no narrative database (start office-ui with --narrative-db).'),
       T('Launch matches', rowsOf(d, 'narrative_matches'), [['Matched', r => when(r.matched_at)], ['Coin', r => N.node(r.network_id, r.mint, r.symbol)], ['Kind', r => r.match_kind], ['Source', r => r.source], ['Guess', r => short(r.guess_id, 14)]], 'No launch has been matched against a guess.', null, 'no narrative database.'),
       T('X mentions', rowsOf(d, 'x_mentions'), [['Seen', r => when(r.seen_at)], ['Author', r => xhandle(r.author)], ['Coin', r => r.mint ? N.node(r.network_id, r.mint, r.ticker) : r.ticker ? '$' + r.ticker : null], ['How', r => r.method], ['Post', r => short(r.text, 260)]], 'No X mention recorded.', null, 'no X database (start office-ui with --x-db).'),
@@ -321,7 +342,7 @@
   }
   function coach(d) {
     const c = d.mk?.coach;
-    if (!c) return [noMarkets(d)];
+    if (!c) return [noMarkets(d, 'coach')];
     const names = [...new Set(c.skills.map(s => s.skill))];
     return [
       T('Lessons and loss reviews', c.lessons, [['When', r => when(r.at)], ['For', r => nameOf(r.role)], ['By', r => nameOf(r.by_role)], ['Position', r => r.pos_id], ['Cause', r => short(r.cause, 300)], ['Change', r => short(r.change, 300)], ['Lesson', r => short(r.lesson, 400)]], 'No lesson recorded yet.'),
@@ -335,10 +356,9 @@
   }
   function lab(d) {
     const l = d.mk?.lab;
-    if (!l) return [noMarkets(d)];
+    if (!l) return [noMarkets(d, 'lab')];
     return [T('Video rules under test', l.rules, [['Added', r => when(r.at)], ['Video', r => short(r.title, 80)], ['Rule', r => short(r.rule_text, 300)], ['Instrument', r => r.instrument], ['Status', r => r.status], ['Back-test', r => r.backtest_json ? flat(json(r.backtest_json)) : 'not run (the back-tester needs stored bars)']], 'No video rule recorded yet.', r => r.rule_id)];
   }
-  function situationRoom(d) { return []; }
 
   // ---- Control: services, health, halts (token gated), operator chat to markets seats
   let token = '', writable = null;
@@ -402,7 +422,7 @@
     const c = d.mk?.control;
     return [
       serviceFacts(d), unitTable(d),
-      c ? T('Markets feeds health', c.feeds, [['Feed', r => r.feed], ['Age', r => ageOf(r.age_s)], ['OK', r => feedState(r) === 'external' ? el('span', 'external block') : colored(r.ok ? 'yes' : 'NO', r.ok ? 1 : -1)], ['Detail', r => feedLabel(r) ?? short(r.detail, 120)]], 'No feed has reported.') : noMarkets(d),
+      c ? T('Markets feeds health', c.feeds, [['Feed', r => r.feed], ['Age', r => ageOf(r.age_s)], ['OK', r => feedState(r) === 'external' ? el('span', 'external block') : colored(r.ok ? 'yes' : 'NO', r.ok ? 1 : -1)], ['Detail', r => feedLabel(r) ?? short(r.detail, 120)]], 'No feed has reported.') : noMarkets(d, 'control'),
       c ? T('Timed jobs (markets)', c.jobs, [['Job', r => r.name], ['Every', r => r.every_s + ' s']], 'No jobs.') : null,
       c ? section('Universe', line(Object.entries(c.universe ?? {}).map(([k, v]) => human(k) + ' ' + v).join(' · '))) : null,
       haltPanel(d),
@@ -468,9 +488,10 @@
     ['tp', r => px(r.tp_price)], ['sl', r => px(r.sl_price)], ['Liq', r => px(r.liq_price)], ['Lev', r => r.leverage > 1 ? r.leverage + 'x' : null], ['Opened', r => when(r.entry_at)], ['Thesis', r => short(r.thesis, 100)]];
   const closedCols = [['Closed', r => when(r.exit_at)], ['Market', r => r.label ?? r.instrument], ['Side', r => r.side], ['Entry', r => px(r.entry_price)], ['Exit (fill)', r => px(r.exit_price)], ['Realized', r => colored(usd(r.realized), r.realized)], ['Why', r => human(r.exit_reason)]];
   const laneSection = (d, lane, title) => {
-    const books = (d.mk?.paper_labs?.books ?? []).filter(b => b.lane === lane);
-    if (!d.mk) return noMarkets(d);
-    if (!books.length) return section(title, el('p', 'No ' + lane + ' book exists yet (the seat has not opened one).'));
+    const allBooks = d.mk?.paper_labs?.books;
+    if (!Array.isArray(allBooks)) return noMarkets(d, 'paper_labs');
+    const books = allBooks.filter(b => b.lane === lane);
+    if (!books.length) return section(title, el('p', 'No ' + lane + ' order filled in this ledger yet.'));
     return section(title, ...books.flatMap(b => [line(b.book_id, 'cash ' + (money(b.cash) ?? 'unknown'), 'equity ' + (b.equity == null ? 'unknown (position unpriced)' : money(b.equity)), 'realized ' + usd(b.realized_total), 'unrealized ' + (b.unrealized_total == null ? 'unknown' : usd(b.unrealized_total)), b.halted ? 'HALTED' : null),
       T('Open positions', b.open, posCols, 'No open position.'), T('Fills (closed, newest last)', b.closed_recent, closedCols, 'Nothing closed yet.')]));
   };
@@ -481,6 +502,33 @@
   };
   function trading(d) {
     return [booksSection(d), copyBook(d), j7Signals(d), section('Copy desk · orders', copyFills(d)), laneSection(d, 'polymarket', 'Polymarket'), laneSection(d, 'perps', 'Perps'), laneSection(d, 'stocks', 'Stocks')];
+  }
+
+  function ledgerArchive(id, boundary) {
+    if (!boundary || !['control', 'trading', 'coach', 'strategies', 'explorer', 'paper-labs'].includes(id)) return [];
+    const stamp = fin(boundary.started_at) ? new Date(boundary.started_at * 1000).toISOString() : null;
+    const parts = [stamp ? 'Current markets ledger since ' + stamp : 'Current markets ledger start unknown'];
+    if (boundary.archive_path) parts.push('Archive: ' + boundary.archive_path);
+    if (boundary.archive_path && !boundary.history) parts.push('History unavailable');
+    const sections = [section('Ledger boundary', el('p', parts.join(' · ')))];
+    const history = boundary.history;
+    if (!history) return sections;
+    const archive = ' · archived before reset';
+    if (id === 'trading') sections.push(T('Closed positions' + archive, history.closes,
+      [['Closed', r => when(r.exit_at)], ['Lane', r => r.lane], ['Instrument', r => r.label ?? r.instrument],
+        ['Net', r => usd(r.realized)]], 'No archived closes.', r => r.pos_id));
+    if (id === 'coach') sections.push(
+      T('Coach reviews' + archive, history.reviews, [['When', r => when(r.at)], ['By', r => nameOf(r.by_role)],
+        ['Review', r => short(r.review, 500)], ['Priorities', r => short(r.priorities, 300)]], 'No archived reviews.', r => r.id),
+      T('Skills' + archive, history.skills, [['When', r => when(r.at)], ['By', r => nameOf(r.by_role)],
+        ['Skill', r => short(r.skill, 80)], ['Steps', r => short(r.steps, 400)]], 'No archived skill versions.', r => r.id));
+    if (id === 'explorer') sections.push(T('Explorer briefs' + archive, history.explorer,
+      [['When', r => when(r.at)], ['By', r => nameOf(r.role)], ['Topic', r => r.topic],
+        ['Notebook', r => short(r.notebook, 500)]], 'No archived briefs.', r => r.id));
+    if (id === 'paper-labs') sections.push(T('Cashless news calls' + archive, history.calls,
+      [['When', r => when(r.at)], ['Market', r => r.question], ['Side', r => r.side],
+        ['Entry ask', r => cents(r.entry_ask)]], 'No archived calls.', r => r.call_id));
+    return sections;
   }
 
   // ---- wiring into the rooms: our sections come first, the room's own after them
@@ -495,7 +543,7 @@
         const original = base.detail(d);
         const rest = original?.tagName === 'DIV' ? [...original.children].filter(n => !(id === 'trading' && /^(Stocks|Perps)$/.test(n.querySelector?.('h3')?.textContent ?? ''))) : [];
         const box = block();
-        box.append(...mine, ...rest);
+        box.append(...ledgerArchive(id, d.ledgerBoundary), ...mine, ...rest);
         return box;
       }});
     }
@@ -513,7 +561,7 @@
       ['Markets books', 'paper', () => (d.mk?.paper_labs?.books ?? []).map(b => [b.lane, usd((b.realized_total ?? 0) + (b.unrealized_total ?? 0)), (b.open ?? []).length + ' open'].join(' · '))],
     ],
     newsroom: [
-      ['Latest stories', 'paper', d => (d.mk?.newsroom?.wire ?? []).slice(0, 4).map(w => short(w.title, 52) + ' · ' + (ageOf(w.age_s) ?? ''))],
+      ['Latest stories', 'paper', d => (Array.isArray(d.mk?.newsroom?.wire) ? d.mk.newsroom.wire.slice(0, 4) : []).map(w => short(w.title, 52) + ' · ' + (ageOf(w.age_s) ?? ''))],
       ['Routed, 24 h', 'screen', d => { const c = d.mk?.newsroom?.room_counts; return c ? {figure: figure(String(Object.values(c).reduce((a, b) => a + b, 0)), 'routes to rooms'), lines: Object.entries(c).slice(0, 4).map(([k, v]) => k + ' ' + v)} : []; }],
       F.newsroom?.[0],
     ].filter(Boolean),
@@ -537,8 +585,9 @@
   });
 
   // ---- situation: the map reads stories in the shape the original page used
-  function situation(s) {
-    const stories = s.stories.map((x, i) => ({id: x.news_id, name: x.title, state: (x.rooms ?? []).includes('polymarket') ? 'debating' : 'headlines_only', age_s: x.age_s, newest_at: Date.now() / 1000 - (x.age_s ?? 0), rank: i,
+  function situation(s, debated) {
+    if (s?.state === 'unknown' || !Array.isArray(s?.stories)) return {state: 'unknown', reason: s?.reason, as_of: s?.as_of};
+    const stories = s.stories.map((x, i) => ({id: x.news_id, name: x.title, state: debated?.has(x.news_id) ? 'debating' : (x.rooms ?? []).includes('polymarket') ? 'watching' : 'headlines_only', age_s: x.age_s, newest_at: Date.now() / 1000 - (x.age_s ?? 0), rank: i,
       places: x.places.map(p => ({name: p.name, lat: p.lat, lon: p.lon})), counts: {headlines: 1}, headlines: [{title: x.title + ' (' + x.source + ')', age_s: x.age_s}], geography_status: 'named'}));
     return {stories, as_of: s.as_of, note: s.note};
   }
@@ -547,7 +596,8 @@
   const feedKinds = {story: 'Story', j7: 'J7'};
   function events(mk, now, mail) {
     const out = [], once = new Set();
-    for (const w of (mk?.newsroom?.wire ?? []).slice(0, 10)) for (const r of w.routes ?? []) {
+    const wire = mk?.newsroom?.wire;
+    for (const w of Array.isArray(wire) ? wire.slice(0, 10) : []) for (const r of w.routes ?? []) {
       const room = ROOM_OF[r.room] ?? 'newsroom';
       if (once.has(w.news_id + ':' + room)) continue;      // stocks and perps both land in Trading: one card
       once.add(w.news_id + ':' + room);
