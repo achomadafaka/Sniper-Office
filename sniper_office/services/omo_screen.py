@@ -2,6 +2,7 @@
 
 Copyright (c) 2026 omo. MIT notice in omo_prompt.py.
 """
+from functools import cache
 from urllib.parse import quote
 import re
 
@@ -28,15 +29,21 @@ def _value(doc, *path):
     return F.num(doc) or 0
 
 
-def _presence(pair):
+def _presence(pair, four_meme=None):
     info = pair.get('info')
     if not isinstance(info, dict):
-        return [], False
+        info = {}
     rows = info.get('socials')
     socials = [row['type'].lower() for row in rows if isinstance(row, dict) and
                isinstance(row.get('type'), str) and row['type']] if isinstance(rows, list) else []
     websites = info.get('websites')
-    return socials[:4], isinstance(websites, list) and bool(websites)
+    site = isinstance(websites, list) and bool(websites)
+    links = None
+    if not socials and not site and four_meme is not None and pair.get('chainId') == 'bsc':
+        links, _ = four_meme(pair['baseToken']['address'].lower())
+        socials = [link['label'] for link in links or [] if link['kind'] == 'social']
+        site = any(link['kind'] == 'website' for link in links or [])
+    return socials[:4], site, links
 
 
 def _fake(liq, age, fdv, v5, v1, v6, v24, buys, sells, c1, c6, c24):
@@ -59,7 +66,7 @@ def _fake(liq, age, fdv, v5, v1, v6, v24, buys, sells, c1, c6, c24):
     )
 
 
-def candidate(pair, now, boosted):
+def candidate(pair, now, boosted, *, four_meme=None):
     base = pair.get('baseToken')
     if not isinstance(base, dict):
         return None
@@ -82,17 +89,20 @@ def candidate(pair, now, boosted):
         return None
     if 0 < age < 24 and (v1 < 8000 or v5 < 500 or buys + sells < 60 or (v24 > 0 and v1 / v24 < .05)):
         return None
-    socials, site = _presence(pair)
+    socials, site, links = _presence(pair, four_meme)
     if not socials and not site:
         return None
     real = ('twitter' in socials and (site or len(socials) >= 2) and liq >= 40000 and v24 >= 150000
             and v1 >= 15000 and buys + sells >= 250 and age >= 6)
+    snapshot = dict(F.snapshot(pair, now), fetched_at=now)
+    if links:
+        snapshot.update(listed_links=links, presence_state='known', presence_sources={'four_meme_token_info': 'known'})
     return dict(source='omo_screen', network=network, mint=mint, pool=pool, symbol=symbol[:30],
                 name=raw_name.strip()[:100] if isinstance(raw_name, str) and raw_name.strip() else symbol[:30],
                 boosted=_identity(network, mint) in boosted, real=real, price_usd=price, liquidity_usd=liq,
                 fdv=fdv, vol24h=v24, vol1h=v1, chg5m=c5, chg1h=c1, chg6h=c6, chg24h=c24,
                 buys1h=buys, sells1h=sells, age_h=age, socials=socials, has_site=site,
-                snapshot=dict(F.snapshot(pair, now), fetched_at=now))
+                snapshot=snapshot)
 
 
 def _identity(network, mint):
@@ -143,10 +153,11 @@ def scan(get, now, rotation, networks=('solana', 'base', 'bsc', 'ethereum', 'mon
 
     best = {}
     boost_keys = boosted.keys() | new_boosts.keys()
+    four_meme = cache(lambda mint: F.four_meme_presence(mint, get))
     for pair in pairs:
         if pair.get('chainId') not in networks:
             continue
-        row = candidate(pair, now, boost_keys)
+        row = candidate(pair, now, boost_keys, four_meme=four_meme)
         if row:
             key = _identity(row['network'], row['mint'])
             if key not in best or row['liquidity_usd'] > best[key]['liquidity_usd']:
@@ -178,7 +189,7 @@ def research(get, network, mint):
         return None
     total = sum(_value(p, 'liquidity', 'usd') for p in rows)
     top = max(rows, key=lambda p: _value(p, 'liquidity', 'usd'))
-    socials, has_site = _presence(top)
+    socials, has_site, _ = _presence(top, lambda address: F.four_meme_presence(address, get))
     return dict(pools=len(rows), total_liquidity_usd=total,
                 top_pool_share=_value(top, 'liquidity', 'usd') / total if total > 0 else 1,
                 vol6h=sum(_value(p, 'volume', 'h6') for p in rows),

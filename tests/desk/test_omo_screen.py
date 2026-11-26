@@ -44,3 +44,26 @@ def test_screen_uses_profiles_boosts_queries_and_namespaced_pool_dedupe():
     assert len([u for u in urls if '/search?' in u]) == 5
     assert any('/token-boosts/latest/' in u for u in urls)
     assert S.research(get, 'base', mint)['pools'] == 1
+
+
+def test_screen_keeps_bsc_candidate_with_exact_four_meme_presence():
+    mint = '0x' + 'a' * 40
+    good = dict(pair('bsc', mint=mint), info={})
+    lookups = []
+    metadata = dict(address=mint, twitterUrl='https://x.com/project')
+
+    def get(url):
+        if url.startswith('https://four.meme/'):
+            lookups.append(url)
+            return dict(code=0, data=metadata), None
+        if '/search?' in url or '/latest/dex/tokens/' in url:
+            return dict(pairs=[good, dict(good, pairAddress='0x' + 'c' * 40)]), None
+        return {}, None
+
+    row, = S.scan(get, NOW, 0)
+    assert row['socials'] == ['twitter']
+    assert row['snapshot']['listed_links'][0]['url'] == 'https://x.com/project'
+    assert len(lookups) == 1
+    assert S.research(get, 'bsc', mint)['socials'] == ['twitter']
+    metadata.clear()
+    assert S.scan(get, NOW, 0) == []

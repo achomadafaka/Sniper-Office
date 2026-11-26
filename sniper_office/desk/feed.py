@@ -214,9 +214,11 @@ def listed_links(pair):
     return out[:10]
 
 
-def four_meme_presence(mint, net):
+def four_meme_presence(mint, get):
     """Read the same unauthenticated token detail as the public Four.Meme page."""
-    doc, why = net.get('https://four.meme/meme-api/v1/private/token/get/v2?address=' + mint.lower())
+    if not isinstance(mint, str) or not re.fullmatch(r'0x[0-9a-fA-F]{40}', mint):
+        return None, 'token_identity_unavailable'
+    doc, why = get('https://four.meme/meme-api/v1/private/token/get/v2?address=' + mint.lower())
     if not isinstance(doc, dict) or doc.get('code') != 0:
         return None, why or 'metadata_unavailable'
     row = doc.get('data')
@@ -254,8 +256,8 @@ def public_presence(snapshot, mint, network, *, net=None):
         else:
             links = None
             sources['geckoterminal_token_info'] = why or 'token_identity_unavailable'
-    if not links and net is not None and network == 'bsc' and isinstance(mint, str) and re.fullmatch(r'0x[0-9a-fA-F]{40}', mint):
-        four_links, state = four_meme_presence(mint, net)
+    if not links and net is not None and network == 'bsc':
+        four_links, state = four_meme_presence(mint, net.get)
         sources['four_meme_token_info'] = state
         if four_links is not None:
             links = four_links
