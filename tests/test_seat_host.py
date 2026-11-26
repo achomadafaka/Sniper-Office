@@ -668,3 +668,17 @@ def test_force_swap_refuses_a_note_over_the_cap():
     assert 'bumped' not in asks and len(asks)==2
 
 
+
+
+def test_pinned_workspace_files_are_read_in_the_sandbox_bounded_and_published():
+    s=H.Seat.__new__(H.Seat);seen=[];calls=[];s.state={};s._save=lambda:None;s._event=lambda kind,text,**k:seen.append(k)
+    s.cfg=dict(workspace_pins=['SHORTLIST.md','../etc/passwd','x'*90])
+    def run(*argv,**k):
+        calls.append(argv)
+        out={'/opt/workspace/SHORTLIST.md':b'1. ABC stalking'+b'y'*5000}.get(argv[-1],b'1 NOTEBOOK.md\n' if 'find' in ' '.join(argv) else b'note')
+        return type('R',(),{'returncode':0,'stdout':out})()
+    s._in_sandbox=run
+    s._publish_workspace()
+    pins=seen[0]['refs']['pins']
+    assert list(pins)==['SHORTLIST.md'] and pins['SHORTLIST.md'].startswith('1. ABC stalking') and len(__import__('json').dumps(seen[0]['refs']).encode())<=4096
+    assert not any('passwd' in ' '.join(a) for a in calls)      # a name with a path or over 64 chars is never read

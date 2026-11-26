@@ -251,7 +251,11 @@ def scope_for(result,cfg,*,calibration=False):
     return cfg['usage_scope']
 
 
-def workspace_manifest(listing,notebook,*,limit=4096):
+PIN_NAME=re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z')
+PIN_BYTES=1024   # each pinned file; all pins together take at most a quarter of the event budget
+
+
+def workspace_manifest(listing,notebook,*,limit=4096,pins=None):
     """The UI's workspace view: file names, sizes and the notebook's end, inside the event's 4 KiB refs, measured as serialized, since escaping can multiply text.
     Tasks are not here: seats have no task tool yet, so the UI keeps them unknown."""
     files=[]
@@ -260,6 +264,10 @@ def workspace_manifest(listing,notebook,*,limit=4096):
         if size.isdigit() and path:files.append(dict(path=path[:200],size_bytes=int(size)))
     text=(notebook or '')[-1200:]
     doc=dict(files=[],notebook_text=text,state='known',truncated=len(notebook or '')>1200)
+    if pins:   # small named files the seat keeps for the floor (config workspace_pins), cut to a quarter of the budget
+        doc['pins']={k:v[:PIN_BYTES] for k,v in pins.items()}
+        while len(json.dumps(doc['pins']).encode())>limit//4:
+            longest=max(doc['pins'],key=lambda k:len(doc['pins'][k]));doc['pins'][longest]=doc['pins'][longest][:len(doc['pins'][longest])*3//4];doc['truncated']=True
     while len(json.dumps(doc).encode())>limit//2 and doc['notebook_text']:   # half the budget at most; files take the rest
         doc['notebook_text']=doc['notebook_text'][len(doc['notebook_text'])//4+1:];doc.update(truncated=True,state='partial')
     for item in files:
@@ -598,12 +606,16 @@ class Seat:
         try:
             listing=self._in_sandbox('/bin/bash','-c',"set -o pipefail;/usr/bin/find /opt/workspace -maxdepth 3 -type f -printf '%s %P\\n' | /usr/bin/head -c "+str(LISTING_BYTES))   # bounded: the host buffers this
             notebook=self._in_sandbox('/usr/bin/tail','-c','1200','/opt/workspace/NOTEBOOK.md')
+            pins={}
+            for name in [n for n in ((getattr(self,'cfg',None) or {}).get('workspace_pins') or [])[:4] if isinstance(n,str) and PIN_NAME.match(n)]:
+                read=self._in_sandbox('/usr/bin/head','-c',str(PIN_BYTES),'/opt/workspace/'+name)
+                if read.returncode==0:pins[name]=read.stdout.decode('utf-8','replace')
         except (OSError,subprocess.SubprocessError):
             self.state['workspace_hash']='unknown';self._save();self._event('workspace',None,state='unknown');return
         # 141 is find killed by head closing the pipe: the listing was cut, not failed.
         if listing.returncode not in (0,141):
             self.state['workspace_hash']='unknown';self._save();self._event('workspace',None,state='unknown');return
-        doc=workspace_manifest(listing.stdout.decode('utf-8','replace'),notebook.stdout.decode('utf-8','replace') if notebook.returncode==0 else None)
+        doc=workspace_manifest(listing.stdout.decode('utf-8','replace'),notebook.stdout.decode('utf-8','replace') if notebook.returncode==0 else None,pins=pins)
         cut=listing.returncode==141 or len(listing.stdout)>=LISTING_BYTES   # find can finish writing before head closes, so 141 alone misses a cut
         if cut or notebook.returncode:doc.update(state='partial',truncated=doc['truncated'] or cut)
         self._event('workspace',None,state=doc['state'],refs=doc,web_tainted=1)

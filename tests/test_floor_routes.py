@@ -265,3 +265,16 @@ def test_a_room_lists_every_rostered_seat_once_and_the_roster_decides_how_many(t
         conn.execute('DELETE FROM office_v2_roster WHERE role=?', ('archivist',))
     doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=layout)
     assert 'archivist' not in doc['rooms']['front'] and len(doc['rooms']['front']) == len(demo.SEATS) - 1
+
+
+def test_a_floor_routes_module_may_add_to_the_newsroom_read_and_a_failing_hook_changes_nothing(tmp_path):
+    (tmp_path / 'routes.py').write_text("def databases(cfg): return {}\ndef routes(cfg, dbs): return {}, {}\ndef newsroom_extra(doc): doc['extra'] = 1\n")
+    _, _, _, hook = U.floor_routes(tmp_path, {})
+    doc = {}
+    U.apply_newsroom_extra(hook, doc)
+    assert doc == {'extra': 1}
+    bad = {'a': 1}
+    U.apply_newsroom_extra(lambda d: 1 / 0, bad)
+    assert bad == {'a': 1}
+    (tmp_path / 'routes.py').write_text("def databases(cfg): return {}\ndef routes(cfg, dbs): return {}, {}\n")
+    assert U.floor_routes(tmp_path, {})[3] is None

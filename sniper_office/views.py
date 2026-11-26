@@ -867,7 +867,11 @@ def _seat_trail(conn, actor):
     ev = max([dict(kind='mail', at=mail[0], text=_title(mail[1], 600))] if mail else [] + [] or [], key=lambda e: e['at'], default=None)
     if ask and (ev is None or ask[0] > ev['at']):
         ev = dict(kind='request', at=ask[0], text=_title(ask[1] or '', 600))
-    return dict(last_activity_at=last, thought=thought, thought_at=end, last_evidence=ev)
+    ws = conn.execute("SELECT corrected_at,refs_json FROM office_v2_events WHERE actor_id=? AND kind='workspace' AND refs_json IS NOT NULL ORDER BY seq DESC LIMIT 1", (actor,)).fetchone()
+    refs = _refs(ws[1]) if ws else {}
+    workspace = dict(at=ws[0], notebook_tail=refs.get('notebook_text') if isinstance(refs.get('notebook_text'), str) else None,
+                     pins={k: v for k, v in refs['pins'].items() if isinstance(k, str) and isinstance(v, str)} if isinstance(refs.get('pins'), dict) else {}) if ws else None
+    return dict(last_activity_at=last, thought=thought, thought_at=end, last_evidence=ev, workspace=workspace)
 
 
 def desk_now(office_db, seats, roles, mail, requests, layout, *, now, ledgers=(), extra=None):
@@ -925,6 +929,7 @@ def desk_now(office_db, seats, roles, mail, requests, layout, *, now, ledgers=()
                          assignment=dict(at=to_me[0]['at'], text=to_me[0]['text'], target=target) if to_me else None,
                          last_output=dict(kind=mine[0][0], at=mine[0][1], text=mine[0][2]) if mine else None,
                          last_evidence=trail.get('last_evidence'),
+                         workspace=trail.get('workspace'),
                          today=dict(orders=kinds['order'] if has_book else None, requested=asked_today.get(role, 0) if trails else None,
                                     outputs=sum(n for k, n in kinds.items() if k != 'order') if counts is not None else None,
                                     by_kind={k: n for k, n in kinds.items() if k != 'order'} if counts is not None else None,

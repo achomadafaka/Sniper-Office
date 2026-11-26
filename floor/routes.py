@@ -502,3 +502,9 @@ def routes(cfg, dbs):
             '/api/office/services': lambda q, now: services(cfg['office_db'], dbs['j7'], now=now, guard_file=cfg.get('guard_file'), creator_dir=cfg.get('creator_dir'), clock_file=cfg.get('clock_file')),
             '/api/office/token-names': lambda q, now: dict(names=names.lookup(parse_ids(q.get('ids', [''])[0]), now) if names else {}, lookup=names is not None)}
     return gets, {'/api/markets/halt': ({'book_id', 'halted', 'reason'}, halt), '/api/markets/say': ({'to_role', 'text'}, note)}
+
+
+def newsroom_extra(doc):
+    """The newsroom read's floor additions (ui.apply_newsroom_extra): omo's fomo heat and shortlist card, from the workspace text already in the doc. No network."""
+    from sniper_office.desk import omo_card
+    omo_card.decorate(doc)

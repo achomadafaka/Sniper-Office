@@ -11,6 +11,7 @@ import hmac
 import importlib.util
 import ipaddress
 import json
+import logging
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -59,18 +60,31 @@ def floor_queries(floor_dir, names=()):
         raise SystemExit(str(exc))
 
 
+LOG = logging.getLogger(__name__)
+
 def floor_routes(floor_dir, cfg):
     """The floor folder's own server side, routes.py in it (trusted code, like rooms.json and sources.json; read once at start): databases(cfg) names the project databases sources.json may query,
-    routes(cfg, databases) returns (gets, posts): {path: fn(query, now)} and {path: (exact body keys, fn(body, now))}. Absent means none. Returns (databases, gets, posts)."""
+    routes(cfg, databases) returns (gets, posts): {path: fn(query, now)} and {path: (exact body keys, fn(body, now))}. Absent means none. Returns (databases, gets, posts, newsroom_extra or None)."""
     path = Path(floor_dir).resolve() / 'routes.py'
     if not path.is_file():
-        return dict(cfg.get('databases') or {}), {}, {}
+        return dict(cfg.get('databases') or {}), {}, {}, None
     spec = importlib.util.spec_from_file_location('floor_routes', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     dbs = module.databases(cfg)
     gets, posts = module.routes(cfg, dbs)
-    return dbs, gets, posts
+    return dbs, gets, posts, getattr(module, 'newsroom_extra', None)   # optional: fn(doc) adds the floor's own fields to the newsroom read
+
+
+def apply_newsroom_extra(hook, doc):
+    """Runs the floor's newsroom hook; a failing hook leaves the read as built."""
+    if hook is None:
+        return doc
+    try:
+        hook(doc)
+    except Exception:      # trusted code, but the floor's one read must not fail over an extra
+        LOG.exception('newsroom_extra failed')
+    return doc
 
 
 MAX_BODY = 8192
@@ -97,7 +111,7 @@ def make_handler(cfg):
 
     assets = floor_assets(cfg['floor_dir']) if cfg.get('floor_dir') else {}
     layout = floor_layout(cfg['floor_dir']) if cfg.get('floor_dir') else V.NO_ROOMS
-    paths, gets, posts = floor_routes(cfg['floor_dir'], cfg) if cfg.get('floor_dir') else ({}, {}, {})
+    paths, gets, posts, newsroom_extra = floor_routes(cfg['floor_dir'], cfg) if cfg.get('floor_dir') else ({}, {}, {}, None)
     queries = floor_queries(cfg['floor_dir'], tuple(paths)) if cfg.get('floor_dir') else {}
 
     def now():
@@ -147,7 +161,7 @@ def make_handler(cfg):
                     before = query.get('before', [None])[0]
                     return self._api(V.seat(cfg['office_db'], cfg.get('quota_db'), query.get('actor', [''])[0], now=at, before=int(before) if before else None))
                 if url.path == '/api/office/newsroom':       # the floor page's one read: seats, rooms, live feed, paper book
-                    return self._send(200, V.newsroom(cfg['office_db'], cfg.get('quota_db'), now=at, ledgers=cfg.get('ledgers') or (), layout=layout, queries=queries, extra=paths))
+                    return self._send(200, apply_newsroom_extra(newsroom_extra, V.newsroom(cfg['office_db'], cfg.get('quota_db'), now=at, ledgers=cfg.get('ledgers') or (), layout=layout, queries=queries, extra=paths)))
                 if url.path in gets:                           # the floor folder's own read routes (floor_routes)
                     return self._send(200, gets[url.path](query, at))
                 if url.path == '/api/office/query':           # one named, parameterised read from the floor's sources.json
