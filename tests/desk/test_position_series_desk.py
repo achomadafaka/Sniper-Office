@@ -41,3 +41,13 @@ def test_the_route_validates_ids_and_picks_the_ledger_by_namespace(tmp_path):
     assert read({'pos_id': ['pos_abc']}, 170) == dict(state='unknown', reason='markets_ledger_missing')
     for bad in ([], ['x' * 200], ["a' OR 1=1"], ['a', 'b']):
         assert read({'pos_id': bad} if bad else {}, 1)['reason'] == 'pos_id_invalid'
+
+
+def test_coin_candles_start_at_the_fill_and_say_why_and_a_bad_timeframe_is_refused(tmp_path):
+    s = DPS.coin([ledger(tmp_path / 'l.db')], 'a', now=170, tf=60)
+    assert s['tf_s'] == 60 and s['candles'][0]['t'] == 60 and s['pre_entry'] == dict(state='unavailable', reason='no_stored_price_before_the_fill')
+    assert DPS.coin([ledger(tmp_path / 'm.db')], 'a', now=170, tf=7)['reason'] == 'tf_invalid'
+    from floor import routes
+    cfg = dict(office_db=str(tmp_path / 'office.db'), ledgers=[str(tmp_path / 'l.db')], host='127.0.0.1')
+    read = routes.routes(cfg, routes.databases(cfg))[0]['/api/office/position_series']
+    assert read({'pos_id': ['a'], 'tf': ['60']}, 170)['tf_s'] == 60 and read({'pos_id': ['a'], 'tf': ['x']}, 170)['reason'] == 'tf_invalid'

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-from sniper_office.markets.position_series import downsample
+from sniper_office.markets.position_series import TIMEFRAMES, candles, downsample
 
 MAX_SOURCE_ROWS = 50000
 
@@ -15,7 +15,9 @@ def _ro(path):
     return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
 
 
-def coin(ledgers, order_id, *, now, points=300):
+def coin(ledgers, order_id, *, now, points=300, tf=300):
+    if tf not in TIMEFRAMES:
+        return dict(state='unknown', reason='tf_invalid', timeframes=list(TIMEFRAMES))
     for path in ledgers:
         if not Path(path).is_file():
             continue
@@ -57,5 +59,8 @@ def coin(ledgers, order_id, *, now, points=300):
                     fills=fills, mark=dict(at=float(last['at']), age_s=round(now - last['at']), price=last['price_usd'],
                                            last_unpriced_at=float(unpriced[-1]['at']) if unpriced and unpriced[-1]['at'] > last['at'] else None,
                                            last_unpriced_reason=unpriced[-1]['reason'] if unpriced and unpriced[-1]['at'] > last['at'] else None) if last else None,
-                    pnl=pnl, held_s=round(until - o['filled_at']) if o['filled_at'] else None, as_of=now, max_hold_s=pol.get('max_hold_s'))
+                    pnl=pnl, held_s=round(until - o['filled_at']) if o['filled_at'] else None, as_of=now, max_hold_s=pol.get('max_hold_s'),
+                    tf_s=tf, timeframes=list(TIMEFRAMES), candles=candles([(m['at'], m['price_usd']) for m in priced], tf), candles_source='filler_marks (about every 15 s, from the fill)',
+                    pre_entry=dict(state='unavailable', reason='no_stored_price_before_the_fill'),
+                    window=dict(start=float(o['filled_at']) if o['filled_at'] else None, end=float(until), entry=float(o['filled_at']) if o['filled_at'] else None))
     return dict(state='unknown', reason='order_not_found' if ledgers else 'no_paper_ledger')

@@ -526,9 +526,14 @@ def routes(cfg, dbs):
         if len(ids) != 1 or not isinstance(ids[0], str) or not re.fullmatch(r'[A-Za-z0-9_]{1,80}', ids[0]):
             return dict(state='unknown', reason='pos_id_invalid')
         pid = ids[0]
+        try:
+            tf = int(query['tf'][0]) if 'tf' in query else 300
+            before = int(query['before_s'][0]) if 'before_s' in query else None
+        except (ValueError, TypeError, IndexError):
+            return dict(state='unknown', reason='tf_invalid')
         if not pid.startswith('pos_'):
             from sniper_office.desk import position_series as DPS
-            return DPS.coin(ledgers, pid, now=now)
+            return DPS.coin(ledgers, pid, now=now, tf=tf)
         from sniper_office.markets import books as MB, common as MC, position_series as PS
         led_path, feed_path = dbs.get('markets_ledger'), dbs.get('markets')
         if not (led_path and Path(led_path).is_file()):
@@ -536,7 +541,7 @@ def routes(cfg, dbs):
         if not (feed_path and Path(feed_path).is_file()):
             return dict(state='unknown', reason='markets_db_missing')
         with closing(MC.ro(led_path)) as led, closing(MC.ro(feed_path)) as feed:
-            return PS.lane(feed, led, pid, now=now, pol=MB.policy())     # the same default policy the markets read values with
+            return PS.lane(feed, led, pid, now=now, pol=MB.policy(), tf=tf, before_s=before)     # the same default policy the markets read values with
 
     def decisions_read(query, now):
         """Coin-desk decisions by ticket and the J7 copy stream joined to them (sniper_office.desk.decisions), read-only."""
