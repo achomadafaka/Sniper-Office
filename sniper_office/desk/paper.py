@@ -661,6 +661,7 @@ def _rug_gate(tools, rails, inputs_json, chain, mint, pool, advisory=()):
     if stored['bundle']['bundled_pct'] is not None:
         checks['bundle'] = stored['bundle']
     n = rug_numbers(dict(evidence, checks=checks), snap, now)
+    n['network'] = chain or 'solana'   # carried to the filler's re-check with the rest of the order-time numbers
     n['omo'] = omo_inputs(snap if snap is not None else evidence.get('market'), now)
     notes = []
     hit = rug_refusal(rails, n, advisory, notes)

@@ -52,8 +52,9 @@ def rug_refusal(rails, n, advisory=(), notes=None):
     if r.get('round_trip_loss_pct_max') is not None:   # the sell round trip (the hard filter's sell probe): a known loss over the limit, or a failed probe, refuses; a ticket without a probe is recorded, not refused
         rt = n.get('round_trip_loss_pct')
         if rt is None:
-            if r.get('round_trip_unknown_refuses') is True:   # flipped on once every chain has a sell simulation
-                return 'rug_check_unknown:round_trip_loss_pct', {}
+            strict = r.get('round_trip_unknown_refuses')   # True: every network; a list: only those networks (the ones a sell simulation covers)
+            if strict is True or isinstance(strict, list) and n.get('network') in strict:
+                return 'rug_check_unknown:round_trip_loss_pct', dict(network=n.get('network'))
             if notes is not None:
                 notes.append(dict(reason='would_block:rug_check_unknown:round_trip_loss_pct'))
         elif rt > r['round_trip_loss_pct_max']:

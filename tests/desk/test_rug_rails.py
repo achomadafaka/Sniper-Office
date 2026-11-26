@@ -253,3 +253,11 @@ def test_an_unknown_round_trip_is_recorded_until_the_book_flips_it_to_refuse():
     notes = []
     assert P.rug_refusal(rails, dict(GOOD, round_trip_loss_pct=None), (), notes) is None and notes[0]['reason'] == 'would_block:rug_check_unknown:round_trip_loss_pct'
     assert P.rug_refusal(dict(rails, round_trip_unknown_refuses=True), dict(GOOD, round_trip_loss_pct=None), (), [])[0] == 'rug_check_unknown:round_trip_loss_pct'
+
+
+def test_the_unknown_round_trip_flip_can_be_scoped_to_the_networks_a_probe_covers():
+    rails = dict(round_trip_loss_pct_max=8., round_trip_unknown_refuses=['ethereum', 'bsc', 'base'])
+    assert P.rug_refusal(rails, dict(GOOD, round_trip_loss_pct=None, network='base'), (), [])[0] == 'rug_check_unknown:round_trip_loss_pct'
+    notes = []
+    assert P.rug_refusal(rails, dict(GOOD, round_trip_loss_pct=None, network='monad'), (), notes) is None and notes      # uncovered chain: recorded
+    assert P.rug_refusal(rails, dict(GOOD, round_trip_loss_pct=3., network='base'), (), []) is None                      # a known good round trip passes
