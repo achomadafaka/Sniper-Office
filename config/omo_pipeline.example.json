@@ -1,0 +1,33 @@
+{
+  "omo_pipeline_db": "/path/to/run/data/omo_pipeline.db",
+  "paper_seat_config": "/path/to/run/config/seat_omo.json",
+  "narrative_db": "/path/to/run/data/narrative.db",
+  "interval_s": 180,
+  "screen_max": 16,
+  "screen_max_age_s": 1800,
+  "search_max": 2,
+  "model_seat": {
+    "actor": "omo_pipeline",
+    "epoch": "office-v2",
+    "generation": 1,
+    "office_db": "/path/to/run/data/office.db",
+    "quota_db": "/path/to/run/data/quota.db",
+    "account_alias": "existing-claude-account-alias",
+    "claude_credentials": "/path/to/existing/claude/credentials.json",
+    "account_max_age_s": 300,
+    "wakes_per_hour": 20,
+    "per_wake_max": 32000,
+    "absolute_ceiling": 48000,
+    "sdk_version": "use-installed-pinned-version",
+    "usage_scope": "per_wake",
+    "wake_deadline_s": 75,
+    "workspace": "/var/lib/sniper-office/omo_pipeline/workspace",
+    "state_dir": "/var/lib/sniper-office/omo_pipeline/state",
+    "denylist": "/path/to/run/config/egress_denylist.json",
+    "ca_dir": "/path/to/run/data/ca/omo_pipeline",
+    "proxy_log_dir": "/path/to/run/data/proxy/omo_pipeline",
+    "search_policy": "/path/to/run/config/search_policy.json",
+    "host_guard_file": "/path/to/run/data/host_guard.json",
+    "plugins": []
+  }
+}

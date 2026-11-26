@@ -1,0 +1,11 @@
+# Omo paper cycle
+
+The host uses Omo's DexScreener boosts, profiles, and rotating searches across chains. It adds J7 candidates and recent scanner PASS tickets after the discovery board. The model gets current exact-pool market and flow data, available Fomo theses, story matches, budgeted web results, J7 signal and trader stats, paper positions and fills, and journal context. Deeper provider reads are bounded to the research shortlist. A single sandboxed Claude Opus 5.5 query writes the original JSON decision. Duplicate tickers receive distinct labels in the package. The journal stores decisions before attempting orders and records each response separately. The existing paper filler manages exits.
+
+Only buying verdicts bound to a current PASS ticket can be considered for entry. For discovery and J7 candidates the collector evaluates the exact pair and writes the real verdict. The pipeline calls the same sealed paper order path as the Omo seat. Host-derived crowd heat gates the order. The model's Fomo value is commentary. The upstream audit defaults missing entry-rule inputs to zero or an empty collection. The host order path records those defaults and treats danger rails separately. An unknown EVM round trip is recorded under the current paper policy. The filler still owns fill prices and exit checks.
+
+Use `config/omo_pipeline.example.json` with the installed service. Keep the Omo paper identity unsealed in the Office roster after stopping its interactive service. Give the model sandbox its own actor and workspace. Select an existing Claude account alias, credential projection source, and matching pinned SDK version. The account needs an existing usage poller. No API key is required. The reported cost is the Claude CLI's cost estimate. A missing estimate stays null.
+
+A cycle defaults to 180 seconds between starts, measured without overlapping runs. The systemd service runs as the normal Office host user. Installation and activation are operator actions. A running row without a completion timestamp means the service stopped mid-cycle. The journal does not replay old model decisions after restart.
+
+Sources are the vendored `pipeline.server.ts` and `omo-brain.server.ts` at `48a86f9`. The MIT notice is in `omo_prompt.py`.

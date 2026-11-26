@@ -41,11 +41,12 @@ def tool_args(actor,workspace,*,bridge=None):
     return args
 
 
-def harness_args(actor,state,*,bridge=None):
+def harness_args(actor,state,*,bridge=None,host_sock=True):
     """`state` is never the tool workspace: session files there could be rewritten from the tool side. The host passes the note in."""
     seat=Path(bridge or BRIDGE)/'seats'/actor
     return _base(state)+['--ro-bind',str(seat/'credentials.json'),'/opt/workspace/.claude/.credentials.json',
-                         '--ro-bind',str(seat/'model-proxy.sock'),'/opt/proxy.sock','--ro-bind',str(seat/'host.sock'),'/opt/host.sock']
+                         '--ro-bind',str(seat/'model-proxy.sock'),'/opt/proxy.sock']+(
+                             ['--ro-bind',str(seat/'host.sock'),'/opt/host.sock'] if host_sock else [])
 
 
 def codex_args(actor,state,*,bridge=None,host_sock=True,hermes=False):

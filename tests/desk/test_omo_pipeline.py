@@ -1,0 +1,118 @@
+from contextlib import closing
+import json
+import sqlite3
+
+import pytest
+
+from sniper_office.services import omo_pipeline as P
+
+
+def test_cycle_records_thought_before_buy_and_keeps_original_contract(tmp_path):
+    path = tmp_path / 'cycles.db'
+    candidates = [dict(symbol='SAME', model_symbol='SAME@base', network='base', mint='base-mint', pool='base-pool', ticket_id='a'),
+                  dict(symbol='SAME', model_symbol='SAME@solana', network='solana', mint='sol-mint', pool='sol-pool', ticket_id='b')]
+    response = dict(verdicts=[
+        dict(symbol='SAME@base', call='buying', checks=['buyers lead'], reason='flow', entry='break', invalidation='base lost'),
+        dict(symbol='SAME@solana', call='stalking', checks=['waiting'], reason='no bid'),
+        dict(symbol='SAME', call='buying', checks=['ambiguous'], reason='bad binding'),
+    ], remember=[dict(topic='flow', note='Recheck the bid.')], fomo=61, **{'break': {'taking': False}})
+    model_calls, orders = [], []
+
+    def reason(system, package):
+        model_calls.append(package)
+        assert 'Return ONLY minified JSON:' in system and 'real money' not in system
+        return dict(text=json.dumps(response), cost_usd=0.03)
+
+    def place(candidate, verdict, cycle_id):
+        pending = P.recent(path)['cycles'][0]
+        assert pending['id'] == cycle_id and pending['verdicts'][0]['mint'] == 'base-mint'
+        orders.append((candidate['ticket_id'], verdict['fomo']))
+        return dict(state='queued', request_id='paper-1', sealed=True)
+
+    with closing(sqlite3.connect(path)) as conn:
+        P.cycle(conn, gather=lambda now: dict(candidates=candidates), reason=reason, place=place, clock=lambda: 1000)
+        P.cycle(conn, gather=lambda now: dict(candidates=[]), reason=reason, place=place, clock=lambda: 1180)
+    assert orders == [('a', 61)]
+    assert len(model_calls) == 2
+    assert model_calls[1]['remember'] == [dict(topic='flow', note='Recheck the bid.')]
+    recent = P.recent(path, limit=1)
+    assert recent['next_before_id'] == 2
+    saved = P.recent(path, before_id=2)['cycles'][0]
+    assert saved['orders'][0]['request_id'] == 'paper-1'
+    assert saved['cost_usd'] == 0.03
+
+
+def test_invalid_model_result_and_break_cannot_place_an_order(tmp_path):
+    with closing(sqlite3.connect(tmp_path / 'cycles.db')) as conn:
+        candidate = dict(symbol='X', model_symbol='X', network='base', mint='x', pool='p', ticket_id='t')
+        gather = lambda now: dict(candidates=[candidate])
+        def place(*args):
+            raise AssertionError('unexpected paper order')
+        response = dict(verdicts=[dict(symbol='X', call='buying')], fomo=60,
+                        **{'break': dict(taking=True, minutes=3, reason='thin')})
+        first = P.cycle(conn, gather=gather, reason=lambda *_: dict(text=json.dumps(response)), place=place, clock=lambda: 1000)
+        assert first['orders'][0]['reason'] == 'not_on_break'
+        second = P.cycle(conn, gather=gather, reason=lambda *_: dict(text='broken'), place=place, clock=lambda: 1180)
+        assert second['state'] == 'unknown' and second['reason'] == 'invalid_model_output'
+
+
+@pytest.mark.parametrize('writer_verdict', [None, 'PASS', 'SKIP'])
+def test_golden_cycle_gates_seals_and_queues_to_the_paper_book(tmp_path, monkeypatch, writer_verdict):
+    from sniper_office.desk.candidate_tickets import TicketWriter
+    from sniper_office.services.omo_runtime import Runtime
+    from test_omo_wiring import Heat, MINT, NOW, OMO, POOL, env, fresh, real, seals_rows
+
+    evidence = fresh(real('jacket'), 300)
+    evidence['market']['listed_links'] = [dict(kind='social', url='https://x.com/project')]
+    evidence['symbol'] = 'JACKET'
+    seat = env(tmp_path, monkeypatch, evidence, omo=dict(OMO, gate=True), heat=Heat(50))
+    with sqlite3.connect(seat.db_path) as conn:
+        conn.execute("UPDATE office_v2_roster SET role='omo'")
+    from datetime import datetime, timezone
+    with sqlite3.connect(seat.cfg['desk_db']) as conn:
+        conn.execute("UPDATE desk_tickets SET mint=?,pool=?,ts=?", (MINT, POOL, datetime.fromtimestamp(NOW, timezone.utc).isoformat()))
+    with sqlite3.connect(seat.cfg['ledger_db']) as conn:
+        conn.execute("UPDATE capital_flows SET book_id='omo-1'")
+    seat_cfg = tmp_path / 'seat.json'
+    seat_cfg.write_text(json.dumps(dict(seat.cfg, office_db=str(seat.db_path), actor=seat.actor,
+                                        role='omo', ledger_epoch='omo-1'), default=str))
+    runtime = Runtime(dict(paper_seat_config=seat_cfg, model_seat=dict(actor='omo_pipeline'), search_max=0),
+                      clock=lambda: NOW)
+    from sniper_office.services import omo_runtime
+    screened = dict(source='omo_screen', symbol='JACKET', network='solana', mint=MINT, pool=POOL,
+                    snapshot=dict(fetched_at=NOW))
+    monkeypatch.setattr(omo_runtime.omo_screen, 'scan', lambda *args: [screened] if writer_verdict else [])
+    writer_calls = []
+
+    def write_candidate(self, network, mint, pool, source, now, *, signal_id):
+        writer_calls.append((network, mint, pool, source, now, signal_id))
+        return 'a', writer_verdict, 'fixture_hard_filter'
+
+    monkeypatch.setattr(TicketWriter, 'ticket_for_pair', write_candidate)
+    monkeypatch.setattr(omo_runtime.watch, 'sheet', lambda seat, network, mint, now, *, pool, include_theses:
+                        dict(state='observed', pool=pool, fomo_theses=dict(state='known', theses=[])))
+
+    def model(system, package):
+        candidate, = package['candidates']
+        assert candidate['market']['fomo_theses']['state'] == 'known'
+        assert package['book']['book_id'] == 'omo-1'
+        return dict(text=json.dumps(dict(verdicts=[dict(symbol=candidate['model_symbol'], call='buying',
+                                                         reason='buyers lead', invalidation='base breaks')],
+                                         fomo=99, **{'break': dict(taking=False)})))
+
+    with closing(sqlite3.connect(tmp_path / 'journal.db')) as conn:
+        report = P.cycle(conn, gather=runtime.gather, reason=model, place=runtime.place, clock=lambda: NOW)
+    assert report['state'] == 'completed', json.dumps(report)
+    order, = report['orders']
+    assert writer_calls == ([('solana', MINT, POOL, 'omo_screen', NOW, None)] if writer_verdict else [])
+    if writer_verdict == 'SKIP':
+        assert order['state'] == 'refused' and order['reason'] == 'fixture_hard_filter'
+        assert not (tmp_path / 'seals.db').exists()
+        return
+    assert order['state'] == 'queued', order
+    request_id, raw_seal = seals_rows(tmp_path)[0]
+    assert order['request_id'] == request_id
+    seal = json.loads(raw_seal)
+    assert seal['request']['detail']['book_id'] == 'omo-1'
+    assert seal['request']['detail']['pipeline'] == dict(cycle_id=str(report['id']), model=P.MODEL, model_fomo=99)
+    assert next(rule for rule in seal['gate_results'] if rule['id'] == 'crowd_heat')['pass']

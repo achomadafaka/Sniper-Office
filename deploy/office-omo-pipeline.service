@@ -1,0 +1,18 @@
+[Unit]
+Description=Office Omo paper reasoning pipeline
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m sniper_office.services.omo_pipeline --config /etc/myproject/omo_pipeline.json
+ExecStopPost=/usr/bin/python3 -m sniper_office.services.omo_pipeline --config /etc/myproject/omo_pipeline.json --stop-children
+Restart=on-failure
+RestartSec=30
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=512M
+CPUQuota=100%
+
+[Install]
+WantedBy=default.target
