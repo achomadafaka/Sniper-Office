@@ -79,6 +79,30 @@ def test_the_route_answers_a_position_receipt_or_says_unknown(tmp_path):
     assert gets['/api/office/decisions']({'pos_id': ['abc']}, 5) == dict(state='unknown', reason='markets_ledger_missing')
 
 
+def test_decision_record_joins_long_scanner_skip_ticket(tmp_path, monkeypatch):
+    from test_desk_plugin import call, seat
+
+    t = seat(tmp_path, monkeypatch, role='omo')
+    pool = '0xf17fd8021b88e68b5857be760531630cca9eddec27e447144f291ed3ac7cbead'
+    ticket = f'office:gecko:sui:{pool}:1795706879'
+    path = tmp_path / 'desk.db'
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.executescript(J.SCHEMA)
+        conn.execute("""INSERT INTO desk_tickets(ticket_id,network_id,mint,pool,stage,verdict,reason,ts,inputs_json)
+                        VALUES(?,'sui','mint',?,'hard_filter','SKIP','rug_rail:liquidity_usd',
+                               '2026-11-26T15:27:59+00:00','{}')""", (ticket, pool))
+    _, doc = call(t, 'decision_record', decision='skip', reason='thin pool', ticket_id=ticket)
+    assert doc['state'] == 'recorded'
+    _, limited = call(t, 'decision_record', decision='skip', reason='test', signal_id='s' * 81)
+    assert limited['reason'] == 'ticket_or_signal_required'
+    page = DC.page(office_db=t.db_path, ledgers=[], seals_path=str(tmp_path / 'none.db'),
+                   j7_db=None, desk_db=str(path), now=1795707000, roles={t.actor: 'omo'})
+    [row] = page['tickets']['rows']
+    assert (row['ticket_id'], row['verdict'], row['decision'], row['decision_reason']) == (
+        ticket, 'SKIP', 'skipped', 'thin pool',
+    )
+
+
 def test_a_recorded_skip_shows_beside_its_ticket_and_signal_but_never_over_an_order(tmp_path, monkeypatch):
     # omo wrote its copy/skip choices only in its notebook, so the floor said "No omo decision recorded".
     import sys
