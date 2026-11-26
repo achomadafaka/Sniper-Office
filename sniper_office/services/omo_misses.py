@@ -48,6 +48,8 @@ def _reviews(cycle):
         key = _identity(row)
         if row.get('status') == 'pass':
             review[key] = (row, 'pass', row.get('reason') or 'model_pass')
+        elif row.get('status') in ('buying', 'stalking'):
+            review[key] = (row, 'dossier', row.get('reason') or 'model_call')
     for key, row in orders.items():
         if row.get('state') in ('refused', 'unknown'):
             review[key] = (row, 'refusal', row.get('reason') or 'order_unavailable')
@@ -66,6 +68,8 @@ def _reviews(cycle):
             at = None
         at = at or cycle['at']
         pool = row.get('pool') or obs.get('pool')
+        if decision == 'dossier' and not CH.valid_address(pool):
+            continue
         observed, price = obs.get('price_at'), obs.get('price_usd')
         baseline = _mark(at)
         if (pool and CH.same_address(pool, obs.get('pool')) and type(observed) in (int, float)
@@ -73,7 +77,8 @@ def _reviews(cycle):
             baseline = _mark(at, price=price, at=observed, source='cycle_market')
         yield dict(cycle_id=cycle['id'], network=network, mint=mint, pool=pool,
                    symbol=row.get('symbol') or obs.get('symbol'), at=at, decision=decision, reason=reason,
-                   baseline=baseline, marks={key: _mark(at + delay) for key, delay in HORIZONS.items()}, missed=False)
+                   baseline=baseline, marks={key: _mark(at + delay) for key, delay in HORIZONS.items()
+                                             if decision != 'dossier' or key != '4h'}, missed=False)
 
 
 def sync(conn, now):
@@ -166,7 +171,7 @@ def sample(conn, paths, now, fetch):
                 if mark['state'] == 'pending' and mark['due_at'] <= now:
                     row['marks'][label] = _observe(dbs, row, mark, now, read_pair)
             returns = [mark['return_pct'] for mark in row['marks'].values() if mark['return_pct'] is not None]
-            row['missed'] = any(value > 50 for value in returns)
+            row['missed'] = row['decision'] != 'dossier' and any(value > 50 for value in returns)
             pending = [max(mark['due_at'], now + 30) for mark in (row['baseline'], *row['marks'].values())
                        if mark['state'] == 'pending']
             with conn:
@@ -176,6 +181,7 @@ def sample(conn, paths, now, fetch):
 
 def memories(conn, now):
     rows = conn.execute("""SELECT payload FROM omo_reviews WHERE at BETWEEN ? AND ?
+                           AND json_extract(payload,'$.decision')!='dossier'
                            AND json_extract(payload,'$.missed')=1 ORDER BY id DESC LIMIT 12""",
                         (now - 86400, now)).fetchall()
     notes = []
@@ -197,7 +203,8 @@ def recent(path, *, limit=20, before_id=None):
         return dict(base, state='unknown', reason='pipeline_db_missing')
     try:
         with closing(C.ro(path)) as conn:
-            rows = conn.execute('SELECT id,payload FROM omo_reviews WHERE (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?',
+            rows = conn.execute("""SELECT id,payload FROM omo_reviews WHERE (? IS NULL OR id<?)
+                                   AND json_extract(payload,'$.decision')!='dossier' ORDER BY id DESC LIMIT ?""",
                                 (before_id, before_id, limit + 1)).fetchall()
         return dict(base, state='known', misses=[dict(json.loads(raw), id=id) for id, raw in rows[:limit]],
                     next_before_id=rows[limit - 1][0] if len(rows) > limit else None)

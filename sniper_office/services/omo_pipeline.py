@@ -263,7 +263,7 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None):
     return receipts
 
 
-def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, j7_db=None):
+def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, j7_db=None, ledger_db=None):
     now = clock()
     conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_dossiers.SCHEMA)
     omo_dossiers.sync(conn, now)
@@ -307,7 +307,7 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
             for row in candidates
         ]
         doc['thinking_at'] = clock()
-        package['coin_dossiers'] = omo_dossiers.read(conn, candidates, doc['thinking_at'])
+        package['coin_dossiers'] = omo_dossiers.read(conn, candidates, doc['thinking_at'], ledger_db=ledger_db)
         doc['evidence_receipts'] = evidence_receipts(candidates, package['coin_dossiers'], doc['thinking_at'],
                                                      trader_flow(j7_db, candidates, doc['thinking_at']))
         _save(conn, doc)
@@ -402,13 +402,13 @@ def main():
                 if full_look_first(triggers, stalk_row, now, poll):
                     report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers),
                                    reason=runtime.reason, place=runtime.place, triggers=triggers,
-                                   j7_db=runtime.paper.get('j7_db'))
+                                   j7_db=runtime.paper.get('j7_db'), ledger_db=runtime.paper.get('ledger_db'))
                 elif stalk_row:
                     trigger = dict(kind='stalk', stalk_id=stalk_row['id'], network=stalk_row['network'],
                                    mint=stalk_row['mint'], pool=stalk_row['pool'], symbol=stalk_row['symbol'])
                     report = cycle(conn, gather=lambda at: runtime.gather_stalk(stalk_row, at),
                                    reason=runtime.reason, place=runtime.place, triggers=[trigger],
-                                   system=omo_stalks.SYSTEM, stalk=True)
+                                   system=omo_stalks.SYSTEM, stalk=True, ledger_db=runtime.paper.get('ledger_db'))
                 if report:
                     omo_stalks.sync(conn, time.time())
                     print(_json({key: report[key] for key in ('id', 'state', 'screen_count', 'screen_counts_by_chain', 'model')}), flush=True)

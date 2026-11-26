@@ -50,3 +50,37 @@ def test_dossiers_have_a_separate_budget_in_both_prompt_modes(monkeypatch):
     monkeypatch.setattr(R, 'PROMPT_BYTES', base_bytes)
     assert json.loads(R.bounded_prompt(package))['coin_dossiers'] == dossiers
     assert json.loads(R.bounded_prompt(dict(package, follow_up={})))['coin_dossiers'] == dossiers
+
+
+def test_dossier_hydrates_marks_and_verified_order_and_stalk_outcomes(tmp_path):
+    from sniper_office.services import omo_dossiers as D, omo_misses as M
+
+    db = sqlite3.connect(':memory:')
+    db.executescript(P.SCHEMA + M.SCHEMA + D.SCHEMA)
+    ledger = tmp_path / 'paper.db'
+    with sqlite3.connect(ledger) as c:
+        c.execute('CREATE TABLE request_outcomes(request_id,kind,outcome,reason,at)')
+        c.execute("INSERT INTO request_outcomes VALUES('req','order','filled',NULL,1010)")
+    mint, pool = ('0x' + x * 40 for x in 'ab')
+    coin = dict(network='base', mint=mint, pool=pool, symbol='X', price_usd=1, price_at=1000)
+
+    def insert(i, at, status, **fields):
+        doc = dict(id=i, at=at, state='completed', completed_at=at,
+                   candidate_observations=[coin], verdicts=[dict(coin, status=status, entry='breakout')], **fields)
+        db.execute('INSERT INTO cycles VALUES(?,?,?)', (i, at, json.dumps(doc)))
+
+    insert(1, 1000, 'stalking', stalk_updates=[dict(coin, id=7, entry='breakout', expires_at=4600)])
+    insert(2, 1005, 'buying', triggers=[dict(kind='stalk', stalk_id=7)],
+           orders=[dict(coin, state='queued', request_id='req')])
+    insert(3, 1011, 'buying', orders=[dict(coin, state='refused', reason='omo_gate:buy_pressure')])
+    M.sync(db, 1011)
+    D.sync(db, 1011)
+    assert D.read(db, [coin], 1009, ledger_db=ledger)[0]['calls'][0]['outcome']['order']['state'] == 'queued'
+    M.sample(db, [], 1905, lambda **_: (dict(pair=pool, price_usd=1.25), 1905, None))
+    M.sample(db, [], 4731, None)
+    refused, filled, stalk = D.read(db, [coin], 4731, ledger_db=ledger)[0]['calls']
+    assert refused['outcome']['order']['rule'] == 'buy_pressure'
+    assert filled['outcome']['order']['state'] == 'filled'
+    assert stalk['outcome']['stalk']['entry_hit'] is True
+    assert stalk['outcome']['price_change_pct']['15m']['return_pct'] == 25
+    assert stalk['outcome']['price_change_pct']['60m'] == dict(return_pct=None, reason='price_observation_missing')

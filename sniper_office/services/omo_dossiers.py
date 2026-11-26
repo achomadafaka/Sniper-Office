@@ -1,8 +1,11 @@
 """Bounded per-token decision history from the Omo journal."""
+from contextlib import ExitStack, closing
 import json
 import math
+import sqlite3
 
 from ..desk import chains as CH
+from ..markets import common as C
 
 RETENTION = 90 * 86400
 KEEP = 5
@@ -13,6 +16,7 @@ CREATE TABLE IF NOT EXISTS omo_dossiers(
 );
 CREATE INDEX IF NOT EXISTS omo_dossiers_at ON omo_dossiers(at);
 CREATE TABLE IF NOT EXISTS omo_dossier_cursor(last_cycle INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS omo_dossier_cycles_at ON cycles(at);
 '''
 
 
@@ -105,7 +109,89 @@ def _later(entry, current, pool, now):
     return None
 
 
-def read(conn, candidates, now):
+def _price_outcome(entry, review, now):
+    marks = {}
+    for label, key, delay in (('15m', '15m', 900), ('60m', '1h', 3600)):
+        mark = (review or {}).get('marks', {}).get(key, {})
+        at = mark.get('at')
+        value = mark.get('return_pct')
+        if at is not None and at <= now and value is not None:
+            marks[label] = dict(return_pct=value, reason=None)
+            continue
+        reason = ('exact_pool_unavailable' if not entry.get('pool') else
+                  'horizon_pending' if now < entry['at'] + delay else
+                  mark.get('reason') or ('baseline_price_missing' if at is not None and at <= now else
+                                         'mark_pending' if mark else 'review_unavailable'))
+        marks[label] = dict(return_pct=None, reason=reason)
+    return marks
+
+
+def _order_outcome(entry, ledger, now):
+    order = entry.get('order') or {}
+    state, reason = order.get('state', 'unknown'), order.get('reason', 'order_receipt_missing')
+    if state == 'queued':
+        reason = 'awaiting_fill_receipt' if ledger is not None else 'paper_ledger_unavailable'
+        if ledger is not None and order.get('request_id'):
+            try:
+                row = ledger.execute("""SELECT outcome,reason FROM request_outcomes
+                                        WHERE request_id=? AND kind='order' AND at<=?""",
+                                     (order['request_id'], now)).fetchone()
+                if row:
+                    state, reason = row
+            except sqlite3.Error:
+                reason = 'paper_ledger_unavailable'
+    prefix, _, rule = (reason or '').partition(':')
+    gate = (rule if prefix in ('omo_gate', 'rug_rail', 'rug_check_unknown', 'kill') else
+            'blacklist' if prefix == 'blacklisted' else reason) if state == 'refused' else None
+    return dict(state=state, reason=reason, rule=gate)
+
+
+def _stalk_outcome(conn, entry, identity, now):
+    row = conn.execute('SELECT payload FROM cycles WHERE id=?', (entry['cycle_id'],)).fetchone()
+    cycle = json.loads(row[0]) if row else {}
+    stalk = next((x for x in cycle.get('stalk_updates', [])
+                  if _identity(x) == identity and CH.same_address(x.get('pool'), entry.get('pool'))
+                  and x.get('entry') == entry.get('entry')), {})
+    if not stalk.get('id') or not stalk.get('expires_at'):
+        return dict(entry_hit=None, reason=stalk.get('last_reason') or 'stalk_receipt_missing')
+    expires = stalk['expires_at']
+    checked = False
+    for raw, in conn.execute("""SELECT c.payload FROM cycles c
+                                 WHERE c.id>? AND c.at BETWEEN ? AND ? AND EXISTS (
+                                     SELECT 1 FROM json_each(c.payload,'$.triggers') t
+                                     WHERE json_extract(t.value,'$.kind')='stalk'
+                                     AND json_extract(t.value,'$.stalk_id')=?)
+                                 ORDER BY c.id""",
+                             (entry['cycle_id'], entry['at'], min(now, expires), stalk['id'])):
+        check = json.loads(raw)
+        if check.get('state') != 'completed' or (check.get('completed_at') or check['at']) > min(now, expires):
+            continue
+        verdict = next((v for v in check.get('verdicts', [])
+                        if _identity(v) == identity and CH.same_address(v.get('pool'), entry.get('pool'))), {})
+        status = verdict.get('status')
+        if status == 'buying':
+            return dict(entry_hit=True, reason='buying_call', cycle_id=check['id'])
+        if status == 'pass':
+            return dict(entry_hit=False, reason='stalk_closed_without_buying')
+        checked |= status == 'stalking'
+    if now < expires:
+        return dict(entry_hit=None, reason='stalk_pending')
+    return dict(entry_hit=False if checked else None,
+                reason='no_buying_observed_before_expiry' if checked else 'no_graded_stalk_check')
+
+
+def read(conn, candidates, now, *, ledger_db=None):
+    with ExitStack() as stack:
+        ledger = None
+        if ledger_db:
+            try:
+                ledger = stack.enter_context(closing(C.ro(ledger_db)))
+            except (OSError, sqlite3.Error):
+                pass
+        return _read(conn, candidates, now, ledger)
+
+
+def _read(conn, candidates, now, ledger):
     dossiers = []
     for candidate in candidates:
         identity = _identity(candidate)
@@ -115,7 +201,9 @@ def read(conn, candidates, now):
         calls = []
         for raw, review in conn.execute('''SELECT d.payload, r.payload FROM omo_dossiers d
                                            LEFT JOIN omo_reviews r ON r.cycle_id=d.cycle_id
-                                           AND r.network=d.network AND r.mint=?
+                                           AND r.network=d.network AND (r.mint=? OR
+                                               (substr(d.mint,1,2)='0x' AND instr(d.mint,'::')=0
+                                                AND lower(r.mint)=d.mint))
                                            WHERE d.network=? AND d.mint=? AND d.at BETWEEN ? AND ?
                                            ORDER BY d.cycle_id DESC LIMIT ?''',
                                         (candidate['mint'], *identity, now - RETENTION, now, KEEP)):
@@ -123,12 +211,20 @@ def read(conn, candidates, now):
             later = _later(entry, current, candidate.get('pool'), now)
             if later:
                 entry['later'] = later
-            if review:
-                payload = json.loads(review)
+            payload = json.loads(review) if review else None
+            if payload and not CH.same_address(entry.get('pool'), payload.get('pool')):
+                payload = None
+            if payload:
                 marks = {key: mark['return_pct'] for key, mark in payload['marks'].items()
                          if mark.get('at') is not None and mark['at'] <= now and mark.get('return_pct') is not None}
-                if marks and CH.same_address(entry['pool'], payload.get('pool')):
+                if marks:
                     entry['review_returns_pct'] = marks
+            outcome = dict(price_change_pct=_price_outcome(entry, payload, now))
+            if entry['status'] == 'buying':
+                outcome['order'] = _order_outcome(entry, ledger, now)
+            elif entry['status'] == 'stalking':
+                outcome['stalk'] = _stalk_outcome(conn, entry, identity, now)
+            entry['outcome'] = outcome
             calls.append(entry)
         if calls:
             dossiers.append(dict(network=identity[0], mint=identity[1], calls=calls))
