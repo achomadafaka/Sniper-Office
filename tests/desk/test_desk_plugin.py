@@ -281,3 +281,8 @@ def test_order_tool_descriptions_name_every_order_seat():
     from sniper_office.desk import TOOLS
     text = {t[1]: t[2] for t in TOOLS}
     assert all('Scout' in text[n] and 'Judges only' not in text[n] for n in ('paper_order', 'paper_exit', 'order_review', 'book_view'))
+
+
+def test_omo_trades_its_own_coin_book():
+    from sniper_office.desk import paper as D
+    assert 'omo' in D.ORDER_ROLES and 'omo' in D.RESULTS_ROLES and 'omo' in D.BOOK_ROLES and 'omo' not in D.TPSL_ROLES

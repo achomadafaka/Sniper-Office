@@ -14,13 +14,13 @@ import uuid
 from .. import clock as K
 from ..seat_tools import MAX_OUTPUT, result
 from . import market as M, ticks as TK
-from . import cluster_watch as CW, omo as OMO, seals as SL
+from . import cluster_watch as CW, fomo_reader as FR, omo as OMO, seals as SL
 from .rugrails import RUG_DEFAULTS, rug_numbers, rug_refusal
 
 MAX_SHEET = 48000
 RESULTS_MAX = 60
 FEED_MAX = 50
-ORDER_ROLES = ('judge', 'judge_gpt', 'copy_desk', 'scout')   # scout trades the coin desk since the slim office (2026-11-26)
+ORDER_ROLES = ('judge', 'judge_gpt', 'copy_desk', 'scout', 'omo')   # scout trades the coin desk since the slim office; omo has its own book omo-1 (2026-11-26)
 TPSL_ROLES = ('copy_desk',)   # these seats must state both a stop and a take-profit on every order
 RESULTS_ROLES = ('head',) + ORDER_ROLES
 BOOK_ROLES = ('head',) + ORDER_ROLES
@@ -673,7 +673,12 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
             return refused(hit[0], **hit[1])
         o = (policy or {}).get('omo')
         if isinstance(o, dict) and o.get('gate') is True and type(o.get('since')) in (int, float) and (_now(tools) or tools.clock()) >= o['since']:   # omo's fixed entry rules, after the rug rails
-            rules = OMO.entry_rules((rug_seen or {}).get('omo') or {})
+            heat, heat_at, heat_why = None, None, 'not_solana'
+            if (network_id or 'solana') == 'solana':   # host-computed crowd heat, read only after the rug rails passed; the seat never supplies it
+                reader = FR.reader_for_config(tools.cfg)
+                heat, heat_at, heat_why = reader.score_for_order(mint, _now(tools) or tools.clock()) if reader is not None else (None, None, 'fomo_reader_unconfigured')
+            rug_seen = dict(rug_seen or {}, fomo=dict(score=heat, fetched_at=heat_at, reason=heat_why))
+            rules = OMO.entry_rules(dict((rug_seen or {}).get('omo') or {}, fomo=heat))
             gate_results += [dict(r, rule='omo') for r in rules]
             failed = next((r for r in rules if not r['pass']), None)
             if failed:
