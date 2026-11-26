@@ -40,7 +40,9 @@ def test_gate_rotation_rate_cache_and_redaction(tmp_path):
 
     def request(url, headers, body=None):
         calls.append(url)
+        assert headers['user-agent'].startswith('Mozilla/5.0')
         if url == F.SESSIONS:
+            assert headers['privy-client'] == 'react-auth:2.28.1'
             assert body == {'refresh_token': 'test-refresh'}
             now[0] += 7
             return 200, dict(token='test-access', refresh_token='next-refresh')

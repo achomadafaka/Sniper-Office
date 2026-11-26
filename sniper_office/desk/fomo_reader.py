@@ -42,6 +42,8 @@ from . import seals
 NAME = 'fomo_theses'
 ENV_KEY = 'FOMO_PRIVY_REFRESH_TOKEN'
 APP_ID = 'cm6h485o300n3zj9yl6vpedq7'
+BROWSER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+              '(KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36')
 SESSIONS = 'https://auth.privy.io/api/v1/sessions'
 THESES = 'https://prod-api.fomo.family/feed/token/thesis'
 CHAIN = 1399811149
@@ -165,6 +167,7 @@ class Reader:
         if self.access_token and now < self.expires_at:
             return self.access_token, refresh
         status, doc = self.request(SESSIONS, {'content-type': 'application/json', 'privy-app-id': APP_ID,
+                                             'privy-client': 'react-auth:2.28.1', 'user-agent': BROWSER_UA,
                                              'origin': 'https://fomo.family', 'referer': 'https://fomo.family/'},
                                    {'refresh_token': refresh})
         if status != 200 or not isinstance(doc, dict):
@@ -213,6 +216,7 @@ class Reader:
             self.next_read = self.timer() + 10
             status, data = self.request(THESES + '?' + params,
                                         {'authorization': 'Bearer ' + access, 'accept': 'application/json',
+                                         'user-agent': BROWSER_UA,
                                          'origin': 'https://fomo.family', 'x-supported-chains': str(CHAIN)})
             if status == 429:
                 self.next_read = self.timer() + 60
