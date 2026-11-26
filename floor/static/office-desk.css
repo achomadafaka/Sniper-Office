@@ -821,6 +821,12 @@
 .od-target-pips { display: flex; gap: 2px; }
 .od-target-pips i { width: 8px; height: 6px; border: 1px solid #9bb5a6; border-radius: 1px; }
 .od-target-pips .od-pip-done { background: #a9e897; border-color: #a9e897; }
+.od-proof-decision { padding: 8px; border: 1px solid #54736c; margin-block: 8px; overflow-wrap: anywhere; }
+.od-proof-decision summary { cursor: pointer; }
+.od-proof-decision summary strong { margin-inline-end: 8px; }
+.od-proof-decision summary time { margin-inline-start: 8px; }
+.od-proof-good { color: #a9e897; }
+.od-proof-bad { color: #ffa898; }
 .od-game-speech {
   width: 100%; margin: 0 !important; padding: 4px 5px; border: 1px solid #9ab7a4; border-radius: 4px;
   background: #def0df; color: #172a2c; text-align: center; font-size: 13px; line-height: 16px;

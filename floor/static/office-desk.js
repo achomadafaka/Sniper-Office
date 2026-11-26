@@ -394,8 +394,138 @@
     journal.addEventListener('click', () => renderBookRecords(paperBooks(true),
       drawer('Paper desk', () => pnl.querySelector('[data-game-journal]'))));
     buttons.append(journal);
+    if (activeRoles().has('scout')) {
+      const proof = el('button', 'Coin desk proof');
+      proof.type = 'button';
+      proof.dataset.coinProof = 'true';
+      proof.addEventListener('click', openProof);
+      buttons.append(proof);
+    }
     pnl.replaceChildren(tiles, buttons);
     if (!books.length) pnl.prepend(el('p', 'Waiting for the paper ledgers.'));
+  }
+  function proofDecision(row) {
+    const entry = el('details', null, 'od-proof-decision');
+    const seal = row.seal ?? {};
+    const state = seal.verification?.state;
+    const verified = state === 'verified';
+    const status = {
+      verified: 'Verified local SHA-256', tampered: 'Seal mismatch', missing: 'Seal missing',
+    }[state] ?? 'Verification unavailable';
+    const summary = el('summary');
+    summary.append(el('strong', [row.network_id, row.mint].filter(Boolean).join(' · ') || 'Decision ' + row.decision_id),
+      el('span', status, verified ? 'od-proof-good' : 'od-proof-bad'));
+    if (Number.isFinite(row.at)) summary.append(clock(row.at));
+    entry.append(summary);
+    const read = value => typeof value === 'string' ? value.replaceAll('_', ' ') : '';
+    const line = (label, value, tag = 'span') => {
+      if (value == null || value === '') return;
+      const field = el('p', label + ' ');
+      field.append(el(tag, value));
+      entry.append(field);
+    };
+
+    const body = state === 'tampered' ? null : seal.preimage;
+    const plan = body?.request?.detail?.plan;
+    line('Decision', read(body?.verdict));
+    line('Thesis', plan?.thesis);
+    line('Invalidation', plan?.disproof);
+    line('Exit plan', plan?.exit_plan);
+    line('Entry reason', body?.request?.reason);
+    if (!body) line('Decision record', 'Unavailable');
+    if (Array.isArray(body?.gate_results) && body.gate_results.length) {
+      entry.append(el('h4', 'Gate results'));
+      const gates = el('ul');
+      for (const gate of body.gate_results) {
+        const result = gate.pass === true ? 'Pass' : gate.pass === false ? 'Fail' : 'Unavailable';
+        gates.append(el('li', [read(gate.id) || 'Gate', result, read(gate.detail)].filter(Boolean).join(' · ')));
+      }
+      entry.append(gates);
+    } else if (body) line('Gate results', 'No gates recorded');
+    line('Seal SHA-256', seal.sha256, 'code');
+    line('Seal nonce', seal.nonce, 'code');
+    line('Verification', verified
+      ? (seal.verification.scope === 'record_and_request' ? 'Local seal and linked request' : 'Local decision record')
+      : read(seal.verification?.reason));
+
+    const fill = row.fill;
+    entry.append(el('h4', 'Paper fill'));
+    if (fill?.state === 'known') {
+      line('Order', fill.order_id);
+      line('Entry price', amount(fill.entry_price_usd, fill.entry_price_usd < 1 ? 8 : 2));
+      line('Paper spend', amount(fill.spend_usd));
+      line('Costs', amount(fill.costs_usd));
+      if (Number.isFinite(fill.filled_at)) line('Filled', localClock(fill.filled_at));
+      if (Number.isFinite(fill.closed_at)) line('Closed', localClock(fill.closed_at));
+      line('Exit proceeds', amount(fill.exit_usd));
+      line('Exit reason', read(fill.exit_reason));
+      if ([fill.exit_usd, fill.spend_usd, fill.costs_usd].every(Number.isFinite)) {
+        line('Realized P&L', amount(fill.exit_usd - fill.spend_usd - fill.costs_usd));
+      }
+    } else entry.append(el('p', fill?.state === 'absent' ? 'No paper fill' : 'Paper fill unavailable'));
+    const outcome = row.outcome;
+    const disposition = outcome?.state === 'known' ? read(outcome.outcome)
+      : ({pending: 'Pending', not_queued: 'Not queued', absent: 'No outcome recorded'})[outcome?.state];
+    line('Outcome', [disposition || 'Unavailable', read(outcome?.reason),
+      Number.isFinite(outcome?.at) ? localClock(outcome.at) : ''].filter(Boolean).join(' · '));
+
+    const fomo = row.fomo;
+    entry.append(el('h4', 'Fomo holder theses'));
+    if (fomo?.state === 'known' && Array.isArray(fomo.theses)) {
+      for (const thesis of fomo.theses) line('Thesis', typeof thesis === 'string' ? thesis : thesis?.text);
+      if (!fomo.theses.length) entry.append(el('p', 'No holder theses recorded'));
+    } else entry.append(el('p', fomo?.reason === 'login_required' ? 'Sign in to Fomo to read holder theses.' : 'Holder theses unavailable.'));
+    try {
+      const url = new URL(fomo?.url);
+      if (url.origin === 'https://fomo.family' && !url.username && !url.password && url.pathname.startsWith('/tokens/')) {
+        const link = el('a', 'Open coin on Fomo');
+        link.href = url.href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        entry.append(link);
+      }
+    } catch {}
+    return entry;
+  }
+  async function openProof() {
+    const panel = drawer('Coin desk proof', () => pnl.querySelector('[data-coin-proof]'));
+    const status = el('p');
+    status.setAttribute('role', 'status');
+    const rows = el('div');
+    const more = el('button', 'Load older decisions');
+    more.type = 'button';
+    let before = null;
+    const load = async () => {
+      more.disabled = true;
+      status.textContent = 'Loading paper decisions…';
+      try {
+        const query = new URLSearchParams({limit: '10'});
+        if (before !== null) query.set('before', String(before));
+        const response = await fetch('/api/office/proof?' + query, {cache: 'no-store', signal: AbortSignal.timeout(8000)});
+        const page = response.ok ? await response.json() : null;
+        if (!panel.isConnected || !seatDialog.open) return;
+        if (page?.reason === 'operator_view_only') {
+          status.textContent = 'Proof is available in the local operator view.';
+          more.hidden = true;
+          return;
+        }
+        if (page?.state !== 'known' || !Array.isArray(page.rows)) throw new Error('Proof unavailable');
+        rows.append(...page.rows.map(proofDecision));
+        status.textContent = rows.childElementCount ? '' : 'No sealed paper decisions recorded.';
+        before = page.rows.length && Number.isSafeInteger(page.next_before) && page.next_before > 0
+          && (before === null || page.next_before < before) ? page.next_before : null;
+        more.hidden = before === null;
+        more.textContent = 'Load older decisions';
+      } catch {
+        status.textContent = before === null ? 'Paper decision proof is unavailable.' : 'Older decisions could not be loaded.';
+        more.textContent = 'Retry';
+      } finally {
+        more.disabled = false;
+      }
+    };
+    more.addEventListener('click', load);
+    panel.append(el('p', 'Paper decisions · Local SHA-256 verification'), rows, status, more);
+    await load();
   }
   function coinTrace(row) {
     if (!row.coin) return null;
