@@ -474,3 +474,12 @@ def test_the_socket_reader_does_the_handshake_auth_pings_and_reads_events_from_a
     th.join(2)
     assert seen == [('connect', None), ('fomo_event', 300), ('tracked_fomo', dict(fomo_users=[]))]
     assert got['connect'] == '40{"token": "T"}' and got['pong'] == '3' and b'Origin: https://example.invalid' in got['req'] and got['req'].split(b'\r\n')[0] == b'GET /wallets/socket.io/?EIO=4&transport=websocket HTTP/1.1'
+
+
+def test_a_ticket_carries_the_traders_tier_stats_and_the_roster_protocol(tmp_path):
+    traders = [dict(TRADERS[0], stats=dict(signals_n=120, median_15m_pct=4.2))] + TRADERS[1:]
+    path = write_json(tmp_path / 'r.json', dict(traders=traders, protocol=dict(max_signal_age_s=15, chase_max_pct=40)))
+    lis = J.Listener(dict(j7_db=str(tmp_path / 'j7.db'), traders_file=str(path)), clock=lambda: NOW)
+    assert lis.handle(0, 'fomo_event', trade()) == 'accepted'
+    ev = json.loads(lis.db.execute('SELECT inputs_json FROM desk_tickets').fetchone()[0])['evidence']
+    assert ev['trader'] == dict(tier='armed', stats=dict(signals_n=120, median_15m_pct=4.2)) and ev['protocol'] == dict(max_signal_age_s=15, chase_max_pct=40)

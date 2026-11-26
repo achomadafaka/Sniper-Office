@@ -211,6 +211,7 @@ class Roster:
     def __init__(self, path=None, traders=None):
         doc = json.loads(Path(path).read_text()) if path else dict(traders=traders or [])
         self.traders = [t for t in doc.get('traders', []) if isinstance(t, dict)]
+        self.protocol = doc.get('protocol') if isinstance(doc.get('protocol'), dict) else None   # the copy protocol's numbers, carried on every ticket for the seat
         self.by_id = {str(t['id']): t for t in self.traders if t.get('id')}
         # A handle is display text anyone can choose: only a trader listed without an id may be matched by it, never one whose id carries a tier or overrides
         self.by_handle = {str(t['handle']).lower(): t for t in self.traders if t.get('handle') and not t.get('id')}
@@ -243,7 +244,7 @@ def decide(sig, cfg, roster, now):
     return True, 'ok', trader
 
 
-def store(db, sig, cfg, trader=None):
+def store(db, sig, cfg, trader=None, protocol=None):
     """Write an accepted signal once, with its ticket (buy or thesis). True when it was new. One transaction: a restart or a replay never writes twice."""
     ticketed = sig['side'] in ('buy', 'thesis')
     ticket = 'j7:' + hashlib.sha256(('%s:%s' % (sig['chain'], sig['signal_id'])).encode()).hexdigest()[:24] if ticketed else None
@@ -255,7 +256,7 @@ def store(db, sig, cfg, trader=None):
         if cur.rowcount == 1 and ticketed:
             ev = dict(network_id=sig['chain'], mint=sig['token'], pool=None, known_at=datetime.fromtimestamp(sig['recv_at'], timezone.utc).isoformat(), checks={}, market=None,
                       signal={k: sig[k] for k in ('signal_id', 'kind', 'trader_id', 'handle', 'side', 'usd', 'price_usd', 'mcap_usd', 'holding_usd', 'symbol', 'tx_ref', 'trade_at', 'recv_at')},
-                      trader=dict(tier=(trader or {}).get('tier')), note='J7 relay of a followed trader; price and size are the relay\'s claim, not a fill. No market snapshot is stored with the ticket: read the live sheet.')
+                      trader=dict(tier=(trader or {}).get('tier'), **({'stats': trader['stats']} if isinstance((trader or {}).get('stats'), dict) else {})), protocol=protocol, note='J7 relay of a followed trader; price and size are the relay\'s claim, not a fill. No market snapshot is stored with the ticket: read the live sheet.')
             db.execute("INSERT OR IGNORE INTO desk_tickets(ticket_id,network_id,mint,pool,stage,verdict,reason,ts,inputs_json) VALUES(?,?,?,NULL,'hard_filter','PASS','j7_signal',?,?)",
                        (ticket, sig['chain'], sig['token'], datetime.fromtimestamp(sig['recv_at'], timezone.utc).isoformat(), json.dumps(dict(evidence=ev), default=str, sort_keys=True)))
         db.execute('COMMIT')
@@ -296,7 +297,7 @@ class Listener:
             self.count('reject:' + why)
             return why
         with self.lock:   # one writer connection shared by the account threads
-            new = store(self.db, sig, self.cfg, trader)
+            new = store(self.db, sig, self.cfg, trader, self.roster.protocol)
         self.count('accepted' if new else 'duplicate')
         if new and self.example is None:
             self.example = {k: sig[k] for k in ('kind', 'chain', 'side', 'usd', 'symbol', 'trade_at', 'recv_at', 'j7_at') if k in sig}
