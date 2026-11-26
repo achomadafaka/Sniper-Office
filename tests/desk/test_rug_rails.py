@@ -93,6 +93,7 @@ def fresh(evidence, holders):
     ev['market']['fetched_at'] = NOW - 10
     ev['market']['pair_created_at_ms'] = (NOW - 4000) * 1000.
     ev['checks']['holders']['holder_count'] = holders
+    ev['checks']['holders']['holder_count_at'] = NOW - 30
     return ev
 
 
@@ -181,3 +182,19 @@ def test_book_policy_read_shows_the_frozen_exit_policy_to_any_seat(tmp_path, mon
     assert j(P.book_policy_read(seat(tmp_path, monkeypatch, role='researcher', cfg={})))['reason'] == 'book_policy_unconfigured'
     Path(cfg['book_policy']).write_text('{')
     assert j(P.book_policy_read(seat(tmp_path, monkeypatch, role='researcher', cfg=cfg)))['reason'] == 'book_policy_unreadable'
+
+
+def test_a_ticket_holder_count_older_than_90_s_is_refetched_and_other_chains_are_not_routed_to_solana(tmp_path, monkeypatch):
+    ev = fresh(real('yaranaika'), 600)
+    ev['checks']['holders']['holder_count_at'] = NOW - 120
+    t, _ = env(tmp_path, monkeypatch, ev, rug={})
+    monkeypatch.setattr(P.CW, 'count_for_order', lambda mint, program, path: (40, None))
+    d = j(P.paper_order(t, 'a', **PLAN))
+    assert d['reason'] == 'rug_rail:holders' and d['value'] == 40                # the stale 600 was not used
+    (tmp_path / 'b').mkdir()
+    rows = [('a', 'bsc', 'mint_a', 'pool_a', '2027-01-15T08:00:00+00:00', json.dumps(dict(evidence=fresh(real('yaranaika'), None))))]
+    cfg = dict(desk_db=desk(tmp_path / 'b' / 'd.db', rows), ledger_db=ledger(tmp_path / 'b' / 'l.db', []),
+               book_policy=write_json(tmp_path / 'b' / 'bp.json', dict(policy=dict(rug_rails={}))))
+    t = seat(tmp_path / 'b', monkeypatch, role='scout', cfg=cfg)
+    monkeypatch.setattr(P.CW, 'count_for_order', lambda *a: pytest.fail('solana counter used for bsc'))
+    assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'rug_check_unknown:holders'

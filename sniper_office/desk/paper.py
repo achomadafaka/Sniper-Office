@@ -486,6 +486,9 @@ def _queued(tools, kind, **fields):
     return request_id
 
 
+HOLDER_COUNT_MAX_AGE_S = 90.
+
+
 def _rug_gate(tools, rails, inputs_json, chain, mint, pool):
     """Hard rug rails on an entry (book policy rug_rails). Returns (refusal or None, numbers seen, pool to record).
     A J7 copy ticket carries no checks: its holder and market evidence is collected now (cluster_watch.j7_order_evidence) and its pool is the one resolved there.
@@ -518,11 +521,15 @@ def _rug_gate(tools, rails, inputs_json, chain, mint, pool):
             snap, _, why = M.read_pair(mint=mint, pool=pool, chain=chain or 'solana')
             if snap is None:
                 return ('rug_check_unknown:market_data', dict(why=why)), None, pool
-        holders = (evidence.get('checks') or {}).get('holders') or {}
-        if r.get('holders_min') is not None and holders.get('holder_count') is None:
+        holders = dict((evidence.get('checks') or {}).get('holders') or {})
+        seen_at = holders.get('holder_count_at')
+        if not (type(seen_at) in (int, float) and 0 <= now - seen_at <= HOLDER_COUNT_MAX_AGE_S):
+            holders['holder_count'] = None   # a count is usable only while fresh (observed within 90 s)
+        if r.get('holders_min') is not None and holders['holder_count'] is None and (chain or 'solana') == 'solana':   # other chains: unknown until their own counter exists
             program = ((evidence.get('checks') or {}).get('token_safety') or {}).get('owner_program')
             count, why = CW.count_for_order(mint, program, store)
-            evidence = dict(evidence, checks=dict(evidence.get('checks') or {}, holders=dict(holders, holder_count=count, holder_count_reason=why)))
+            holders.update(holder_count=count, holder_count_reason=why, holder_count_at=now if count is not None else None)
+        evidence = dict(evidence, checks=dict(evidence.get('checks') or {}, holders=holders))
     stored = CW.entry_checks(store, chain or 'solana', mint, pool, now)
     checks = dict(evidence.get('checks') or {})
     hits = [*((checks.get('blacklist') or {}).get('hits') or []), *stored['blacklist']['hits']]
