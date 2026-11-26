@@ -831,6 +831,45 @@ def _head_mail(office_db, roles, day):
     return _grouped_mail([{'from': 'head', 'to': roles.get(to, to), 'at': at, 'text': _title(text, 4000)} for to, at, text in rows if _finite(at) and isinstance(text, str)])
 
 
+_END = re.compile(r'[.!?](?=\s|$)')
+
+
+def _sentences(text):
+    """Whole sentences only: a leading fragment (starting lower-case or with punctuation) and a trailing unfinished one are cut; text with no sentence end is kept."""
+    text = ' '.join((text or '').split())
+    if not text:
+        return None
+    if re.match(r'[a-z,;:)\]\-]', text) and (m := _END.search(text)) and m.end() < len(text):
+        text = text[m.end():].strip()
+    ends = [m.end() for m in _END.finditer(text)]
+    return text[:ends[-1]] if ends else text
+
+
+def _seat_trail(conn, actor):
+    """Across every session of one seat: newest event time, the current wake's thoughts joined into whole sentences (with the time of the last one), and the newest mail or request."""
+    last = conn.execute('SELECT max(corrected_at) FROM office_v2_events WHERE actor_id=?', (actor,)).fetchone()[0]
+    start = conn.execute("SELECT max(seq) FROM office_v2_events WHERE actor_id=? AND kind='lifecycle' AND text='wake_start'", (actor,)).fetchone()[0] or 0
+    rows = conn.execute("SELECT corrected_at,text FROM office_v2_events WHERE actor_id=? AND kind='thought' AND seq>? AND text IS NOT NULL ORDER BY seq DESC LIMIT 400", (actor, start)).fetchall()[::-1]
+    if not rows:     # between wakes with nothing said yet: the previous wake's words
+        rows = conn.execute("SELECT corrected_at,text FROM office_v2_events WHERE actor_id=? AND kind='thought' AND text IS NOT NULL ORDER BY seq DESC LIMIT 400", (actor,)).fetchall()[::-1]
+    joined, marks = '', []
+    for at, t in rows:
+        joined += t;marks.append((len(' '.join(joined.split())), at))
+    thought = _sentences(joined)
+    if thought and len(thought) > 600:
+        thought = _sentences(thought[-600:].lstrip('.!? ')) if not thought[-600:][0].isupper() else thought[-600:]
+    end = None
+    if thought:
+        flat = ' '.join(joined.split());stop = flat.rfind(thought) + len(thought)
+        end = next((at for n, at in marks if n >= stop), marks[-1][1] if marks else None)
+    mail = conn.execute('SELECT created_at,text FROM office_dm_events WHERE from_actor_id=? ORDER BY seq DESC LIMIT 1', (actor,)).fetchone()
+    ask = conn.execute("SELECT corrected_at,text FROM office_v2_events WHERE actor_id=? AND kind='request' ORDER BY seq DESC LIMIT 1", (actor,)).fetchone()
+    ev = max([dict(kind='mail', at=mail[0], text=_title(mail[1], 600))] if mail else [] + [] or [], key=lambda e: e['at'], default=None)
+    if ask and (ev is None or ask[0] > ev['at']):
+        ev = dict(kind='request', at=ask[0], text=_title(ask[1] or '', 600))
+    return dict(last_activity_at=last, thought=thought, thought_at=end, last_evidence=ev)
+
+
 def desk_now(office_db, seats, roles, mail, requests, layout, *, now, ledgers=(), extra=None):
     """One row per working seat: state, Head's newest assignment and newest TARGET, the seat's newest real product, newest mail/request evidence, and today's counts.
     A count is None when its source is not readable or the seat has no such book; the page says unknown."""
@@ -849,6 +888,18 @@ def desk_now(office_db, seats, roles, mail, requests, layout, *, now, ledgers=()
     except sqlite3.Error:
         mails_known = False
     head_mail = _head_mail(office_db, roles, day)
+    actor_of = {r: a for a, r in roles.items()}
+    trails, asked_today = {}, {}
+    try:
+        with _ro(office_db) as conn:
+            for role in seats:
+                if role not in paused and actor_of.get(role):
+                    trails[role] = _seat_trail(conn, actor_of[role])
+            if _has(conn, 'desk_paper_requests'):
+                for actor, n in conn.execute("SELECT actor_id,count(*) FROM desk_paper_requests WHERE kind='order' AND at>=? GROUP BY 1", (day,)):
+                    asked_today[roles.get(actor, actor)] = n
+    except sqlite3.Error:
+        pass
     rows = []
     for role, s in seats.items():
         if role in paused:
@@ -863,18 +914,18 @@ def desk_now(office_db, seats, roles, mail, requests, layout, *, now, ledgers=()
                 hit = (h := PROSE_TARGET_RE.search(m['text'])) and h.groups()
             if hit:
                 target = dict(count=int(hit[0]), what=hit[1], due=' '.join(hit[2].split()), at=m['at']);break
-        evidence = sorted([dict(kind='mail', at=m['at'], text=m['text']) for m in mail if m['from'] == role][:1] + [dict(kind='request', at=q['at'], text=q['text']) for q in requests if q['seat'] == role][:1],
-                          key=lambda e: e['at'], reverse=True)
+        trail = trails.get(role) or {}
         has_book = role in fill_roles or role in lane_roles
         kinds = dict((counts or {}).get(role, {}))
         fills_today = sum(1 for t, _ in fills.get(role, []) if t >= day)      # ponytail: bounded to the newest 2000 requests and fills; fine at a few hundred a day
         kinds['order'] = kinds.get('order', 0) + fills_today
         rows.append(dict(role=role, status=s['status'] or 'idle', sleep_until=s['sleep_until'], parked_reason=s['parked_reason'], current_tool=s['last_tool'] if s['status'] == 'working' else None,
-                         thought=s['last_thought'], thought_at=s['last_thought_at'],
+                         last_activity_at=trail.get('last_activity_at') or s['last_at'],
+                         thought=trail.get('thought') or _sentences(s['last_thought']), thought_at=trail.get('thought_at') or s['last_thought_at'],
                          assignment=dict(at=to_me[0]['at'], text=to_me[0]['text'], target=target) if to_me else None,
                          last_output=dict(kind=mine[0][0], at=mine[0][1], text=mine[0][2]) if mine else None,
-                         last_evidence=evidence[0] if evidence else None,
-                         today=dict(orders=kinds['order'] if has_book else None,
+                         last_evidence=trail.get('last_evidence'),
+                         today=dict(orders=kinds['order'] if has_book else None, requested=asked_today.get(role, 0) if trails else None,
                                     outputs=sum(n for k, n in kinds.items() if k != 'order') if counts is not None else None,
                                     by_kind={k: n for k, n in kinds.items() if k != 'order'} if counts is not None else None,
                                     mails=sent.get(role, 0) if mails_known else None)))

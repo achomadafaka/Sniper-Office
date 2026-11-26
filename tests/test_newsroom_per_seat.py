@@ -117,3 +117,25 @@ def test_a_prose_target_to_one_seat_counts_and_an_idle_seat_says_idle(tmp_path):
     rows = {x['role']: x for x in doc['desk_now']['seats']}
     assert rows['researcher']['assignment']['target'] == dict(count=1, what='registration-ready strategy for rates', due='23:59 UTC', at=demo.NOW - 20)
     assert all(r['status'] in ('working', 'sleeping', 'parked', 'idle') for r in rows.values())
+
+
+def test_desk_now_reads_activity_evidence_and_thought_across_sessions(tmp_path):
+    office, quota = demo.build(tmp_path)
+    import sqlite3
+    conn = sqlite3.connect(office, isolation_level=None)
+    # the researcher's newest work happened in an older session (incarnation 1); the roster says incarnation 2
+    E.record_event(conn, epoch_id='first-run', actor_id=RESEARCHER, generation=1, incarnation=1, at=demo.NOW - 45, kind='lifecycle', text='wake_start', refs=dict(type='mail', wake_id='w-old'))
+    for i, t in enumerate((', saved the notes and ended', ' the wake. Next I check the filing.', ' Then I', ' mail')):
+        E.record_event(conn, epoch_id='first-run', actor_id=RESEARCHER, generation=1, incarnation=1, at=demo.NOW - 40 + i, kind='thought', text=t)
+    E.seat_dm(conn, from_actor=RESEARCHER, from_generation=1, from_incarnation=1, to_actor_id=HEAD, text='Filing summarised.', now=demo.NOW - 30)
+    E.record_event(conn, epoch_id='first-run', actor_id=RESEARCHER, generation=1, incarnation=1, at=demo.NOW - 20, kind='tool_call', text='brain_read', refs=dict(tool='brain_read'))
+    doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=LAYOUT)
+    r = {x['role']: x for x in doc['desk_now']['seats']}['researcher']
+    assert r['last_activity_at'] == demo.NOW - 20
+    assert r['last_evidence'] == dict(kind='mail', at=demo.NOW - 30, text='Filing summarised.')
+    assert r['thought'] == 'Next I check the filing.' and r['thought_at'] == demo.NOW - 39
+
+
+def test_complete_sentences_drops_a_leading_and_a_trailing_fragment():
+    assert V._sentences(', saved it. Next I check. Then I') == 'Next I check.'
+    assert V._sentences('All done.') == 'All done.' and V._sentences('no stop at all') == 'no stop at all' and V._sentences('') is None
