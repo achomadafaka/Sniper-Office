@@ -1022,3 +1022,9 @@ circle.od-series-price { fill: #8de1f5; }
 .od-rail-key::before { content: ""; display: inline-block; width: 10px; border-top: 1px dashed currentColor; margin-inline-end: 4px; vertical-align: middle; }
 .od-fill-key { color: #fff2cf; }
 .od-position-status { font-size: 13px; margin: 0; color: #bfd4cb; }
+
+.od-omo-latest-cycle { display: grid; gap: 3px; padding-top: 5px; font-size: 13px; overflow-wrap: anywhere; }
+.od-omo-latest-cycle > span:first-child { color: #f6e8bf; font-weight: 650; }
+.od-omo-verdicts { display: flex; flex-wrap: wrap; gap: 3px; }
+.od-omo-verdicts:empty { display: none; }
+.od-omo-record { border-inline-start: 2px solid #557674; padding-inline-start: 8px; margin-block: 8px; }
