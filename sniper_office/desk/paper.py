@@ -547,7 +547,6 @@ def omo_inputs(market, now):
 
 
 HOLDER_COUNT_MAX_AGE_S = 90.
-FOMO_CHAINS = ('solana',)   # chains the crowd-heat reader covers
 
 
 def _rug_gate(tools, rails, inputs_json, chain, mint, pool):
@@ -675,13 +674,11 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
         o = (policy or {}).get('omo')
         if isinstance(o, dict) and o.get('gate') is True and type(o.get('since')) in (int, float) and (_now(tools) or tools.clock()) >= o['since']:   # omo's fixed entry rules, after the rug rails
             net = network_id or 'solana'
-            heat, heat_at, heat_why = None, None, 'not_applicable:' + net
-            if net in FOMO_CHAINS:   # host-computed crowd heat, read only after the rug rails passed; the seat never supplies it
-                reader = FR.reader_for_config(tools.cfg)
-                heat, heat_at, heat_why = reader.score_for_order(mint, _now(tools) or tools.clock()) if reader is not None else (None, None, 'fomo_reader_unconfigured')
+            reader = FR.reader_for_config(tools.cfg)   # host-computed crowd heat, read only after the rug rails passed; the seat never supplies it
+            heat, heat_at, heat_why = reader.score_for_order(mint, _now(tools) or tools.clock(), network=net) if reader is not None else (None, None, 'fomo_reader_unconfigured')
             rug_seen = dict(rug_seen or {}, fomo=dict(score=heat, fetched_at=heat_at, reason=heat_why))
             rules = OMO.entry_rules(dict((rug_seen or {}).get('omo') or {}, fomo=heat))
-            if net not in FOMO_CHAINS:   # fomo does not cover this chain: crowd heat is skipped and says so, instead of refusing every order here
+            if heat is None and heat_why == 'unsupported_network':   # fomo does not cover this chain: crowd heat is skipped and says so, instead of refusing every order here
                 rules = [dict(r, **{'pass': True, 'detail': 'not_applicable:' + net}) if r['id'] == 'crowd_heat' else r for r in rules]
             gate_results += [dict(r, rule='omo') for r in rules]
             failed = next((r for r in rules if not r['pass']), None)
