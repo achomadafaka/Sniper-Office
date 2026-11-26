@@ -300,3 +300,19 @@ def test_invalid_output_retries_once_and_keeps_redacted_receipts(tmp_path):
     failure = row['model_attempts'][0]['parse_failure']
     assert failure['reason'] == 'json_syntax'
     assert failure['sample'] and secret not in json.dumps(row)
+
+
+def test_prompt_budgets_feed_before_memory_and_reports_drops(monkeypatch):
+    from sniper_office.services import omo_runtime as R
+
+    monkeypatch.setattr(R, 'PROMPT_BYTES', 1200)
+    row = dict(model_symbol='X', required_verdict=True, market=dict(
+        fomo_theses=dict(theses=[dict(text='x' * 500)])),
+        research=dict(text='y' * 100), story_matches=dict(items=['story']), web=dict(text='z' * 100))
+    package = dict(candidates=[row], remember=[dict(note='q' * 500)] * 32)
+    dropped = []
+    document = json.loads(R.bounded_prompt(package, dropped=dropped))
+    assert document['required_verdict_symbols'] == ['X']
+    assert document['candidates'][0]['web'] == row['web']
+    assert document['candidates'][0]['market']['fomo_theses'] == row['market']['fomo_theses']
+    assert 'remember' in dropped

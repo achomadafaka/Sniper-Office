@@ -22,7 +22,7 @@ from .omo_pipeline import BOOK, MODEL
 SYMBOL = re.compile(r'[^\w$.-]', re.UNICODE)
 ACTOR = re.compile(r'[a-zA-Z0-9_-]{1,48}\Z')
 SCREEN_MAX = 16
-PROMPT_BYTES = 24 * 1024
+PROMPT_BYTES = 80 * 1024
 STALK_PROMPT_BYTES = 8 * 1024
 LOG = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ def _compact(value, depth=0):
     return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
-def bounded_prompt(package):
+def bounded_prompt(package, *, dropped=None):
     """Keep every verdict identity and admit optional evidence under a UTF-8 budget."""
     encode = lambda doc: json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
     raw = package['candidates']
@@ -64,13 +64,34 @@ def bounded_prompt(package):
     if len(encode(out).encode()) > PROMPT_BYTES:
         raise ValueError('required_omo_package_too_large')
 
-    def add(target, key, value):
+    def add(target, key, value, path=None):
         target[key] = _compact(value)
         if len(encode(out).encode()) > PROMPT_BYTES:
             del target[key]
+            if dropped is not None:
+                dropped.append(path or key)
             return False
         return True
 
+    if 'positions' in book:
+        add(out['book'], 'positions', book['positions'])
+    for field in ('flow', 'run_up_pct', 'omo_inputs', 'listed_links', 'crowd_heat'):
+        for target, row in zip(out['candidates'], raw):
+            market = row.get('market') or {}
+            if field in market:
+                add(target['market'], field, market[field], f'candidates.{row["model_symbol"]}.market.{field}')
+    for target, row in zip(out['candidates'], raw):
+        market = row.get('market') or {}
+        if 'fomo_theses' in market:
+            add(target['market'], 'fomo_theses', market['fomo_theses'],
+                f'candidates.{row["model_symbol"]}.market.fomo_theses')
+    for field in ('research', 'story_matches', 'web'):
+        for target, row in zip(out['candidates'], raw):
+            if field in row:
+                add(target, field, row[field], f'candidates.{row["model_symbol"]}.{field}')
+    for key in ('copy_signals', 'prior_verdicts'):
+        if key in package:
+            add(out, key, package[key])
     for key in ('triggers', 'remember', 'fills'):
         if key in package:
             values = package[key]
@@ -82,27 +103,13 @@ def bounded_prompt(package):
                     out[key].append(_compact(value))
                     if len(encode(out).encode()) > PROMPT_BYTES:
                         out[key].pop()
+                        if dropped is not None:
+                            dropped.append(key)
                         break
+                if len(values) > 32 and len(out[key]) == 32 and dropped is not None:
+                    dropped.append(key)
             else:
                 add(out, key, values)
-    if 'positions' in book:
-        add(out['book'], 'positions', book['positions'])
-    for field in ('flow', 'run_up_pct', 'omo_inputs', 'listed_links', 'crowd_heat'):
-        for target, row in zip(out['candidates'], raw):
-            market = row.get('market') or {}
-            if field in market:
-                add(target['market'], field, market[field])
-    for key in ('copy_signals', 'prior_verdicts'):
-        if key in package:
-            add(out, key, package[key])
-    for target, row in zip(out['candidates'], raw):
-        market = row.get('market') or {}
-        if 'fomo_theses' in market:
-            add(target['market'], 'fomo_theses', market['fomo_theses'])
-    for field in ('research', 'story_matches', 'web'):
-        for target, row in zip(out['candidates'], raw):
-            if field in row:
-                add(target, field, row[field])
     return encode(out)
 
 
@@ -446,7 +453,8 @@ class Runtime:
         wake_id = uuid.uuid4().hex
         unit = T.UNIT_PREFIX + f'{self.actor}-{wake_id[:12]}'
         try:
-            prompt = bounded_prompt(package)
+            dropped = []
+            prompt = bounded_prompt(package, dropped=dropped)
         except (TypeError, ValueError):
             return dict(reason='model_package_budget_exceeded')
         request = dict(model=MODEL, system=system, deadline_s=self.deadline, prompt=prompt)
@@ -471,7 +479,8 @@ class Runtime:
                                 absolute_ceiling=cfg['absolute_ceiling'], usage_scope=seat_host.scope_for(reply, cfg),
                                 sdk_version=reply.get('sdk_version'), model=MODEL, uncapped=cfg.get('uncapped') is True)
         usage = dict(charged_tokens=receipt.get('used'), absolute_ceiling=cfg['absolute_ceiling'],
-                     counters=receipt.get('counters'), receipt_id=wake_id, prompt_bytes=len(prompt.encode()))
+                     counters=receipt.get('counters'), receipt_id=wake_id, prompt_bytes=len(prompt.encode()),
+                     prompt_dropped_fields=dropped)
         if receipt.get('reason'):
             if receipt['reason'] == 'absolute_ceiling_breach':
                 LOG.warning('omo_absolute_ceiling_breach used=%s ceiling=%s prompt_bytes=%s receipt=%s',
