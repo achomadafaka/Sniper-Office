@@ -129,8 +129,8 @@ def _stamp(value):
         return None
 
 
-def _stored_tickets(tools, now, limit):
-    """(PASS rows in the window, feed stats, None) or (None, None, typed refusal). Freshness is the collector's, not the passes': the newest ticket of any verdict, or the newest coin it first
+def _stored_tickets(tools, now, limit, *, all_verdicts=False, before=None):
+    """(Ticket rows in the window, feed stats, None) or (None, None, typed refusal). Freshness is the collector's, not the passes': the newest ticket of any verdict, or the newest coin it first
     saw (feed_seen), whichever is later. A collector older than feed_stale_s is unknown, not an empty feed; a live collector with no passing ticket is a known empty feed with its counts."""
     path = path_of(tools, 'desk_db')
     if path is None:
@@ -139,7 +139,15 @@ def _stored_tickets(tools, now, limit):
     window = tools.cfg.get('feed_window_s', 3600)
     try:
         with closing(ro(path)) as conn:
-            rows = conn.execute("SELECT ticket_id,mint,pool,ts,substr(inputs_json,1,65536),network_id FROM desk_tickets WHERE stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+            base = 'ticket_id,mint,pool,ts,substr(inputs_json,1,65536),network_id'
+            if all_verdicts:
+                cursor = ' AND id<?' if before is not None else ''
+                args = (before, limit) if before is not None else (limit,)
+                sql = f"SELECT {base},id,verdict,reason FROM desk_tickets WHERE stage='hard_filter'{cursor} ORDER BY id DESC LIMIT ?"
+            else:
+                sql = f"SELECT {base} FROM desk_tickets WHERE stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT ?"
+                args = (limit,)
+            rows = conn.execute(sql, args).fetchall()
             recent = conn.execute("SELECT verdict,reason,ts FROM desk_tickets WHERE stage='hard_filter' ORDER BY id DESC LIMIT 2000").fetchall()
             try:
                 seen = conn.execute('SELECT max(first_seen) FROM feed_seen').fetchone()[0]
@@ -185,39 +193,61 @@ def _holder_count_fields(checks, now):
     return dict(holder_count=holders.get('holder_count') if fresh else None, holder_count_at=seen_at)
 
 
-def feed_list(tools, include_hidden=False):
+def ticket_status(verdict, reason):
+    if verdict == 'PASS':
+        return 'pass'
+    return 'unverified' if reason.startswith(('unknown:', 'rug_check_unknown:')) else 'skip'
+
+
+def feed_list(tools, include_hidden=False, before=None):
     role = role_of(tools)
     if role is None:
         return refused('seat_not_in_epoch')
+    all_verdicts = role == 'omo'
+    if before is not None and (not all_verdicts or type(before) is not int or not 1 <= before < 2**63):
+        return refused('invalid_feed_cursor')
     now = _now(tools)
     if now is None:
         return unknown('clock_unknown')
-    rows, feed, bad = _stored_tickets(tools, now, 200)
+    rows, feed, bad = _stored_tickets(tools, now, 200, all_verdicts=all_verdicts, before=before)
     if bad:
         return bad
     with closing(own(tools)) as conn, conn:
         row = conn.execute('SELECT seq,rules_json FROM desk_feed_filters WHERE epoch_id=? AND actor_id=? ORDER BY seq DESC LIMIT 1', (tools.epoch, tools.actor)).fetchone()
         rules = json.loads(row[1]) if row else []
         items, hidden = [], 0
-        for ticket_id, mint, pool, ts, blob, network_id in rows[:FEED_MAX * 2]:
+        for ticket_id, mint, pool, ts, blob, network_id, *prefilter in rows[:FEED_MAX * 2]:
             checks = _checks(blob)
+            checks = checks if isinstance(checks, dict) else {}
             item = dict(ticket_id=ticket_id, network_id=network_id or 'solana', mint=mint, pool=pool, known_at=_stamp(ts), age_s=round(now - (_stamp(ts) or now)),
                         facts={k: checks.get(a, {}).get(b) if isinstance(checks.get(a), dict) else None for k, (a, b) in FEED_FACTS.items()},
                         **_holder_count_fields(checks, now))
+            if all_verdicts:
+                rid, verdict, reason = prefilter
+                mcap = checks.get('mcap')
+                item['facts']['mcap_usd'] = mcap.get('mcap_usd') if isinstance(mcap, dict) else None
+                item.update(row_id=rid, verdict=verdict, prefilter_reason=reason,
+                            status=ticket_status(verdict, reason))
             rule = next((r for r in rules if rule_hides(r, checks)), None)
             if rule is not None:
                 hidden += 1
                 conn.execute('INSERT OR IGNORE INTO desk_feed_hidden VALUES(?,?,?,?,?,?)', (tools.epoch, tools.actor, ticket_id, row[0], json.dumps(rule), now))
             if rule is None:
                 items.append(item)
-            elif include_hidden is True:
+            elif include_hidden is True or all_verdicts:
                 items.append(dict(item, hidden_by=rule))
-    doc = dict(state='partial' if rows else 'known', feed='stored_hard_filter_pass', items=items[:FEED_MAX], hidden_count=hidden, collector=feed,
-               note='stored hard-filter passes from the desk db, newest first; collector is the feed heartbeat and the counts in the window, so an empty list from a live feed is known, not unknown; the near-pass feed, run-up, closes and followed-wallet facts are not built here')
+    doc = dict(state='partial' if rows else 'known', feed='stored_hard_filter_all' if all_verdicts else 'stored_hard_filter_pass',
+               items=items[:FEED_MAX], hidden_count=hidden, collector=feed,
+               note='Newest scanner observations. Unverified means a data gap; order admission is checked separately.' if all_verdicts else
+               'stored hard-filter passes from the desk db, newest first; collector is the feed heartbeat and the counts in the window, so an empty list from a live feed is known, not unknown; the near-pass feed, run-up, closes and followed-wallet facts are not built here')
+    if all_verdicts:
+        doc['next_before'] = None
     dropped = 0
-    while doc['items'] and len(json.dumps(doc, default=str)) > MAX_OUTPUT:   # never a silent prefix
+    while doc['items'] and len(json.dumps(doc, default=str)) > MAX_OUTPUT - (80 if all_verdicts else 0):
         doc['items'].pop()
         dropped += 1
+    if all_verdicts and doc['items'] and len(rows) > len(doc['items']):
+        doc['next_before'] = doc['items'][-1]['row_id']
     if dropped:
         doc['dropped'] = dropped
     return out(doc)
