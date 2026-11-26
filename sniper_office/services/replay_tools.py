@@ -6,9 +6,10 @@ import math
 from pathlib import Path
 import sqlite3
 
-from sniper_office.markets import tools as T
+from sniper_office.markets import books as B, tools as T
 from . import replay_history as H, replay_reports as R, replay_sources as A
 from .replay_jail import ReplayFailed
+from .replay_workspace import SandboxWorkspace
 
 S = {"type": "string"}
 I = {"type": "integer"}
@@ -75,30 +76,75 @@ def history_read(tools, _feed, _ledger, _pol, _role, now, symbols, timeframe, st
                   "after": [rows[59]["start"], rows[59]["symbol"]] if len(rows) == 61 else None})
 
 
-@T.guarded
-def backtest_run(tools, _feed, ledger, pol, role, now, path_to_strategy_file, symbols,
-                 timeframe, start, end, params=None, sweep=None, train=None, test=None, min_n=10):
+def backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
+                 params=None, sweep=None, train=None, test=None, min_n=10):
+    now = T.now_of(tools)
+    try:
+        role = T.role_of(tools)
+    except (OSError, sqlite3.Error):
+        return T.unknown("seat_identity_unavailable", stage="identity")
+    if role is None:
+        return T.refused("seat_not_in_epoch")
     try:
         checked(symbols, start, end, now)
+        if timeframe not in H.INTERVALS:
+            raise ValueError("unsupported timeframe")
         configs = [params if params is not None else {}, *(sweep or [])]
         if len(configs) > 8 or any(not isinstance(x, dict) for x in configs):
             raise ValueError("expected at most eight parameter objects")
         if type(min_n) is not int or not 1 <= min_n <= 10000:
             raise ValueError("invalid minimum trade count")
-        code = R.source(tools.workspace, path_to_strategy_file)
+    except (TypeError, ValueError) as exc:
+        return T.refused("backtest_input", stage="parameters", detail=str(exc)[:240])
+
+    try:
+        workspace = SandboxWorkspace(tools)
+        code = workspace.read(path_to_strategy_file)
+    except (OSError, TypeError, ValueError):
+        return T.unknown("workspace_file_unavailable", stage="workspace_file")
+
+    ledger_path = tools.cfg.get("markets_ledger_db")
+    try:
+        with closing(H.reader(ledger_path)) as ledger:
+            ledger.execute("SELECT book_id FROM bk_books LIMIT 1").fetchone()
+    except (OSError, TypeError, sqlite3.Error):
+        return T.unknown("backtest_ledger_unavailable", stage="ledger_read")
+
+    coverage = None
+    try:
         with closing(archive(tools)) as db:
             bars = list(H.read_bars(db, "hyperliquid", symbols, timeframe, start, end))
-            if not bars or any(not math.isfinite(b.close) for b in bars):
-                return T.unknown("history_missing")
-            doc = R.report(db, bars, symbols, code, configs, train, test, pol, min_n)
+            counts = dict.fromkeys(symbols, 0)
+            for bar in bars:
+                if isinstance(bar.close, (int, float)) and math.isfinite(bar.close):
+                    counts[bar.symbol] += 1
+            coverage = dict(start=start, end=end, timeframe=timeframe, bars_by_symbol=counts,
+                            missing_symbols=[symbol for symbol, n in counts.items() if not n])
+            if coverage["missing_symbols"] or sum(counts.values()) != len(bars):
+                return T.unknown("bar_coverage_unavailable", stage="bar_coverage", coverage=coverage)
+            doc = R.report(db, bars, symbols, code, configs, train, test, B.policy(tools.cfg), min_n)
+    except (OSError, KeyError, sqlite3.Error):
+        return T.unknown("history_unavailable", stage="bar_coverage")
+    except (ValueError, ReplayFailed) as exc:
+        return T.refused("backtest_failed", stage="replay", coverage=coverage, detail=str(exc)[:240])
+
+    try:
         if T.role_of(tools) != role:
             return T.refused("seat_not_in_epoch")
-        doc.update(timeframe=timeframe, start=start, end=end)
-        identifier, files = R.store(ledger, role, tools.actor, tools.epoch, now, doc, tools.workspace)
     except (OSError, sqlite3.Error):
-        return T.unknown("history_workspace_or_ledger_unavailable")
+        return T.unknown("seat_identity_unavailable", stage="identity")
+    doc.update(timeframe=timeframe, start=start, end=end)
+    try:
+        uri = Path(ledger_path).resolve().as_uri() + "?mode=rw"
+        with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5)) as ledger:
+            identifier, files = R.store(ledger, role, tools.actor, tools.epoch, now, doc, tools.workspace,
+                                         artifact_io=workspace)
+    except sqlite3.Error:
+        return T.unknown("backtest_ledger_unavailable", stage="ledger_write", coverage=coverage)
+    except OSError:
+        return T.unknown("workspace_report_unavailable", stage="workspace_report", coverage=coverage)
     except (ValueError, ReplayFailed) as exc:
-        return T.refused("backtest_failed", detail=str(exc)[:240])
+        return T.refused("backtest_failed", stage="report", detail=str(exc)[:240])
     curve = R.curve_points(doc)
     last_stats = doc["folds"][-1]["out_of_sample"]["stats"]
     return T.out(dict(state="known", backtest_id=identifier, files=files,

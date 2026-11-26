@@ -3,9 +3,6 @@
 from contextlib import closing
 import hashlib
 import json
-import os
-from pathlib import PurePosixPath
-import stat
 import sqlite3
 import time
 import uuid
@@ -13,7 +10,8 @@ import uuid
 from sniper_office.backtest.metrics import eligible, metrics, windows
 from sniper_office.markets import common as C
 from . import bar_book, replay_history as H
-from .replay_jail import Jail, MAX_BYTES, ReplayFailed
+from .replay_jail import Jail, ReplayFailed
+from .replay_workspace import REPORT_LIMIT, LocalWorkspace, source
 
 REPORT_SCHEMA = """CREATE TABLE IF NOT EXISTS bk_backtests (
     id TEXT PRIMARY KEY, role TEXT NOT NULL, actor TEXT NOT NULL, epoch TEXT NOT NULL,
@@ -22,28 +20,6 @@ REPORT_SCHEMA = """CREATE TABLE IF NOT EXISTS bk_backtests (
 LINK_SCHEMA = """CREATE TABLE IF NOT EXISTS bk_strategy_backtests (
     strategy_id TEXT PRIMARY KEY, backtest_id TEXT NOT NULL UNIQUE
 )"""
-
-
-def source(workspace, path):
-    parts = PurePosixPath(path).parts
-    if parts[:3] == ("/", "opt", "workspace"):
-        parts = parts[3:]
-    if not parts or len(parts) > 8 or any(part in ("/", "..") for part in parts):
-        raise ValueError("strategy must be under /opt/workspace")
-    folder = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        for part in parts[:-1]:
-            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
-            os.close(folder)
-            folder = child
-        fd = os.open(parts[-1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=folder)
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_BYTES:
-                raise ValueError("expected one regular workspace file up to 64 KiB")
-            return stream.read(MAX_BYTES + 1)
-    finally:
-        os.close(folder)
 
 
 def terms(db):
@@ -151,37 +127,25 @@ def one(db, bars, symbols, code, params, span, pol, deadline):
     return result
 
 
-def store(ledger, role, actor, epoch, at, doc, workspace):
+def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io=None):
     identifier = "bt_" + uuid.uuid4().hex
     report_text = json.dumps(doc, allow_nan=False)
-    if len(report_text) > 16 * 1024 ** 2:
+    if len(report_text) > REPORT_LIMIT:
         raise ReplayFailed("report size limit")
     digest = {key: doc[key] for key in (
         "symbols", "code_sha256", "coverage_complete", "out_of_sample", "verdict",
     )}
     digest["equity_curve"] = curve_points(doc)
     files = [(identifier + ".json", report_text), (identifier + ".svg", svg(doc))]
-    folder = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    created = []
+    io = artifact_io or LocalWorkspace(workspace)
+    created = io.write(files)
     try:
-        for name, content in files:
-            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                         0o644, dir_fd=folder)
-            created.append(name)
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                stream.write(content)
         ledger.execute(REPORT_SCHEMA)
         ledger.execute("INSERT INTO bk_backtests VALUES (?,?,?,?,?,?,?)",
                        (identifier, role, actor, epoch, "perps", at, json.dumps(digest, allow_nan=False)))
     except BaseException:
-        for name in created:
-            try:
-                os.unlink(name, dir_fd=folder)
-            except FileNotFoundError:
-                pass
+        io.remove(created)
         raise
-    finally:
-        os.close(folder)
     return identifier, created
 
 
