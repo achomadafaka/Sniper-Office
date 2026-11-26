@@ -49,7 +49,7 @@
   let seen = null, incoming = new Set(), changedRooms = new Set();
   const eventKey = event => JSON.stringify([event.kind, event.room, event.item_id, event.at]);
   const placeholders = [
-    ['decision', 'Decision', 10], ['debate', 'Debate', 20], ['trading', 'Trading', 30],
+    ['decision', 'Decision', 10], ['trading', 'Trading', 30],
     ['newsroom', 'Newsroom', 40], ['research', 'Research', 50], ['explorer', 'Explorer', 60],
     ['memes', 'Memes', 70], ['sports', 'Sports', 80], ['lab', 'Lab', 90],
     ['coach', 'Coach and skills', 100], ['control', 'Control', 110], ['strategies', 'Strategy Lab', 12],
@@ -71,7 +71,8 @@
   };
   const activeRoles = () => new Set((data.desk_now?.seats ?? []).map(row => row.role));
   const hasOmoDesk = () => activeRoles().has('omo') || Boolean(data.floor?.capital?.some(row => row.book_id === 'omo-1' && row.kind === 'initial'));
-  const hasRoom = room => (room.id === 'memes' && hasOmoDesk()) || room.seats?.some(seat => activeRoles().has(seat));
+  const hasRoom = room => room.id !== 'debate' && (room.id === 'newsroom'
+    || (room.id === 'memes' && hasOmoDesk()) || room.seats?.some(seat => activeRoles().has(seat)));
   const canOpen = id => id === 'control' || Boolean(rooms.has(id) && hasRoom(rooms.get(id)));
   const seatName = role => role === 'omo' ? 'omo' : window.OfficeFloor.seatName(role);
   const clean = input => typeof input === 'string' ? window.OfficeNames.scrub(input.replace(/\s+/g, ' ').trim()) : '';
@@ -986,7 +987,6 @@
     if (row.status !== 'working') return seatHome[row.role];
     const tool = row.current_tool ?? '';
     if (/^(pm_|perp_|stock_|paper_|book_view|results_view|office_books)/.test(tool)) return 'trading';
-    if (tool === 'story_debate') return 'debate';
     if (/^story_|^news_/.test(tool)) return 'newsroom';
     if (/^explorer_|^wallet_/.test(tool)) return 'explorer';
     if (/^review_|^lesson_|^skill_/.test(tool)) return 'coach';
@@ -1386,9 +1386,9 @@
     const box = el('div', null, 'od-live-boards');
     if (room === 'memes') box.append(scannerBoard(), copyBoard(), watchBoard());
     else if (room === 'trading') box.append(...tradeBoards());
-    else if (room === 'newsroom') box.append(floorBoard('wire', 'Latest headlines', keyed(data.mk?.newsroom?.wire, 'news_id', 7), row =>
-      floorLine(displayLink(row.title, row.url), row.source, ...[...new Set((row.routes ?? []).map(route => route.room))].map(tag => liveChip(humanValue(tag))),
-        floorTime(row.published ?? row.fetched_at)), 'No headlines recorded.'));
+    else if (room === 'newsroom') box.append(floorBoard('wire', 'Latest headlines', keyed(window.OfficeLive?.liveHeadlines(data.mk?.newsroom?.wire), 'news_id', 7), row =>
+      floorLine(displayLink(row.title, row.url), row.source, ...window.OfficeLive.headlineTags(row).map(tag => liveChip(tag)),
+        floorTime(row.published ?? row.fetched_at)), 'No headlines routed to live rooms.'));
     else if (room === 'research') box.append(
       floorBoard('video', 'Video Lab rules', keyed(data.mk?.lab?.rules, 'rule_id', 3), row =>
         floorLine(displayLink(row.title ?? row.rule_text, row.source_url), row.instrument, humanValue(row.status), floorTime(row.at)), 'No video rules recorded.'),
@@ -1430,12 +1430,12 @@
     const locations = new Map(stage.map(room => [room.id, []]));
     for (const row of data.desk_now?.seats ?? []) {
       const choices = [taskRoom(row), seatHome[row.role], ...stage.filter(room => room.seats.includes(row.role)).map(room => room.id), ...locations.keys()];
-      const room = choices.find(id => locations.has(id) && locations.get(id).length < 2);
+      const room = choices.find(id => id !== 'newsroom' && locations.has(id) && locations.get(id).length < 2);
       if (room) locations.get(room).push(row);
     }
     activityLines = [];
 
-    const merged = new Map([['debate', 'newsroom'], ['explorer', 'research']]
+    const merged = new Map([['explorer', 'research']]
       .filter(([room, parent]) => locations.has(room) && !locations.get(room).length && locations.has(parent)));
     const visible = stage.filter(room => !merged.has(room.id));
     syncOpenCharts(paperBooks());
@@ -1486,7 +1486,7 @@
         link.addEventListener('click', () => open(id, link));
         tile.append(link);
       }
-      const roomBadge = askBadge(room.seats ?? []);
+      const roomBadge = room.id === 'newsroom' ? null : askBadge(room.seats ?? []);
       if (roomBadge) tile.append(roomBadge);
       tile.addEventListener('click', event => {
         if (!event.target.closest('a, button, input, select, textarea, summary')) open(room.id, button);
@@ -1518,7 +1518,7 @@
   }
   const feedLabels = {
     headline: 'Headline', headline_matched: 'Headline', headline_unmatched: 'Headline',
-    debate: 'Debate', debate_outcome: 'Debate', call_opened: 'Call', call_refused: 'Refusal',
+    call_opened: 'Call', call_refused: 'Refusal',
     thesis_review: 'Review', review_raised: 'Review', trade_opened: 'Trade', trade_closed: 'Trade',
     skill_changed: 'Skill', seat_reset: 'Reset', story: 'Story', j7: 'J7', mail: 'Mail',
   };
@@ -1717,6 +1717,9 @@
           current_tool: raw.seats[role]?.status === 'working' ? raw.seats[role]?.last_tool : null,
         }))};
       }
+    }
+    if (Array.isArray(raw.desk_now?.seats)) {
+      raw.desk_now.seats = raw.desk_now.seats.filter(row => row.role !== 'newsdesk');
     }
     return window.OfficeAdapter.adapt(raw);
   }

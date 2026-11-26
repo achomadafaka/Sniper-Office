@@ -138,11 +138,14 @@
     const list = (S.signals ?? []).filter(s => !fin(S.as_of) || s.recv_at > S.as_of - 3600);
     return S.signals == null ? 'unknown' : list.filter(s => s.side === 'buy').length + ' buys / ' + list.length + ' stored';
   }
-  const ROOM_OF = {polymarket: 'debate', memes: 'memes', sports: 'sports', stocks: 'trading', crypto: 'trading', perps: 'trading', other: 'newsroom'};
-  const roomLabel = {debate: 'Debate', memes: 'Memes', sports: 'Sports', trading: 'Trading', newsroom: 'Newsroom'};
+  const ROOM_OF = {memes: 'memes', stocks: 'trading', perps: 'trading'};
+  const roomLabel = {memes: 'Memes', trading: 'Trading'};
+  const headlineTags = row => [...new Set(row.routes.map(route => ({perps: 'Perps', stocks: 'Stocks', memes: 'Memes'})[route.room]))];
+  const liveHeadlines = wire => Array.isArray(wire) ? wire.map(row => ({
+    ...row, routes: Array.isArray(row.routes) ? row.routes.filter(route => Object.hasOwn(ROOM_OF, route?.room)) : [],
+  })).filter(row => row.routes.length) : null;
   function routed(d) {
-    const wire = d.mk?.newsroom?.wire;
-    return Array.isArray(wire) ? wire.filter(w => w.routes?.length && (w.age_s ?? 0) < 86400).length : null;
+    return liveHeadlines(d.mk?.newsroom?.wire)?.filter(w => (w.age_s ?? 0) < 86400).length ?? null;
   }
   function header(d) {
     S.d = d;
@@ -272,21 +275,9 @@
   function newsroom(d) {
     const n = d.mk?.newsroom;
     if (n?.state === 'unknown' || !Array.isArray(n?.wire)) return [noMarkets(d, 'newsroom')];
-    const titleOf = id => n.wire.find(w => w.news_id === id)?.title ?? id;
-    const debated = Object.entries(n.debates ?? {});
-    return [
-      T('Stories', n.wire, [['When', r => when(r.fetched_at)], ['Source', r => r.source], ['Story', r => short(r.title, 200)], ['Routed to', r => r.routes.map(x => x.room + ' ' + Math.round(x.score)).join(', ') || 'not routed'], ['Also from', r => r.also_from?.length ? r.also_from.join(', ') : null]],
-        'No stories fetched yet.', r => r.news_id),
-      section('Debates', ...(debated.length ? debated.map(([id, turns]) => { const box = block(el('h4', short(titleOf(id), 120))); for (const t of turns) box.append(line(nameOf(t.role), t.stance, short(t.text, 400), ageText(t.at))); return box; }) : [el('p', 'No story debates recorded yet.')])),
-      Array.isArray(n.sources) ? T('News sources', n.sources, [['Source', r => r.source], ['Newest story', r => ageOf(r.age_s)], ['Stories, 24 h', r => r.n_24h]], 'No source has a story.') : null,
-      T('Feeds', n.feeds, [['Feed', r => r.feed], ['Age', r => ageOf(r.age_s)], ['OK', r => feedState(r) === 'ok' ? 'yes' : feedState(r) === 'external' ? 'external block' : 'NO'], ['Detail', r => feedLabel(r) ?? short(r.detail, 100)]], 'No feed has reported.'),
-    ];
-  }
-  function debate(d) {
-    const n = d.mk?.newsroom;
-    if (n?.state === 'unknown' || !Array.isArray(n?.wire)) return [noMarkets(d, 'newsroom')];
-    const debated = Object.entries(n.debates ?? {});
-    return [section('Story debates (newsdesk, trader, critic)', ...(debated.length ? debated.slice(0, 12).map(([id, turns]) => { const box = block(el('h4', short(n.wire.find(w => w.news_id === id)?.title ?? id, 120))); for (const t of turns) box.append(line(nameOf(t.role), t.stance, short(t.text, 400), ageText(t.at))); return box; }) : [el('p', 'No story debates recorded yet.')]))];
+    return [T('Stories', liveHeadlines(n.wire), [['When', r => when(r.fetched_at)], ['Source', r => r.source],
+      ['Story', r => r.title], ['Room', r => headlineTags(r).join(' · ')]],
+      'No headlines routed to live rooms.', r => r.news_id)];
   }
   function sports(d) {
     const s = d.mk?.sports;
@@ -643,7 +634,7 @@
   }
 
   // ---- wiring into the rooms: our sections come first, the room's own after them
-  const add = {newsroom, debate, sports, strategies, 'paper-labs': paperLabs, explorer, memes, coach, lab, control, trading};
+  const add = {newsroom, sports, strategies, 'paper-labs': paperLabs, explorer, memes, coach, lab, control, trading};
   function wire() {
     for (const [id, build] of Object.entries(add)) {
       const base = window.OfficeRooms.get(id);
@@ -651,6 +642,7 @@
       window.OfficeRooms.register({...base, live: true, detail(d) {
         let mine = [];
         try { mine = build(d).filter(n => n?.textContent.trim()); } catch (error) { console.error('Office live room failed', id, error); }
+        if (id === 'newsroom') return block(...mine);
         const original = base.detail(d);
         const rest = original?.tagName === 'DIV' ? [...original.children].filter(n => !(id === 'trading' && /^(Stocks|Perps)$/.test(n.querySelector?.('h3')?.textContent ?? ''))) : [];
         const box = block();
@@ -711,9 +703,9 @@
   const feedKinds = {story: 'Story', j7: 'J7'};
   function events(mk, now, mail) {
     const out = [], once = new Set();
-    const wire = mk?.newsroom?.wire;
-    for (const w of Array.isArray(wire) ? wire.slice(0, 10) : []) for (const r of w.routes ?? []) {
-      const room = ROOM_OF[r.room] ?? 'newsroom';
+    const wire = liveHeadlines(mk?.newsroom?.wire);
+    for (const w of wire?.slice(0, 10) ?? []) for (const r of w.routes) {
+      const room = ROOM_OF[r.room];
       if (once.has(w.news_id + ':' + room)) continue;      // stocks and perps both land in Trading: one card
       once.add(w.news_id + ':' + room);
       out.push({kind: 'story', type: 'story', room, from_room: 'newsroom', item_id: w.news_id + ':' + room, at: w.fetched_at, seat: null, title: 'Story to ' + (roomLabel[room] ?? room) + ': ' + short(w.title, 90)});
@@ -750,7 +742,7 @@
     if (event.kind === 'j7') return 'done';   // the live poll already pinged the desk
     return false;
   }
-  window.OfficeLive = {header, events, replay, situation, ping, state: () => ({books: S.books, positions: S.positions, signals: S.signals}), totals};
+  window.OfficeLive = {header, liveHeadlines, headlineTags, events, replay, situation, ping, state: () => ({books: S.books, positions: S.positions, signals: S.signals}), totals};
 
   wire();
   setInterval(poll, 1000);
