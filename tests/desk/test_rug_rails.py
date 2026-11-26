@@ -242,4 +242,7 @@ def test_omo_1_keeps_only_the_danger_rails_hard():
                          (dict(liquidity_usd=14999.), 'rug_rail:liquidity_usd'), (dict(liquidity_usd=None), 'rug_check_unknown:liquidity_usd'), (dict(blacklisted=['funder']), 'blacklisted:funder')):
         assert P.rug_refusal(rails, dict(soft, **hard), adv, [])[0] == reason
     assert P.rug_refusal(dict(rails, bundled_pct_max=20.), dict(soft, bundled_pct=25.), adv, [])[0] == 'rug_rail:bundled_pct'
-    assert P.rug_numbers(dict(checks=dict(sell_probe=dict(status='fail'))), None, NOW)['round_trip_loss_pct'] == float('inf')   # a failed probe is unsellable
+    for status in ('kill', 'fail', 'bogus'):
+        assert P.rug_numbers(dict(checks=dict(sell_probe=dict(status=status))), None, NOW)['round_trip_loss_pct'] == float('inf'), status   # a killed or unrecognised probe is unsellable
+    assert P.rug_numbers(dict(checks=dict(sell_probe=dict(status='kill', round_trip_loss_pct=2.))), None, NOW)['round_trip_loss_pct'] == float('inf')   # a kill overrides its number
+    assert P.rug_numbers(dict(checks=dict(sell_probe=dict(status='unknown'))), None, NOW)['round_trip_loss_pct'] is None

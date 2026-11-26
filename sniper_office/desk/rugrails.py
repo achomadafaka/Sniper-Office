@@ -17,7 +17,8 @@ def rug_numbers(evidence, snap, now):
     checks = (evidence.get('checks') or {}) if isinstance(evidence, dict) else {}
     hits = (checks.get('blacklist') or {}).get('hits') if isinstance(checks.get('blacklist'), dict) else None
     probe = checks.get('sell_probe') if isinstance(checks.get('sell_probe'), dict) else {}
-    round_trip = float('inf') if probe.get('status') == 'fail' else num(probe.get('round_trip_loss_pct'))   # a failed sell probe is unsellable
+    status = probe.get('status')   # the hard filter's vocabulary: pass, kill, unknown
+    round_trip = num(probe.get('round_trip_loss_pct')) if status in (None, 'pass', 'unknown') else float('inf')   # any other verdict (kill, or a word we do not know) is unsellable; unknown or absent is recorded, not refused
     return dict(round_trip_loss_pct=round_trip, blacklisted=[str(x.get('kind'))[:32] for x in hits if isinstance(x, dict)] if isinstance(hits, list) else [],   # hook: checks.blacklist.hits [{kind, address}]
                 bundled_pct=num((checks.get('bundle') or {}).get('bundled_pct')) if isinstance(checks.get('bundle'), dict) else None,   # hook: checks.bundle.bundled_pct
                 top10_pct=top10, holders=num(h.get('holder_count')), liquidity_usd=num(m.get('liquidity_usd')),
