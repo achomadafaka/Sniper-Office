@@ -1,4 +1,5 @@
 from contextlib import closing
+import json
 import sqlite3
 
 from sniper_office.services import omo_events as E
@@ -98,3 +99,22 @@ def test_local_signals_require_new_armed_or_watch_buys_and_a_real_story_match(tm
         assert calls == [triggers]
         assert P.recent(journal)['cycles'][0]['triggers'] == triggers
         assert q.due(1200, None) == []
+
+
+def test_restart_requeues_only_fresh_aborted_triggers_once(tmp_path):
+    from sniper_office.services import omo_pipeline as P
+
+    with closing(sqlite3.connect(tmp_path / 'events.db')) as conn:
+        q = E.Queue(conn, 1000)
+        conn.executescript(P.SCHEMA)
+        q.record('j7', 'fresh', {'at': 1490}, 1490)
+        q.record('j7', 'old', {'at': 1100}, 1100)
+        triggers = q.due(1550, None)
+        with conn:
+            E.consume(conn, triggers, 1550)
+            doc = dict(id=1, at=1550, state='running', triggers=triggers)
+            conn.execute('INSERT INTO cycles VALUES(?,?,?)', (1, 1550, json.dumps(doc)))
+        assert P.abort_interrupted(conn, 1700) == 1
+        assert E.requeue_aborted(conn, 1700) == 1
+        assert E.requeue_aborted(conn, 1701) == 0
+        assert [t['event_key'] for t in q.due(1700, None)] == ['fresh']

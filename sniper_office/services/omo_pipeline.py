@@ -206,9 +206,11 @@ def main():
             raise ValueError('invalid_event_poll_interval')
         with closing(sqlite3.connect(path, timeout=5)) as conn:
             conn.executescript(SCHEMA)
-            abort_interrupted(conn, time.time())
+            now = time.time()
+            abort_interrupted(conn, now)
             runtime.rotation = conn.execute('SELECT COALESCE(MAX(id),0) FROM cycles').fetchone()[0]
-            queue = omo_events.Queue(conn, time.time())
+            queue = omo_events.Queue(conn, now)
+            omo_events.requeue_aborted(conn, now)
             runtime.start()
             while True:
                 start = time.monotonic()

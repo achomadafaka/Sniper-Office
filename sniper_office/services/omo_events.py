@@ -150,3 +150,36 @@ def consume(conn, triggers, at):
                      [(trigger['kind'], trigger['event_key']) for trigger in triggers if 'event_key' in trigger])
     conn.execute("""INSERT INTO omo_event_state VALUES('last_cycle',?)
                     ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (at,))
+
+
+def requeue_aborted(conn, now):
+    """Restore fresh consumed triggers once, unless a newer cycle already claimed them."""
+    rows = conn.execute("""SELECT id,payload FROM cycles WHERE at BETWEEN ? AND ?
+                           AND json_extract(payload,'$.state')='aborted'
+                           AND json_extract(payload,'$.reason')='service_restarted'
+                           AND json_extract(payload,'$.triggers_requeued_at') IS NULL
+                           ORDER BY id DESC""", (now - 600, now)).fetchall()
+    restored = 0
+    with conn:
+        for cycle_id, raw in rows:
+            doc = json.loads(raw)
+            for trigger in doc.get('triggers', []):
+                kind, key = trigger.get('kind'), trigger.get('event_key')
+                seen = trigger.get('seen_at', doc['at'])
+                at = trigger.get('at', seen)
+                if (kind not in ('j7', 'dex', 'story') or not key
+                        or type(at) not in (int, float) or not 0 <= now - at < 600):
+                    continue
+                newer = conn.execute("""SELECT 1 FROM cycles, json_each(cycles.payload,'$.triggers') AS t
+                                        WHERE cycles.id>? AND json_extract(t.value,'$.kind')=?
+                                          AND json_extract(t.value,'$.event_key')=? LIMIT 1""",
+                                     (cycle_id, kind, key)).fetchone()
+                if newer:
+                    continue
+                payload = {k: v for k, v in trigger.items() if k not in ('kind', 'event_key', 'seen_at')}
+                restored += conn.execute("""INSERT INTO omo_events VALUES(?,?,?,?,'pending')
+                    ON CONFLICT(kind,event_key) DO UPDATE SET status='pending' WHERE status='done'""",
+                    (kind, key, seen, json.dumps(payload))).rowcount
+            conn.execute("UPDATE cycles SET payload=json_set(payload,'$.triggers_requeued_at',?) WHERE id=?",
+                         (now, cycle_id))
+    return restored
