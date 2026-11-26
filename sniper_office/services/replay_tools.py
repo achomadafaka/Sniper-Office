@@ -2,12 +2,14 @@
 
 from contextlib import closing
 from dataclasses import asdict
+from itertools import islice
 import math
 from pathlib import Path
 import sqlite3
 
 from sniper_office.markets import books as B, tools as T
 from . import replay_history as H, replay_reports as R, replay_sources as A
+from . import bybit_history as BH, bybit_replay as BR
 from .replay_jail import ReplayFailed
 from .replay_workspace import SandboxWorkspace
 
@@ -20,6 +22,10 @@ PROPERTIES = {
     "start": I, "end": I,
 }
 REQUIRED = list(PROPERTIES)
+
+
+def bybit_archive(tools):
+    return H.reader(tools.cfg.get("bybit_history_db") or Path(tools.cfg["markets_db"]).with_name("bybit_history.db"))
 
 
 def archive(tools):
@@ -40,7 +46,26 @@ def history_read(tools, _feed, _ledger, _pol, _role, now, symbols, timeframe, st
                  venue="hyperliquid", dataset=None, after=None):
     try:
         checked(symbols, start, end, now)
-        with closing(archive(tools)) as db:
+        with closing(bybit_archive(tools) if venue == BH.VENUE else archive(tools)) as db:
+            if venue == BH.VENUE:
+                if symbols != [BH.SYMBOL] or timeframe != "1m" or end - start > 3 * BH.DAY:
+                    raise ValueError("Bybit archive supports BTCUSDT 1m, up to three days per request")
+                cov = BH.coverage(db, start, end)
+                if dataset == "bybit_polls":
+                    minute = start // 60 * 60
+                    seeds = BH.minute_closes(db, minute - 60, end)
+                    ticks = (p for p in BH.polls(BH.read_poll_rows(db, start, end), seeds)
+                             if start < p["poll_at"] <= end)
+                    rows = list(islice(ticks, 61))
+                    return T.out(dict(state="known", venue=venue, coverage=cov, rows=rows[:60],
+                                      next_start=rows[59]["poll_at"] if len(rows) == 61 else None,
+                                      timestamps="UTC epoch seconds, trade events strictly before poll_at"))
+                if dataset is not None:
+                    raise ValueError("use bybit_polls or omit dataset for Bybit candles")
+            elif dataset == "bybit_polls":
+                raise ValueError("bybit_polls requires venue bybit")
+            else:
+                cov = None
             if dataset in ("outcome_prices", "sports_lines"):
                 sql, keys = (
                     ("SELECT token,at,resolution,price,source FROM outcome_prices WHERE token=? AND at>=? AND at<? ORDER BY at LIMIT 61",
@@ -73,6 +98,7 @@ def history_read(tools, _feed, _ledger, _pol, _role, now, symbols, timeframe, st
     except ValueError as exc:
         return T.refused("history_input", detail=str(exc))
     return T.out({"state": "known", "venue": venue, "rows": rows[:60],
+                  **({"coverage": cov, "timestamps": "UTC epoch seconds [start,end)"} if cov is not None else {}),
                   "after": [rows[59]["start"], rows[59]["symbol"]] if len(rows) == 61 else None})
 
 
@@ -152,10 +178,39 @@ def backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
                       equity_curve=curve[::4], verdict=doc["verdict"], warning=doc["warning"]))
 
 
+def bybit_rule_replay(tools, start, end, venue="bybit", fee_bps=5.5, spread_bps=4.0):
+    try:
+        if T.role_of(tools) is None:
+            return T.refused("seat_not_in_epoch")
+        if venue != BH.VENUE:
+            raise ValueError("this Video Lab rule requires venue bybit")
+        checked([BH.SYMBOL], start, end, T.now_of(tools))
+        with closing(bybit_archive(tools)) as db:
+            doc = BR.replay(db, start, end, fee_bps=fee_bps, spread_bps=spread_bps)
+        return T.out(doc, doc["state"] != "known")
+    except (OSError, KeyError, sqlite3.Error):
+        return T.unknown("bybit_archive_unavailable")
+    except ValueError as exc:
+        return T.refused("bybit_replay_input", detail=str(exc))
+
+
+def rising_close_prefilter(tools, previous, latest, previous_end, latest_end):
+    return T.out(BR.rising_close_prefilter(previous, latest, previous_end, latest_end, T.now_of(tools)))
+
+
+N = {"type": "number"}
 TOOLS = (
+    ("bybit_rule_replay", "Read-only BTCUSDT perpetual Video Lab replay for vr_99c48e36feea. "
+     "Uses reconstructed ten-second polls, modeled spread and fees, and dated funding.",
+     dict(start=I, end=I, venue=dict(S, enum=["bybit"]), fee_bps=N, spread_bps=N),
+     ["start", "end"], bybit_rule_replay),
+    ("rising_close_prefilter", "Read-only hourly prefilter. Skip quote and funding only when two consecutive "
+     "completed fresh closes make the next strictly rising three-close window impossible.",
+     dict(previous=N, latest=N, previous_end=I, latest_end=I),
+     ["previous", "latest", "previous_end", "latest_end"], rising_close_prefilter),
     ("history_read", "Read completed candles from the history archive. UTC epoch seconds, page of up to 60.",
      dict(PROPERTIES, venue=S, after={"type": "array"},
-          dataset=dict(S, enum=["outcome_prices", "sports_lines", *A.SOURCES])), REQUIRED, history_read),
+          dataset=dict(S, enum=["outcome_prices", "sports_lines", "bybit_polls", *A.SOURCES])), REQUIRED, history_read),
     ("backtest_run", "Replay a workspace Python Strategy(params). on_bar(ctx) receives only completed bars. "
      "Execution is perps only, using native perpetual candles. Files and verdict are host-scored.",
      dict(PROPERTIES, path_to_strategy_file=S, params=O, sweep={"type": "array", "items": O},
