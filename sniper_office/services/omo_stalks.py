@@ -25,6 +25,18 @@ RECEIPT_EVERY_S = 60       # an unchanged outcome is receipted at most once a mi
 RECEIPT_KEEP_S = 7 * 86400
 # Reads: one exact-pool DexScreener read per armed stalk per loop, so at most CAP per loop, paced per host by feed.Net.
 
+SYSTEM = """Recheck one exact paper coin. Use only the supplied current sheet and prior verdict.
+If the stated invalidation hit or the thesis is broken, return pass and say why.
+If fresh evidence confirms the entry condition and the thesis still holds, return buying.
+Otherwise return stalking. Unknown market evidence cannot confirm a buy.
+Use market.crowd_heat.score as the current host gate reading. If the host score
+is unknown, outside 25–90, or the prior gate refusal remains unresolved, do not return buying.
+An explicitly unsupported network has no crowd-heat gate. Never substitute your fomo commentary for the host score.
+Return exactly one complete JSON object. No Markdown or explanation outside it:
+{"verdicts":[{"symbol":"exact required label","call":"buying|stalking|pass",
+"checks":["observed evidence"],"reason":"why","entry":"entry condition","invalidation":"condition that kills it"}],
+"fomo":0}. Use the supplied label exactly. Fomo, 0 to 100, is commentary."""
+
 
 def valid_trigger(raw):
     """A machine-checkable stalk condition (trigger or cancel), normalized, or None when absent or invalid."""

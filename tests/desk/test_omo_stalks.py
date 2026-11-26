@@ -186,3 +186,7 @@ def test_fired_trigger_buys_through_place_once_and_closes_ordered(tmp_path):
         row, = conn.execute("SELECT payload FROM omo_stalks").fetchall()
         assert json.loads(row[0])['state'] == 'ordered'
         assert [r[0] for r in conn.execute('SELECT outcome FROM omo_trigger_checks ORDER BY id')] == ['waiting', 'fired']
+
+
+def test_model_recheck_prompt_still_exists_for_untriggered_stalks():
+    assert isinstance(S.SYSTEM, str) and 'Recheck one exact paper coin' in S.SYSTEM
