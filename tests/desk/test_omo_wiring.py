@@ -1,0 +1,101 @@
+"""omo protocol wiring (book policy omo: {since, seal}): paper_order seals every decision of an omo book before queueing (refusals too, with nothing queued); the filler verifies the seal from its own policy file, so a request cannot opt out."""
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from sniper_office.desk import filler as F, paper as P, seals as SL
+from test_desk_plugin import NOW, desk, ledger, seat, write_json
+from test_filler import ACTOR, MINT, POLICY, POOL, Rig
+from test_rug_rails import PLAN, fresh, j, real, ticket_row
+
+OMO = dict(since=NOW - 3600, seal=True)
+
+
+def env(tmp_path, monkeypatch, evidence, omo=OMO, rug=None):
+    monkeypatch.setattr(P.CW, 'entry_checks', lambda *a: dict(blacklist=dict(hits=[]), bundle=dict(bundled_pct=None)))
+    pol = dict(rail_bounds=dict(sl_pct=[10, 40], tp_pct=[15, 150]), omo=omo, rug_rails=rug if rug is not None else dict(holders_min=None))
+    cfg = dict(desk_db=desk(tmp_path / 'd.db', [ticket_row('a', evidence)]), ledger_db=ledger(tmp_path / 'l.db', []), book_policy=write_json(tmp_path / 'bp.json', dict(policy=pol)))
+    return seat(tmp_path, monkeypatch, role='scout', cfg=cfg)
+
+
+def seals_rows(tmp_path):
+    with sqlite3.connect(tmp_path / 'seals.db') as c:
+        return c.execute('SELECT request_id,preimage FROM seals').fetchall()
+
+
+def test_an_omo_book_seals_the_queued_order_before_the_insert(tmp_path, monkeypatch):
+    t = env(tmp_path, monkeypatch, fresh(real('jacket'), 300))
+    assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
+    (row,) = sqlite3.connect(t.db_path).execute("SELECT request_id,kind,epoch_id,actor_id,at,ticket_id,network_id,mint,pool,order_id,reason,detail_json FROM desk_paper_requests").fetchall()
+    req = dict(zip(('request_id', 'kind', 'epoch_id', 'actor_id', 'at', 'ticket_id', 'network_id', 'mint', 'pool', 'order_id', 'reason', 'detail_json'), row))
+    assert set(json.loads(req['detail_json'])['seal']) == {'version', 'sha256'}
+    with SL.readonly(tmp_path / 'seals.db') as c:
+        assert SL.verify_request(c, req)['state'] == 'verified'
+    doc = json.loads(seals_rows(tmp_path)[0][1])
+    assert doc['verdict'] == 'queued' and doc['gate_results'] == [{'id': 'rug_rails', 'pass': True, 'detail': 'pass'}]
+
+
+def test_an_omo_refusal_is_sealed_and_nothing_is_queued(tmp_path, monkeypatch):
+    t = env(tmp_path, monkeypatch, fresh(real('jacket'), 300), rug=dict(holders_min=500))
+    d = j(P.paper_order(t, 'a', **PLAN))
+    assert d['reason'] == 'rug_rail:holders' and d['sealed'] is True
+    assert not sqlite3.connect(t.db_path).execute('SELECT 1 FROM desk_paper_requests').fetchall()
+    doc = json.loads(seals_rows(tmp_path)[0][1])
+    assert doc['verdict'] == 'refused' and doc['outcome_reason'] == 'rug_rail:holders' and doc['inputs']['rug']['holders'] == 300
+
+
+def test_a_seal_store_failure_queues_nothing_and_a_book_without_omo_is_unsealed(tmp_path, monkeypatch):
+    t = env(tmp_path, monkeypatch, fresh(real('jacket'), 300))
+    monkeypatch.setattr(P.SL, 'persist', lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError('disk')))
+    assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'seal_store_unavailable'
+    assert not sqlite3.connect(t.db_path).execute('SELECT 1 FROM desk_paper_requests').fetchall()
+    (tmp_path / 'x').mkdir()
+    t = env(tmp_path / 'x', monkeypatch, fresh(real('jacket'), 300), omo=dict(since=NOW + 3600, seal=True))   # protocol not started yet
+    assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued' and not (tmp_path / 'x' / 'seals.db').exists()
+
+
+def omo_rig(tmp_path, since=NOW - 3600):
+    r = Rig(tmp_path)
+    Path(r.cfg['book_policy']).write_text(json.dumps(dict(policy=dict(POLICY, omo=dict(since=since, seal=True)))))
+    r.f = r.start()
+    return r
+
+
+def sealed_request(r, rid='req1', tamper=None, strip=False):
+    detail = dict(rails={})
+    req = dict(request_id=rid, kind='order', epoch_id='ep', actor_id=ACTOR, at=r.now, ticket_id='t1', network_id='solana', mint=MINT, pool=POOL, order_id=None, reason='because', detail_json=detail)
+    detail['seal'] = SL.persist(r.tmp / 'seals.db', req, [], {})
+    if tamper:
+        detail.update(tamper)
+    if strip:
+        detail.pop('seal')
+    conn = sqlite3.connect(r.tmp / 'o.db')
+    conn.execute('INSERT INTO desk_paper_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', (rid, 'order', 'ep', ACTOR, 1, r.now, 't1', 'solana', MINT, POOL, None, 'because', json.dumps(detail)))
+    conn.commit(); conn.close()
+
+
+@pytest.mark.parametrize('kw,result,reason', [({}, 'filled', None), (dict(strip=True), 'refused', 'seal_missing'), (dict(tamper=dict(rails=dict(sl_pct=40.))), 'refused', 'seal_mismatch:request')])
+def test_the_filler_verifies_the_seal_from_its_own_policy(tmp_path, kw, result, reason):
+    r = omo_rig(tmp_path)
+    sealed_request(r, **kw)
+    assert r.tick()['results'][0] == result
+    assert r.q('SELECT reason FROM request_outcomes') == [(reason,)]
+
+
+def test_an_unsealed_request_after_since_is_refused_and_one_before_since_fills(tmp_path):
+    r = omo_rig(tmp_path)
+    SL.persist(tmp_path / 'seals.db', dict(request_id='other', kind='order', epoch_id='ep', actor_id=ACTOR, at=r.now, ticket_id='t', network_id='solana', mint='M2', pool='P2', order_id=None, reason='x', detail_json={}), [], {})
+    r.request()                                                                 # an order queued with no seal at all
+    assert r.tick()['results'][0] == 'refused' and r.q('SELECT reason FROM request_outcomes') == [('seal_missing',)]
+    (tmp_path / 'b').mkdir()
+    r = omo_rig(tmp_path / 'b', since=NOW + 10 ** 6)                            # pre-protocol: no record, no link, fills as before
+    r.request()
+    assert r.tick()['results'][0] == 'filled'
+
+
+def test_a_missing_store_defers_a_required_fill(tmp_path):
+    r = omo_rig(tmp_path)
+    r.request()
+    assert r.tick()['results'][0] == 'deferred:seal_store_unavailable'

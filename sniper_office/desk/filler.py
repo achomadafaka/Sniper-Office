@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 
 from .. import clock as K
-from . import chains as CH, cluster_watch as CW, rugrails as RR, ticks as TK
+from . import chains as CH, cluster_watch as CW, rugrails as RR, seals as SL, ticks as TK
 
 log = logging.getLogger('desk.filler')
 HOST = 'api.dexscreener.com'
@@ -247,6 +247,9 @@ class Filler:
         if book is None:
             return 'no_book'   # not this filler's seat: left alone, not recorded
         detail = json.loads(req['detail_json'] or '{}')
+        seal = self.seal_check(req, book, now)
+        if seal is not None:
+            return seal
         pol = pol_of(self.policies[book], detail.get('rails') or {})
         if now_host - req['at'] > pol['entry_timeout_s']:
             last = self.ledger.execute('SELECT reason FROM fill_attempts WHERE request_id=? ORDER BY id DESC LIMIT 1', (req['request_id'],)).fetchone()
@@ -300,6 +303,30 @@ class Filler:
             self.ledger.execute('ROLLBACK')
             raise
         return 'filled'
+
+    def seal_check(self, req, book, now):
+        """omo books (book_policy omo: {since, seal}): from `since` on, a fill needs the order's seal to verify against the stored decision; the protocol comes from the book's
+        policy file, so removing detail.seal from a request cannot skip it. Earlier requests verify when the store has a record for them and fill as before when it has none.
+        A tampered or missing seal refuses; an unreadable store defers (retried). Returns the result string, or None to continue."""
+        o = self.policies[book].get('omo')
+        if not (isinstance(o, dict) and o.get('seal') is True and finite(o.get('since'))):
+            return None
+        required = req['at'] >= o['since']
+        path = SL.config_path(self.cfg, self.cfg['ledger_db'])
+        if not Path(path).is_file():
+            status = dict(state='unavailable', reason='seal_store_unavailable') if required else dict(state='not_required')
+        else:
+            try:
+                with closing(SL.readonly(path)) as conn:
+                    status = SL.verify_request(conn, {k: req[k] for k in ('request_id', 'kind', 'epoch_id', 'actor_id', 'at', 'ticket_id', 'network_id', 'mint', 'pool', 'order_id', 'reason', 'detail_json')}, required=required)
+            except sqlite3.Error:
+                status = dict(state='unavailable', reason='seal_store_unavailable')
+        if status['state'] in ('verified', 'not_required'):
+            return None
+        if status['state'] == 'unavailable':
+            return self.defer(req, status['reason'], now)
+        self.outcome(req, 'refused', status['reason'], now)
+        return 'refused'
 
     def entry_refusal(self, req, book, pol, now, halts):
         if halts.get(req['epoch_id']) == 'halt':

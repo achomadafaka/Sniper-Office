@@ -14,7 +14,7 @@ import uuid
 from .. import clock as K
 from ..seat_tools import MAX_OUTPUT, result
 from . import market as M, ticks as TK
-from . import cluster_watch as CW
+from . import cluster_watch as CW, seals as SL
 from .rugrails import RUG_DEFAULTS, rug_numbers, rug_refusal
 
 MAX_SHEET = 48000
@@ -477,13 +477,45 @@ def _rail_refusal(policy, rails):
     return None
 
 
-def _queued(tools, kind, **fields):
-    request_id = uuid.uuid4().hex
+class SealUnavailable(Exception):
+    pass
+
+
+def omo_active(policy, now):
+    """The omo protocol is a property of the BOOK (book_policy omo: {since, seal}), never of a request: from `since` on, every order of the book is sealed before it is queued."""
+    o = (policy or {}).get('omo')
+    return isinstance(o, dict) and o.get('seal') is True and type(o.get('since')) in (int, float) and now >= o['since']
+
+
+def _request(tools, kind, request_id, at, fields, detail):
+    return dict(request_id=request_id, kind=kind, epoch_id=tools.epoch, actor_id=tools.actor, at=at, ticket_id=fields.get('ticket_id'), network_id=fields.get('network_id'),
+                mint=fields.get('mint'), pool=fields.get('pool'), order_id=fields.get('order_id'), reason=fields['reason'], detail_json=detail)
+
+
+def _queued(tools, kind, seal=None, **fields):
+    """Insert one paper request. seal=(gate_results, inputs): the decision is sealed (seals.persist) before the insert and linked as detail.seal; a store failure inserts nothing."""
+    request_id, at = uuid.uuid4().hex, tools.clock()
+    detail = json.loads(json.dumps(fields.get('detail') or {}, default=str))   # the exact JSON form the row will hold, so the seal covers what is stored
+    if seal is not None:
+        try:
+            detail['seal'] = SL.persist(SL.config_path(tools.cfg, path_of(tools, 'desk_db') or '.'), _request(tools, kind, request_id, at, fields, detail), seal[0], seal[1])
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            raise SealUnavailable(str(exc)[:80])
     with closing(own(tools)) as conn, conn:
         conn.execute('INSERT INTO desk_paper_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                     (request_id, kind, tools.epoch, tools.actor, tools.incarnation, tools.clock(), fields.get('ticket_id'), fields.get('network_id'), fields.get('mint'), fields.get('pool'),
-                      fields.get('order_id'), fields['reason'], json.dumps(fields.get('detail') or {}, default=str)))
+                     (request_id, kind, tools.epoch, tools.actor, tools.incarnation, at, fields.get('ticket_id'), fields.get('network_id'), fields.get('mint'), fields.get('pool'),
+                      fields.get('order_id'), fields['reason'], json.dumps(detail)))
     return request_id
+
+
+def _seal_refusal(tools, why, more, gate_results, inputs, **fields):
+    """An omo book's pre-queue refusal, sealed as verdict refused with the rules and numbers it saw; nothing is queued. A store failure does not change the answer: it is already a no."""
+    try:
+        SL.persist(SL.config_path(tools.cfg, path_of(tools, 'desk_db') or '.'), _request(tools, 'order', uuid.uuid4().hex, tools.clock(), fields, json.loads(json.dumps(fields.get('detail') or {}, default=str))),
+                   gate_results, inputs, verdict='refused', outcome_reason=why)
+        return refused(why, **more, sealed=True)
+    except (OSError, sqlite3.Error, ValueError):
+        return refused(why, **more, sealed=False, seal_store='unavailable')
 
 
 HOLDER_COUNT_MAX_AGE_S = 90.
@@ -600,9 +632,15 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     rug, rug_seen = (policy or {}).get('rug_rails'), None
     if path_of(tools, 'book_policy') and policy is None:
         return unknown('book_policy_unknown')
+    sealed = omo_active(policy, _now(tools) or tools.clock())
+    gate_results = []
     if isinstance(rug, dict):   # hard rails, configured per book (book_policy.json rug_rails); absent means this book has none
         hit, rug_seen, pool = _rug_gate(tools, rug, inputs_json, network_id, mint, pool)
+        gate_results.append({'id': 'rug_rails', 'pass': hit is None, 'detail': hit[0] if hit else 'pass'})
         if hit:
+            if sealed:
+                return _seal_refusal(tools, hit[0], hit[1], gate_results, dict(rug=rug_seen, detail=hit[1]), ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
+                                     detail=dict(plan=plan, rails=rails, max_entry_price_usd=max_entry_price_usd))
             return refused(hit[0], **hit[1])
     ledger = path_of(tools, 'ledger_db')
     if ledger is not None:   # one entry per coin per book: an order already in the ledger counts, an unreadable ledger is unknown
@@ -614,7 +652,14 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
         if prior:
             return out(dict(state='duplicate', reason='coin_already_ordered', order_id=prior[0]), False)
     try:
-        request_id = _queued(tools, 'order', ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason, detail=dict(plan=plan, rails=rails, max_entry_price_usd=max_entry_price_usd, rug=rug_seen))
+        if sealed:   # a duplicate coin is answered before sealing, so no queued seal is left without its request
+            with closing(own(tools)) as conn:
+                if conn.execute("SELECT 1 FROM desk_paper_requests WHERE kind='order' AND epoch_id=? AND network_id IS ? AND mint=?", (tools.epoch, network_id, mint)).fetchone():
+                    return out(dict(state='duplicate', reason='coin_already_requested'), False)
+        request_id = _queued(tools, 'order', seal=(gate_results, dict(rug=rug_seen)) if sealed else None, ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
+                             detail=dict(plan=plan, rails=rails, max_entry_price_usd=max_entry_price_usd, rug=rug_seen))
+    except SealUnavailable as exc:
+        return unknown('seal_store_unavailable', why=str(exc))
     except sqlite3.IntegrityError:
         return out(dict(state='duplicate', reason='coin_already_requested'), False)
     return out(dict(state='queued', request_id=request_id, order_id=None, filled=False, note=NOT_FILLED))
