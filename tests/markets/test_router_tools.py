@@ -162,7 +162,10 @@ def test_story_tools(dbs):
     assert [s['news_id'] for s in d['stories']] == ['n0', 'n3'] and d['stories'][0]['published'] is None and d['stories'][0]['fetched_at'] == NOW
     assert [s['news_id'] for s in call('story_list', t, room='stocks', min_score=50)[0]['stories']] == ['n0']
     assert call('story_list', t, room='bogus')[1]
-    assert call('meme_list', t)[0]['candidates'][0]['meme'] == dict(name='Hippo', ticker='HIPPO')
+    assert call('meme_list', t)[0]['candidates'][0]['meme'] == dict(name='Hippo Escapes', ticker=None)
+    feed.execute("UPDATE mk_news SET title='Elon Musk discusses a podcast' WHERE news_id='n3'")
+    lead = call('meme_list', t)[0]['story_leads'][0]
+    assert lead['news_id'] == 'n3' and lead['entity'] == 'Elon Musk' and 'ticker' not in lead
     assert not call('story_route', t, news_id='n2', room='memes', note='The clip has a visual hook.',
                     meme_name='Zoo Break', meme_ticker='$zoo')[1]
     assert api.meme_candidates(feed, NOW)[0]['ticker'] == 'ZOO'

@@ -410,9 +410,23 @@ def story_place(tools, feed, led, pol, role, now, news_id, codes):
 
 @guarded
 def meme_list(tools, feed, led, pol, role, now, since_s=86400, limit=20):
-    rows = feed.execute("SELECT r.*,n.source,n.title,n.url,n.published,n.fetched_at FROM mk_routes r JOIN mk_news n USING(news_id) WHERE r.room='memes' AND n.fetched_at>=? ORDER BY r.score DESC,n.fetched_at DESC LIMIT ?",
-                        (now - float(since_s or 86400), min(int(limit or 20), 50))).fetchall()
-    return out(dict(state='known', candidates=[_story(feed, r, now) for r in rows], note='Rules suggest a name only. A seat may propose a ticker; nothing here is a launch or a signal'))
+    from .meme_leads import meme_candidates, story_leads
+
+    since = max(1, min(float(since_s or 86400), 86400))
+    n = max(1, min(int(limit or 20), 50))
+    leads = story_leads(feed, now, since_s=since, limit=n)
+    candidates = [
+        dict(news_id=r['news_id'], room='memes', score=r['score'], why=r['why'], classifier=r['proposed_by'],
+             source=r['source'], title=r['title'], url=r['url'], published=r['published'], fetched_at=r['fetched_at'],
+             age_s=r['age_s'], markets=None, meme=dict(name=r['name'], ticker=r['ticker']))
+        for r in meme_candidates(feed, now, n, since_s=since)
+    ]
+    doc = dict(state='known', story_leads=leads, candidates=candidates, candidates_limited=False,
+               note='Story leads have no confirmed coin. Candidate names and seat-proposed tickers are not launches or signals.')
+    while candidates and len(json.dumps(doc)) > MAX_OUTPUT:
+        candidates.pop()
+        doc['candidates_limited'] = True
+    return out(doc)
 
 
 @guarded
@@ -682,7 +696,7 @@ TOOLS = (
      ('news', 'story_read', 'One story: text, every route, places, duplicates from other sources and the debate on it.', dict(news_id=S), ['news_id'], story_read),
      ('news', 'story_route', 'Route a story to a room yourself (your judgement overrides the rules; recorded as your classifier) with a plain-sentence note. For memes, give a specific meme_name and an optional proposed meme_ticker. Score 0 to 20 rejects it.', dict(news_id=S, room=S, note=S, score=N, meme_name=S, meme_ticker=S), ['news_id', 'room', 'note'], story_route),
      ('news', 'story_place', 'Place a story on the Situation map with country or region codes (e.g. IR, UA, MIDDLE EAST); unknown codes are refused.', dict(news_id=S, codes={'type': 'array', 'items': S}), ['news_id', 'codes'], story_place),
-     ('news', 'meme_list', 'Stories routed to Memes, with candidate names and any seat-proposed ticker.', dict(since_s=N, limit=N), [], meme_list),
+     ('news', 'meme_list', 'Named meme candidates and separate ranked story leads for Scout (no coin yet).', dict(since_s=N, limit=N), [], meme_list),
      ('news', 'story_debate', 'Add your turn to the debate on a story (stance, text). Seats argue by turns; the head decides in an order that names the news_id.', dict(news_id=S, text=S, stance=S), ['news_id', 'text'], story_debate),
      ('news', 'story_debates', 'The debate so far on a story.', dict(news_id=S), ['news_id'], story_debates),
      ('news', 'explorer_note', 'Explorer: record the free-hour topic, why this, notebook text and up to 10 leads (condition_id, side, note); each lead stores the ask at note time and its outcome is read at resolution.',

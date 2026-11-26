@@ -45,3 +45,29 @@ def test_candidates_use_latest_seat_verdict_and_rank_after_filtering(dbs):
     assert rows[0]['why'] == 'The clip has a simple visual hook.'
     assert '1795667340' in rows[0]['why_full']
     assert all(row['name'] and row['ticker'] is None for row in rows[1:])
+
+
+def test_story_leads_rank_entities_and_source_coverage_without_coin_claims(dbs):
+    from sniper_office.markets.meme_leads import story_leads
+
+    feed, _, _ = dbs
+    for key, title, source, age, dup in [
+        ('generic', 'Trending News on the internet', 'wire', 0, None),
+        ('named', 'Viral meme called “Rocket Banana” by Elon Musk', 'wire', 0, None),
+        ('one', 'Donald Trump announces a surprise', 'wire', 7200, None),
+        ('two', 'Elon Musk teases a podcast', 'wire', 7200, None),
+        ('copy', 'Elon Musk teases a podcast', 'other', 300, 'two'),
+        ('same', 'Elon Musk teases a podcast', 'wire', 100, 'two'),
+        ('weak', 'Musk discusses a podcast', 'wire', 7200, None),
+        ('veto', 'Taylor Swift announces a podcast', 'wire', 0, None),
+        ('stale', 'Jeff Bezos discusses a podcast', 'wire', 90000, None),
+    ]:
+        feed.execute("""INSERT INTO mk_news(news_id,title,source,url,fetched_at,dup_of)
+                        VALUES(?,?,?,'https://example.test',?,?)""", (key, title, source, NOW-age, dup))
+    feed.execute("""INSERT INTO mk_routes(news_id,room,score,reason,classifier,routed_at)
+                    VALUES('veto','memes',15,'Not a meme','seat:scout',?)""", (NOW,))
+    rows = story_leads(feed, NOW)
+    assert [r['news_id'] for r in rows] == ['two', 'one', 'weak']
+    assert rows[0]['source_count'] == 2 and rows[0]['age_s'] == 7200
+    assert rows[0]['entity'] == 'Elon Musk'
+    assert all(not {'mint', 'ticker', 'name'} & r.keys() for r in rows)
