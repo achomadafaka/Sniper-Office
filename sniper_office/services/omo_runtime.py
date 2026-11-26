@@ -24,6 +24,7 @@ ACTOR = re.compile(r'[a-zA-Z0-9_-]{1,48}\Z')
 SCREEN_MAX = 16
 PROMPT_BYTES = 80 * 1024
 STALK_PROMPT_BYTES = 8 * 1024
+DOSSIER_BYTES = 24 * 1024
 LOG = logging.getLogger(__name__)
 
 
@@ -37,6 +38,29 @@ def _compact(value, depth=0):
     return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
+def _attach_dossiers(payload, rows, encode, dropped):
+    if not rows:
+        return encode(payload)
+    dossiers = []
+    for row in rows:
+        dossiers.append(dict(network=row['network'], mint=row['mint'], calls=[]))
+    for depth in range(max(len(row['calls']) for row in rows)):
+        for row, target in zip(rows, dossiers):
+            if len(row['calls']) <= depth:
+                continue
+            call = dict(row['calls'][depth])
+            for key in ('reason', 'entry', 'invalidation'):
+                if isinstance(call.get(key), str):
+                    call[key] = call[key][:160]
+            target['calls'].append(_compact(call))
+            if len(encode(dossiers).encode()) > DOSSIER_BYTES:
+                target['calls'].pop()
+                if dropped is not None:
+                    dropped.append(f'coin_dossiers.{row["network"]}.{row["mint"]}')
+    payload['coin_dossiers'] = [row for row in dossiers if row['calls']]
+    return encode(payload)
+
+
 def bounded_prompt(package, *, dropped=None):
     """Keep every verdict identity and admit optional evidence under a UTF-8 budget."""
     encode = lambda doc: json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
@@ -48,7 +72,7 @@ def bounded_prompt(package, *, dropped=None):
         text = encode(payload)
         if len(text.encode()) > STALK_PROMPT_BYTES:
             raise ValueError('stalk_package_too_large')
-        return text
+        return _attach_dossiers(payload, package.get('coin_dossiers'), encode, dropped)
     keys = ('symbol', 'model_symbol', 'network', 'mint', 'pool', 'source', 'ticket_id', 'signal_id', 'required_verdict',
             'boosted', 'age_h', 'vol1h', 'vol24h', 'buys1h', 'sells1h', 'chg1h', 'chg6h')
     price_keys = ('state', 'reason', 'market_fetched_at', 'price_usd', 'liquidity_usd', 'market_cap_usd', 'fdv_usd')
@@ -96,7 +120,7 @@ def bounded_prompt(package, *, dropped=None):
         if key in package:
             values = package[key]
             if isinstance(values, list):
-                # Retain the newest notes first, including the outcomes prepended by the review.
+                # Retain the newest notes first.
                 if not add(out, key, []):
                     continue
                 for value in values[:32]:
@@ -110,7 +134,7 @@ def bounded_prompt(package, *, dropped=None):
                     dropped.append(key)
             else:
                 add(out, key, values)
-    return encode(out)
+    return _attach_dossiers(out, package.get('coin_dossiers'), encode, dropped)
 
 
 def _decoded(result):

@@ -16,7 +16,7 @@ import sqlite3
 import time
 
 from .omo_prompt import SYSTEM
-from . import omo_events, omo_misses, omo_stalks
+from . import omo_dossiers, omo_events, omo_misses, omo_stalks
 
 BOOK = 'omo-1'
 MODEL = 'claude-opus-5-5'
@@ -193,7 +193,8 @@ def abort_interrupted(conn, now):
 
 def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False):
     now = clock()
-    conn.executescript(SCHEMA + omo_misses.SCHEMA)
+    conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_dossiers.SCHEMA)
+    omo_dossiers.sync(conn, now)
     history = [json.loads(row[0]) for row in conn.execute('SELECT payload FROM cycles ORDER BY id DESC LIMIT 30')]
     memory = [dict(topic=topic, note=note) for topic, note in conn.execute(
         'SELECT topic,note FROM memory ORDER BY cycle_id DESC, rowid DESC LIMIT 20')]
@@ -213,19 +214,17 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         for row in candidates:
             chain = row['network']
             doc['screen_counts_by_chain'][chain] = doc['screen_counts_by_chain'].get(chain, 0) + 1
-        package.update(at=now, book_id=BOOK, on_break=on_break, remember=omo_misses.memories(conn, now) + memory,
-                       triggers=list(triggers),
-                       prior_verdicts=[dict(at=p['at'], verdicts=p['verdicts']) for p in history[:3]])
+        package.update(at=now, book_id=BOOK, on_break=on_break, remember=memory, triggers=list(triggers))
         doc['candidates_preview'] = [{key: _text(candidate.get(key), cap) for key, cap in PREVIEW_FIELDS}
                                      for candidate in candidates[:PREVIEW_LIMIT]]
         doc['candidate_observations'] = [
             dict(symbol=row['symbol'], network=row['network'], mint=row['mint'], pool=row.get('pool'),
-                 price_at=(row.get('market') or {}).get('market_fetched_at'),
-                 price_usd=(row.get('market') or {}).get('price_usd'),
+                 **omo_dossiers.observation(row.get('market') or {}),
                  **({'crowd_heat': (row.get('market') or {}).get('crowd_heat')} if stalk else {}))
             for row in candidates
         ]
         doc['thinking_at'] = clock()
+        package['coin_dossiers'] = omo_dossiers.read(conn, candidates, doc['thinking_at'])
         _save(conn, doc)
         if failure := _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             doc.update(state='unknown', reason=failure)
