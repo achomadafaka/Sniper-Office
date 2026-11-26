@@ -69,19 +69,23 @@
     const list = S.signals ?? [];
     if (!S.seen) {
       S.seen = new Set(list.map(s => s.signal_id));
+      document.dispatchEvent(new Event('office:copy-signals'));
       for (const s of list.filter(x => x.side === 'buy' && S.as_of - x.recv_at < 20).reverse()) ping(s);
       return;
     }
+    let changed = false;
     for (const s of [...list].reverse()) {
       if (S.seen.has(s.signal_id)) continue;
       S.seen.add(s.signal_id);
+      changed = true;
       if (s.side === 'buy') { ping(s); feedItem(s); }      // a buy is the signal the copy desk is asked about; a sell is only stored
     }
+    if (changed) document.dispatchEvent(new Event('office:copy-signals'));
   }
   const coinText = s => N.text(s.chain, s.token, s.symbol);
   const sigLine = s => [s.handle ?? 'trader', s.chain, coinText(s), money(s.usd, 0), s.side === 'buy' ? 'buy' : s.side].filter(Boolean).join(' · ');
   function ping(s) {
-    for (const station of document.querySelectorAll('[data-station="copy_desk"]')) {
+    for (const station of document.querySelectorAll('[data-station="omo"]')) {
       station.classList.add('ol-ping');
       for (const old of station.querySelectorAll('.ol-j7-bubble')) old.remove();
       const bubble = el('span', sigLine(s), 'vo-seat-bubble ol-j7-bubble');
