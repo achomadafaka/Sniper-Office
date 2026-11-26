@@ -69,7 +69,7 @@
   const activeRoles = () => new Set((data.desk_now?.seats ?? []).map(row => row.role));
   const staffed = room => room.seats?.some(seat => activeRoles().has(seat));
   const canOpen = id => id === 'control' || Boolean(rooms.has(id) && staffed(rooms.get(id)));
-  const seatName = role => window.OfficeFloor.seatName(role);
+  const seatName = role => role === 'omo' ? 'omo' : window.OfficeFloor.seatName(role);
   const clean = input => typeof input === 'string' ? window.OfficeNames.scrub(input.replace(/\s+/g, ' ').trim()) : '';
   const toolLabels = {
     browse: 'Checking a source', web_search: 'Looking for sources', db_read: 'Checking stored data',
@@ -785,7 +785,7 @@
       return el('p', unknown);
     }
   }
-  const seatHome = {head: 'decision', scout: 'memes', pm_trader: 'trading', perps_trader: 'trading',
+  const seatHome = {head: 'decision', scout: 'memes', omo: 'memes', pm_trader: 'trading', perps_trader: 'trading',
     newsdesk: 'newsroom', researcher: 'research', coach: 'coach'};
   function taskRoom(row) {
     if (row.status !== 'working') return seatHome[row.role];
@@ -818,6 +818,7 @@
     const target = seatTarget(row);
     if (target) wrap.append(target);
     const station = window.OfficeFloor.station(row.role, data.seats?.[row.role], index, null, live, data.health?.seats?.[row.role]);
+    if (row.role === 'omo') station.querySelector('.vo-agent').style.setProperty('--vo-color', '#c99bf5');
     station.querySelector('.vo-seat-bubble')?.remove();
     const figureName = station.querySelector('.vo-agent-name');
     figureName.textContent = {head: 'Head', perps_trader: 'Perps'}[row.role] ?? seatName(row.role);
