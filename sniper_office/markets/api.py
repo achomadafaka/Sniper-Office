@@ -105,7 +105,7 @@ def strategy_lab(led):
 
 
 def sports(feed, now):
-    return dict(as_of=now, games=[dict(r) for r in feed.execute('SELECT * FROM mk_sports_games WHERE fetched_at>? ORDER BY start_ts LIMIT 100', (now - 3600,))], edges=SP.edges(feed, now), feeds=[f for f in feeds(feed, now) if f['feed'] == 'sports'])
+    return dict(as_of=now, games=SP.games(feed, now), edges=SP.edges(feed, now), edges_status=SP.comparison_status(feed), feeds=[f for f in feeds(feed, now) if f['feed'] == 'sports'])
 
 
 def paper_labs(feed, led, now, pol):
@@ -139,7 +139,7 @@ def control(feed, led, now, pol):
                 universe=dict(pm_markets=feed.execute('SELECT COUNT(*) FROM mk_pm_markets WHERE closed=0').fetchone()[0], perp_coins=feed.execute('SELECT COUNT(DISTINCT coin) FROM mk_perp_ticks').fetchone()[0],
                               stock_symbols=feed.execute('SELECT COUNT(DISTINCT symbol) FROM mk_stock_quotes').fetchone()[0], stories_24h=feed.execute('SELECT COUNT(*) FROM mk_news WHERE fetched_at>?', (now - 86400,)).fetchone()[0]),
                 events=[dict(r) for r in led.execute('SELECT * FROM bk_events ORDER BY id DESC LIMIT 40')], operator_chat=operator_notes.recent(led),
-                jobs=[dict(name=n, every_s=s) for n, s in (('polymarket', 60), ('perps', 30), ('stocks', 60), ('news', 30), ('sports', 300), ('intel_hl', 15), ('books', 15))])
+                jobs=[dict(name=n, every_s=s) for n, s in (('polymarket', 60), ('perps', 30), ('stocks', 60), ('news', 30), ('sports', SP.DEFAULTS['interval_s'] + (len(SP.LEAGUES)-1)*SP.MIN_PROVIDER_GAP_S), ('intel_hl', 15), ('books', 15))])
 
 
 def book_halt(led, book_id, halted, by, now, reason=''):

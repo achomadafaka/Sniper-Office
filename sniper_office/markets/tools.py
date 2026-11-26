@@ -160,7 +160,7 @@ def pm_market(tools, feed, led, pol, role, now, condition_id):
         qs = feed.execute('SELECT bid,bid_size,ask,ask_size,fetched_at FROM mk_pm_quotes WHERE token_id=? ORDER BY fetched_at DESC LIMIT 12', (t,)).fetchall()
         toks[side] = dict(token_id=t, latest=dict(qs[0]) if qs else None, age_s=age(now, qs[0]['fetched_at']) if qs else None, path=[dict(bid=q['bid'], ask=q['ask'], at=q['fetched_at']) for q in reversed(qs)])
     stories = [dict(news_id=r['news_id'], score=r['score']) for r in feed.execute("SELECT news_id,score,markets_json FROM mk_routes WHERE room='polymarket' ORDER BY routed_at DESC LIMIT 200") if condition_id in (r['markets_json'] or '')][:8]
-    return out(dict(state='known', condition_id=condition_id, question=m['question'], rules=m['rules'], ends_at=m['end_ts'], closed=bool(m['closed']), accepting=bool(m['accepting']), fee=dict(rate=m['fee_rate'], exponent=m['fee_exp'], source=m['fee_source']),
+    return out(dict(state='known', condition_id=condition_id, question=m['question'], rules=(m['rules'] or '')[:1500], ends_at=m['end_ts'], closed=bool(m['closed']), accepting=bool(m['accepting']), fee=dict(rate=m['fee_rate'], exponent=m['fee_exp'], source=m['fee_source']),
                     volume24h=m['volume24h'], tokens=toks, stories=stories, market_read_at=m['fetched_at'], fee_note='fee per share = rate * p * (1-p), paid on entry and on a bid exit; none at resolution'))
 
 
@@ -305,8 +305,10 @@ def story_debates(tools, feed, led, pol, role, now, news_id):
 
 @guarded
 def sports_games(tools, feed, led, pol, role, now, league=None, limit=30):
-    rows = feed.execute('SELECT * FROM mk_sports_games WHERE fetched_at>? AND (? IS NULL OR league=?) ORDER BY start_ts LIMIT ?', (now - 3600, league, league, min(int(limit or 30), 80))).fetchall()
-    return out(dict(state='known' if rows else 'unknown', feed=health(feed, 'sports', now), games=[dict(r) for r in rows], edges=SP.edges(feed, now)))
+    limit = max(1, min(int(limit or 30), 80))
+    games = SP.games(feed, now, league=league, limit=limit)
+    return out(dict(state='known' if games else 'unknown', feed=health(feed, 'sports', now), games=games,
+                    edges=SP.edges(feed, now, pol=pol, league=league, limit=limit), edges_status=SP.comparison_status(feed)))
 
 
 @guarded

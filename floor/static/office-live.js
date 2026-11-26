@@ -282,11 +282,29 @@
   function sports(d) {
     const s = d.mk?.sports;
     if (!s) return [noMarkets(d, 'sports')];
+    const prob = value => fin(value) ? (100 * value).toFixed(1) + '%' : null;
+    const points = value => fin(value) ? value.toFixed(1) + ' pp' : null;
+    const empty = s.edges_status?.state === 'unknown'
+      ? 'Bookmaker lines are unavailable (' + human(s.edges_status.reason) + ').'
+      : 'No fresh pregame matches with eligible Polymarket quotes.';
+    const comparisons = (s.edges ?? []).filter(r => r.kind === 'model_comparison');
+    const pairs = (s.edges ?? []).filter(r => r.kind === 'book_arb');
     return [
-      T('Games', s.games, [['Start', r => when(r.start_ts)], ['League', r => r.league], ['Away', r => r.away], ['Home', r => r.home], ['State', r => r.state], ['Score', r => fin(r.home_score) ? r.away_score + ' - ' + r.home_score : null], ['Fair home (de-vigged)', r => fin(r.fair_home) ? (100 * r.fair_home).toFixed(1) + '%' : null], ['Bookmaker', r => r.odds_provider]], 'No games fetched in the last hour.'),
-      T('Edges (fair line against the market ask)', s.edges, [['Game', r => r.game ?? r.game_id ?? flat(r.teams)], ['Side', r => r.side ?? r.team], ['Fair', r => fin(r.fair) ? (100 * r.fair).toFixed(1) + '%' : flat(r.fair)], ['Ask', r => fin(r.ask) ? cents(r.ask) : flat(r.ask)], ['Gap', r => fin(r.gap_pp) ? colored(r.gap_pp.toFixed(1) + ' pp', r.gap_pp) : null], ['Market', r => short(r.question ?? r.market, 80)]], 'No game has an open market naming both teams.'),
+      T('Games', s.games, [['Start', r => when(r.start_ts)], ['League', r => r.league], ['Away', r => r.away], ['Home', r => r.home],
+        ['State', r => r.state], ['Score', r => fin(r.home_score) && fin(r.away_score) ? r.away_score + ' - ' + r.home_score : null],
+        ['Home implied (first book, with vig)', r => prob(r.home_imp)], ['Away implied (first book, with vig)', r => prob(r.away_imp)],
+        ['Fair home', r => prob(r.fair_home)], ['Fair draw', r => prob(r.fair_draw)], ['Fair away', r => prob(r.fair_away)],
+        ['Bookmaker', r => r.odds_provider]], 'No games fetched in the last hour.'),
+      T('Pregame bookmaker comparison', comparisons, [['Market', r => short(r.question, 105)], ['Team', r => r.team], ['Token side', r => r.side],
+        ['Fair', r => prob(r.fair)], ['Ask', r => cents(r.ask)], ['Spread', r => points(100 * r.spread)], ['Entry fee', r => cents(r.fee)],
+        ['Hold gap after entry fee', r => colored(points(r.gap_pp), r.gap_pp)], ['Fair minus ask', r => points(r.gross_gap_pp)],
+        ['3× fee + spread hurdle', r => points(r.cost_hurdle_pp)], ['Quote age', r => ageOf(r.quote_age_s)],
+        ['Line polled', r => ageOf(r.line_age_s)], ['Line unchanged', r => ageOf(r.line_unchanged_s)], ['Bookmakers', r => r.provider],
+        ['Screen', r => r.low_trust ? r.low_trust_reasons.map(human).join(', ') : r.bookmaker_n < 2 ? 'Single bookmaker' : r.qualifies ? 'Pass' : 'Below hurdle']], empty),
+      pairs.length ? T('Paired Polymarket quotes', pairs, [['Market', r => short(r.question, 105)], ['Both asks + fees', r => cents(r.ask)],
+        ['Payout gap', r => points(r.gap_pp)], ['Top size', r => r.ask_size], ['Oldest quote', r => ageOf(r.quote_age_s)]]) : null,
       T('Feed', s.feeds, [['Feed', r => r.feed], ['Age', r => ageOf(r.age_s)], ['OK', r => feedState(r) === 'ok' ? 'yes' : feedState(r) === 'external' ? 'external block' : 'NO'], ['Detail', r => feedLabel(r) ?? short(r.detail, 100)]]),
-    ];
+    ].filter(Boolean);
   }
   const strategyKey = r => r.book + ':' + r.strategy_id;
   function strategies(d) {
