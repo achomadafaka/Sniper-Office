@@ -5,6 +5,7 @@ Config keys, per seat: ticket_wakes (true to get ticket wakes; false or absent: 
 alert_mark_max_age_s (300), wake_lookback_s (closed orders and tickets older than this never wake; default 86400 for orders, feed_window_s for tickets)."""
 from contextlib import closing
 import json
+import re
 import sqlite3
 import time
 
@@ -35,6 +36,25 @@ def _book(seat):
     return seat.cfg.get('ledger_epoch') or seat.cfg.get('epoch')
 
 
+SHEET_KEYS = ('state', 'reason', 'pool', 'market_fetched_at', 'liquidity_usd', 'holders', 'top10_pct', 'pool_share_pct', 'flow', 'crowd_heat')
+ENUM = re.compile(r'[a-z0-9_:.\-]{1,64}\Z')
+ADDRESS = re.compile(r'(0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})\Z')
+
+
+def _numbers(value, depth=0):
+    """What of a provider-fed sheet may enter a wake prompt: numbers, booleans, short lower-case enum strings and addresses. Links, names and any
+    other free text are dropped; the seat reads them through its tools, where tool output is data."""
+    if isinstance(value, bool) or value is None or isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        return value if ENUM.match(value) or ADDRESS.match(value) else None
+    if isinstance(value, dict) and depth < 4:
+        keys = SHEET_KEYS if depth == 0 else [k for k in value if isinstance(k, str) and ENUM.match(k)]
+        out = {k: _numbers(value[k], depth + 1) for k in keys if k in value}
+        return {k: v for k, v in out.items() if v is not None}
+    return None
+
+
 def _fresh(seat, network, mint, pool, now):
     """A live re-read of one coin (desk/watch.sheet, the numbers the rug rails use), as prompt text. A failure says so; it never blocks the wake."""
     from . import watch as W
@@ -43,7 +63,7 @@ def _fresh(seat, network, mint, pool, now):
             sheet = W.sheet(seat, network, mint, now, pool=pool)
         except TypeError:          # watch.sheet without the pool keyword
             sheet = W.sheet(seat, network, mint, now)
-        return 'fresh sheet %s: %s' % (time.strftime('%H:%M:%SZ', time.gmtime(now)), json.dumps(sheet, default=str, sort_keys=True)[:1500])
+        return 'fresh sheet %s: %s' % (time.strftime('%H:%M:%SZ', time.gmtime(now)), json.dumps(_numbers(sheet), sort_keys=True)[:1500])
     except Exception as exc:      # a provider or store failure must not stop the seat from waking
         return 'fresh sheet unavailable: %s' % type(exc).__name__
 
