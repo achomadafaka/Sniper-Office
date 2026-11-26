@@ -257,3 +257,28 @@ def test_pool_origin_kills_creator_seeded_meteora_and_labels_the_rest():
     assert pool_origin(dict(dexId='pumpswap'), 'Xpump', held(99.0), 1)['reason'] == 'launchpad_migrated'
     assert pool_origin(dict(dexId='pumpswap'), 'Xbonk', held(5.0), 1)['reason'] == 'creator_pool'
     assert pool_origin(dict(dexId='meteora'), 'Abc', dict(status='pass', top10_pct=12.0, top10_incl_pool_pct=96.0), 1)['status'] == 'kill'   # vault excluded from top10_pct still kills
+
+
+def test_bsc_presence_falls_back_to_exact_four_meme_metadata():
+    mint = '0x24cad4c41aac46e794a6029c6b4879b11a2cffff'
+
+    class Net:
+        def get(self, url):
+            if 'geckoterminal' in url:
+                return dict(data=dict(attributes=dict(address=mint))), None
+            assert url == 'https://four.meme/meme-api/v1/private/token/get/v2?address=' + mint
+            return dict(code=0, data=self.row), None
+
+    net = Net()
+    net.row = dict(address=mint.upper(), webUrl='https://example.org',
+                   twitterUrl='https://x.com/example', telegramUrl='javascript:alert(1)')
+    result = F.public_presence({}, mint, 'bsc', net=net)
+    assert result['presence_sources']['four_meme_token_info'] == 'known'
+    assert [(r['kind'], r['url']) for r in result['listed_links']] == [
+        ('website', 'https://example.org'), ('social', 'https://x.com/example')]
+    net.row = dict(net.row, address='0x' + '1' * 40)
+    result = F.public_presence({}, mint, 'bsc', net=net)
+    assert result['listed_links'] == []
+    assert result['presence_sources']['four_meme_token_info'] == 'token_identity_unavailable'
+    net.row = None
+    assert F.public_presence({}, mint, 'bsc', net=net)['presence_sources']['four_meme_token_info'] == 'token_record_missing'

@@ -35,7 +35,7 @@ WSOL = 'So11111111111111111111111111111111111111112'
 TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
 B58 = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')
 HOSTS = {'api.dexscreener.com': 'dexscreener', 'api.geckoterminal.com': 'geckoterminal',
-         'lite-api.jup.ag': 'jupiter', 'api.honeypot.is': 'honeypot'}
+         'lite-api.jup.ag': 'jupiter', 'api.honeypot.is': 'honeypot', 'four.meme': 'four_meme'}
 RPC_METHODS = ('getAccountInfo', 'getMultipleAccounts', 'getTokenLargestAccounts', 'getTokenSupply', 'getSignaturesForAddress', 'getTransaction')
 MAX_BODY = 2_000_000
 DEFAULTS = dict(desk_db='desk.db', interval_s=60., max_new_per_cycle=15, retry_unknown_s=300., retention_days=7., max_rows=20000, probe_sol=0.1,
@@ -78,7 +78,7 @@ def http_fetch(url, body=None):
         return None, None, None
     req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), headers={'User-Agent': 'sniper-office-desk/1', 'Content-Type': 'application/json', 'Accept': 'application/json'})
     try:
-        timeout = 3 if req.host == 'api.honeypot.is' or (
+        timeout = 3 if req.host in ('api.honeypot.is', 'four.meme') or (
             req.host == 'api.geckoterminal.com' and req.selector.endswith('/info')) else 10
         with _OPENER.open(req, timeout=timeout) as r:
             raw = r.read(MAX_BODY + 1)
@@ -214,6 +214,22 @@ def listed_links(pair):
     return out[:10]
 
 
+def four_meme_presence(mint, net):
+    """Read the same unauthenticated token detail as the public Four.Meme page."""
+    doc, why = net.get('https://four.meme/meme-api/v1/private/token/get/v2?address=' + mint.lower())
+    if not isinstance(doc, dict) or doc.get('code') != 0:
+        return None, why or 'metadata_unavailable'
+    row = doc.get('data')
+    if row is None:
+        return None, 'token_record_missing'
+    if not isinstance(row, dict) or not CH.same_address(row.get('address'), mint):
+        return None, 'token_identity_unavailable'
+    links = listed_links(dict(info=dict(websites=[dict(url=row.get('webUrl'))],
+                                        socials=[dict(type=label, url=row.get(key)) for label, key in
+                                                 (('twitter', 'twitterUrl'), ('telegram', 'telegramUrl'))])))
+    return links, 'known'
+
+
 def public_presence(snapshot, mint, network, *, net=None):
     """Public profile claims for this exact token. Metadata is a bounded fallback."""
     snapshot = snapshot or {}
@@ -238,6 +254,11 @@ def public_presence(snapshot, mint, network, *, net=None):
         else:
             links = None
             sources['geckoterminal_token_info'] = why or 'token_identity_unavailable'
+    if not links and net is not None and network == 'bsc' and isinstance(mint, str) and re.fullmatch(r'0x[0-9a-fA-F]{40}', mint):
+        four_links, state = four_meme_presence(mint, net)
+        sources['four_meme_token_info'] = state
+        if four_links is not None:
+            links = four_links
     presence = dict(listed_links=links, presence_state='known' if isinstance(links, list) else 'unknown',
                     presence_sources=sources)
     if network == 'solana' and isinstance(mint, str) and B58.fullmatch(mint) and snapshot.get('dex') in ('pumpfun', 'pumpswap') and mint.endswith('pump'):
