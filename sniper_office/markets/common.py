@@ -11,7 +11,7 @@ import time
 import urllib.parse
 import urllib.request
 
-MAX_BODY = 2 * 1024 * 1024
+MAX_BODY = 8 * 1024 * 1024   # Gamma NFL event pages run past 2 MB
 UA = 'research-reader/1.0'     # some public hosts answer 403 to urllib's default
 API_HOSTS = frozenset({'gamma-api.polymarket.com', 'clob.polymarket.com', 'api.hyperliquid.xyz', 'fapi.binance.com', 'query1.finance.yahoo.com',
                        'scanner.tradingview.com', 'site.api.espn.com'})

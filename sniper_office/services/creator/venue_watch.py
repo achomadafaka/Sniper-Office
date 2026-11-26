@@ -23,7 +23,7 @@ VANITY = '0x'+keccak(text='VanityTokenCreated(address,address,address)').hex()
 FILTER = dict(address=[PORTAL,FOUR],topics=[[CREATED,FOUR_CREATED,STAGED,VANITY]])
 READ_METHODS = frozenset({'eth_chainId','eth_blockNumber','eth_getBlockByNumber','eth_getLogs'})
 MAX_JOB_BYTES = 512*1024*1024
-TRANSIENT = {'rate_limit','provider_timeout','provider_transport','provider_http_error','credits_exhausted'}
+TRANSIENT = {'rate_limit','provider_timeout','provider_transport','provider_http_error','credits_exhausted','rpc_rejected'}   # public RPCs reject in bursts; back off, don't end the watch
 
 
 def decode_venue_log(log):
