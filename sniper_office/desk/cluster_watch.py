@@ -254,9 +254,11 @@ def pool_facts(rpc, mint, pool):
         if acct['owner'] != RC.PUMP_AMM or len(raw) < RC.POOL_KEYS_AT + 32*6 or raw[:8] != POOL_DISCRIMINATOR:
             return None
         key = lambda n: b58(raw[RC.POOL_KEYS_AT+32*n:RC.POOL_KEYS_AT+32*(n+1)])
-        if key(1) != mint or key(2) != RC.WSOL:
+        pair = key(1), key(2)
+        if mint == RC.WSOL or set(pair) != {mint, RC.WSOL}:
             return None
-        return dict(creator=key(0), base_vault=key(4), quote_vault=key(5))
+        base, quote = (4, 5) if pair[0] == mint else (5, 4)
+        return dict(creator=key(0), base_vault=key(base), quote_vault=key(quote))
     except (ValueError, KeyError, TypeError, IndexError):
         return None
 

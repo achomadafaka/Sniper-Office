@@ -93,3 +93,17 @@ def test_watcher_can_pick_a_j7_pool_without_a_desk_ticket(monkeypatch, tmp_path)
         assert W.cycle(conn, desk, None, 101, j7_path=j7, clock=lambda: 102)
         assert W.report(watch, MINT, POOL, 103)['creator'] == CREATOR
         assert not W.cycle(conn, desk, None, 103, j7_path=j7, clock=lambda: 104)
+
+
+def test_pool_facts_accepts_either_native_vault_orientation():
+    def fixture(base, quote, base_vault, quote_vault):
+        raw = W.POOL_DISCRIMINATOR + bytes(3) + b''.join(RC._decode(a) for a in (
+            CREATOR, base, quote, FUNDER, base_vault, quote_vault))
+        return lambda *_: (dict(context=dict(slot=8), value=[dict(owner=RC.PUMP_AMM,
+            data=[base64.b64encode(raw).decode(), 'base64'])]), None)
+    normal = fixture(MINT, RC.WSOL, OWNER, OTHER)
+    reversed_pair = fixture(RC.WSOL, MINT, OTHER, OWNER)
+    expected = dict(creator=CREATOR, base_vault=OWNER, quote_vault=OTHER)
+    assert W.pool_facts(normal, MINT, POOL) == expected
+    assert W.pool_facts(reversed_pair, MINT, POOL) == expected
+    assert W.pool_facts(reversed_pair, FUNDER, POOL) is None
