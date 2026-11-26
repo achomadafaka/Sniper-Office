@@ -25,7 +25,11 @@
   const seatsOf = (d, id) => (d.rooms?.[id] ?? []).filter(s => d.seats?.[s]);
   const floorOf = d => d.floor ?? {};
   const allBooks = d => (floorOf(d).book_list ?? []).filter(([key]) => key.startsWith('book:')).map(([key, label]) => [label, d[key]]);
-  const orderRows = d => (floorOf(d).orders ?? []);
+  // Paused seats (the Control room's list) drop out of the working tables. An order's id is its request's id; an order with no request in view is kept.
+  const paused = d => new Set(d.rooms?.control ?? []);
+  const roleOfActor = (d, actor) => d.seats ? Object.keys(d.seats).find(k => d.seats[k].actor_id === actor) ?? actor : actor;
+  const requester = d => Object.fromEntries((floorOf(d).paper_requests ?? []).map(r => [r.request_id, roleOfActor(d, r.actor_id)]));
+  const orderRows = d => { const off = paused(d), who = requester(d); return (floorOf(d).orders ?? []).filter(o => !off.has(who[o.order_id])); };
 
   // ---- the wall
   const thoughts = (title, id, material) => [title, material, d => seatsOf(d, id).filter(s => d.seats[s].last_thought).map(s => join(name(s), short(d.seats[s].last_thought, 90), age(d.seats[s].last_thought_at)))];
@@ -140,13 +144,14 @@
     const f = d.floor?.filler;
     return section('Paper filler', f && (finite(f.last_mark_at) || finite(f.last_outcome_at)) ? block(line('Last mark', finite(f.last_mark_at) ? age(f.last_mark_at) : null), line('Last request outcome', finite(f.last_outcome_at) ? age(f.last_outcome_at) : null), line('Last fill attempt', finite(f.last_attempt_at) ? age(f.last_attempt_at) : null)) : line('The filler has recorded no mark or outcome in this ledger.'));
   };
-  const paperRequests = d => table('Requests to the filler', ['When', 'Kind', 'Seat', 'Coin', 'Chain', 'Reason'], d.floor?.paper_requests, r => [stamp(r.at), r.kind, d.seats ? Object.keys(d.seats).find(k => d.seats[k].actor_id === r.actor_id) ?? r.actor_id : r.actor_id, coin(r.network_id, r.mint), r.network_id, r.reason], r => r.request_id);
+  const paperRequests = d => table('Requests to the filler', ['When', 'Kind', 'Seat', 'Coin', 'Chain', 'Reason'], (d.floor?.paper_requests ?? []).filter(r => !paused(d).has(roleOfActor(d, r.actor_id))), r => [stamp(r.at), r.kind, roleOfActor(d, r.actor_id), coin(r.network_id, r.mint), r.network_id, r.reason], r => r.request_id);
   const outcomes = d => table('Request outcomes', ['When', 'Kind', 'Outcome', 'Reason'], d.floor?.outcomes, r => [stamp(r.at), r.kind, r.outcome, r.reason], r => r.request_id);
   const capital = d => table('Capital', ['Ledger', 'Book', 'When', 'Kind', 'Amount', 'Note'], d.floor?.capital, c => [c._source, c.book_id, stamp(c.at), c.kind, dollars(c.usd), c.note]);
   const halts = d => table('Halts', ['When', 'Action', 'By', 'Reason'], d.floor?.halts, h => [stamp(h.at), h.action, h.actor_id, h.reason], h => 'halt-' + h.seq);
   const feedTickets = d => table('Feed tickets', ['When', 'Verdict', 'Coin', 'Chain', 'Stage', 'Why', 'Seat'], d.floor?.tickets, t => [stamp(Date.parse(t.ts) / 1000), t.verdict, coin(t.network_id, t.mint), t.network_id, t.stage, t.reason, t.seat], t => t.ticket_id);
   const candidates = d => table('Candidate coins', ['Known', 'Coin', 'Chain', 'Pool', 'Seat'], d.floor?.candidates, c => [stamp(c.corrected_known_at ?? c.known_at), coin(c.network_id, c.mint), c.network_id, c.pool, c.actor_id]);
-  const filters = d => table('Feed filters', ['When', 'Seat', 'Reason', 'Rules'], d.floor?.filters, f => [stamp(f.at), f.actor_id, f.reason, f.rules_json], f => 'filter-' + f.seq);
+  const filters = d => table('Feed filters', ['When', 'Seat', 'Reason', 'Rules'], (d.floor?.filters ?? []).filter(f => !paused(d).has(roleOfActor(d, f.actor_id))), f => [stamp(f.at), name(roleOfActor(d, f.actor_id)), f.reason, ruleCount(f.rules_json)], f => 'filter-' + f.seq);
+  const ruleCount = raw => { try { const v = JSON.parse(raw); const n = Array.isArray(v) ? v.length : v && typeof v === 'object' ? Object.keys(v).length : null; return n == null ? null : n + (n === 1 ? ' rule' : ' rules'); } catch { return null; } };
   const reads = d => table('Results reads', ['Seat', 'First read', 'Last read', 'Items', 'Reads'], d.floor?.reads, r => [r.actor_id, stamp(r.first_at), stamp(r.last_at), r.items_n, r.reads]);
   const wakeTable = (d, roles) => {
     const set = roles && new Set(roles);

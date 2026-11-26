@@ -59,3 +59,49 @@ def test_mail_text_splits_into_a_bold_first_sentence_and_a_short_rest():
     assert a['first'] == 'Check the filing.' and len(a['preview']) <= 200 and a['preview'].endswith('…') and a['rest'].startswith('Then ')
     assert b == {'first': 'no stop here', 'rest': '', 'preview': ''}
     assert c['first'] == 'Price 0.5 held.' and c['rest'] == 'Done.'
+
+
+def _markets_ledger(path):
+    from sniper_office.markets import common as C
+    led = C.connect(str(path), C.LEDGER_SCHEMA)
+    led.execute("INSERT INTO bk_strategies(strategy_id,lane,owner_role,hypothesis,status,created_at) VALUES('s1','perps','researcher','h','active',?)", (demo.NOW - 60,))
+    led.execute("INSERT INTO bk_strategies(strategy_id,lane,owner_role,hypothesis,status,created_at) VALUES('s0','perps','researcher','old','active',?)", (demo.NOW - 3 * 86400,))
+    led.close()
+    return str(path)
+
+
+def test_desk_now_gives_each_active_seat_its_target_last_product_evidence_and_today(tmp_path):
+    office, quota = demo.build(tmp_path)
+    import sqlite3
+    conn = sqlite3.connect(office, isolation_level=None)
+    E.seat_dm(conn, from_actor=HEAD, from_generation=1, from_incarnation=2, to_actor_id=RESEARCHER, text='TARGET researcher: 1 perps strategy by 18:00 UTC\nWhy: perps has none.', now=demo.NOW - 90)
+    E.seat_dm(conn, from_actor=HEAD, from_generation=1, from_incarnation=2, to_actor_id=RESEARCHER, text='Also check the filing.', now=demo.NOW - 30)
+    layout = dict(rooms=dict(decision=['head'], research=['researcher'], control=['reviewer']), fallback=None)
+    doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=layout, extra=dict(markets_ledger=_markets_ledger(tmp_path / 'ml.db')))
+    dn = doc['desk_now']
+    assert dn['as_of'] == demo.NOW and dn['day_start'] == demo.NOW - demo.NOW % 86400 and dn['paused'] == ['reviewer']
+    rows = {r['role']: r for r in dn['seats']}
+    assert 'reviewer' not in rows and {'head', 'researcher'} <= set(rows)
+    r = rows['researcher']
+    assert r['assignment']['text'] == 'Also check the filing.' and r['assignment']['target'] == dict(count=1, what='perps strategy', due='18:00 UTC', at=demo.NOW - 90)
+    assert r['last_output'] == dict(kind='strategy', at=demo.NOW - 60, text='perps: h')
+    assert r['today']['by_kind'] == dict(strategy=1) and r['today']['outputs'] == 1 and r['today']['orders'] is None and r['last_evidence'] is None      # the demo researcher sent no mail or request
+    assert rows['head']['today']['mails'] >= 2 and rows['head']['assignment'] is None and rows['head']['last_evidence'] == dict(kind='mail', at=demo.NOW - 30, text='Also check the filing.')
+
+
+def test_desk_now_says_unknown_not_zero_when_the_markets_ledger_is_missing(tmp_path):
+    office, quota = demo.build(tmp_path)
+    doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=LAYOUT)
+    r = {x['role']: x for x in doc['desk_now']['seats']}['researcher']
+    assert r['last_output'] is None and r['today']['outputs'] is None and r['today']['by_kind'] is None and doc['desk_now']['coverage']['markets_ledger'] == 'unavailable'
+
+
+def test_a_target_from_an_earlier_utc_day_is_not_carried(tmp_path):
+    office, quota = demo.build(tmp_path)
+    import sqlite3
+    conn = sqlite3.connect(office, isolation_level=None)
+    day = demo.NOW - demo.NOW % 86400
+    E.seat_dm(conn, from_actor=HEAD, from_generation=1, from_incarnation=2, to_actor_id=RESEARCHER, text='TARGET researcher: 3 briefs by 09:00 UTC', now=day - 60)
+    doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=LAYOUT)
+    r = {x['role']: x for x in doc['desk_now']['seats']}['researcher']
+    assert r['assignment'] is not None and r['assignment']['target'] is None      # yesterday's TARGET mail is not today's target
