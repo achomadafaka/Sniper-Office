@@ -1043,6 +1043,24 @@
         ]), floorTime(at));
     }, 'No story leads in the current window.');
   }
+  function ruleTileState(rule, stockSession) {
+    const status = rule.state ?? rule.status;
+    if (status === 'warming') {
+      return rule.warm ? 'Warming ' + rule.warm.n + '/' + rule.warm.needed + ' bars' : 'Warming';
+    }
+    if (status === 'blocked') {
+      const waiting = {
+        closed_session_or_quote_unavailable: rule.lane === 'stocks' && stockSession === 'closed' ? 'Market closed' : 'Quote unavailable',
+        closed_bar_stale_or_session_mismatch: 'Waiting for current bars',
+        required_volume_or_session_or_funding_unavailable: 'Waiting for market data',
+      };
+      const reasons = Object.keys(rule.outcome ?? {});
+      if (reasons.length && reasons.every(reason => Object.hasOwn(waiting, reason))) return waiting[reasons[0]];
+      return reasons.length ? 'Blocked' : 'Runner status unavailable';
+    }
+    if (rule.lane === 'stocks' && stockSession === 'closed' && [undefined, 'unknown', 'no_trigger'].includes(status)) return 'Market closed';
+    return ({no_trigger: 'No setup', fired: 'Fired', open: 'Open', closed: 'Closed', inactive: 'Inactive'})[status];
+  }
   function tradeBoards() {
     const books = paperBooks();
     const opens = books.flatMap(book => book.open).sort((a, b) => b.opened - a.opened);
@@ -1054,15 +1072,12 @@
       floorBoard('rules', 'Rule runner', keyed(strategies, 'strategy_id', 50), rule => {
         const position = opens.find(row => ruleBooks.has(row.book) && row.strategy === rule.strategy_id);
         const close = closes.find(row => ruleBooks.has(row.book) && row.strategy === rule.strategy_id);
-        const code = rule.state ?? rule.status;
-        const labels = {warming: 'Warming', no_trigger: 'No trigger', fired: 'Fired', open: 'Open', closed: 'Closed', blocked: 'Blocked', inactive: 'Inactive'};
-        const state = position ? 'Open' : labels[code] ?? (close ? 'Closed' : 'Awaiting runner status');
-        const warm = rule.warm ? rule.warm.n + '/' + rule.warm.needed + ' bars' : '';
+        const state = position ? 'Open' : ruleTileState(rule, runtime?.stock_session?.state) ?? (close ? 'Closed' : 'Awaiting runner status');
         const net = position?.unrealized ?? (state === 'Closed' ? close?.net ?? rule.last_close?.pnl_usd : null);
         const gross = rule.position?.unrealized_usd;
-        const tone = pnlTone(net ?? gross) || ({Fired: 'good', Blocked: 'bad', Warming: 'warm', Open: 'open'})[state];
+        const tone = pnlTone(net ?? gross) || (state.startsWith('Warming') ? 'warm' : ({Fired: 'good', Blocked: 'bad', Open: 'open'})[state]);
         const closedAt = state !== 'Closed' ? rule.last_close?.at ?? close?.closed : null;
-        return floorLine(humanValue(rule.name ?? rule.strategy_id), liveChip(state, tone), warm,
+        return floorLine(humanValue(rule.name ?? rule.strategy_id), liveChip(state, tone),
           rule.side, Number.isFinite(rule.tf_s) ? rule.tf_s / 60 + ' min bars' : '',
           pnlAmount(net) ?? (Number.isFinite(gross) ? pnlAmount(gross) + ' gross' : ''),
           floorTime(position?.markAt ?? rule.position?.mark_at ?? (state === 'Closed' ? rule.last_close?.at ?? close?.closed : rule.as_of)),
