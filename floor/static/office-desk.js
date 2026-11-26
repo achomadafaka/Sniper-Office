@@ -416,22 +416,28 @@
       address.append(copy);
       details.append(address);
     }
-    if (typeof trace.url === 'string') {
+    for (const [label, href] of [['Open source', trace.url], ['DexScreener', trace.dexscreener_url]]) {
+      if (typeof href !== 'string') continue;
       try {
-        const url = new URL(trace.url);
-        if (url.protocol === 'https:' || url.protocol === 'http:') {
-          const link = el('a', 'Open source');
-          link.href = url.href;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          details.append(link);
-        }
+        const url = new URL(href);
+        const allowed = label === 'DexScreener'
+          ? url.origin === 'https://dexscreener.com' && !url.username && !url.password
+          : url.protocol === 'https:' || url.protocol === 'http:';
+        if (!allowed) continue;
+        const link = el('a', label);
+        link.href = url.href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        const line = el('p');
+        line.append(link);
+        details.append(line);
       } catch {}
     }
     const trigger = trace.trigger;
     const part = (label, value) => Number.isFinite(value) ? value + ' ' + label : '';
     const ticket = trigger?.ticket_id ? 'Stored ticket ' + trigger.ticket_id : '';
-    const cause = trigger?.kind === 'ticket' ? [ticket, part('SOL reserve', trigger.reserve_sol),
+    const reserve = part('WBNB reserve', trigger?.reserve_bnb) || part('SOL reserve', trigger?.reserve_sol);
+    const cause = trigger?.kind === 'ticket' ? [ticket, reserve,
       part('% pool share', trigger.share_pct), part('buys in 5m', trigger.buys), part('sells in 5m', trigger.sells), part('s old', trigger.age_s)]
       : trigger?.kind === 'j7' ? [ticket, trigger.handle, trigger.side, amount(trigger.usd), trigger.signal_id ? 'Signal ' + trigger.signal_id : null] : [ticket];
     const exits = {tp: 'Take profit', stop: 'Stop loss', trail: 'Trailing stop', catastrophe: 'Catastrophe rail'};
