@@ -1,0 +1,17 @@
+[Unit]
+Description=Office rules-only scalp paper book (scalp-1)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m sniper_office.services.scalp --config /etc/myproject/scalp.json
+Restart=on-failure
+RestartSec=30
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=128M
+CPUQuota=25%
+
+[Install]
+WantedBy=default.target

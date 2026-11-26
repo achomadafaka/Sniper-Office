@@ -20,7 +20,7 @@ from .rugrails import RUG_DEFAULTS, rug_numbers, rug_refusal
 MAX_SHEET = 48000
 RESULTS_MAX = 60
 FEED_MAX = 50
-ORDER_ROLES = ('judge', 'judge_gpt', 'copy_desk', 'scout', 'omo')   # scout trades the coin desk since the slim office; omo has its own book omo-1 (2026-11-26)
+ORDER_ROLES = ('judge', 'judge_gpt', 'copy_desk', 'scout', 'omo', 'scalp')   # scalp: the rules-only host book scalp-1 (services/scalp.py); scout trades the coin desk since the slim office; omo has its own book omo-1 (2026-11-26)
 TPSL_ROLES = ('copy_desk',)   # these seats must state both a stop and a take-profit on every order
 RESULTS_ROLES = ('head',) + ORDER_ROLES
 BOOK_ROLES = ('head',) + ORDER_ROLES

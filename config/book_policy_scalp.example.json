@@ -1,0 +1,45 @@
+{
+  "label": "scalp-1",
+  "evaluation": false,
+  "note": "Book scalp-1 (services.scalp, rules only, no model): fixed clip, max_concurrent open, Office exits TP +20 %, SL -15 %, max hold 60 min. No omo key, so no crowd-heat gate; rug rails as omo-1. TP/SL/hold are placeholders until the 7-day measurement sets them (operator 2026-11-26). No rail_bounds: the service cannot set rails per order.",
+  "policy": {
+    "enabled": true,
+    "clip_usd": 10.0,
+    "max_concurrent": 5,
+    "daily_loss_usd": 50.0,
+    "fill_model_version": "office-ps-paper-v1",
+    "slippage_bps": 50.0,
+    "fee_bps": 100.0,
+    "max_impact_bps": 1000.0,
+    "mark_max_age_s": 120.0,
+    "entry_timeout_s": 60.0,
+    "sl_pct": 15.0,
+    "tp_pct": 20.0,
+    "trail_pct": 0.0,
+    "catastrophe_pct": 50.0,
+    "max_hold_s": 3600.0,
+    "rug_rails": {
+      "top10_pct_max": 50.0,
+      "holders_min": 100,
+      "liquidity_usd_min": 15000.0,
+      "vol24h_mcap_max": 10.0,
+      "young_pool_s": 1800.0,
+      "young_pool_share_max": 80.0,
+      "young_pool_holders_exempt": 500,
+      "sheet_max_age_s": 120.0,
+      "round_trip_loss_pct_max": 8.0,
+      "round_trip_unknown_refuses": [
+        "solana",
+        "ethereum",
+        "bsc",
+        "base"
+      ]
+    },
+    "rug_rails_advisory": [
+      "young_pool_share",
+      "holders_min",
+      "vol24h_mcap_max",
+      "top10_pct_max"
+    ]
+  }
+}

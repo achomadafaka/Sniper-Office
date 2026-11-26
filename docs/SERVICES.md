@@ -16,6 +16,7 @@ A tool whose config key is missing or whose file cannot be read answers `{"state
 | `services.story_watch` | `office-story-watch` | `story_watch.example.json` | `markets_db`, `narrative_db` | a hot-name headline opens a 6 h window (guesses source `story`); launches on any network in narrative.db that carry a variant are matches source `story` with story->launch latency in `guess_age_s`; seats with `story_watch_wakes` (Scout) get an urgent wake, one per name per 30 min |
 | `services.creator.main collect` | `office-creator-collect` | `creator_collect.example.json` | `state_dir` (checkpoint, discovery files) | `creator_status`, `creator_launches` |
 | `services.creator.main venue` | `office-creator-venue` | `creator_venue.example.json` | `state_dir` | same, `which="venue"` |
+| `services.scalp` | `office-scalp` | `scalp.example.json` + `book_policy_scalp.example.json` | `scalp_db` (cursor, one receipt per PASS ticket read); paper orders on book `scalp-1` through `paper_order` as roster role `scalp` | none. Rules-only, no model. Ships `enabled:false`; TP/SL/hold in the book policy are placeholders until measured |
 | (none, on demand) | | | `wallet_db` | `wallet_analyze`, `wallet_findings` |
 
 `services.list_claims` is a library (pure parser of provider list claims); nothing runs it.

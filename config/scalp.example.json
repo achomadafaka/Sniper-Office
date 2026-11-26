@@ -1,0 +1,16 @@
+{
+  "enabled": false,
+  "scalp_db": "/path/to/run/data/scalp.db",
+  "actor": "scalp-roster-actor-id",
+  "ledger_epoch": "scalp-1",
+  "office_db": "/path/to/run/data/office.db",
+  "desk_db": "/path/to/run/data/desk.db",
+  "ledger_db": "/path/to/run/data/ledger.db",
+  "book_policy": "/path/to/run/config/book_policy_scalp.json",
+  "clock_file": "/path/to/run/data/clock_offset.json",
+  "review_gate": false,
+  "networks": ["solana", "bsc", "base", "ethereum", "elysium"],
+  "max_ticket_age_s": 120,
+  "daily_entry_cap": 20,
+  "poll_s": 5
+}
