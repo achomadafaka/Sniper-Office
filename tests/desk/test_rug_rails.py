@@ -246,3 +246,10 @@ def test_omo_1_keeps_only_the_danger_rails_hard():
         assert P.rug_numbers(dict(checks=dict(sell_probe=dict(status=status))), None, NOW)['round_trip_loss_pct'] == float('inf'), status   # a killed or unrecognised probe is unsellable
     assert P.rug_numbers(dict(checks=dict(sell_probe=dict(status='kill', round_trip_loss_pct=2.))), None, NOW)['round_trip_loss_pct'] == float('inf')   # a kill overrides its number
     assert P.rug_numbers(dict(checks=dict(sell_probe=dict(status='unknown'))), None, NOW)['round_trip_loss_pct'] is None
+
+
+def test_an_unknown_round_trip_is_recorded_until_the_book_flips_it_to_refuse():
+    rails = dict(round_trip_loss_pct_max=8.)
+    notes = []
+    assert P.rug_refusal(rails, dict(GOOD, round_trip_loss_pct=None), (), notes) is None and notes[0]['reason'] == 'would_block:rug_check_unknown:round_trip_loss_pct'
+    assert P.rug_refusal(dict(rails, round_trip_unknown_refuses=True), dict(GOOD, round_trip_loss_pct=None), (), [])[0] == 'rug_check_unknown:round_trip_loss_pct'
