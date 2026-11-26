@@ -90,7 +90,7 @@ def _recent_holders(desk, network, mint, pool, now):
     return {}
 
 
-def sheet(seat, network, mint, now, *, pool=None, include_theses=False):
+def sheet(seat, network, mint, now, *, pool=None, include_theses=False, pipeline_heat=False):
     """Read a pair and its current rail inputs. An explicit pool pins the read to a ticket."""
     cfg = seat.cfg
     desk = P.path_of(seat, 'desk_db')
@@ -151,7 +151,8 @@ def sheet(seat, network, mint, now, *, pool=None, include_theses=False):
                 else:
                     reason = board['reason']
             elif reader:
-                score, fetched_at, reason = reader.score_for_order(mint, now, network=network)
+                read = reader.score_for_pipeline if pipeline_heat else reader.score_for_order
+                score, fetched_at, reason = read(mint, now, network=network)
             else:
                 reason = 'reader_unavailable'
     return dict(state='observed', network=network, mint=mint, pool=pool, checked_at=now,

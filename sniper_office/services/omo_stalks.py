@@ -20,6 +20,9 @@ SYSTEM = """Recheck one exact paper coin. Use only the supplied current sheet an
 If the stated invalidation hit or the thesis is broken, return pass and say why.
 If fresh evidence confirms the entry condition and the thesis still holds, return buying.
 Otherwise return stalking. Unknown market evidence cannot confirm a buy.
+Use market.crowd_heat.score as the current host gate reading. If the host score
+is unknown, outside 25–90, or the prior gate refusal remains unresolved, do not return buying.
+An explicitly unsupported network has no crowd-heat gate. Never substitute your fomo commentary for the host score.
 Return exactly one complete JSON object. No Markdown or explanation outside it:
 {"verdicts":[{"symbol":"exact required label","call":"buying|stalking|pass",
 "checks":["observed evidence"],"reason":"why","entry":"entry condition","invalidation":"condition that kills it"}],
@@ -63,10 +66,68 @@ def _new(conn, verdict, at, now):
         return dict(base, state='refused', last_reason='stalk_capacity')
     doc = dict(base, state='active', prior_verdict=verdict, started_at=at, expires_at=at + TTL_S,
                next_check_at=at + INTERVAL_S, last_checked_at=None, last_status=None, last_reason=None,
-               last_cost_usd=None)
+               last_cost_usd=None, gate_refusals={})
     row = conn.execute("INSERT INTO omo_stalks(identity,state,next_at,expires_at,payload) VALUES(?,'active',?,?,?)",
                        (identity, doc['next_check_at'], doc['expires_at'], json.dumps(doc)))
     return dict(doc, id=row.lastrowid)
+
+
+def _refusal(order, cycle_id, counts):
+    if order.get('state') != 'refused':
+        return None
+    why = order.get('reason') or ''
+    kind, sep, rule = why.partition(':')
+    if not sep or not rule or kind not in ('omo_gate', 'rug_rail', 'rug_check_unknown', 'blacklisted', 'kill'):
+        return None
+    if kind == 'blacklisted':
+        rule = 'blacklist'
+    rules = order.get('rules') or order.get('gate_results') or ()
+    detail = next((r.get('detail') for r in rules
+                   if r.get('id') == rule and r.get('pass') is False), None)
+    counts[rule] = counts.get(rule, 0) + 1
+    return dict(rule_id=rule, detail=detail or why, reason=why, count=counts[rule], cycle_id=cycle_id)
+
+
+def _close_refused(stalk, receipt):
+    stalk.update(state='passed', last_status='pass', last_gate_refusal=receipt,
+                 last_reason='repeated_gate_refusal:' + receipt['rule_id'])
+
+
+def _save(conn, stalk):
+    conn.execute('UPDATE omo_stalks SET state=?,next_at=?,payload=? WHERE id=?',
+                 (stalk['state'], stalk['next_check_at'], json.dumps(stalk), stalk['id']))
+
+
+def _restore_refusals(conn, now, last_cycle):
+    """Seed already-active stalks once from their recorded order receipts."""
+    for stalk in active(conn, now):
+        if 'gate_refusals' in stalk:
+            continue
+        rows = conn.execute("""SELECT c.payload FROM cycles c
+                               WHERE c.id<=? AND c.at>=? AND EXISTS (
+                                 SELECT 1 FROM json_each(c.payload,'$.triggers') t
+                                 WHERE json_extract(t.value,'$.kind')='stalk'
+                                   AND json_extract(t.value,'$.stalk_id')=?)
+                               ORDER BY c.id""", (last_cycle, stalk['started_at'], stalk['id'])).fetchall()
+        counts = stalk['gate_refusals'] = {}
+        repeated = None
+        for raw, in rows:
+            cycle = json.loads(raw)
+            receipt = _refusal(next(iter(cycle.get('orders', [])), {}), cycle['id'], counts)
+            if receipt:
+                stalk['last_gate_refusal'] = receipt
+                if receipt['count'] >= 2:
+                    repeated = cycle, receipt
+        if repeated:
+            cycle, receipt = repeated
+            _close_refused(stalk, receipt)
+            _record_updates(conn, cycle, [stalk])
+        _save(conn, stalk)
+
+
+def _record_updates(conn, cycle, updates):
+    cycle['stalk_updates'] = [{k: v for k, v in row.items() if k != 'prior_verdict'} for row in updates]
+    conn.execute('UPDATE cycles SET payload=? WHERE id=?', (json.dumps(cycle), cycle['id']))
 
 
 def _update(conn, id, cycle):
@@ -85,17 +146,23 @@ def _update(conn, id, cycle):
                  last_cost_usd=cycle.get('cost_usd'))
     if newest and status in ('buying', 'stalking', 'pass'):
         stalk['prior_verdict'] = newest
-    conn.execute('UPDATE omo_stalks SET state=?,next_at=?,payload=? WHERE id=?',
-                 (state, stalk['next_check_at'], json.dumps(stalk), id))
+    receipt = _refusal(order, cycle['id'], stalk.setdefault('gate_refusals', {}))
+    if receipt:
+        stalk['last_gate_refusal'] = receipt
+        if receipt['count'] >= 2:
+            _close_refused(stalk, receipt)
+    _save(conn, stalk)
     return stalk
 
 
 def sync(conn, now):
     cursor = conn.execute("SELECT value FROM omo_stalk_state WHERE key='last_cycle'").fetchone()
+    last = cursor[0] if cursor else 0
     with conn:
         conn.execute("UPDATE omo_stalks SET state='expired' WHERE state='active' AND expires_at<=?", (now,))
+        _restore_refusals(conn, now, last)
         rows = conn.execute('SELECT id,payload FROM cycles WHERE id>? AND at>=? ORDER BY id LIMIT 100',
-                            (cursor[0] if cursor else 0, now - TTL_S)).fetchall()
+                            (last, now - TTL_S)).fetchall()
         for cycle_id, raw in rows:
             cycle = json.loads(raw)
             if cycle['state'] == 'running':
@@ -110,7 +177,6 @@ def sync(conn, now):
             else:
                 updates = []
             if updates:
-                cycle['stalk_updates'] = [{k: v for k, v in row.items() if k != 'prior_verdict'} for row in updates]
-                conn.execute('UPDATE cycles SET payload=? WHERE id=?', (json.dumps(cycle), cycle_id))
+                _record_updates(conn, cycle, updates)
             conn.execute("""INSERT INTO omo_stalk_state VALUES('last_cycle',?)
                             ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (cycle_id,))

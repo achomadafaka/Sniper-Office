@@ -427,15 +427,19 @@ class Runtime:
     def gather_stalk(self, stalk, now):
         seat = self._seat()
         candidate = {key: stalk[key] for key in ('network', 'mint', 'pool', 'symbol')}
-        evidence = (watch.sheet(seat, stalk['network'], stalk['mint'], now, pool=stalk['pool'])
+        evidence = (watch.sheet(seat, stalk['network'], stalk['mint'], now, pool=stalk['pool'], pipeline_heat=True)
                     if seat else dict(state='unknown', reason='paper_identity_unavailable'))
         market_fields = ('state', 'reason', 'pool', 'market_fetched_at', 'price_usd', 'liquidity_usd',
                          'flow', 'run_up_pct', 'omo_inputs', 'crowd_heat', 'holders', 'top10_pct', 'pool_share_pct')
-        candidate.update(market={key: evidence[key] for key in market_fields if key in evidence},
-                         source='omo_screen', required_verdict=True, stalk_expires_at=stalk['expires_at'])
+        market_fields = {key: evidence[key] for key in market_fields if key in evidence}
+        heat = evidence.get('crowd_heat') or dict(score=None, fetched_at=None,
+                                                reason=evidence.get('reason') or 'host_heat_unavailable')
+        market_fields['crowd_heat'] = dict(heat, formula='omo-pipeline-crowdheat-v1')
+        candidate.update(market=market_fields, source='omo_screen', required_verdict=True,
+                         stalk_expires_at=stalk['expires_at'])
         _labels([candidate])
         return dict(candidates=[candidate], follow_up={key: stalk[key] for key in
-                    ('entry', 'invalidation', 'prior_verdict', 'expires_at')})
+                    ('entry', 'invalidation', 'prior_verdict', 'expires_at', 'last_gate_refusal') if key in stalk})
 
     def _reason(self, quota, system, package, started):
         cfg = self.model_cfg

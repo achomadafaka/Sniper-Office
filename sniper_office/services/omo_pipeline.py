@@ -221,7 +221,8 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         doc['candidate_observations'] = [
             dict(symbol=row['symbol'], network=row['network'], mint=row['mint'], pool=row.get('pool'),
                  price_at=(row.get('market') or {}).get('market_fetched_at'),
-                 price_usd=(row.get('market') or {}).get('price_usd'))
+                 price_usd=(row.get('market') or {}).get('price_usd'),
+                 **({'crowd_heat': (row.get('market') or {}).get('crowd_heat')} if stalk else {}))
             for row in candidates
         ]
         doc['thinking_at'] = clock()
