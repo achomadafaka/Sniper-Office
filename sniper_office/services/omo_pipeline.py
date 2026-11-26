@@ -211,9 +211,20 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         package = gather(now)
         candidates = package['candidates']
         doc['screen_count'] = len(candidates)
+        source_counts = doc['candidate_source_counts'] = dict(
+            j7_armed=0, j7_watch=0, j7_tracked=0, screen=0, trigger=0, scanner=0)
         for row in candidates:
             chain = row['network']
             doc['screen_counts_by_chain'][chain] = doc['screen_counts_by_chain'].get(chain, 0) + 1
+            source = row.get('source')
+            if row.get('required_verdict'):
+                source_counts['trigger'] += 1
+            elif source == 'j7' and row.get('tier') in ('armed', 'watch', 'tracked'):
+                source_counts['j7_' + row['tier']] += 1
+            elif source == 'omo_screen':
+                source_counts['screen'] += 1
+            elif source == 'scanner':
+                source_counts['scanner'] += 1
         package.update(at=now, book_id=BOOK, on_break=on_break, remember=memory, triggers=list(triggers))
         doc['candidates_preview'] = [{key: _text(candidate.get(key), cap) for key, cap in PREVIEW_FIELDS}
                                      for candidate in candidates[:PREVIEW_LIMIT]]

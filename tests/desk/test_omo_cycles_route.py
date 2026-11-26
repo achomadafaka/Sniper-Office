@@ -58,6 +58,9 @@ def test_the_first_page_carries_the_latest_completed_cycle_past_a_run_of_aborts(
     cycles = [dict(id=200, at=2000, completed_at=None, state='running', orders=[], cost_usd=None)]
     cycles += [dict(id=i, at=1000 + i, completed_at=1000 + i, state='unknown', reason='invalid_model_output', orders=[], cost_usd=None) for i in range(199, 60, -1)]
     cycles += [dict(id=60, at=1060, completed_at=1090, state='completed', fomo=71, verdicts=[dict(status='stalking')], orders=[], cost_usd=0.06)]
+    cycles[-1]['triggers'] = [dict(kind='stalk')]
+    cycles += [dict(id=59, at=1059, completed_at=1089, state='completed', triggers=[])]
+    cycles += [dict(id=58, at=1058, completed_at=1088, state='completed', triggers=[dict(kind='heartbeat')])]
     def recent(path, *, limit=10, before_id=None):
         rows = [c for c in cycles if before_id is None or c['id'] < before_id][:limit]
         return dict(state='known', book_id='omo-1', cycles=rows, next_before_id=rows[-1]['id'] if len(rows) == limit else None)
@@ -68,4 +71,6 @@ def test_the_first_page_carries_the_latest_completed_cycle_past_a_run_of_aborts(
     read = gets_for(tmp_path)
     doc = read({'limit': ['3']}, 2100)
     assert doc['latest_completed']['id'] == 60 and doc['latest_completed']['fomo'] == 71
-    assert 'latest_completed' not in read({'limit': ['3'], 'before_id': ['150']}, 2100)      # first page only
+    assert doc['latest_completed_normal']['id'] == 59
+    older = read({'limit': ['3'], 'before_id': ['150']}, 2100)
+    assert 'latest_completed' not in older and 'latest_completed_normal' not in older

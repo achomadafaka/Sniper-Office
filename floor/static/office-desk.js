@@ -572,7 +572,7 @@
     } catch {}
     return entry;
   }
-  let latestOmoCycle, completedOmoCycle, omoToday, activeStalks, readingOmoCycle = false;
+  let latestOmoCycle, completedOmoCycle, normalOmoCycle, omoToday, activeStalks, readingOmoCycle = false;
   const cycleRows = rows => Array.isArray(rows) ? rows : [];
   const cycleState = cycle => ({completed: 'Completed', running: 'Running', aborted: 'Aborted'})[cycle.state] ?? 'Unavailable';
   const cycleCost = cycle => Number.isFinite(cycle.cost_usd) ? amount(cycle.cost_usd, 6) : 'Cost unavailable';
@@ -726,6 +726,28 @@
     }
     return list;
   }
+  function omoCycleDiagnostics(cycle) {
+    const details = [];
+    const counts = cycle?.candidate_source_counts;
+    if (counts) {
+      const sources = [['j7_armed', 'J7 armed'], ['j7_watch', 'J7 watch'], ['j7_tracked', 'J7 tracked'],
+        ['screen', 'Screen'], ['trigger', 'Trigger'], ['scanner', 'Scanner']];
+      details.push(el('span', 'Normal cycle ' + cycle.id + ' · Candidates: ' +
+        sources.map(([key, label]) => label + ' ' + (counts[key] ?? 0)).join(' · ')));
+    }
+    const verdicts = cycleRows(cycle?.verdicts);
+    for (const order of cycleRows(cycle?.orders)) {
+      const warnings = cycleRows(order.rules).filter(rule => rule.id === 'crowd_heat' && rule.pass === true &&
+        clean(rule.detail).startsWith('would_block:'));
+      if (!warnings.length) continue;
+      const coin = verdicts.find(row => row.network === order.network && row.mint === order.mint) ?? order;
+      for (const warning of warnings) {
+        const heat = Number.isFinite(warning.heat) ? warning.heat + '/100' : 'unknown';
+        details.push(el('span', cycleToken(coin) + ' · Crowd heat ' + heat + ' · Would block', 'od-pnl-note'));
+      }
+    }
+    return details;
+  }
   function paintLatestOmoCycle() {
     for (const slot of pnl.querySelectorAll('.od-omo-latest-cycle')) {
       const cycle = latestOmoCycle;
@@ -753,6 +775,7 @@
         el('span', heat ? (Number.isFinite(completed?.fomo) ? heat : 'Fomo ' + heat) : 'Fomo unavailable'),
         el('span', (clean(completed?.model ?? cycle.model) || 'Model unavailable') + ' · ' + (completed ? cycleCost(completed) : 'Cost unavailable')),
         age,
+        ...omoCycleDiagnostics(normalOmoCycle),
       );
       slot.querySelector('.od-omo-verdicts').append(...choices);
       for (const legacy of slot.parentElement.querySelectorAll('[data-legacy-omo]')) legacy.remove();
@@ -766,10 +789,12 @@
       const page = await readOmoCycles(completedOmoCycle ? 1 : 10);
       latestOmoCycle = page.cycles[0] ?? null;
       completedOmoCycle = page.latest_completed ?? page.cycles.find(cycle => cycle.state === 'completed') ?? completedOmoCycle;
+      normalOmoCycle = page.latest_completed_normal;
       omoToday = page.today;
       activeStalks = page.active_stalks;
     } catch {
       latestOmoCycle = undefined;
+      normalOmoCycle = undefined;
       omoToday = undefined;
       activeStalks = undefined;
     } finally {

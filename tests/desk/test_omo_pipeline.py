@@ -180,7 +180,13 @@ def test_running_cycle_exposes_bounded_preview_before_reasoning(tmp_path):
     path = tmp_path / 'cycles.db'
     times = iter((1000, 1030, 1100))
     exact = dict(symbol='TOKEN', network='base', mint='0x' + 'a' * 40, source='j7')
-    candidates = [dict(exact, model_symbol=f'TOKEN-{i}', internal='not for preview') for i in range(20)]
+    candidates = [dict(exact, model_symbol=f'TOKEN-{i}', internal='not for preview', tier='tracked') for i in range(20)]
+    for i, source in enumerate([
+        dict(source='j7', tier='watch'), dict(source='j7', tier='armed'),
+        dict(source='omo_screen'), dict(source='j7', required_verdict=True),
+        dict(source='omo_screen', required_verdict=True), dict(source='scanner'),
+    ], 20):
+        candidates.append(dict(exact, model_symbol=f'TOKEN-{i}') | source)
 
     def gather(now):
         running, = P.recent(path)['cycles']
@@ -190,7 +196,9 @@ def test_running_cycle_exposes_bounded_preview_before_reasoning(tmp_path):
     def reason(system, package):
         running, = P.recent(path)['cycles']
         assert running['state'] == 'running' and running['completed_at'] is None
-        assert running['thinking_at'] == 1030 and running['screen_count'] == 20
+        assert running['thinking_at'] == 1030 and running['screen_count'] == 26
+        assert running['candidate_source_counts'] == dict(
+            j7_armed=1, j7_watch=1, j7_tracked=20, screen=1, trigger=2, scanner=1)
         assert running['candidates_preview'] == [exact] * 16
         return dict(text='{"verdicts":[],"fomo":0}')
 
@@ -198,6 +206,8 @@ def test_running_cycle_exposes_bounded_preview_before_reasoning(tmp_path):
         result = P.cycle(conn, gather=gather, reason=reason, place=None, clock=lambda: next(times))
     assert result['completed_at'] == 1100
     assert result['thinking_at'] == 1030
+    assert result['candidate_source_counts'] == dict(
+        j7_armed=1, j7_watch=1, j7_tracked=20, screen=1, trigger=2, scanner=1)
 
 
 def test_startup_aborts_interrupted_cycles_and_preserves_completed_history(tmp_path):
