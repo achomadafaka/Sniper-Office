@@ -328,14 +328,15 @@
     }
     const coin = data.sources?.orders;
     const starts = (data.floor?.capital ?? []).filter(row => row.kind === 'initial');
-    const coinSeats = [['scout', data.office?.epoch, 'Coin desk paper'], ['omo', 'omo-1', 'omo']]
-      .filter(([role]) => role === 'omo' ? hasOmoDesk() : activeRoles().has(role));
+    const hasBook = id => Boolean(data.floor?.capital?.some(row => row.book_id === id && row.kind === 'initial'));
+    const coinSeats = [['scout', data.office?.epoch, 'Coin desk paper'], ['omo', 'omo-1', 'omo'], ['scalp', 'scalp-1', 'Scalp rules']]
+      .filter(([role, id]) => role === 'omo' ? hasOmoDesk() : role === 'scalp' ? hasBook(id) : activeRoles().has(role));
     const current = coinSeats.flatMap(([role, id, title]) => {
       const matched = starts.filter(row => row.book_id === id);
       if (!matched.length) books.push({title, role, open: [], closes: [], known: false});
       return matched.map(start => ({start, role, title: matched.length > 1 ? title + ' · ' + start._source : title}));
     });
-    const copies = includeCopy ? starts.filter(row => row.book_id !== data.office?.epoch && row.book_id !== 'omo-1'
+    const copies = includeCopy ? starts.filter(row => row.book_id !== data.office?.epoch && row.book_id !== 'omo-1' && row.book_id !== 'scalp-1'
       && (window.OfficeLive?.state().books ?? []).some(book => book.book_id === row.book_id)) : [];
     for (const {start, role, title} of [...current, ...copies.map(start => ({start, title: 'J7 copy paper · ' + start.book_id}))]) {
       const rows = (coin?.rows ?? []).filter(row => row.book_id === start.book_id && row._source === start._source);
