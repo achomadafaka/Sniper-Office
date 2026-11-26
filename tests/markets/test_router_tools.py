@@ -277,7 +277,6 @@ def test_api_shapes_for_the_floor_rooms(dbs):
     assert ctl['books'][0]['halted'] is False and ctl['universe']['pm_markets'] == 1 and ctl['feeds'][0]['feed'] == 'news'
     assert api.book_halt(led, 'pm-a', True, 'operator', NOW)['halted'] is True and api.book_halt(led, 'nope', True, 'operator', NOW)['reason'] == 'book_unknown'
     assert B.place(led, feed, 'pm-a', 'polymarket', dict(condition_id=COND, side='YES', usd=50, tp_price=.7, sl_price=.3, strategy='pm-news-scalp', **PLAN), NOW, pol)['reason'] == 'book_halted'
-    assert api.operator_say(led, 'operator', 'pm_trader', 'size down', NOW)['state'] == 'recorded' and api.operator_say(led, 'o', None, ' ', NOW)['state'] == 'refused'
     assert api.coach(led)['lessons'] == [] and api.explorer(feed, led, NOW)['notes'] == [] and api.video_lab(led)['rules'] == [] and api.sports(feed, NOW)['games'] == []
     json.dumps([nr, sit, ctl])      # all of it is plain JSON
 

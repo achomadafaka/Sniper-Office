@@ -65,13 +65,13 @@ def halt_book(ledger_db, book_id, halted, reason, *, now):
         led.close()
 
 
-def say(ledger_db, to_role, text, *, now):
+def say(ledger_db, office_db, to_role, text, *, now):
     from sniper_office.markets import api as MA, common as MC
     if not ledger_db or not Path(ledger_db).is_file():
         return dict(state='refused', reason='ledger_missing')
     led = MC.connect(ledger_db, MC.LEDGER_SCHEMA)
     try:
-        return MA.operator_say(led, 'operator', str(to_role or '')[:40] or None, text, now)
+        return MA.operator_say(led, office_db, to_role, text, now)
     finally:
         led.close()
 
@@ -423,7 +423,7 @@ def routes(cfg, dbs):
     def note(body, now):
         if not isinstance(body['to_role'], str) or not isinstance(body['text'], str):
             raise ValueError('say_body')
-        return say(dbs['markets_ledger'], body['to_role'], body['text'], now=now)
+        return say(dbs['markets_ledger'], cfg['office_db'], body['to_role'], body['text'], now=now)
 
     gets = {'/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),

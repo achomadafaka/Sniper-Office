@@ -3,6 +3,7 @@ Shapes are in docs/MARKETS.md. `panels(host)` also adds three operator-page pane
 Write actions (for the UI's token-gated POST path): book_halt, operator_say."""
 import json
 
+from . import operator_notes
 from . import books as B, common as C, router as R, sports as SP, strategies as ST, tools as T
 
 
@@ -102,7 +103,7 @@ def control(feed, led, now, pol):
     return dict(as_of=now, feeds=feeds(feed, now), books=[dict(book_id=b['book_id'], lane=b['lane'], role=b['role'], halted=bool(b['halted']), cash=b['cash'], start_cash=b['start_cash']) for b in led.execute('SELECT * FROM bk_books')],
                 universe=dict(pm_markets=feed.execute('SELECT COUNT(*) FROM mk_pm_markets WHERE closed=0').fetchone()[0], perp_coins=feed.execute('SELECT COUNT(DISTINCT coin) FROM mk_perp_ticks').fetchone()[0],
                               stock_symbols=feed.execute('SELECT COUNT(DISTINCT symbol) FROM mk_stock_quotes').fetchone()[0], stories_24h=feed.execute('SELECT COUNT(*) FROM mk_news WHERE fetched_at>?', (now - 86400,)).fetchone()[0]),
-                events=[dict(r) for r in led.execute('SELECT * FROM bk_events ORDER BY id DESC LIMIT 40')], operator_chat=[dict(r) for r in led.execute('SELECT * FROM bk_operator_chat ORDER BY id DESC LIMIT 40')],
+                events=[dict(r) for r in led.execute('SELECT * FROM bk_events ORDER BY id DESC LIMIT 40')], operator_chat=operator_notes.recent(led),
                 jobs=[dict(name=n, every_s=s) for n, s in (('polymarket', 60), ('perps', 30), ('stocks', 60), ('news', 30), ('sports', 300), ('intel_hl', 15), ('books', 15))])
 
 
@@ -115,12 +116,9 @@ def book_halt(led, book_id, halted, by, now, reason=''):
     return dict(state='known', book_id=book_id, halted=bool(halted))
 
 
-def operator_say(led, sender, to_role, text, now):
-    """The write path of the Control room's chat: a row the seats' mail path or the UI can show. Mail delivery to a seat stays the Office's own /api/mail."""
-    if not str(text or '').strip():
-        return dict(state='refused', reason='text_required')
-    led.execute('INSERT INTO bk_operator_chat(at,sender,to_role,text) VALUES(?,?,?,?)', (now, str(sender)[:40], to_role, str(text)[:2000]))
-    return dict(state='recorded')
+def operator_say(led, office_path, to_role, text, now):
+    """Queue authenticated operator direction for each matching active seat."""
+    return operator_notes.queue(led, office_path, to_role, text, now)
 
 
 def register_panels(host):

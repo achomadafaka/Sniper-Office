@@ -116,6 +116,9 @@ CREATE TABLE IF NOT EXISTS bk_skills(id INTEGER PRIMARY KEY AUTOINCREMENT,skill 
 CREATE TABLE IF NOT EXISTS bk_reviews(id INTEGER PRIMARY KEY AUTOINCREMENT,by_role TEXT NOT NULL,at REAL NOT NULL,review TEXT NOT NULL,priorities TEXT);
 CREATE TABLE IF NOT EXISTS bk_video_rules(rule_id TEXT PRIMARY KEY,role TEXT NOT NULL,source_url TEXT,title TEXT,rule_text TEXT NOT NULL,instrument TEXT,status TEXT NOT NULL,backtest_json TEXT,at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS bk_operator_chat(id INTEGER PRIMARY KEY AUTOINCREMENT,at REAL NOT NULL,sender TEXT NOT NULL,to_role TEXT,text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS bk_operator_note_delivery(receipt_id TEXT PRIMARY KEY,note_id INTEGER NOT NULL,actor_id TEXT NOT NULL,epoch_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,delivered_at REAL,UNIQUE(note_id,actor_id));
+CREATE INDEX IF NOT EXISTS bk_operator_note_pending ON bk_operator_note_delivery(actor_id,epoch_id,generation,note_id) WHERE delivered_at IS NULL;
 '''
 
 

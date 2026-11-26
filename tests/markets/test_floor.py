@@ -231,7 +231,16 @@ def test_halting_a_book_and_the_operator_note_need_the_token_and_exact_keys(fx):
     assert unknown[0] == 409 and json.loads(unknown[2])['reason'] == 'book_unknown'
     blank = post(fx, '/api/markets/say', dict(to_role='pm_trader', text='  '))
     assert blank[0] == 409 and json.loads(blank[2])['reason'] == 'text_required'
-    assert json.loads(post(fx, '/api/markets/say', dict(to_role='pm_trader', text='tighten'))[2]) == dict(state='recorded') and post(fx, '/api/markets/say', dict(text='x'))[0] == 400
+    data = dict(to_role='head', text='review')
+    assert post(fx, '/api/markets/say', data, token='x' * 32)[0] == 401
+    assert post(fx, '/api/markets/say', dict(to_role='no-such-role', text='review'))[0] == 409
+    status, _, raw = post(fx, '/api/markets/say', data)
+    note = json.loads(raw)
+    assert status == 200 and note == dict(state='recorded', note_id=2, recipient_n=1)
+    _, snapshot = get(fx, '/api/office/markets')
+    row = snapshot['rooms']['control']['operator_chat'][0]
+    assert row['id'] == note['note_id'] and row['delivery'] == 'pending' and row['delivered_n'] == 0
+    assert post(fx, '/api/markets/say', dict(text='x'))[0] == 400
 
 
 def test_halt_is_refused_when_the_page_is_read_only(tmp_path, monkeypatch):

@@ -360,15 +360,16 @@
     return [T('Video rules under test', l.rules, [['Added', r => when(r.at)], ['Video', r => short(r.title, 80)], ['Rule', r => short(r.rule_text, 300)], ['Instrument', r => r.instrument], ['Status', r => r.status], ['Back-test', r => r.backtest_json ? flat(json(r.backtest_json)) : 'not run (the back-tester needs stored bars)']], 'No video rule recorded yet.', r => r.rule_id)];
   }
 
-  // ---- Control: services, health, halts (token gated), operator chat to markets seats
+  // ---- Control: services, health, halts (token gated), operator notes
   let token = '', writable = null;
   getJson('/api/overview').then(o => { writable = o?.writable ?? null; });
   async function post(path, body) {
     try {
       const r = await fetch(path, {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-Office-Token': token}, body: JSON.stringify(body)});
-      const out = await r.json().catch(() => ({}));
-      return r.ok ? 'done: ' + (out.state ?? 'ok') : 'refused (' + r.status + '): ' + (out.error ?? out.reason ?? 'unknown');
-    } catch { return 'delivery unknown'; }
+      const out = await r.json();
+      const label = r.ok ? 'done: ' + (out.state ?? 'ok') : 'refused (' + r.status + '): ' + (out.error ?? out.reason ?? 'unknown');
+      return {ok: r.ok, label, out};
+    } catch { return {ok: false, label: 'Request status unknown'}; }
   }
   function haltPanel(d) {
     const books = d.mk?.control?.books;
@@ -380,22 +381,36 @@
     input.type = 'password'; input.autocomplete = 'off'; input.placeholder = 'operator token'; input.setAttribute('aria-label', 'operator token'); input.value = token;
     input.addEventListener('input', () => { token = input.value; });
     box.append(input);
+    if (!books.length) box.append(el('p', 'No markets paper books in this ledger.'));
     for (const b of books) {
       const row = el('div', null, 'ol-halt');
       const state = el('span', (b.halted ? 'HALTED' : 'running') + ' · cash ' + (money(b.cash) ?? 'unknown'), b.halted ? 'ol-neg' : '');
       const go = el('button', b.halted ? 'Resume' : 'Halt');
       go.type = 'button';
       go.disabled = writable === false;
-      go.addEventListener('click', async () => { status.textContent = 'sending…'; status.textContent = await post('/api/markets/halt', {book_id: b.book_id, halted: !b.halted, reason: 'operator from the floor'}); });
+      go.addEventListener('click', async () => { status.textContent = 'sending…'; status.textContent = (await post('/api/markets/halt', {book_id: b.book_id, halted: !b.halted, reason: 'operator from the floor'})).label; });
       row.append(el('strong', b.book_id), ' ', state, ' ', go);
       box.append(row);
     }
     const say = el('form', null, 'ol-say');
-    const to = el('input'); to.placeholder = 'seat role (optional)'; to.setAttribute('aria-label', 'to role'); to.maxLength = 40;
-    const msg = el('input'); msg.placeholder = 'note for the markets chat'; msg.setAttribute('aria-label', 'message'); msg.maxLength = 500;
-    const send = el('button', 'Record note'); send.type = 'submit'; send.disabled = writable === false;
+    const to = el('input'); to.placeholder = 'seat role or all'; to.setAttribute('aria-label', 'recipient role or all seats'); to.maxLength = 40; to.required = true;
+    const msg = el('input'); msg.placeholder = 'operator note'; msg.setAttribute('aria-label', 'message'); msg.maxLength = 500;
+    const send = el('button', 'Queue note'); send.type = 'submit'; send.disabled = writable === false;
     say.append(to, msg, send);
-    say.addEventListener('submit', async e => { e.preventDefault(); if (!msg.value.trim()) return; status.textContent = await post('/api/markets/say', {to_role: to.value.trim(), text: msg.value}); msg.value = ''; });
+    say.addEventListener('submit', async e => {
+      e.preventDefault();
+      const role = to.value.trim(), text = msg.value;
+      if (!role || !text.trim() || send.disabled) return;
+      send.disabled = true;
+      status.textContent = 'Queueing note…';
+      const result = await post('/api/markets/say', {to_role: role, text});
+      send.disabled = writable === false;
+      if (result.ok && result.out.state === 'recorded') {
+        const count = result.out.recipient_n;
+        status.textContent = 'Queued for ' + count + (count === 1 ? ' seat' : ' seats');
+        if (msg.value === text) msg.value = '';
+      } else status.textContent = result.label;
+    });
     box.append(say, status);
     return section('Halt a book, operator note', box);
   }
@@ -427,7 +442,10 @@
       c ? section('Universe', line(Object.entries(c.universe ?? {}).map(([k, v]) => human(k) + ' ' + v).join(' · '))) : null,
       haltPanel(d),
       c ? T('Book events', c.events, [['When', r => when(r.at)], ['Book', r => r.book_id], ['Kind', r => r.kind], ['Detail', r => short(r.detail_json, 160)]], 'No event yet.') : null,
-      c ? T('Markets operator chat (notes recorded on the floor)', c.operator_chat, [['When', r => when(r.at)], ['From', r => r.sender], ['To', r => r.to_role], ['Text', r => short(r.text, 300)]], 'No note recorded.') : null,
+      c ? T('Operator notes', c.operator_chat, [['When', r => when(r.at)], ['From', r => r.sender],
+        ['To', r => r.to_role ?? 'All seats'], ['Text', r => short(r.text, 300)],
+        ['Delivery', r => r.delivery === 'delivered' ? 'Delivered (' + r.delivered_n + '/' + r.recipient_n + ')'
+          : r.delivery === 'pending' ? 'Pending (' + r.delivered_n + '/' + r.recipient_n + ' delivered)' : 'No receipt tracked']], 'No note recorded.') : null,
     ].filter(Boolean);
   }
 
