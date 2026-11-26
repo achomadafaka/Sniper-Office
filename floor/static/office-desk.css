@@ -1028,3 +1028,58 @@ circle.od-series-price { fill: #8de1f5; }
 .od-omo-verdicts { display: flex; flex-wrap: wrap; gap: 3px; }
 .od-omo-verdicts:empty { display: none; }
 .od-omo-record { border-inline-start: 2px solid #557674; padding-inline-start: 8px; margin-block: 8px; }
+
+.od-omo-book .od-pnl-equity { font-size: 17px; }
+.od-omo-theater {
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(150px, 1fr); gap: 7px;
+  margin-block: 5px; padding: 8px; border: 1px solid #9277ad; border-radius: 5px; background: #22273c;
+}
+.od-omo-banner, .od-omo-sources { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px; }
+.od-omo-banner strong { color: #f0dcff; }
+.od-omo-banner span, .od-omo-heat > span, .od-omo-jar > span { font-size: 13px; color: #e0d6ee; }
+.od-omo-source { padding: 2px 6px; background: #302f48; border: 1px solid #867497; border-radius: 4px; font-size: 13px; }
+.od-omo-tape { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 5px; align-content: start; }
+.od-omo-tape-card { display: grid; gap: 3px; padding: 5px; background: #38354a; border: 1px solid #8e809f; border-radius: 4px; overflow-wrap: break-word; }
+.od-omo-tape-card p { margin: 0; font-size: 13px; line-height: 1.25; }
+.od-omo-verdict { font-size: 13px; font-weight: 650; }
+.od-omo-tape-card.is-buying { background: #244536; border-color: #8ddeab; }
+.od-omo-tape-card.is-stalking { background: #473b29; border-color: #e5ba6e; }
+.od-omo-tape-card.is-pass { background: #343746; border-color: #838996; }
+.od-omo-side { display: grid; gap: 7px; align-content: start; }
+.od-omo-heat, .od-omo-jar { position: relative; display: grid; gap: 4px; padding: 6px; border: 1px solid #89759d; border-radius: 5px; min-width: 0; }
+.od-omo-jar { background: #2e283e; border-radius: 5px 5px 13px 13px; }
+.od-omo-heat-track { height: 8px; position: relative; margin: 4px 2px; background: linear-gradient(90deg,#48485e 0 25%,#57816c 25% 90%,#48485e 90%); }
+.od-omo-heat-track i { position: absolute; top: -3px; height: 14px; width: 2px; background: #f9ecff; box-shadow: 0 0 4px #ebcaff; }
+.od-omo-stamp { display: block; color: #e3f6c3; font-size: 13px; overflow-wrap: anywhere; }
+.od-omo-jar > .od-omo-coin-drop { position: absolute; inset: auto 8px 5px auto; color: #ffdb82; font-size: 17px; animation: od-omo-coin-drop .75s ease-out both; }
+.od-omo-thinking { animation: od-omo-shimmer 1.8s ease-in-out infinite; }
+.od-omo-source.is-arriving { animation: od-omo-shimmer .9s ease-in-out 2; }
+.od-omo-animate .od-omo-tape-card { animation: od-omo-flip .6s var(--omo-delay) both; }
+.od-omo-animate .od-omo-tape-card.is-reading { animation: od-omo-arrive .9s var(--omo-delay) both; }
+.od-omo-tape-card.from-copy { --omo-fly-x: -70px; }
+.od-omo-tape-card.from-story { --omo-fly-x: 70px; }
+.od-omo-stamp { animation: od-omo-stamp .35s ease-out both; }
+@keyframes od-omo-arrive {
+  from { opacity: 0; transform: translate(var(--omo-fly-x, 0px), -23px) scale(.82); }
+  55% { opacity: 1; transform: translate(0, 0) scale(1); filter: brightness(1.65); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes od-omo-flip {
+  from { opacity: .2; transform: perspective(320px) rotateY(75deg); }
+  80% { opacity: 1; transform: perspective(320px) rotateY(-5deg); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes od-omo-shimmer { 50% { filter: brightness(1.45); text-shadow: 0 0 8px #c995ff; } }
+@keyframes od-omo-coin-drop { from { opacity: 0; transform: translateY(-38px); } 75% { opacity: 1; transform: translateY(3px); } to { transform: none; } }
+@keyframes od-omo-stamp { from { opacity: 0; transform: scale(1.08); } to { opacity: 1; transform: none; } }
+@media (max-width: 600px) { .od-omo-theater { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) {
+  .od-omo-theater *, .od-omo-animate .od-omo-tape-card, .od-omo-animate .od-omo-tape-card.is-reading { animation: none; }
+}
+.od-omo-watch { display: grid; gap: 4px; padding: 5px; border: 1px solid #ad8950; border-radius: 4px; }
+.od-omo-animate .od-omo-watch .od-omo-tape-card { animation-name: od-omo-watch-slide; }
+@keyframes od-omo-watch-slide {
+  from { opacity: 0; transform: translateX(-30px) perspective(320px) rotateY(65deg); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) { .od-omo-animate .od-omo-watch .od-omo-tape-card { animation: none; } }

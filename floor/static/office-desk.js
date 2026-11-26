@@ -122,6 +122,11 @@
       const reading = heldLabel(now / 1000 - Number(item.dataset.heldSince));
       if (item.textContent !== reading) item.textContent = reading;
     }
+    for (const item of grid.querySelectorAll('[data-omo-thinking-at]')) {
+      const seconds = Math.max(0, Math.floor(now / 1000 - Number(item.dataset.omoThinkingAt)));
+      const reading = 'Opus thinking · ' + seconds + ' s';
+      if (item.textContent !== reading) item.textContent = reading;
+    }
     for (const item of grid.querySelectorAll('[data-sleep-until]')) {
       const seconds = Math.max(0, Math.ceil(Number(item.dataset.sleepUntil) - now / 1000));
       item.textContent = seconds === 0 ? 'Sleep ended' : seconds >= 3600
@@ -190,6 +195,18 @@
   }
   function seatBadges(row) {
     const badges = el('div', null, 'od-seat-meta');
+    if (row.pipeline) {
+      const age = floorTime(row.last_activity_at, 'Cycle');
+      if (age) {
+        const badge = el('span', null, 'od-output-badge');
+        badge.append(age);
+        badges.append(badge);
+      }
+      badges.append(el('span', Number.isInteger(row.today.orders) ? row.today.orders + ' orders today' : 'Orders today unavailable', 'od-output-badge'),
+        el('span', Number.isFinite(row.heat) ? 'Fomo ' + row.heat + '/100' : 'Fomo unavailable', 'od-output-badge'),
+        el('span', Number.isFinite(row.costToday) ? amount(row.costToday, 6) + ' cost today (UTC)' : 'Cost today unavailable', 'od-output-badge'));
+      return badges;
+    }
     const output = row.last_output;
     const type = outputNames[output?.kind];
     if (type) {
@@ -393,6 +410,7 @@
     card.append(top, metrics);
     if (book.empty) card.append(el('span', 'No trades yet', 'od-pnl-note'));
     if (book.role === 'omo') {
+      card.classList.add('od-omo-book');
       card.append(el('span', null, 'od-omo-latest-cycle'));
       if (!latestOmoCycle && activeRoles().has('omo')) {
         const omo = data.desk_now?.seats.find(seat => seat.role === 'omo')?.omo;
@@ -452,6 +470,7 @@
         : latestProof === null ? 'No sealed decision' : 'Latest seal unavailable', verification === 'verified' ? 'good' : proof ? 'bad' : ''),
       verdict ? ' ' + humanValue(verdict) + ' ' : ' ', floorTime(proof?.at));
     }
+    paintOmoJar();
   }
   async function refreshLatestProof() {
     if (readingProof || document.hidden || !hasOmoDesk()) return;
@@ -552,15 +571,133 @@
     } catch {}
     return entry;
   }
-  let latestOmoCycle, readingOmoCycle = false;
+  let latestOmoCycle, completedOmoCycle, omoToday, readingOmoCycle = false;
   const cycleRows = rows => Array.isArray(rows) ? rows : [];
-  const cycleState = cycle => ({completed: 'Completed', running: 'Running'})[cycle.state] ?? 'Unavailable';
+  const cycleState = cycle => ({completed: 'Completed', running: 'Running', aborted: 'Aborted'})[cycle.state] ?? 'Unavailable';
   const cycleCost = cycle => Number.isFinite(cycle.cost_usd) ? amount(cycle.cost_usd, 6) : 'Cost unavailable';
   const cycleScreen = cycle => Number.isInteger(cycle.screen_count) ? cycle.screen_count + ' screened' : 'Screen size unavailable';
   const cycleToken = row => clean(row.symbol ?? row.mint) || 'Coin unavailable';
   function cycleVerdictLabel(verdict) {
     const status = verdict.status ?? verdict.call;
     return ({buying: 'Buying', stalking: 'Stalking', pass: 'Pass'})[status] ?? 'Verdict unavailable';
+  }
+  function pipelineFigureRow(cycle, today = {}, completed = cycle) {
+    const verdicts = cycleRows(completed?.verdicts);
+    const groups = [['buying', 'Buying'], ['stalking', 'Stalking'], ['pass', 'Passed']].map(([code, label]) => {
+      const rows = verdicts.filter(row => (row.status ?? row.call) === code);
+      return {rows, label: rows.length ? label + ' ' + rows.length : ''};
+    }).filter(group => group.rows.length);
+    const short = groups.map(group => group.label).join(' · ');
+    const highlights = groups.flatMap(group => group.rows).slice(0, 2).map(row => {
+      const reason = clean(row.reason).split(/\s+/).slice(0, 5).join(' ').replace(/[.!?]$/, '');
+      return [cycleToken(row), reason].filter(Boolean).join(' ');
+    });
+    const actions = short ? [statement(short + ': ' + highlights.join(', ')), statement(short)]
+      : [cycle?.state === 'running' ? 'Screening candidates.' : cycle?.state === 'completed' ? 'No verdicts this cycle.' : 'Cycle unavailable.'];
+    return {role: 'omo', pipeline: true, status: cycle?.state === 'running' ? 'working' : 'idle',
+      pipelineLabel: cycle?.state === 'running' ? 'Working' : ['completed', 'aborted'].includes(cycle?.state) ? 'Idle · next on event' : 'Cycle unavailable',
+      last_activity_at: cycle?.completed_at ?? cycle?.at, heat: completed?.fomo,
+      today: {orders: today?.state === 'known' ? today.orders_queued : null},
+      costToday: today?.state === 'known' && today.cost_state === 'known' ? today.cost_usd : null, actions};
+  }
+  function paintPipelineFigure() {
+    const spot = grid.querySelector('[data-omo-pipeline]');
+    if (!spot) return;
+    const row = pipelineFigureRow(latestOmoCycle, omoToday, completedOmoCycle);
+    const frame = JSON.stringify(row);
+    if (spot.dataset.frame === frame) return;
+    spot.dataset.frame = frame;
+    const restoreFocus = spot.contains(document.activeElement);
+    spot.replaceChildren(figureAt(row, 0, false, null));
+    fitActions();
+    tickGameClock();
+    if (restoreFocus) spot.querySelector('.od-figure-hit')?.focus({preventScroll: true});
+  }
+  const omoTheater = el('section', null, 'od-omo-theater');
+  const omoJar = el('div', null, 'od-omo-jar');
+  function paintOmoJar() {
+    const jar = omoTheater.querySelector('.od-omo-jar');
+    if (!jar) return;
+    const orders = cycleRows(completedOmoCycle?.orders).filter(order => order.state === 'queued' || order.state === 'ordered');
+    const matching = orders.find(order => order.request_id && order.request_id === latestProof?.request_id);
+    const hash = matching ? latestProof?.seal?.sha256 : null;
+    const key = JSON.stringify([completedOmoCycle?.id, orders.length, hash]);
+    if (jar.dataset.frame === key) return;
+    jar.dataset.frame = key;
+    jar.replaceChildren(el('strong', 'omo-1 paper jar'), el('span', orders.length + ' queued last cycle'));
+    if (orders.length) jar.append(el('span', '●', 'od-omo-coin-drop'));
+    if (hash) {
+      const verified = latestProof.seal.verification?.state === 'verified';
+      jar.append(liveChip(verified ? 'Seal verified' : 'Seal recorded', verified ? 'good' : ''),
+        el('code', hash, 'od-omo-stamp'));
+    }
+  }
+  function paintOmoTheater() {
+    const cycle = latestOmoCycle;
+    const output = completedOmoCycle;
+    const running = cycle?.state === 'running';
+    const triggers = cycleRows(cycle?.triggers);
+    const preview = cycleRows(cycle?.candidates_preview);
+    const frame = JSON.stringify([cycle?.id, cycle?.state, cycle?.thinking_at, preview, triggers, output?.id, omoToday?.cycles, omoToday?.cost_usd, omoToday?.cost_state]);
+    if (omoTheater.dataset.frame === frame) return;
+    omoTheater.dataset.frame = frame;
+    const banner = el('div', null, 'od-omo-banner');
+    const status = el('strong', running ? 'Screening candidates…' : cycle ? 'Waiting for an event' : 'Pipeline status unavailable');
+    if (running && Number.isFinite(cycle.thinking_at)) {
+      status.dataset.omoThinkingAt = cycle.thinking_at;
+      status.classList.add('od-omo-thinking');
+      status.title = 'Elapsed time since reasoning started, including quota admission';
+    }
+    banner.append(status);
+    if (omoToday?.state === 'known') banner.append(el('span',
+      omoToday.cycles + ' cycles today · ' + (omoToday.cost_state === 'known' ? amount(omoToday.cost_usd, 4) + ' cost' : 'Cost incomplete') + ' (UTC)'));
+    const sources = el('div', null, 'od-omo-sources');
+    const sourceKinds = [['copy', 'Copy buy', ['j7', 'copy', 'copy_buy']], ['boost', 'New boost', ['dex', 'boost']], ['story', 'Story', ['story']]];
+    for (const [className, label, aliases] of sourceKinds) {
+      const triggered = running && triggers.some(trigger => aliases.includes(trigger.kind ?? trigger.source));
+      sources.append(el('span', label, 'od-omo-source od-omo-' + className + (triggered ? ' is-arriving' : '')));
+    }
+    const tape = el('div', null, 'od-omo-tape');
+    const watch = el('div', null, 'od-omo-watch');
+    watch.append(el('strong', 'Watch tray'));
+    const verdicts = cycleRows(output?.verdicts);
+    const cards = running ? (preview.length ? preview : triggers) : verdicts;
+    for (const [index, card] of cards.slice(0, 5).entries()) {
+      const kind = card.status ?? card.call ?? 'reading';
+      const state = ['buying', 'stalking', 'pass'].includes(kind) ? kind : 'reading';
+      const origin = sourceKinds.find(([, , aliases]) => aliases.includes(card.source ?? card.kind))?.[0] ?? 'screen';
+      const node = el('article', null, 'od-omo-tape-card is-' + state + ' from-' + origin);
+      node.style.setProperty('--omo-delay', index * 280 + 'ms');
+      node.append(el('strong', cycleToken(card)), el('span', running ? 'Reading' : cycleVerdictLabel(card), 'od-omo-verdict'));
+      if (!running && clean(card.reason)) node.append(el('p', clean(card.reason)));
+      if (state === 'stalking' && !running) watch.append(node);
+      else tape.append(node);
+    }
+    if (cards.length > 5 || running && cycle.screen_count > cards.length) {
+      const link = el('button', 'See all in Proof');
+      link.type = 'button';
+      link.addEventListener('click', openProof);
+      tape.append(link);
+    }
+    if (!cards.length) tape.append(el('p', running ? 'Waiting for the market screen.' : 'No verdicts in the latest completed cycle.'));
+    const side = el('div', null, 'od-omo-side');
+    const heat = Number.isFinite(output?.fomo) ? Math.max(0, Math.min(100, output.fomo)) : null;
+    const gauge = el('div', null, 'od-omo-heat');
+    gauge.append(el('strong', heat === null ? 'Crowd heat unavailable' : 'Crowd heat ' + heat + '/100'));
+    const track = el('div', null, 'od-omo-heat-track');
+    track.setAttribute('aria-hidden', 'true');
+    if (heat !== null) {
+      const needle = el('i');
+      needle.style.left = heat + '%';
+      track.append(needle);
+    }
+    gauge.append(track, el('span', '25–90 entry band'));
+    side.append(gauge, omoJar);
+    if (watch.childElementCount > 1) side.append(watch);
+    omoTheater.replaceChildren(banner, sources, tape, side);
+    omoTheater.classList.add('od-omo-animate');
+    paintOmoJar();
+    tickGameClock();
   }
   async function readOmoCycles(limit, before = null) {
     const query = new URLSearchParams({limit: String(limit)});
@@ -577,22 +714,23 @@
         slot.textContent = cycle === null ? 'No pipeline cycles recorded' : 'Pipeline cycle unavailable';
         continue;
       }
-      const verdicts = cycleRows(cycle.verdicts);
-      const orders = cycleRows(cycle.orders);
+      const completed = completedOmoCycle;
+      const verdicts = cycleRows(completed?.verdicts);
+      const orders = cycleRows(completed?.orders);
       const age = floorTime(cycle.completed_at ?? cycle.at, cycle.completed_at ? 'Completed' : 'Started');
       const tones = [['Buying', 'good'], ['Stalking', 'warm'], ['Pass', '']];
       const choices = tones.map(([label, tone]) => {
         const count = verdicts.filter(v => cycleVerdictLabel(v) === label).length;
         return count ? liveChip(count + ' ' + label.toLowerCase(), tone) : null;
       }).filter(Boolean);
-      const heat = Number.isFinite(cycle.fomo) ? 'Fomo ' + cycle.fomo + '/100' : verdicts.filter(v => Number.isFinite(v.fomo)).slice(0, 3)
+      const heat = Number.isFinite(completed?.fomo) ? 'Fomo ' + completed.fomo + '/100' : verdicts.filter(v => Number.isFinite(v.fomo)).slice(0, 3)
         .map(v => cycleToken(v) + ' ' + v.fomo + '/100').join(' · ');
       slot.replaceChildren(
         el('span', 'Cycle ' + cycle.id + ' · ' + cycleState(cycle)),
-        el('span', cycleScreen(cycle) + ' · ' + orders.length + ' paper order decisions'),
+        el('span', completed ? 'Last completed: ' + cycleScreen(completed) + ' · ' + orders.length + ' order decisions' : 'No completed cycle'),
         el('span', null, 'od-omo-verdicts'),
-        el('span', heat ? (Number.isFinite(cycle.fomo) ? heat : 'Fomo ' + heat) : 'Fomo unavailable'),
-        el('span', (clean(cycle.model) || 'Model unavailable') + ' · ' + cycleCost(cycle)),
+        el('span', heat ? (Number.isFinite(completed?.fomo) ? heat : 'Fomo ' + heat) : 'Fomo unavailable'),
+        el('span', (clean(completed?.model ?? cycle.model) || 'Model unavailable') + ' · ' + (completed ? cycleCost(completed) : 'Cost unavailable')),
         age,
       );
       slot.querySelector('.od-omo-verdicts').append(...choices);
@@ -603,13 +741,18 @@
     if (readingOmoCycle || document.hidden || !hasOmoDesk()) return;
     readingOmoCycle = true;
     try {
-      const page = await readOmoCycles(1);
+      const page = await readOmoCycles(completedOmoCycle ? 1 : 10);
       latestOmoCycle = page.cycles[0] ?? null;
+      completedOmoCycle = page.latest_completed ?? page.cycles.find(cycle => cycle.state === 'completed') ?? completedOmoCycle;
+      omoToday = page.today;
     } catch {
       latestOmoCycle = undefined;
+      omoToday = undefined;
     } finally {
       readingOmoCycle = false;
       paintLatestOmoCycle();
+      paintOmoTheater();
+      paintPipelineFigure();
     }
   }
   function omoCycleDetail(cycle) {
@@ -680,8 +823,10 @@
     panel.append(section);
     load();
   }
-  async function openProof() {
-    const panel = drawer('omo-1 decision proof', () => pnl.querySelector('[data-coin-proof]'));
+  async function openProof(event) {
+    const fromFigure = event?.currentTarget?.classList.contains('od-figure-hit');
+    const panel = drawer('omo-1 decision proof', () => fromFigure
+      ? grid.querySelector('[data-omo-pipeline] .od-figure-hit') : pnl.querySelector('[data-coin-proof]'));
     const status = el('p');
     status.setAttribute('role', 'status');
     const rows = el('div');
@@ -1018,7 +1163,7 @@
     const figureName = station.querySelector('.vo-agent-name');
     figureName.textContent = {head: 'Head', perps_trader: 'Perps'}[row.role] ?? seatName(row.role);
     const state = station.querySelector('.vo-agent-status');
-    state.textContent = seatState(row) || 'Idle';
+    state.textContent = row.pipelineLabel ?? (seatState(row) || 'Idle');
     if (row.status === 'sleeping' && Number.isFinite(row.sleep_until)) {
       state.dataset.sleepUntil = row.sleep_until;
       state.title = state.textContent;
@@ -1026,10 +1171,10 @@
     const hit = el('button', null, 'od-figure-hit');
     hit.type = 'button';
     hit.setAttribute('aria-label', 'Details for ' + seatName(row.role));
-    hit.addEventListener('click', event => { event.stopPropagation(); showSeat(row); });
+    hit.addEventListener('click', event => { event.stopPropagation(); if (row.pipeline) openProof(event); else showSeat(row); });
     station.append(hit);
     wrap.append(station);
-    const options = actionOptions(row, clean(row.thought));
+    const options = row.actions ?? actionOptions(row, clean(row.thought));
     if (options.length) {
       const bubble = el('p', options[0], 'od-game-speech');
       activityLines.push([bubble, options]);
@@ -1467,6 +1612,7 @@
       const everyone = locations.get(room.id);
       stations.style.setProperty('--ol-cols', String(Math.max(everyone.length, 1)));
       for (const [index, row] of everyone.entries()) stations.append(figureAt(row, index, live, previous.get(row.role)));
+      if (room.id === 'memes' && hasOmoDesk() && !activeRoles().has('omo')) stations.dataset.omoPipeline = '';
       if (room.id === 'situation') {
         const map = roomContent(room, 'summary');
         const board = el('div', null, 'od-floor-board vo-situation-wall');
@@ -1476,6 +1622,7 @@
         tile.append(button, boards);
         const charts = positionCharts(room.id);
         if (charts) tile.append(charts);
+        if (room.id === 'memes' && hasOmoDesk()) tile.append(omoTheater);
         tile.append(stations);
       }
       for (const [id, parent] of merged) {
@@ -1493,6 +1640,7 @@
       });
       return tile;
     }));
+    paintPipelineFigure();
     for (const node of grid.querySelectorAll('[data-desk-board]')) node.scrollTop = boardScrolls.get(node.dataset.deskBoard) ?? 0;
     fitActions();
     tickGameClock();
@@ -1796,5 +1944,6 @@
   followHash();
   refresh();
   setInterval(refresh, 15000);
+  setInterval(refreshOmoCycle, 2500);
   setInterval(tickGameClock, 1000);
 })();
