@@ -464,6 +464,37 @@ def sports_games(tools, feed, led, pol, role, now, league=None, limit=30):
 
 
 @guarded
+def tracker_history(tools, feed, led, pol, role, now, handle, window_h=None, page=0):
+    """Closed post-count windows of one handle, newest first, with their timestamped hourly counts: comparable ones only when window_h is given (length within 10%).
+    Paged so each answer fits; complete says the stored hours cover the whole window."""
+    rows = feed.execute('SELECT tracking_id,title,start_ts,end_ts,total,hourly_json,source,fetched_at FROM mk_pm_trackers WHERE handle=? AND active=0 ORDER BY end_ts DESC', (handle,)).fetchall()
+    def length(r):
+        return round((r['end_ts'] - r['start_ts']) / 3600) if r['end_ts'] and r['start_ts'] else None
+    want = C.num(window_h)
+    rows = [r for r in rows if want is None or (length(r) and abs(length(r) - want) <= 0.1 * want)]
+    wins = []
+    for r in rows:
+        try:
+            hourly = [list(x) for x in json.loads(r['hourly_json'] or '[]')]
+        except ValueError:
+            hourly = []
+        wins.append(dict(tracking_id=r['tracking_id'], title=r['title'], start_ts=r['start_ts'], end_ts=r['end_ts'], length_h=length(r), hours=len(hourly), complete=len(hourly) >= (length(r) or 0),
+                         final_total=r['total'], hourly_sum=sum(c for _, c in hourly if isinstance(c, (int, float))), source=r['source'], hourly=hourly))
+    pages, cur, size = [], [], 0
+    for w in wins:                          # greedy pages under the output cap
+        n = len(json.dumps(w)) + 2
+        if cur and size + n > MAX_OUTPUT - 1500:
+            pages.append(cur); cur, size = [], 0
+        cur.append(w); size += n
+    if cur:
+        pages.append(cur)
+    p = max(0, int(page or 0))
+    return out(dict(state='known' if wins else 'unknown', handle=handle, window_h=want, comparable_n=len(wins), page=p, pages=len(pages), next_page=p + 1 if p + 1 < len(pages) else None,
+                    windows=pages[p] if p < len(pages) else [], hour_label='UTC start of the counted hour',
+                    note='closed windows only; final_total is the tracker count at resolution, hourly_sum what the stored hours add to. Read the market rules for what counts as a post.'))
+
+
+@guarded
 def pm_trackers(tools, feed, led, pol, role, now, handle=None, hours=48):
     """Post-count windows (Polymarket's tracker, the resolution source of the post-count markets): open windows with running total, pace and recent hourly counts; closed windows with their final count."""
     rows = feed.execute('SELECT * FROM mk_pm_trackers WHERE (? IS NULL OR handle=?) ORDER BY active DESC, end_ts DESC LIMIT 80', (handle, handle)).fetchall()
@@ -674,6 +705,7 @@ TOOLS = (
                  ('polymarket', 'news_call', 'Forced paper pick on a headline (no abstain, no cash): the market, side, expected_move_cents, horizon (15m|1h|6h|24h|resolution), confidence 1-5, mechanism, one-line reason. Scored later against the opposite side as control.',
                   dict(condition_id=S, side=dict(S, enum=['YES', 'NO']), expected_move_cents=N, horizon=S, confidence=N, mechanism=S, reason=S, news_id=S), ['condition_id', 'side', 'expected_move_cents', 'horizon', 'confidence', 'mechanism', 'reason'], news_call),
                  ('polymarket', 'call_scores', 'Scored news calls (yours, or all with mine=false): points at each horizon for the call and its control, and at resolution.', dict(mine={'type': 'boolean'}), [], call_scores_tool),
+                 ('polymarket', 'tracker_history', 'Closed post-count windows of one handle (elonmusk, realDonaldTrump) with timestamped hourly counts, newest first; window_h keeps comparable lengths (within 10%). Paged: page, next_page.', dict(handle=S, window_h=N, page=N), ['handle'], tracker_history),
                  ('polymarket', 'pm_trackers', 'Post-count windows from Polymarket\'s tracker (resolution source of the "# tweets/posts" markets): open windows with total so far, pace, hours left and recent hourly counts; closed windows with final counts for base rates. Optional handle (elonmusk, realDonaldTrump), hours of hourly counts (default 48).',
                   dict(handle=S, hours=N), [], pm_trackers),
                  ('polymarket', 'sports_games', 'Pregame sports games and per-side Polymarket price comparisons. PM Trader gets a blended fair estimate when both references match, plus the source count, cost hurdle and trust flags. Check settlement rules before making a paper decision.', dict(league=S, limit=N), [], sports_games)]) +

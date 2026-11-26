@@ -413,3 +413,22 @@ def test_futures_bars_give_closed_es_bars_build_4h_from_full_hours_and_say_there
     d4, _ = call('futures_bars', FakeTools(tmp), symbol='ES=F', interval='4h', n=300)
     assert all(r[0] % 14400 == 0 for r in d4['rows']) and d4['rows'][0][2] == 3.0 and d4['rows'][0][6] == 4 and d4['aggregated_from'] == '1h'      # high of its 4 hours
     assert call('futures_bars', FakeTools(tmp), symbol='ES=F;rm', interval='1h')[0]['reason'] == 'symbol_invalid'
+
+
+def test_tracker_history_pages_closed_windows_of_comparable_length_with_hourly_counts(dbs):
+    # pm_trader asked for timestamped hourly counts from comparable closed windows, paginated, to calibrate post-count calls.
+    feed, led, tmp = dbs
+    hourly = lambda n: json.dumps([['2026-11-%02dT%02d:00:00.000Z' % (1 + h // 24, h % 24), h % 5] for h in range(n)])
+    for i in range(6):     # six closed 48 h windows, newest first by end
+        end = NOW - 86400 * (i + 1)
+        feed.execute("INSERT INTO mk_pm_trackers VALUES(?,?,?,?,?,0,?,null,?,'l','xtracker',?)", ('c%d' % i, 'elonmusk', 'Elon # tweets %d' % i, end - 48 * 3600, end, 100 + i, hourly(48 if i != 2 else 40), NOW))
+    feed.execute("INSERT INTO mk_pm_trackers VALUES('wk','elonmusk','week',?,?,0,500,null,?,'l','xtracker',?)", (NOW - 9 * 86400, NOW - 2 * 86400, hourly(168), NOW))
+    feed.execute("INSERT INTO mk_pm_trackers VALUES('open','elonmusk','open',?,?,1,9,9,?,'l','xtracker',?)", (NOW - 3600, NOW + 86400, hourly(1), NOW))
+    d, err = call('tracker_history', FakeTools(tmp), handle='elonmusk', window_h=48, page=0)
+    assert not err and d['state'] == 'known' and d['comparable_n'] == 6 and [w['tracking_id'] for w in d['windows']][:2] == ['c0', 'c1']
+    w = d['windows'][0]
+    assert w['hours'] == 48 and w['hourly'][0] == ['2026-11-01T00:00:00.000Z', 0] and w['final_total'] == 100 and w['complete'] is True
+    assert next(x for x in d['windows'] + call('tracker_history', FakeTools(tmp), handle='elonmusk', window_h=48, page=1)[0]['windows'] if x['tracking_id'] == 'c2')['complete'] is False
+    pages = [call('tracker_history', FakeTools(tmp), handle='elonmusk', window_h=48, page=p)[0] for p in range(d['pages'])]
+    assert sum(len(p['windows']) for p in pages) == 6 and all(len(json.dumps(p)) < 16000 for p in pages)
+    assert call('tracker_history', FakeTools(tmp), handle='elonmusk', window_h=168)[0]['comparable_n'] == 1
