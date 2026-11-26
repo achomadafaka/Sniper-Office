@@ -150,3 +150,27 @@ def test_pipeline_owns_the_claude_snapshot_when_seats_are_paused(tmp_path, monke
     assert calls == (['fixture-path'] if enabled is None else [])
     assert [thread['target'] for thread in threads] == ([R.seat_main.poll_loop] if enabled is None else [])
     assert runtime.model_cfg['account_poll_s'] < cfg['account_max_age_s']
+
+
+@pytest.mark.parametrize('uncapped', [False, True])
+def test_pipeline_partial_snapshot_matches_existing_seat_admission(tmp_path, monkeypatch, uncapped):
+    from sniper_office.services import omo_runtime as R
+
+    paper = tmp_path / 'paper.json'
+    paper.write_text(json.dumps(dict(actor='old-omo', role='omo', ledger_epoch='omo-1')))
+    now = R.time.time()
+    cfg = dict(actor='pipeline', quota_db=tmp_path / 'quota.db', account_alias='claude-main',
+               account_max_age_s=300, wakes_per_hour=20, uncapped=uncapped)
+    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=cfg))
+    runtime.deny_refresher = None
+    runtime.seat = tmp_path
+    with closing(sqlite3.connect(cfg['quota_db'])) as conn:
+        R.Q.ensure_schema(conn)
+        R.seat_host.ensure_schema(conn)
+        R.Q.record_account_snapshot(conn, snapshot_id='partial', provider='claude',
+                                    account_alias=cfg['account_alias'], observed_at=now,
+                                    raw=dict(seven_day=dict(utilization=33, resets_at=now + 600)))
+    monkeypatch.setattr(R.seat_host.Seat, '_snapshot_credential', lambda seat: None)
+    monkeypatch.setattr(runtime, '_reason', lambda *args: dict(text='model admitted'))
+    expected = dict(text='model admitted') if uncapped else dict(reason='account_windows_unknown')
+    assert runtime.reason('system', {}) == expected

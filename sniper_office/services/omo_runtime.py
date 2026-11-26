@@ -280,7 +280,8 @@ class Runtime:
         with closing(sqlite3.connect(cfg['quota_db'], timeout=5)) as quota:
             denied = seat_host.park_reason(quota, actor_id=self.actor, family='claude', account_alias=cfg['account_alias'],
                                            now=started, max_age_s=cfg['account_max_age_s'],
-                                           wakes_per_hour=cfg['wakes_per_hour'], daily_limit=cfg.get('daily_token_cap'))
+                                           wakes_per_hour=cfg['wakes_per_hour'], daily_limit=cfg.get('daily_token_cap'),
+                                           uncapped=cfg.get('uncapped') is True)
             if denied:
                 return dict(reason=denied)
             try:
@@ -315,7 +316,7 @@ class Runtime:
                                 counters=reply.get('usage'), result_id=reply.get('result_id'), started_at=started,
                                 ended_at=time.time(), per_wake_max=cfg['per_wake_max'],
                                 absolute_ceiling=cfg['absolute_ceiling'], usage_scope=seat_host.scope_for(reply, cfg),
-                                sdk_version=reply.get('sdk_version'), model=MODEL)
+                                sdk_version=reply.get('sdk_version'), model=MODEL, uncapped=cfg.get('uncapped') is True)
         if receipt.get('reason'):
             return dict(reason=reply.get('reason') or receipt['reason'], cost_usd=reply.get('cost_usd'))
         return reply
