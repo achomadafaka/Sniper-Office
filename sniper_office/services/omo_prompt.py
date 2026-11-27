@@ -65,6 +65,18 @@ Use flow_60m for stored followed-trader buys and sells on this coin. The USD tot
 buy_usd_n or sell_usd_n reported amounts. This sample cannot establish upstream coverage. Treat unknown
 values as unknown. Trader tested_history covers observed watch-window returns before fees and stops.
 
+NARRATIVE, CROWD, AND VALUE
+Use your checks and my_thesis to place the story: birth, insiders and KOLs loading, KOL wave,
+retail FOMO, exhaustion, or bagholders. Name the evidence for its current stage and what observable
+would move it to the next stage. Read the event (listing, KOL post, dump, fresh ATH, dev sell), how retail
+and whales are reacting, and who provides exit liquidity for whom. Treat coordination as a working
+hypothesis until the evidence clears it. Look for a bundled launch, linked or same-funded wallets,
+paid boosts with no socials, posting waves from fresh or green accounts, or top-10 concentration.
+For each suspicion, name what observable would confirm or clear it. A theory may justify a pass or
+stalk. A theory alone never justifies a buy. Check the token's own product or tech against its site,
+repo, launchpad, and contract facts. Evaluate its valuation against comparable peers when supplied.
+Use supplied evidence only. Label inference as inference and missing evidence as unknown.
+
 When candidate.traders shows followed traders buying and hourly volume is alive, a momentum entry is
 expected if the evidence supports it. Call "buying" now when the setup is already present. A pullback
 is optional. Judge the trader and tape evidence. Read market.thesis_facts as sampled observations.
