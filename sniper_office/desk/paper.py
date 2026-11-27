@@ -546,6 +546,10 @@ class SealUnavailable(Exception):
     pass
 
 
+class RetryLedgerUnavailable(Exception):
+    pass
+
+
 def omo_active(policy, now):
     """The omo protocol is a property of the BOOK (book_policy omo: {since, seal}), never of a request: from `since` on, every order of the book is sealed before it is queued."""
     o = (policy or {}).get('omo')
@@ -557,29 +561,77 @@ def _request(tools, kind, request_id, at, fields, detail):
                 mint=fields.get('mint'), pool=fields.get('pool'), order_id=fields.get('order_id'), reason=fields['reason'], detail_json=detail)
 
 
-def _queued(tools, kind, seal=None, **fields):
-    """Insert one paper request. seal=(gate_results, inputs): the decision is sealed (seals.persist) before the insert and linked as detail.seal; a store failure inserts nothing."""
+def _censored_omo_request(tools, previous, fields, ticket_at, now, collation):
+    old_id, old_ticket, old_at, actor, book = previous
+    if actor != tools.actor or book != 'omo-1' or old_ticket == fields['ticket_id']:
+        return False
+    ledger = path_of(tools, 'ledger_db')
+    if ledger is None:
+        raise RetryLedgerUnavailable
+    try:
+        with closing(ro(ledger)) as conn:
+            ended = conn.execute(f"""SELECT at FROM request_outcomes WHERE request_id=? AND kind='order'
+                                     AND outcome='censored' AND NOT EXISTS(
+                                         SELECT 1 FROM orders WHERE order_id=? OR (book_id=? AND mint=?{collation})
+                                     )""", (old_id, old_id, book, fields['mint'])).fetchone()
+    except (OSError, sqlite3.Error) as exc:
+        raise RetryLedgerUnavailable from exc
+    return bool(ended and F.finite(ended[0]) and F.finite(old_at) and old_at <= ended[0] < ticket_at <= now)
+
+
+def _retry_request(conn, tools, fields, ticket_at, request_id, now):
+    """Release the original coin slot only as part of the fresh request's transaction."""
+    migrated = any(row[1] == 'superseded_by' for row in conn.execute('PRAGMA table_info(desk_paper_requests)'))
+    collation = ' COLLATE NOCASE' if isinstance(fields.get('mint'), str) and CH.EVM_ADDRESS.fullmatch(fields['mint']) else ''
+    active = ' AND superseded_by IS NULL' if migrated else ''
+    rows = conn.execute(f"""SELECT request_id,ticket_id,at,actor_id,
+                                   json_extract(CASE WHEN json_valid(detail_json) THEN detail_json END, '$.book_id')
+                            FROM desk_paper_requests
+                            WHERE kind='order' AND epoch_id=? AND network_id IS ?
+                            AND mint=?{collation}{active} LIMIT 2""",
+                        (tools.epoch, fields.get('network_id'), fields.get('mint'))).fetchall()
+    if not rows:
+        return None
+    if (ticket_at is None or len(rows) != 1 or role_of(tools) != 'omo'
+            or not _censored_omo_request(tools, rows[0], fields, ticket_at, now, collation)):
+        raise sqlite3.IntegrityError('active_coin_request_duplicate')
+    if not migrated:
+        conn.execute('ALTER TABLE desk_paper_requests ADD COLUMN superseded_by TEXT')
+        conn.execute('DROP INDEX desk_paper_requests_coin')
+        conn.execute("""CREATE UNIQUE INDEX desk_paper_requests_coin
+                        ON desk_paper_requests(epoch_id,network_id,mint)
+                        WHERE kind='order' AND superseded_by IS NULL""")
+    old_id = rows[0][0]
+    conn.execute('UPDATE desk_paper_requests SET superseded_by=? WHERE request_id=?', (request_id, old_id))
+    return old_id
+
+
+def _queued(tools, kind, seal=None, retry_ticket_at=None, **fields):
+    """Publish one request. An uncommitted sealed order remains invisible until its seal is stored."""
     request_id, at = uuid.uuid4().hex, tools.clock()
     detail = json.loads(json.dumps(fields.get('detail') or {}, default=str))   # the exact JSON form the row will hold, so the seal covers what is stored
     if kind == 'order':
         detail['book_id'] = book_id(tools)   # the host's book for this seat, inside the seal: a proof view filters on it, not on the epoch
         if isinstance(getattr(tools, 'host_detail', None), dict):   # set only by host_order (the omo pipeline), never by a seat's tool call
             detail['pipeline'] = tools.host_detail
-    if seal is not None:
-        try:
-            detail['seal'] = SL.persist(SL.config_path(tools.cfg, path_of(tools, 'desk_db') or '.'), _request(tools, kind, request_id, at, fields, detail), seal[0], seal[1])
-        except (OSError, sqlite3.Error, ValueError) as exc:
-            raise SealUnavailable(str(exc)[:80])
     with closing(own(tools)) as conn, conn:
-        mint = fields.get('mint')
-        if kind == 'order' and seal is not None and isinstance(mint, str) and CH.EVM_ADDRESS.fullmatch(mint):
+        if seal is not None:
             conn.execute('BEGIN IMMEDIATE')
-            if conn.execute("SELECT 1 FROM desk_paper_requests WHERE kind='order' AND epoch_id=? AND network_id IS ? AND mint=? COLLATE NOCASE",
-                            (tools.epoch, fields.get('network_id'), mint)).fetchone():
-                raise sqlite3.IntegrityError('case_insensitive_coin_duplicate')
-        conn.execute('INSERT INTO desk_paper_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            if old_id := _retry_request(conn, tools, fields, retry_ticket_at, request_id, at):
+                detail['retry_of'] = old_id
+        conn.execute("""INSERT INTO desk_paper_requests
+                        (request_id,kind,epoch_id,actor_id,incarnation,at,ticket_id,network_id,mint,pool,order_id,reason,detail_json)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                      (request_id, kind, tools.epoch, tools.actor, tools.incarnation, at, fields.get('ticket_id'), fields.get('network_id'), fields.get('mint'), fields.get('pool'),
                       fields.get('order_id'), fields['reason'], json.dumps(detail)))
+        if seal is not None:
+            try:
+                detail['seal'] = SL.persist(SL.config_path(tools.cfg, path_of(tools, 'desk_db') or '.'),
+                                            _request(tools, kind, request_id, at, fields, detail), *seal)
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                raise SealUnavailable(str(exc)[:80])
+            conn.execute('UPDATE desk_paper_requests SET detail_json=? WHERE request_id=?',
+                         (json.dumps(detail), request_id))
     return request_id
 
 
@@ -769,14 +821,14 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
         j7 = path_of(tools, 'j7_db')   # a seat with both dbs (scout) also orders J7 copy tickets
         for db in (path, j7) if j7 is not None and j7 != path else (path,):
             with closing(ro(db)) as conn:
-                ticket = conn.execute("SELECT network_id,mint,pool,substr(inputs_json,1,65536) FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT 1", (ticket_id,)).fetchone()
+                ticket = conn.execute("SELECT network_id,mint,pool,substr(inputs_json,1,65536),ts FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT 1", (ticket_id,)).fetchone()
             if ticket is not None:
                 break
     except (OSError, sqlite3.Error):
         return unknown('desk_unreadable')
     if ticket is None:
         return refused('ticket_unknown')
-    network_id, mint, pool, inputs_json = ticket
+    network_id, mint, pool, inputs_json, ticket_ts = ticket
     from .candidate_tickets import OPERATOR_TICKET_PREFIX
     override = tools.operator_override if isinstance(tools, _HostSeat) else None
     ticket_override = _ticket_operator_override(inputs_json)
@@ -845,16 +897,15 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
         if prior:
             return out(dict(state='duplicate', reason='coin_already_ordered', order_id=prior[0]), False)
     try:
-        if sealed:   # a duplicate coin is answered before sealing, so no queued seal is left without its request
-            with closing(own(tools)) as conn:
-                collation = ' COLLATE NOCASE' if isinstance(mint, str) and CH.EVM_ADDRESS.fullmatch(mint) else ''
-                if conn.execute(f"SELECT 1 FROM desk_paper_requests WHERE kind='order' AND epoch_id=? AND network_id IS ? AND mint=?{collation}", (tools.epoch, network_id, mint)).fetchone():
-                    return out(dict(state='duplicate', reason='coin_already_requested'), False)
-        request_id = _queued(tools, 'order', seal=(gate_results, dict(rug=rug_seen)) if sealed else None, ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
+        retry_ticket_at = _stamp(ticket_ts) if sealed and pipeline and isinstance(tools, _HostSeat) and book_id(tools) == 'omo-1' else None
+        request_id = _queued(tools, 'order', seal=(gate_results, dict(rug=rug_seen)) if sealed else None,
+                             retry_ticket_at=retry_ticket_at, ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
                              detail=dict(order_detail, rug=rug_seen,
                                          **({'omo_exit': OMO.exit_profile(policy)} if isinstance((policy or {}).get('omo'), dict) else {})))
     except SealUnavailable as exc:
         return unknown('seal_store_unavailable', why=str(exc))
+    except RetryLedgerUnavailable:
+        return unknown('ledger_unreadable')
     except sqlite3.IntegrityError:
         return out(dict(state='duplicate', reason='coin_already_requested'), False)
     return out(dict(state='queued', request_id=request_id, order_id=None, filled=False, note=NOT_FILLED,
