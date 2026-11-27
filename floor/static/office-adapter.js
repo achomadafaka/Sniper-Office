@@ -6,6 +6,25 @@
   const median = list => { const s = [...list].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : null; };
   const symbolOf = order => window.OfficeNames ? window.OfficeNames.text(order.network_id, order.mint, order.ticker) : order.ticker || (order.mint ? order.mint.slice(0, 4) + '…' + order.mint.slice(-4) : 'unknown');
   const getJson = async url => { try { const r = await fetch(url, {cache: 'no-store'}); return r.ok ? await r.json() : null; } catch { return null; } };
+  function runtime(data, unit, at = null, maxAge = null) {
+    const observed = data?.svc?.as_of;
+    const reading = data?.svc?.runtime_units?.[unit];
+    const now = Date.now() / 1000;
+    if (fin(observed) && now - observed > 45) return {state: 'stale', at: observed};
+    if (reading?.state === 'running' && fin(at) && fin(maxAge) && now - at > maxAge) {
+      return {state: 'stale', at};
+    }
+    return reading ?? {state: 'unknown'};
+  }
+  function seatRuntime(data, row) {
+    const unit = row.role === 'scalp' ? 'office-scalp' : 'office-seat@' + row.role;
+    const at = row.last_activity_at;
+    if (row.status === 'working') return runtime(data, unit, at, 900);
+    if (row.status === 'sleeping' && fin(row.sleep_until) && Date.now() / 1000 - row.sleep_until > 90) {
+      return runtime(data, unit, fin(at) ? at : row.sleep_until, 90);
+    }
+    return runtime(data, unit);
+  }
   const netUsd = o => o.state === 'closed' && fin(o.exit_usd) && fin(o.spend_usd) ? o.exit_usd - o.spend_usd - (o.costs_usd ?? 0) : null;
   const markCache = new Map();
 
@@ -97,21 +116,26 @@
     const heartbeat = raw.office?.heartbeat_at;
     const halt = floor.halts?.find(h => h.action) ;
     const idle = seats ? Object.entries(seats) : [];
-    const state = fin(heartbeat) && now - heartbeat <= 900 ? 'running' : raw.office?.state === 'unknown' ? null : 'quiet';
+    const activeSeats = (raw.desk_now?.seats ?? []).map(row => seatRuntime({svc: services}, row));
+    const state = activeSeats.some(row => row.state === 'running') ? 'running'
+      : activeSeats.length && activeSeats.every(row => row.state === 'stopped') ? 'stopped'
+      : activeSeats.some(row => row.state === 'stale') ? 'stale' : null;
     const filler = floor.filler;
     const fillerAt = fin(filler?.last_mark_at) || fin(filler?.last_outcome_at) ? Math.max(filler.last_mark_at ?? 0, filler.last_outcome_at ?? 0) : null;
+    const hasOpen = floor.orders.some(order => order.state === 'open' || order.state === 'pending');
+    const fillerRuntime = runtime({svc: services}, 'office-paper-filler', hasOpen ? fillerAt : null, 90);
     return {
       ...raw, floor, activity, ...out, seats, mk, mkUnknown, ledgerBoundary: markets?.ledger_boundary ?? null, svc: services,
       desk: {state, epoch: raw.office?.epoch, heartbeat_at: heartbeat, halt_reason: halt?.action === 'halt' ? halt.reason : null},
-      health: seats ? {
-        jobs: filler && fillerAt ? [{id: 'paper-filler', label: 'Paper filler (marks and outcomes)', state: fillerAt ? (now - fillerAt < 900 ? 'ok' : 'late') : null, last_success_at: fillerAt, last_error: null,
-          consecutive_failures: null, schedule_note: 'Ticks while orders are open; idle with none'}] : [],
+      health: {
+        jobs: [{id: 'paper-filler', label: 'Paper filler (marks and outcomes)', runtime: fillerRuntime, last_success_at: fillerAt, last_error: null,
+          consecutive_failures: null, schedule_note: 'Writes marks and outcomes for active or pending orders'}],
         seats: Object.fromEntries(idle.map(([role, s]) => [role, {seat: role, state: s.office_status === 'parked' ? 'down' : s.office_status ? 'ok' : null, last_success_at: s.last_at,
           last_error: s.office_status === 'parked' ? {text: 'Parked: ' + (s.parked_reason ?? 'reason unknown'), at: s.last_at} : null, consecutive_failures: s.errors ?? null}])),
-      } : undefined,
+      },
       situation: window.OfficeLive ? window.OfficeLive.situation(mk?.situation, new Set(Object.keys(mk?.newsroom?.debates ?? {}))) : null,   // the mapper says unknown on missing data
     };
   }
 
-  window.OfficeAdapter = {adapt};
+  window.OfficeAdapter = {adapt, runtime, seatRuntime};
 })();

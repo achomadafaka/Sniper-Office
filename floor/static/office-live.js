@@ -28,6 +28,12 @@
   const colored = (value, n) => { const s = el('span', value ?? 'unknown'); if (tone(n)) s.className = tone(n); return s; };
   const getJson = async url => { try { const r = await fetch(url, {cache: 'no-store'}); return r.ok ? await r.json() : null; } catch { return null; } };
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const runtime = (data, unit, at, maxAge) => window.OfficeAdapter.runtime(data, unit, at, maxAge);
+  function unitLabel(reading) {
+    if (reading.state === 'stopped') return 'Stopped' + (fin(reading.since) ? ' ' + ageText(reading.since) : '');
+    if (reading.state === 'stale') return 'Stale' + (fin(reading.at) ? ' · last reading ' + ageText(reading.at) : '');
+    return reading.state === 'running' ? 'Running' : 'Status unknown';
+  }
 
   // ---- live state: the copy lane, polled about once a second
   const S = {d: null, as_of: null, books: null, positions: null, signals: null, resolution: null, ticks: new Map(), since: null, seen: null, ok: null, lastOk: null, cells: new Map()};
@@ -58,7 +64,7 @@
       paintLive();
     } catch {
       S.ok = false;
-      for (const n of document.querySelectorAll('.ol-livestate')) n.textContent = 'live read failing';
+      paintLive();
     } finally {
       busy = false;
     }
@@ -120,8 +126,16 @@
     return {rows, total: known.length ? total : null, unpriced, n: known.length};
   }
   const pnlText = d => { const t = totals(d); return t.total == null ? 'unknown' : usd(t.total) + (t.unpriced ? ' (' + t.unpriced + ' book' + (t.unpriced > 1 ? 's' : '') + ' unpriced)' : ''); };
-  const tickText = () => !S.ok || !fin(S.tickAt) || !fin(S.as_of) ? 'unknown' : 'newest ' + Math.max(0, S.as_of - S.tickAt).toFixed(1) + ' s old';
+  const tickAt = () => Math.max(S.tickAt ?? 0, S.d?.svc?.ticks?.last_at ?? 0) || null;
+  function tickText() {
+    const at = tickAt();
+    const reader = runtime(S.d, 'office-j7-ticks', at, 120);
+    if (reader.state !== 'running') return unitLabel(reader);
+    return fin(at) ? 'newest ' + ageText(at) : 'No tick recorded';
+  }
   function j7Hour() {
+    const listener = runtime(S.d, 'office-j7-listener');
+    if (listener.state !== 'running') return unitLabel(listener);
     const list = (S.signals ?? []).filter(s => !fin(S.as_of) || s.recv_at > S.as_of - 3600);
     return S.signals == null ? 'unknown' : list.filter(s => s.side === 'buy').length + ' buys / ' + list.length + ' stored';
   }
@@ -136,7 +150,10 @@
   }
   function header(d) {
     S.d = d;
-    const g = d.svc?.guard, guard = !g ? 'unknown' : g.state === 'ready' ? 'ready' : g.state === 'paused' ? 'paused' + (g.reason ? ': ' + short(g.reason, 40) : '') : g.state;
+    const g = d.svc?.guard;
+    const watchdog = runtime(d, 'office-host-watchdog', g?.at, 30);
+    const guard = watchdog.state !== 'running' ? unitLabel(watchdog) : !g ? 'unknown'
+      : g.state === 'paused' && g.reason ? 'paused · ' + short(g.reason, 40) : g.state;
     const r = routed(d);
     return [['PnL, all books', pnlText(d), 'hdr:pnl'], ['J7 signals, last hour', j7Hour(), 'hdr:j7'], ['J7 ticks', tickText(), 'hdr:tick'], ['Stories routed, 24 h', r == null ? 'unknown' : String(r)], ['Host guard', guard]];
   }
@@ -162,7 +179,12 @@
     for (const card of document.querySelectorAll('.ol-chart')) drawChart(card);
     for (const n of document.querySelectorAll('.ol-livestate')) {
       const r = S.resolution;
-      n.textContent = S.ok === false ? 'live read failing' : 'polled each second' + (r ? ' · poll gap ' + (fin(r.poll_gap_median_s) ? r.poll_gap_median_s.toFixed(2) : '?') + ' s · provider price changes about every ' + (fin(r.price_gap_median_s) ? Math.round(r.price_gap_median_s) : '?') + ' s' : '');
+      const unit = n.dataset.liveUnit;
+      const recorder = unit === 'office-j7-ticks';
+      const reading = runtime(S.d, unit, recorder ? tickAt() : null, recorder ? 120 : null);
+      if (reading.state !== 'running') n.textContent = unitLabel(reading);
+      else if (S.ok === false) n.textContent = 'Read failed' + (fin(S.lastOk) ? ' · last successful read ' + ageText(S.lastOk) : '');
+      else n.textContent = unitLabel(reading) + (recorder && r ? ' · poll gap ' + (fin(r.poll_gap_median_s) ? r.poll_gap_median_s.toFixed(2) : '?') + ' s · provider price changes about every ' + (fin(r.price_gap_median_s) ? Math.round(r.price_gap_median_s) : '?') + ' s' : '');
     }
   }
 
@@ -230,8 +252,39 @@
   // ---- table helpers: unknown vs. empty is always said
   // a feed that fails with a network error on a host that cannot reach it is a known external block, not a fault of ours
   const EXTERNAL = {polymarket: 'Polymarket unreachable from this host (external block)'};
-  const feedState = f => f.ok ? 'ok' : EXTERNAL[f.feed] && /timed out|URLError|unreachable|refused|unreachable/i.test(f.detail ?? '') ? 'external' : 'down';
-  const feedLabel = f => feedState(f) === 'external' ? EXTERNAL[f.feed] : null;
+  const MARKET_FEEDS = {
+    polymarket: 'polymarket', polymarket_tags: 'polymarket', polymarket_held: 'polymarket', polymarket_trackers: 'polymarket',
+    perps: 'perps', stocks: 'stocks', news: 'news', sports: 'sports', gemini_sports: 'gemini_sports', rules: 'rules',
+    book_engine: 'books',
+  };
+  const FEED_CADENCE = {perps: 30, stocks: 60, news: 30, sports: 120, gemini_sports: 120, rules: 30, books: 15, intel_hl: 15, polymarket: 60};
+  const feedAt = (row, asOf) => fin(row?.at) ? row.at : fin(row?.age_s) && fin(asOf) ? asOf - row.age_s : null;
+  function feedRuntime(d, name, row, asOf) {
+    if (!row) {
+      const page = d.mk?.control ?? d.mk?.newsroom;
+      row = page?.feeds?.find(feed => feed.feed === name);
+      asOf = page?.as_of;
+    }
+    const job = MARKET_FEEDS[name] ?? name;
+    const unit = name === 'intel_hl' ? 'office-markets-intel-hl'
+      : Object.hasOwn(MARKET_FEEDS, name) ? 'office-markets-feed@' + job : null;
+    const interval = d.mk?.control?.jobs?.find(item => item.name === job)?.every_s ?? FEED_CADENCE[job];
+    return runtime(d, unit, feedAt(row, asOf), fin(interval) ? Math.max(60, interval * 3) : null);
+  }
+  function feedTable(title, d, source, empty) {
+    return T(title, source.feeds, [
+      ['Feed', row => row.feed],
+      ['Last poll', row => ageText(feedAt(row, source.as_of))],
+      ['Status', row => {
+        const state = feedRuntime(d, row.feed, row, source.as_of);
+        if (state.state !== 'running') return colored(unitLabel(state), state.state === 'stopped' ? -1 : 0);
+        if (!fin(feedAt(row, source.as_of))) return 'Poll status unknown';
+        if (!row.ok && EXTERNAL[row.feed] && /timed out|URLError|unreachable|refused/i.test(row.detail ?? '')) return 'External block';
+        return colored(row.ok ? 'OK' : 'Failed', row.ok ? 1 : -1);
+      }],
+      ['Detail', row => short(row.detail, 120)],
+    ], empty);
+  }
   function T(title, rows, cols, empty, id, why) {
     if (rows == null) return section(title, el('p', 'Unknown: ' + (why ?? 'this source could not be read.')));
     if (!rows.length) return section(title, el('p', empty ?? 'Nothing recorded yet.'));
@@ -295,7 +348,7 @@
         ['PM quote age', r => ageOf(r.pm_quote_age_s)], ['Gemini side', r => r.gemini_side], ['Gemini ask', r => cents(r.gemini_ask)],
         ['Gemini fee', r => cents(r.gemini_fee)], ['Gemini poll age', r => ageOf(r.gemini_quote_age_s)], ['Gap after fees', r => points(r.gap_pp)],
         ['Evidence', r => r.note]], 'No fresh matched cross-venue quotes.') : null,
-      T('Feed', s.feeds, [['Feed', r => r.feed], ['Age', r => ageOf(r.age_s)], ['OK', r => feedState(r) === 'ok' ? 'yes' : feedState(r) === 'external' ? 'external block' : 'NO'], ['Detail', r => feedLabel(r) ?? short(r.detail, 100)]]),
+      feedTable('Feed', d, s, 'No feed has reported.'),
     ].filter(Boolean);
   }
   function backtestCurve(row) {
@@ -460,27 +513,36 @@
   function unitTable(d) {
     const svc = d.svc;
     if (!svc) return section('Services', el('p', 'Unknown: the services read failed.'));
-    const units = svc.units ? Object.entries(svc.units) : null;
-    return T('Services (enabled systemd user units' + (fin(svc.units_not_enabled) && svc.units_not_enabled ? '; ' + svc.units_not_enabled + ' disabled, not listed' : '') + ')', units, [['Unit', ([k]) => k], ['State', ([, v]) => colored(v.active + (v.sub ? ' (' + v.sub + ')' : '') + (v.note ? ' · ' + v.note : ''), v.ok ? 1 : -1)]], 'No enabled unit is installed.', null, 'systemctl could not be read.');
+    const units = svc.runtime_units && svc.units !== null ? Object.keys(svc.runtime_units)
+      .filter(name => svc.runtime_units[name].state !== 'unknown' || svc.units?.[name]).sort() : null;
+    return T('Services', units, [['Unit', name => name], ['Status', name => {
+      const reading = runtime(d, name);
+      const timed = svc.units?.[name];
+      if (timed?.active?.startsWith('timer ') && reading.state !== 'stale') {
+        return colored(timed.active + (timed.note ? ' · ' + timed.note : ''), timed.ok ? 1 : -1);
+      }
+      return colored(unitLabel(reading), reading.state === 'running' ? 1 : reading.state === 'stopped' ? -1 : 0);
+    }]], 'No unit state recorded.', null, 'systemctl could not be read.');
   }
   function serviceFacts(d) {
     const s = d.svc;
     if (!s) return section('Pipeline', el('p', 'Unknown: the services read failed.'));
     const g = s.guard, r = S.resolution, crew = s.crew;
     const fact = (label, value) => value == null || value === '' ? null : line(label, value);
+    const state = (unit, detail, at, maxAge) => [unitLabel(runtime(d, unit, at, maxAge)), detail].filter(Boolean).join(' · ');
     return section('Pipeline state', block(
-      fact('Host watchdog guard', g?.state === 'unknown' ? 'unknown: ' + g.reason : [g?.state, g?.reason, g?.latched ? 'latched' : null, fin(g?.age_s) ? 'file ' + Math.round(g.age_s) + ' s old' : null].filter(Boolean).join(' · ')),
-      fact('J7 listener', s.j7?.state === 'known' ? s.j7.signals_total + ' signals stored, ' + s.j7.signals_1h + ' in the last hour, newest ' + (ageText(s.j7.last_recv_at) ?? 'never') + ' (' + s.j7.note + ')' : 'unknown: no J7 database'),
-      fact('Tick recorder', s.ticks?.state === 'known' ? 'newest tick ' + (ageText(s.ticks.last_at) ?? 'never') + ', ' + s.ticks.coins_60s + ' coins in the last minute' : 'unknown: no ticks table'),
+      fact('Host watchdog guard', state('office-host-watchdog', g ? 'Last guard reading ' + [g.state, g.reason, g.latched ? 'latched' : null, ageText(g.at)].filter(Boolean).join(' · ') : 'Guard reading unknown', g?.at, 30)),
+      fact('J7 listener', state('office-j7-listener', s.j7?.state === 'known' ? s.j7.signals_total + ' signals stored, ' + s.j7.signals_1h + ' in the last hour, newest ' + (ageText(s.j7.last_recv_at) ?? 'never') : 'J7 history unknown')),
+      fact('Tick recorder', state('office-j7-ticks', s.ticks?.state === 'known' ? 'newest tick ' + (ageText(s.ticks.last_at) ?? 'never') + ', ' + s.ticks.coins_60s + ' coins in the last minute' : 'Tick history unknown', s.ticks?.last_at, 120)),
       fact('Ticks resolution', r ? 'poll gap median ' + (fin(r.poll_gap_median_s) ? r.poll_gap_median_s.toFixed(2) : 'unknown') + ' s; price change gap median ' + (fin(r.price_gap_median_s) ? r.price_gap_median_s.toFixed(1) : 'unknown') + ' s (last ' + r.window_s + ' s, ' + r.coins + ' coins)' : 'unknown until ticks arrive'),
-      fact('Crew bridge', crew?.state === 'known' ? Object.entries(crew.cursors).map(([k, v]) => k + ' ' + v).join(' · ') || 'cursor table empty' : 'unknown: no crew cursor in the office store'),
-      fact('Creator collector', s.creator?.state === 'known' ? [s.creator.status, s.creator.calls != null ? s.creator.calls + ' calls' : null, s.creator.launches.length + ' launches', s.creator.venue_discoveries != null ? s.creator.venue_discoveries + ' venue discovery files' : null, s.creator.last_error].filter(Boolean).join(' · ') : 'unknown: ' + (s.creator?.reason ?? 'no checkpoint'))));
+      fact('Crew bridge', state('office-crew-host', crew?.state === 'known' ? Object.entries(crew.cursors).map(([k, v]) => k + ' ' + v).join(' · ') || 'Cursor table empty' : 'Crew cursor unknown')),
+      fact('Creator collector', state('office-creator-collect', s.creator?.state === 'known' ? [s.creator.status ? 'Last checkpoint ' + s.creator.status : null, s.creator.calls != null ? s.creator.calls + ' calls' : null, s.creator.launches.length + ' launches', s.creator.venue_discoveries != null ? s.creator.venue_discoveries + ' venue discovery files' : null, s.creator.last_error].filter(Boolean).join(' · ') : 'Checkpoint unknown'))));
   }
   function control(d) {
     const c = d.mk?.control;
     return [
       serviceFacts(d), unitTable(d),
-      c ? T('Markets feeds health', c.feeds, [['Feed', r => r.feed], ['Age', r => ageOf(r.age_s)], ['OK', r => feedState(r) === 'external' ? el('span', 'external block') : colored(r.ok ? 'yes' : 'NO', r.ok ? 1 : -1)], ['Detail', r => feedLabel(r) ?? short(r.detail, 120)]], 'No feed has reported.') : noMarkets(d, 'control'),
+      c ? feedTable('Markets feeds health', d, c, 'No feed has reported.') : noMarkets(d, 'control'),
       c ? T('Timed jobs (markets)', c.jobs, [['Job', r => r.name], ['Every', r => r.every_s + ' s']], 'No jobs.') : null,
       c ? section('Universe', line(Object.entries(c.universe ?? {}).map(([k, v]) => human(k) + ' ' + v).join(' · '))) : null,
       haltPanel(d),
@@ -513,7 +575,9 @@
       }
       head.append(el('span', bk.open_n + ' open' + (bk.unpriced_n ? ' · ' + bk.unpriced_n + ' unpriced' : ''), 'ol-fig'));
     } else head.append(el('span', 'Unknown: no live PnL rows (desk_live_pnl) yet.'));
-    box.append(head, el('p', '', 'ol-livestate'));
+    const status = el('p', unitLabel(runtime(d, 'office-j7-ticks', tickAt(), 120)), 'ol-livestate');
+    status.dataset.liveUnit = 'office-j7-ticks';
+    box.append(head, status);
     const open = (positions ?? []).slice().sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
     box.append(positions == null ? el('p', 'Unknown: no live position rows.') : !open.length ? el('p', 'No open position right now.') : block(...open.map(p => {
       const card = el('div', null, 'ol-pos-card');
@@ -530,8 +594,10 @@
   }
   function j7Signals(d) {
     const list = S.signals;
-    if (list == null) return section('J7 signals', el('p', 'Unknown: no J7 database or no signals table.'));
-    const box = block(el('p', '', 'ol-livestate'));
+    const status = el('p', unitLabel(runtime(d, 'office-j7-listener')), 'ol-livestate');
+    status.dataset.liveUnit = 'office-j7-listener';
+    if (list == null) return section('J7 signals', status, el('p', 'Unknown: no J7 database or no signals table.'));
+    const box = block(status);
     box.append(T('Signals, last hour (newest first)', list, [['Received', r => when(r.recv_at)], ['Trader', r => r.handle ?? r.trader_id?.slice(0, 8)], ['Chain', r => r.chain], ['Coin', r => N.node(r.chain, r.token, r.symbol)], ['Side', r => r.side], ['Size', r => money(r.usd, 0)], ['Mcap', r => fin(r.mcap_usd) ? '$' + Math.round(r.mcap_usd).toLocaleString() : null], ['Copy desk decision', r => sigDecision(d, r)], ['Window result', r => r.outcome?.ret_pct != null ? pct(r.outcome.ret_pct, 2) + ' (' + r.outcome.n_ticks + ' ticks)' : null]], 'No signal in the last hour.', r => r.signal_id));
     const recent = list.filter((s, i, all) => s.side === 'buy' && all.findIndex(o => o.side === 'buy' && sigKey(o) === sigKey(s)) === i).slice(0, 4);      // one chart per coin, from its newest buy
     if (recent.length) box.append(section('Price since each recent buy signal', ...recent.map(s => { const c = block(el('p', sigLine(s))); c.append(chart({key: sigKey(s), title: N.node(s.chain, s.token, s.symbol), signalAt: s.recv_at, entry: s.price_usd, windowS: 900, note: 'ticks the recorder stored from our receive time; the line before the signal is whatever it was already watching.'})); return c; })));
@@ -689,7 +755,7 @@
     if (event.kind === 'j7') return 'done';   // the live poll already pinged the desk
     return false;
   }
-  window.OfficeLive = {header, liveHeadlines, headlineTags, events, replay, situation, ping, state: () => ({books: S.books, positions: S.positions, signals: S.signals}), totals};
+  window.OfficeLive = {header, liveHeadlines, headlineTags, feedRuntime, events, replay, situation, ping, state: () => ({books: S.books, positions: S.positions, signals: S.signals}), totals};
 
   wire();
   setInterval(poll, 1000);

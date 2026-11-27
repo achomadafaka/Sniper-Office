@@ -104,6 +104,17 @@
     if (date.toDateString() !== local.toDateString()) Object.assign(settings, {month: 'short', day: 'numeric'});
     return date.toLocaleString(undefined, settings);
   }
+  const runtime = (unit, at, maxAge) => window.OfficeAdapter.runtime(data, unit, at, maxAge);
+  const seatRuntime = row => window.OfficeAdapter.seatRuntime(data, row);
+  function runtimeText(reading) {
+    const label = ({running: 'Running', stopped: 'Stopped', halted: 'Halted', stale: 'Stale'})[reading.state] ?? 'Status unknown';
+    if (reading.state === 'stale') {
+      const at = reading.last_cycle_at ?? reading.at;
+      return Number.isFinite(at) ? label + ' · last reading ' + age(at) : label;
+    }
+    return ['halted', 'stopped'].includes(reading.state) && Number.isFinite(reading.since)
+      ? label + ' · since ' + localClock(reading.since) : label;
+  }
   function tickGameClock() {
     const display = header.querySelector('.od-game-clock');
     const now = Date.now();
@@ -239,9 +250,12 @@
   }
   function showSeat(row) {
     const panel = drawer(seatName(row.role), () => grid.querySelector(`[data-station="${CSS.escape(row.role)}"] .od-figure-hit`));
+    const unit = seatRuntime(row);
+    const working = unit.state === 'running' && row.status === 'working';
     const entries = [
-      ['Current tool', row.current_tool ? toolLabel(clean(row.current_tool)) : ''],
-      [row.status === 'working' ? 'Current action' : 'Last action', clean(row.thought), row.thought_at],
+      ['Seat status', unit.state === 'running' ? seatState(row) || 'Idle' : runtimeText(unit)],
+      [working ? 'Current tool' : 'Last tool', row.current_tool ? toolLabel(clean(row.current_tool)) : ''],
+      [working ? 'Current action' : 'Last action', clean(row.thought), row.thought_at],
       ['Why parked', clean(row.parked_reason)],
       ['From Head', clean(row.assignment?.text), row.assignment?.at],
       [outputNames[row.last_output?.kind] ?? 'Last output', clean(row.last_output?.text), row.last_output?.at],
@@ -387,6 +401,8 @@
   function pnlCard(book) {
     const isOmo = book.role === 'omo';
     const card = el(isOmo ? 'div' : 'button', null, 'od-pnl-card');
+    if (isOmo) card.append(omoPipelineLine('od-omo-runtime'));
+    if (book.role === 'scalp') card.append(el('span', runtimeText(runtime('office-scalp')), 'od-pnl-note'));
     const opener = isOmo ? el('button', 'Positions and closes') : card;
     opener.type = 'button';
     opener.dataset.bookDrawer = book.title;
@@ -567,9 +583,44 @@
     } catch {}
     return entry;
   }
-  let latestOmoCycle, completedOmoCycle, normalOmoCycle, omoToday, activeStalks, readingOmoCycle = false;
+  let latestOmoCycle, completedOmoCycle, normalOmoCycle, omoToday, activeStalks, latestOmoPipeline, readingOmoCycle = false;
   const cycleRows = rows => Array.isArray(rows) ? rows : [];
-  const cycleState = cycle => ({completed: 'Completed', running: 'Running', aborted: 'Aborted'})[cycle.state] ?? 'Unavailable';
+  const cycleOutcome = cycle => cycle?.outcome?.state ?? (cycle?.state === 'completed' ? 'completed' : 'unknown');
+  function cycleState(cycle) {
+    const {reason, ended_by: endedBy} = cycle?.outcome ?? {};
+    const detail = humanValue(reason ?? cycle?.reason);
+    switch (cycleOutcome(cycle)) {
+      case 'completed': return 'Completed';
+      case 'running': return reason === 'pipeline_state_unknown' ? 'Run recorded · pipeline status unknown' : 'Running';
+      case 'timed_out': return 'Timed out · ' + (endedBy === 'stall' ? 'no SDK progress' : endedBy === 'ceiling' ? 'runtime ceiling' : detail || 'model timeout');
+      case 'failed': return 'Failed · ' + (detail || 'reason unknown');
+      case 'interrupted': return 'Interrupted' + (detail ? ' · ' + detail : '');
+      default: return cycle ? 'Outcome unknown' : 'Unavailable';
+    }
+  }
+  const cycleTime = cycle => floorTime(cycle.completed_at ?? cycle.at,
+    cycleOutcome(cycle) === 'completed' ? 'Completed' : Number.isFinite(cycle.completed_at) ? 'Ended' : 'Started');
+  function omoPipeline() {
+    if (latestOmoPipeline) return latestOmoPipeline;
+    const unit = runtime('office-omo-pipeline');
+    return unit.state === 'stopped' ? {...unit, state: 'halted'} : unit;
+  }
+  function omoPipelineLine(cls) {
+    const pipeline = omoPipeline();
+    const line = el('span', null, cls);
+    line.append(el('strong', 'Pipeline ' + (({running: 'running', halted: 'halted', stale: 'stale'})[pipeline.state] ?? 'status unknown')));
+    if (Number.isFinite(pipeline.since)) {
+      const since = clock(pipeline.since);
+      since.textContent = localClock(pipeline.since);
+      line.append(' · since ', since);
+    }
+    if (pipeline.state === 'stale') {
+      const at = pipeline.last_cycle_at ?? pipeline.at;
+      if (Number.isFinite(at)) line.append(' · ', floorTime(at, pipeline.last_cycle_at == null ? 'Last reading' : 'Last cycle'));
+      else if (Number.isFinite(pipeline.age_s)) line.append(' · ', floorTime(Date.now() / 1000 - pipeline.age_s, 'Last activity'));
+    }
+    return line;
+  }
   const cycleCost = cycle => Number.isFinite(cycle.cost_usd) ? amount(cycle.cost_usd, 6) : 'Cost unavailable';
   const cycleScreen = cycle => Number.isInteger(cycle.screen_count) ? cycle.screen_count + ' screened' : 'Screen size unavailable';
   const cycleToken = row => clean(row.symbol ?? row.mint) || 'Coin unavailable';
@@ -578,6 +629,8 @@
     return ({buying: 'Buying', stalking: 'Stalking', pass: 'Pass'})[status] ?? 'Verdict unavailable';
   }
   function pipelineFigureRow(cycle, today = {}, completed = cycle) {
+    const pipeline = omoPipeline();
+    const working = pipeline.state === 'running' && cycleOutcome(cycle) === 'running';
     const verdicts = cycleRows(completed?.verdicts);
     const groups = [['buying', 'Buying'], ['stalking', 'Stalking'], ['pass', 'Passed']].map(([code, label]) => {
       const rows = verdicts.filter(row => (row.status ?? row.call) === code);
@@ -588,10 +641,11 @@
       const reason = clean(row.reason).split(/\s+/).slice(0, 5).join(' ').replace(/[.!?]$/, '');
       return [cycleToken(row), reason].filter(Boolean).join(' ');
     });
-    const actions = short ? [statement(short + ': ' + highlights.join(', ')), statement(short)]
-      : [cycle?.state === 'running' ? 'Screening candidates.' : cycle?.state === 'completed' ? 'No verdicts this cycle.' : 'Cycle unavailable.'];
-    return {role: 'omo', pipeline: true, status: cycle?.state === 'running' ? 'working' : 'idle',
-      pipelineLabel: cycle?.state === 'running' ? 'Working' : ['completed', 'aborted'].includes(cycle?.state) ? 'Idle · next on event' : 'Cycle unavailable',
+    const actions = pipeline.state !== 'running' ? (cycle ? [statement(cycleState(cycle))] : [])
+      : short ? [statement(short + ': ' + highlights.join(', ')), statement(short)]
+        : [working ? 'Screening candidates.' : cycle ? statement(cycleState(cycle)) : 'No pipeline cycle recorded.'];
+    return {role: 'omo', pipeline: true, status: working ? 'working' : 'idle',
+      pipelineLabel: working ? 'Running · working' : runtimeText(pipeline),
       last_activity_at: cycle?.completed_at ?? cycle?.at,
       today: {orders: today?.state === 'known' ? today.orders_queued : null},
       costToday: today?.state === 'known' && today.cost_state === 'known' ? today.cost_usd : null, actions};
@@ -631,20 +685,26 @@
   function paintOmoTheater() {
     const cycle = latestOmoCycle;
     const output = completedOmoCycle;
-    const running = cycle?.state === 'running';
+    const pipeline = omoPipeline();
+    const running = pipeline.state === 'running' && cycleOutcome(cycle) === 'running';
     const triggers = cycleRows(cycle?.triggers);
     const preview = cycleRows(cycle?.candidates_preview);
-    const frame = JSON.stringify([cycle?.id, cycle?.state, cycle?.thinking_at, preview, triggers, output?.id, omoToday?.cycles, omoToday?.cost_usd, omoToday?.cost_state]);
+    const frame = JSON.stringify([pipeline.state, pipeline.since, pipeline.last_cycle_at, cycle?.id, cycle?.outcome, cycle?.thinking_at, preview, triggers, output?.id, omoToday?.cycles, omoToday?.cost_usd, omoToday?.cost_state]);
     if (omoTheater.dataset.frame === frame) return;
     omoTheater.dataset.frame = frame;
     const banner = el('div', null, 'od-omo-banner');
-    const status = el('strong', running ? 'Screening candidates…' : cycle ? 'Waiting for an event' : 'Pipeline status unavailable');
+    banner.append(omoPipelineLine());
     if (running && Number.isFinite(cycle.thinking_at)) {
+      const status = el('span', 'Opus thinking');
       status.dataset.omoThinkingAt = cycle.thinking_at;
       status.classList.add('od-omo-thinking');
       status.title = 'Elapsed time since reasoning started, including quota admission';
+      banner.append(status);
+    } else if (running) {
+      banner.append(el('span', 'Screening candidates'));
+    } else if (cycle) {
+      banner.append(el('span', 'Cycle ' + cycle.id + ' · ' + cycleState(cycle)));
     }
-    banner.append(status);
     if (omoToday?.state === 'known') banner.append(el('span',
       omoToday.cycles + ' cycles today · ' + (omoToday.cost_state === 'known' ? amount(omoToday.cost_usd, 4) + ' cost' : 'Cost incomplete') + ' (UTC)'));
     const sources = el('div', null, 'od-omo-sources');
@@ -689,7 +749,7 @@
     if (before !== null) query.set('before_id', String(before));
     const response = await fetch('/api/office/omo-cycles?' + query, {cache: 'no-store', signal: AbortSignal.timeout(3500)});
     const page = response.ok ? await response.json() : null;
-    if (page?.state !== 'known' || page.book_id !== 'omo-1' || !Array.isArray(page.cycles)) throw new Error('Omo cycles unavailable');
+    if (page?.book_id !== 'omo-1' || !Array.isArray(page.cycles)) throw new Error('Omo cycles unavailable');
     return page;
   }
   function visibleOmoReason(reason) {
@@ -747,6 +807,7 @@
     return details;
   }
   function paintLatestOmoCycle() {
+    for (const slot of pnl.querySelectorAll('.od-omo-runtime')) slot.replaceWith(omoPipelineLine('od-omo-runtime'));
     for (const slot of pnl.querySelectorAll('.od-omo-book > .od-omo-latest-cycle')) {
       const cycle = latestOmoCycle;
       const stalks = stalkSummary(activeStalks, Date.now() / 1000);
@@ -758,7 +819,7 @@
       const completed = completedOmoCycle;
       const verdicts = cycleRows(completed?.verdicts);
       const orders = cycleRows(completed?.orders);
-      const age = floorTime(cycle.completed_at ?? cycle.at, cycle.completed_at ? 'Completed' : 'Started');
+      const at = cycleTime(cycle);
       const tones = [['Buying', 'good'], ['Stalking', 'warm'], ['Pass', '']];
       const choices = tones.map(([label, tone]) => {
         const count = verdicts.filter(v => cycleVerdictLabel(v) === label).length;
@@ -770,7 +831,7 @@
         el('span', completed ? 'Last completed: ' + cycleScreen(completed) + ' · ' + orders.length + ' order decisions' : 'No completed cycle'),
         el('span', null, 'od-omo-verdicts'),
         el('span', (clean(completed?.model ?? cycle.model) || 'Model unavailable') + ' · ' + (completed ? cycleCost(completed) : 'Cost unavailable')),
-        age,
+        at,
         ...omoCycleDiagnostics(normalOmoCycle),
       );
       slot.querySelector('.od-omo-verdicts').append(...choices);
@@ -786,12 +847,15 @@
     try {
       const page = await readOmoCycles(completedOmoCycle ? 1 : 10);
       latestOmoCycle = page.cycles[0] ?? null;
+      latestOmoPipeline = page.pipeline;
+      if (page.state !== 'known') latestOmoCycle = undefined;
       completedOmoCycle = page.latest_completed ?? page.cycles.find(cycle => cycle.state === 'completed') ?? completedOmoCycle;
       normalOmoCycle = page.latest_completed_normal;
       omoToday = page.today;
       activeStalks = page.active_stalks;
     } catch {
       latestOmoCycle = undefined;
+      latestOmoPipeline = undefined;
       normalOmoCycle = undefined;
       omoToday = undefined;
       activeStalks = undefined;
@@ -806,7 +870,7 @@
     const box = el('details', null, 'od-proof-decision od-omo-cycle');
     const summary = el('summary');
     summary.append(el('strong', 'Cycle ' + cycle.id + ' · ' + cycleState(cycle)),
-      floorTime(cycle.completed_at ?? cycle.at, cycle.completed_at ? 'Completed' : 'Started'));
+      cycleTime(cycle));
     box.append(summary, el('p', [cycleScreen(cycle), clean(cycle.model) || 'Model unavailable', cycleCost(cycle)].join(' · ')));
     if (clean(cycle.reason)) box.append(el('p', clean(cycle.reason)));
     const triggers = cycleRows(cycle.triggers);
@@ -861,6 +925,7 @@
       status.textContent = 'Loading pipeline cycles…';
       try {
         const page = await readOmoCycles(10, before);
+        if (page.state !== 'known') throw new Error('Omo journal unavailable');
         if (!panel.isConnected || !seatDialog.open) return;
         list.append(...page.cycles.map(omoCycleDetail));
         before = page.cycles.length && Number.isSafeInteger(page.next_before_id) && page.next_before_id > 0
@@ -1315,7 +1380,7 @@
   const seatHome = {head: 'decision', scout: 'memes', omo: 'memes', pm_trader: 'trading', perps_trader: 'trading',
     newsdesk: 'newsroom', researcher: 'research', coach: 'coach'};
   function taskRoom(row) {
-    if (row.status !== 'working') return seatHome[row.role];
+    if (row.status !== 'working' || seatRuntime(row).state !== 'running') return seatHome[row.role];
     const tool = row.current_tool ?? '';
     if (/^(pm_|perp_|stock_|paper_|book_view|results_view|office_books)/.test(tool)) return 'trading';
     if (/^story_|^news_/.test(tool)) return 'newsroom';
@@ -1339,17 +1404,22 @@
   }
   function figureAt(row, index, live, previous) {
     const wrap = el('div', null, 'od-game-figure');
-    wrap.dataset.state = row.status || 'idle';
+    const unit = row.pipeline ? null : seatRuntime(row);
+    const running = row.pipeline || unit.state === 'running';
+    wrap.dataset.state = running ? row.status || 'idle' : 'idle';
     wrap.append(seatBadges(row));
     const target = seatTarget(row);
     if (target) wrap.append(target);
-    const station = window.OfficeFloor.station(row.role, data.seats?.[row.role], index, live, data.health?.seats?.[row.role]);
+    const station = window.OfficeFloor.station(row.role, running ? data.seats?.[row.role] : null, index,
+      live && running, running ? data.health?.seats?.[row.role] : null);
     if (row.role === 'omo') station.querySelector('.vo-agent').style.setProperty('--vo-color', '#c99bf5');
     const figureName = station.querySelector('.vo-agent-name');
     figureName.textContent = {head: 'Head', perps_trader: 'Perps'}[row.role] ?? seatName(row.role);
     const state = station.querySelector('.vo-agent-status');
-    state.textContent = row.pipelineLabel ?? (seatState(row) || 'Idle');
-    if (row.status === 'sleeping' && Number.isFinite(row.sleep_until)) {
+    state.textContent = row.pipelineLabel ?? (running ? seatState(row) || 'Idle' : runtimeText(unit));
+    state.setAttribute('aria-label', state.textContent);
+    if (!running || row.pipeline) station.title = figureName.textContent + ' · ' + state.textContent;
+    if (running && row.status === 'sleeping' && Number.isFinite(row.sleep_until)) {
       state.dataset.sleepUntil = row.sleep_until;
       state.title = state.textContent;
     }
@@ -1359,7 +1429,7 @@
     hit.addEventListener('click', event => { event.stopPropagation(); if (row.pipeline) openProof(event); else showSeat(row); });
     station.append(hit);
     wrap.append(station);
-    const options = row.actions ?? actionOptions(row, clean(row.thought));
+    const options = row.actions ?? (running ? actionOptions(row, clean(row.thought)) : []);
     if (options.length) {
       const bubble = el('p', options[0], 'od-game-speech');
       activityLines.push([bubble, options]);
@@ -1413,9 +1483,10 @@
     if (meta.childElementCount) row.append(meta);
     return row;
   }
-  function floorBoard(id, title, rows, render, empty) {
+  function floorBoard(id, title, rows, render, empty, producer) {
     const box = el('section', null, 'od-live-board');
-    box.append(el('h3', title));
+    const reading = producer && producer.state !== 'running' ? ' · ' + runtimeText(producer) : '';
+    box.append(el('h3', title + reading));
     const stream = el('div', null, 'od-live-stream');
     stream.dataset.deskBoard = id;
     stream.tabIndex = 0;
@@ -1443,7 +1514,9 @@
       const quote = board?.market_strip?.[symbol];
       const quoteAge = floorTime(quote?.at);
       const change = Number.isFinite(quote?.change_1h_pct) ? returnPct(quote.change_1h_pct) + ' / 1 h' : '1 h change unavailable';
-      return floorLine(symbol, amount(quote?.price) ?? 'Price unavailable', liveChip(change, pnlTone(quote?.change_1h_pct)), quoteAge);
+      const feed = runtime('office-markets-feed@perps', quote?.at, 90);
+      return floorLine(symbol, feed.state === 'running' ? '' : liveChip(runtimeText(feed)),
+        amount(quote?.price) ?? 'Price unavailable', liveChip(change, pnlTone(quote?.change_1h_pct)), quoteAge);
     });
     const session = board?.stock_session;
     const eastern = at => new Intl.DateTimeFormat('en-US', {
@@ -1491,7 +1564,7 @@
         verdict ? liveChip(verdict === 'ordered' ? 'omo chose copy' : 'omo skipped', verdict === 'ordered' ? 'good' : 'bad')
           : decision ? 'No omo decision recorded' : 'omo decision unavailable',
         verdict ? humanValue(visibleOmoReason(decision.reason)) : '', floorTime(signal.recv_at));
-    }, 'No recent buy signals.');
+    }, 'No recent buy signals.', runtime('office-j7-listener'));
   }
   const amtLabel = (amountUsd, label) => Number.isFinite(amountUsd) ? amount(amountUsd, 0) + ' ' + label : '';
   function watchBoard() {
@@ -1509,7 +1582,7 @@
           Number.isFinite(launch.latency_s) ? Math.round(launch.latency_s / 60) + ' min after headline' : '',
           floorTime(launch.seen_at),
         ]), floorTime(at));
-    }, 'No story leads in the current window.');
+    }, 'No story leads in the current window.', runtime('office-story-watch'));
   }
   function ruleTileState(rule, stockSession) {
     const status = rule.state ?? rule.status;
@@ -1773,24 +1846,28 @@
     const opens = books.flatMap(book => book.open).sort((a, b) => b.opened - a.opened);
     const closes = books.flatMap(book => book.closes).sort((a, b) => b.closed - a.closed);
     const ruleBooks = new Set(['perps-rules', 'stocks-rules']);
-    const runtime = data.mk?.board;
-    const strategies = runtime?.rules ?? data.mk?.strategies?.strategies?.filter(row => row.owner === 'rules');
+    const market = data.mk?.board;
+    const strategies = market?.rules ?? data.mk?.strategies?.strategies?.filter(row => row.owner === 'rules');
     return [
       floorBoard('rules', 'Rule runner', keyed(strategies, 'strategy_id', 50), rule => {
         const position = opens.find(row => ruleBooks.has(row.bookId) && row.strategy === rule.strategy_id);
         const close = closes.find(row => ruleBooks.has(row.bookId) && row.strategy === rule.strategy_id);
-        const state = position ? 'Open' : ruleTileState(rule, runtime?.stock_session?.state) ?? (close ? 'Closed' : 'Awaiting runner status');
-        const net = position?.unrealized ?? (state === 'Closed' ? close?.net ?? rule.last_close?.pnl_usd : null);
+        const runner = runtime('office-markets-feed@rules', rule.as_of, 90);
+        const recorded = position ? 'Open' : ruleTileState(rule, market?.stock_session?.state) ?? (close ? 'Closed' : 'Awaiting runner status');
+        const state = runner.state === 'running' ? recorded : runtimeText(runner);
+        const net = position?.unrealized ?? (recorded === 'Closed' ? close?.net ?? rule.last_close?.pnl_usd : null);
         const gross = rule.position?.unrealized_usd;
-        const tone = pnlTone(net ?? gross) || (state.startsWith('Warming') ? 'warm' : ({Fired: 'good', Blocked: 'bad', Open: 'open'})[state]);
-        const closedAt = state !== 'Closed' ? rule.last_close?.at ?? close?.closed : null;
+        const tone = ({stopped: 'bad', stale: 'warm'})[runner.state] || (runner.state === 'running'
+          && (pnlTone(net ?? gross) || (state.startsWith('Warming') ? 'warm' : ({Fired: 'good', Blocked: 'bad', Open: 'open'})[state])));
+        const closedAt = recorded !== 'Closed' ? rule.last_close?.at ?? close?.closed : null;
         return floorLine(humanValue(rule.name ?? rule.strategy_id), liveChip(state, tone),
+          runner.state !== 'running' && recorded === 'Open' ? 'Recorded open position' : '',
           rule.side, Number.isFinite(rule.tf_s) ? rule.tf_s / 60 + ' min bars' : '',
           pnlAmount(net) ?? (Number.isFinite(gross) ? pnlAmount(gross) + ' gross' : ''),
-          floorTime(position?.markAt ?? rule.position?.mark_at ?? (state === 'Closed' ? rule.last_close?.at ?? close?.closed : rule.as_of)),
+          floorTime(position?.markAt ?? rule.position?.mark_at ?? (recorded === 'Closed' ? rule.last_close?.at ?? close?.closed : rule.as_of)),
           Number.isFinite(closedAt) ? liveChip('Last close ' + (pnlAmount(rule.last_close?.pnl_usd ?? close?.net) ?? 'Unpriced'),
             pnlTone(rule.last_close?.pnl_usd ?? close?.net)) : '', floorTime(closedAt));
-      }, 'No rule runtime observations yet.'),
+      }, 'No rule runtime observations yet.', strategies?.length ? null : runtime('office-markets-feed@rules')),
       floorBoard('closes', 'Recent closes', keyed(closes.length || books.every(b => b.known) ? closes : null, 'id'), row =>
         floorLine(row.label, row.book, liveChip(pnlAmount(row.net) ?? 'Unpriced', pnlTone(row.net)), floorTime(row.closed)), 'No recent paper closes.'),
     ];
@@ -1801,7 +1878,8 @@
     else if (room === 'trading') box.append(...tradeBoards());
     else if (room === 'newsroom') box.append(floorBoard('wire', 'Latest headlines', keyed(window.OfficeLive?.liveHeadlines(data.mk?.newsroom?.wire), 'news_id', 7), row =>
       floorLine(displayLink(row.title, row.url), row.source, ...window.OfficeLive.headlineTags(row).map(tag => liveChip(tag)),
-        floorTime(row.published ?? row.fetched_at)), 'No headlines routed to live rooms.'));
+        floorTime(row.published ?? row.fetched_at)), 'No headlines routed to live rooms.',
+      window.OfficeLive?.feedRuntime(data, 'news') ?? runtime('office-markets-feed@news')));
     else if (room === 'research') box.append(
       floorBoard('video', 'Video Lab rules', keyed(data.mk?.lab?.rules, 'rule_id', 3), row =>
         floorLine(displayLink(row.title ?? row.rule_text, row.source_url), row.instrument,

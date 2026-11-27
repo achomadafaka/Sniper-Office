@@ -8,6 +8,7 @@ import re
 import ipaddress
 import sqlite3
 import statistics
+import subprocess
 import time
 
 from sniper_office import views as V
@@ -193,28 +194,133 @@ def guard_state(path, *, now):
                 latched=doc.get('latched') is True, policy=V._title(str(doc.get('guard_policy_version') or ''), 40) or None)
 
 
-UNITS = ('office-j7-listener', 'office-j7-ticks', 'office-paper-filler', 'office-desk-feed', 'office-narrative', 'office-xcap', 'office-host-watchdog', 'office-creator-collect', 'office-creator-venue',
-         'office-crew-host', 'office-crew-bridge', 'office-markets-intel-hl', 'office-ui', 'office-clock') + tuple('office-markets-feed@%s' % n for n in ('polymarket', 'perps', 'stocks', 'news', 'sports', 'books'))
+OMO_UNIT = 'office-omo-pipeline'
+SEAT_ROLES = ('head', 'scout', 'omo', 'pm_trader', 'perps_trader', 'stocks_trader', 'newsdesk',
+              'researcher', 'coach', 'judge', 'judge_gpt', 'explorer', 'forensics', 'narrative', 'copy_desk')
+UNITS = ('office-j7-listener', 'office-j7-ticks', 'office-paper-filler', 'office-desk-feed', 'office-bsc-feed',
+         'office-network-feed', 'office-story-watch', 'office-cluster-watch', 'office-narrative', 'office-xcap',
+         'office-host-watchdog', 'office-creator-collect', 'office-creator-venue', 'office-scalp', OMO_UNIT,
+         'office-crew-host', 'office-crew-bridge', 'office-markets-intel-hl', 'office-ui', 'office-clock'
+         ) + tuple('office-markets-feed@' + name for name in
+                   ('polymarket', 'perps', 'stocks', 'news', 'sports', 'books', 'rules', 'gemini_sports')
+                   ) + tuple('office-seat@' + role for role in SEAT_ROLES)
 TIMED = ('office-clock',)          # oneshot units run by a timer of the same name: judged by the timer, never by the service being inactive
 CLOCK_MAX_AGE_S = 600
 
 
-def unit_states(runner=None):
-    """systemd user-unit state for a fixed allowlist of names ({unit: {active, sub, enabled, type}}; timers as 'name.timer'), or None when systemctl cannot answer. Runs `systemctl --user show` only."""
-    import subprocess
+def _unit_timestamp(raw):
+    if isinstance(raw, str) and re.fullmatch(r'@[0-9]+', raw):
+        return int(raw[1:]) or None
+    return None
+
+
+def unit_states(runner=None, *, units=UNITS):
+    """Read systemd user-unit state and transition times for configured floor units."""
     run = runner or (lambda argv: subprocess.run(argv, capture_output=True, text=True, timeout=3).stdout)
     out = {}
-    names = [u + '.service' for u in UNITS] + [u + '.timer' for u in UNITS if u in TIMED]
+    names = [u + '.service' for u in units] + [u + '.timer' for u in units if u in TIMED]
+    props = ('Id,ActiveState,SubState,LoadState,UnitFileState,Type,ActiveEnterTimestamp,'
+             'InactiveEnterTimestamp,StateChangeTimestamp')
     try:
-        text = run(['systemctl', '--user', 'show', '-p', 'Id,ActiveState,SubState,LoadState,UnitFileState,Type', '--', *names])
+        text = run(['systemctl', '--user', '--timestamp=unix', 'show', '-p', props, '--', *names])
     except (OSError, subprocess.SubprocessError):
         return None
     for block in text.split('\n\n'):
         f = dict(line.split('=', 1) for line in block.splitlines() if '=' in line)
         ident = f.get('Id', '')
         if ident.endswith(('.service', '.timer')) and f.get('LoadState') != 'not-found':
-            out[ident.rsplit('.', 1)[0] + ('.timer' if ident.endswith('.timer') else '')] = dict(active=f.get('ActiveState'), sub=f.get('SubState'), enabled=f.get('UnitFileState'), type=f.get('Type'))
+            out[ident.rsplit('.', 1)[0] + ('.timer' if ident.endswith('.timer') else '')] = dict(
+                active=f.get('ActiveState'), sub=f.get('SubState'), enabled=f.get('UnitFileState'),
+                type=f.get('Type'), activated_at=_unit_timestamp(f.get('ActiveEnterTimestamp')),
+                inactive_at=_unit_timestamp(f.get('InactiveEnterTimestamp')),
+                changed_at=_unit_timestamp(f.get('StateChangeTimestamp')))
     return out
+
+
+def _runtime_unit(row):
+    row = row or {}
+    active = row.get('active')
+    if active == 'inactive':
+        return dict(state='stopped', since=row.get('inactive_at') or row.get('changed_at'))
+    if active in ('failed', 'deactivating'):
+        return dict(state='stopped', since=row.get('changed_at'))
+    if row.get('enabled') in ('disabled', 'masked', 'masked-runtime'):
+        return dict(state='stopped', since=None)
+    if active in ('active', 'reloading'):
+        return dict(state='running', since=row.get('activated_at'))
+    return dict(state='unknown', since=None)
+
+
+def _omo_last_stop():
+    """The journal retains this manager event after systemd unloads a stopped unit."""
+    try:
+        raw = subprocess.run(
+            ['journalctl', '--user', '--no-pager', '-n', '1', '-o', 'json', '--output-fields=USER_UNIT',
+             'USER_UNIT=' + OMO_UNIT + '.service', 'MESSAGE_ID=9d1aaa27d60140bd96365438aad20286'],
+            capture_output=True, text=True, timeout=2, check=True,
+        ).stdout
+        return int(json.loads(raw)['__REALTIME_TIMESTAMP']) / 1_000_000
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+
+
+def _omo_limits(cfg):
+    path = cfg.get('omo_pipeline_config') or Path(cfg['office_db']).parent.parent / 'config/omo_pipeline.json'
+    try:
+        doc = json.loads(Path(path).read_text())
+        interval = doc.get('interval_s')
+        ceiling = doc.get('model_seat', {}).get('ceiling_s')
+    except (OSError, ValueError, AttributeError):
+        interval = ceiling = None
+    interval = interval if type(interval) is int and 0 <= interval <= 3600 else 300
+    ceiling = ceiling if type(ceiling) is int and 10 <= ceiling <= 3600 else 900
+    return max(600, 2 * interval), ceiling + 60
+
+
+def _cycle_activity(cycle):
+    return next((cycle[key] for key in ('completed_at', 'thinking_at', 'at') if V._finite(cycle.get(key))), None)
+
+
+def _omo_pipeline_view(unit, latest, now, idle_limit, runtime_limit):
+    live = _runtime_unit(unit)
+    since = live['since']
+    last = _cycle_activity(latest or {})
+    state = live['state']
+    if state == 'stopped':
+        if since is None and unit.get('active') == 'inactive':
+            since = _omo_last_stop()
+        state = 'halted'
+    if state == 'running' and latest is not None:
+        base = max((at for at in (last, since) if at is not None), default=None)
+        running_cycle = latest.get('state') == 'running' and base == last
+        limit = runtime_limit if running_cycle else idle_limit
+        if base is not None and now - base > limit:
+            return dict(state='stale', since=base + limit, age_s=now - base, last_cycle_at=last)
+    return dict(state=state, since=since, age_s=max(0, now - since) if since is not None else None, last_cycle_at=last)
+
+
+def _omo_cycle_view(cycle, unit, now, runtime_limit):
+    state = cycle.get('state')
+    reason = V._title(cycle.get('reason'), 160) or None
+    timing = cycle.get('model_timing')
+    ended = timing.get('ended_by') if isinstance(timing, dict) else None
+    if state == 'running':
+        at = _cycle_activity(cycle)
+        live = _runtime_unit(unit)
+        if live['state'] == 'stopped':
+            state, reason = 'interrupted', 'pipeline_halted'
+        elif at is not None and now - at > runtime_limit:
+            state, reason = 'interrupted', 'cycle_exceeded_runtime'
+        elif at is not None and live['since'] is not None and at < live['since']:
+            state, reason = 'interrupted', 'service_restarted'
+        elif live['state'] == 'unknown':
+            reason = 'pipeline_state_unknown'
+    elif state == 'aborted':
+        state = 'interrupted'
+    elif state != 'completed':
+        timeout = reason in ('model_timeout', 'model_stall', 'model_ceiling') or ended in ('stall', 'ceiling')
+        state = 'timed_out' if timeout else 'failed'
+    return dict(cycle, outcome=dict(state=state, reason=reason, ended_by=ended))
 
 
 def judge_units(states, clock_age):
@@ -263,16 +369,21 @@ def services(office_db, j7_db, *, now, guard_file=None, creator_dir=None, runner
         clock_at = json.loads(Path(clock_file).read_text()).get('at') if clock_file else None
     except (OSError, ValueError, AttributeError):
         clock_at = None
-    units, hidden = judge_units(unit_states(runner=runner), now - clock_at if V._finite(clock_at) else None)
-    out = dict(as_of=now, guard=guard_state(guard_file, now=now), units=units, units_not_enabled=hidden, creator=creator_state(creator_dir), j7=_unknown('j7_db_unreadable'), ticks=_unknown('no_ticks_table'), crew=_unknown('no_crew_cursor'))
+    states = unit_states(runner=runner)
+    units, hidden = judge_units(states, now - clock_at if V._finite(clock_at) else None)
+    runtime = {name: _runtime_unit((states or {}).get(name + '.timer' if name in TIMED else name)) for name in UNITS}
+    out = dict(as_of=now, guard=guard_state(guard_file, now=now), units=units, units_not_enabled=hidden,
+               runtime_units=runtime, creator=creator_state(creator_dir), j7=_unknown('j7_db_unreadable'),
+               ticks=_unknown('no_ticks_table'), crew=_unknown('no_crew_cursor'))
     try:
         with V._ro(j7_db) as conn:
             if _has(conn, 'j7_signals'):
                 n, last, last1h = conn.execute('SELECT count(*),max(recv_at),sum(recv_at>?) FROM j7_signals', (now - 3600,)).fetchone()
                 out['j7'] = dict(state='known', signals_total=n, signals_1h=last1h or 0, last_recv_at=last, note='the listener keeps no status table: liveness is the newest stored signal')
             if _has(conn, 'ticks'):
-                last, n60 = conn.execute('SELECT max(at),count(DISTINCT chain||token) FROM ticks WHERE at>?', (now - 60,)).fetchone()
-                out['ticks'] = dict(state='known', last_at=last, coins_60s=n60)
+                last = conn.execute('SELECT at FROM ticks ORDER BY id DESC LIMIT 1').fetchone()
+                n60 = conn.execute('SELECT count(DISTINCT chain||token) FROM ticks WHERE at>?', (now - 60,)).fetchone()[0]
+                out['ticks'] = dict(state='known', last_at=last[0] if last else None, coins_60s=n60)
     except sqlite3.Error:
         pass
     try:
@@ -538,18 +649,32 @@ def routes(cfg, dbs):
             before = int(before[0]) if before else None
         except (ValueError, TypeError, IndexError):
             return dict(state='unknown', reason='paging_invalid', **empty)
+        unit = (unit_states(units=(OMO_UNIT,)) or {}).get(OMO_UNIT, {})
+        idle_limit, runtime_limit = _omo_limits(cfg)
         try:
             from sniper_office.services import omo_pipeline as OP
         except ImportError:
-            return dict(state='unknown', reason='pipeline_not_installed', **empty)
+            return dict(state='unknown', reason='pipeline_not_installed', **empty,
+                        pipeline=_omo_pipeline_view(unit, None, now, idle_limit, runtime_limit))
         path = dbs.get('omo_pipeline') or cfg.get('omo_pipeline_db') or str(Path(cfg['office_db']).with_name('omo_pipeline.db'))
         try:
             doc = OP.recent(path, limit=limit, before_id=before)
+            cycles = doc['cycles']
+            if not isinstance(cycles, list) or any(not isinstance(row, dict) or type(row.get('id')) is not int for row in cycles):
+                raise ValueError('invalid_cycle_row')
+            current = OP.recent(path, limit=1) if before is not None else doc
+            last_rows = current.get('cycles') or []
+            latest = (last_rows[0] if last_rows else {}) if current.get('state') == 'known' else None
+            if latest is not None and not isinstance(latest, dict):
+                latest = None
         except Exception as exc:     # the floor's read must not fail over the pipeline store
-            return dict(state='unknown', reason='pipeline_unreadable:' + type(exc).__name__, **empty)
+            return dict(state='unknown', reason='pipeline_unreadable:' + type(exc).__name__, **empty,
+                        pipeline=_omo_pipeline_view(unit, None, now, idle_limit, runtime_limit))
+        doc['pipeline'] = _omo_pipeline_view(unit, latest, now, idle_limit, runtime_limit)
         doc['today'] = omo_day_totals(OP, path, now)
         if before is None and doc.get('state') == 'known':
             doc['latest_completed'], doc['latest_completed_normal'] = omo_latest_completed(OP, path, doc)
+        doc['cycles'] = [_omo_cycle_view(row, unit, now, runtime_limit) for row in cycles]
         return doc
 
     def omo_latest_completed(OP, path, page):

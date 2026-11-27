@@ -151,6 +151,11 @@
 
   const healthState = value => ({ok: 'OK', late: 'Late', failing: 'Failing', down: 'Down'})[value] ?? 'Awaiting evidence';
   const healthError = error => error?.at ? withTime(error.text, error.at) : error?.text;
+  function unitStatus(reading) {
+    if (reading?.state === 'stopped') return Number.isFinite(reading.since) ? withTime('Stopped', reading.since) : 'Stopped';
+    if (reading?.state === 'stale') return Number.isFinite(reading.at) ? withTime('Stale · last reading', reading.at) : 'Stale';
+    return reading?.state === 'running' ? 'Running' : 'Status unknown';
+  }
   register({
     id: 'control', title: 'Control', order: 110, seats: [],
     detail(d) {
@@ -159,7 +164,7 @@
           : line('The desk has not saved a heartbeat.'),
         d.desk?.halt_reason ? line('Halt reason', d.desk.halt_reason) : null),
       table('Timed jobs', ['Job', 'Health', 'Last completed run', 'Last error', 'Consecutive failures', 'Schedule'],
-        d.health?.jobs, row => [row.label, healthState(row.state), time(row.last_success_at),
+        d.health?.jobs, row => [row.label, row.runtime ? unitStatus(row.runtime) : healthState(row.state), time(row.last_success_at),
           healthError(row.last_error),
           row.consecutive_failures, row.schedule_note],
         row => 'health:' + row.id),
@@ -167,7 +172,10 @@
         d.seats ? Object.entries(d.seats) : null,
         ([name, seat]) => {
           const health = d.health?.seats?.[name];
-          return [name, human(seat.status), healthState(health?.state), time(health?.last_success_at),
+          const deskSeat = d.desk_now?.seats?.find(row => row.role === name);
+          const live = window.OfficeAdapter.seatRuntime(d, deskSeat ?? {role: name});
+          return [name, live.state === 'running' ? human(deskSeat?.status ?? seat.status) : unitStatus(live),
+            live.state === 'running' ? healthState(health?.state) : '', time(health?.last_success_at),
             healthError(health?.last_error), health?.consecutive_failures,
             'On demand',
             seat.turns, seat.resets_today, seat.failed_handovers];

@@ -162,6 +162,23 @@ def test_services_route_joins_guard_j7_ticks_and_crew(fx):
     assert R.creator_state(fx['dir'] / 'creator')['launches'][0]['token'] == '0x' + 'a' * 40 and R.creator_state(fx['dir'] / 'creator')['calls'] == 7
 
 
+def test_runtime_projection_exposes_disabled_seats_and_running_runner(tmp_path):
+    def runner(argv):
+        assert '--timestamp=unix' in argv
+        assert {'office-seat@head.service', 'office-markets-feed@rules.service', 'office-scalp.service'} <= set(argv)
+        return (
+            'Id=office-seat@head.service\nLoadState=loaded\nActiveState=active\n'
+            'UnitFileState=disabled\nStateChangeTimestamp=@990\nActiveEnterTimestamp=@970\n\n'
+            'Id=office-markets-feed@rules.service\nLoadState=loaded\nActiveState=active\n'
+            'UnitFileState=enabled\nActiveEnterTimestamp=@980\n'
+        )
+
+    doc = R.services(tmp_path / 'office.db', tmp_path / 'j7.db', now=1000, runner=runner)
+    assert doc['runtime_units']['office-seat@head'] == dict(state='stopped', since=None)
+    assert doc['runtime_units']['office-markets-feed@rules'] == dict(state='running', since=980)
+    assert doc['runtime_units']['office-scalp'] == dict(state='unknown', since=None)
+
+
 def test_the_floors_new_queries_read_the_service_databases_and_say_unknown_for_the_missing_ones(fx):
     src = json.loads(call(fx, 'GET', '/api/office/newsroom')[2])['sources']
     assert [r['guess_id'] for r in src['narrative_guesses']['rows']] == ['g1'] and src['narrative_matches']['rows'][0]['name'] == 'Biaoqing' and src['narrative_matches']['rows'][0]['match_kind'] == 'fuzzy'
