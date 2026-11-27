@@ -122,6 +122,34 @@ def holder_snapshot(rpc, mint, pool, start, through, now, *, network='bsc', max_
         return dict(unknown, reason=reason)
 
 
+EVM_PAIR = re.compile(r'0x[0-9a-fA-F]{40}\Z')
+LP_BURNED_MIN_PCT = 95.
+
+
+def evm_lp_check(rpc, pool, at, *, network='bsc'):
+    """(pool_origin, lp) checks for an EVM DEX pool. The deployer seeds a plain V2 pair and keeps its LP tokens unless they
+    are burned, so every such pool is a creator pool and the LP passes only when >= 95% of the pair's LP supply sits at the
+    dead or zero address. A 32-byte pool id or a pool with no ERC-20 LP supply (V3/V4 positions) cannot be proven.
+    ponytail: burn-only proof; LP held by a third-party locker contract reads as unproven, add vetted locker addresses if they matter."""
+    from .rugcheck import check
+    origin = check('pass', 'creator_pool', f'{network}:dex_pair', at)
+    src = f'{network}:pair_lp_supply'
+    if not isinstance(pool, str) or not EVM_PAIR.fullmatch(pool):
+        return origin, check('unknown', 'lp_position_unprovable', src, at)
+    call = lambda data: int(_hex(rpc('eth_call', [dict(to=pool, data=data), 'latest']), 32), 16)
+    try:
+        total = call('0x18160ddd')
+        burned = sum(call('0x70a08231' + a[2:].rjust(64, '0')) for a in (BURN, ZERO))
+    except (ValueError, OSError, KeyError, TypeError, AttributeError):
+        return origin, check('unknown', 'lp_supply_unreadable', src, at)
+    if total <= 0 or burned > total:
+        return origin, check('unknown', 'lp_supply_unreadable', src, at)
+    pct = round(100. * burned / total, 4)
+    burned_ok = pct >= LP_BURNED_MIN_PCT
+    return origin, check('pass' if burned_ok else 'unknown', 'lp_burned' if burned_ok else 'lp_not_burned',
+                         src, at, burned_pct=pct)
+
+
 class PublicBsc:
     def __init__(self, env_file, *, clock=time.monotonic, sleep=time.sleep):
         values = common.env_values(env_file)
@@ -222,6 +250,7 @@ class Scanner:
         else:
             if self.metadata_net is not None:
                 checks['sell_probe'] = evm_sell.probe(self.metadata_net, 'bsc', mint, pool, self.clock())
+            checks['pool_origin'], checks['lp'] = evm_lp_check(self.rpc, pool, self.clock())
             numbers = dict(rugrails.rug_numbers(evidence, market_cut, self.clock()), network='bsc')
             hit = rugrails.rug_refusal(self.rails, numbers)
             reason = hit[0] if hit else None

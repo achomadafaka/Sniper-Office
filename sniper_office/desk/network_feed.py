@@ -20,7 +20,7 @@ from ..services.creator import _proofs
 from ..services.creator._proofs import _Response, _quantity
 from ..services.creator.rpc import ResearchRpc
 from . import chains, cluster_watch as CW, evm_sell, feed, market, rugrails
-from .bsc_feed import HOLDER_SPAN, corrected_clock, holder_snapshot
+from .bsc_feed import HOLDER_SPAN, corrected_clock, evm_lp_check, holder_snapshot
 
 LOG = logging.getLogger(__name__)
 EVM_ADDRESS = chains.EVM_ADDRESS
@@ -132,12 +132,25 @@ def read_holders(spec, mint, pool, now):
             return dict(status='unknown', reason='holder_rpc_or_history_unavailable', source=source)
 
 
+def read_lp(spec, pool, now):
+    """(pool_origin, lp) for an EVM pool through the network's keyless RPC; unproven when no RPC is configured."""
+    if not spec.rpc_url or spec.chain_id is None:
+        return evm_lp_check(None, None, now, network=spec.id)
+    with closing(ResearchRpc(spec.rpc_url, allowed=READS, post=_rpc_post, limit=6)) as rpc:
+        try:
+            if _quantity(rpc('eth_chainId', [])) != spec.chain_id:
+                raise ValueError('wrong_rpc_chain')
+        except (ValueError, OSError):
+            return evm_lp_check(None, None, now, network=spec.id)
+        return evm_lp_check(rpc, pool, now, network=spec.id)
+
+
 class Scanner:
     def __init__(self, db, watch_path, *, rails=None, clock=time.time, pair_reader=market.read_pair,
-                 holder_reader=read_holders, metadata_net=None):
+                 holder_reader=read_holders, metadata_net=None, lp_reader=read_lp):
         self.db, self.watch_path = db, watch_path
         self.rails = {**rugrails.RUG_DEFAULTS, **(rails or {})}
-        self.clock, self.pair_reader, self.holder_reader = clock, pair_reader, holder_reader
+        self.clock, self.pair_reader, self.holder_reader, self.lp_reader = clock, pair_reader, holder_reader, lp_reader
         self.metadata_net = metadata_net
         self.db.execute(ATTEMPTS)
 
@@ -201,6 +214,8 @@ class Scanner:
         else:
             if self.metadata_net is not None and not refresh:
                 evidence['checks']['sell_probe'] = evm_sell.probe(self.metadata_net, spec.id, mint, pool, self.clock())
+            if spec.chain_id is not None and not refresh:
+                evidence['checks']['pool_origin'], evidence['checks']['lp'] = self.lp_reader(spec, pool, self.clock())
             numbers = dict(rugrails.rug_numbers(evidence, market_cut, now), network=spec.id)
             notes = []
             hit = rugrails.rug_refusal(self.rails, numbers, advisory, notes if advisory else None)

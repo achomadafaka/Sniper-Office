@@ -70,6 +70,8 @@ def test_bsc_scan_publishes_reconciled_market_and_paper_pricer_matches_chain(tmp
         if method == 'eth_getLogs':
             assert params[0]['address'] == FOUR
             return [log()]
+        if method == 'eth_call':   # LP supply 1000, half at the dead and half at the zero address: burned
+            return '0x' + f'{1000 if params[0]["data"] == "0x18160ddd" else 500:064x}'
         raise AssertionError(method)
     monkeypatch.setattr(B, 'holder_snapshot', lambda *a: dict(holder_count=120, holder_count_at=now, top10_pct=15,
         top10_incl_pool_pct=35, pool_share_pct=20, wallets=[addr(5)], through_block=100))
@@ -92,3 +94,21 @@ def test_bsc_scan_publishes_reconciled_market_and_paper_pricer_matches_chain(tmp
         return 200, dict(pairs=[dict(p,chainId='base',priceUsd='999'),dict(p,chainId='bsc')])
     quote = filler.Prices(lambda: now, fetch=fetch).read(MINT,POOL,'bsc')
     assert quote['price_usd'] == .000025 and urls[0].endswith('/bsc/' + POOL)
+
+
+def test_evm_lp_check_passes_only_a_burned_v2_lp():
+    def rpc_for(total, dead, zero):
+        def rpc(method, params):
+            data = params[0]['data']
+            n = total if data == '0x18160ddd' else dead if data.endswith('dead') else zero
+            return '0x' + f'{n:064x}'
+        return rpc
+    pool = '0x' + 'ab' * 20
+    origin, lp = B.evm_lp_check(rpc_for(1000, 990, 1), pool, 1)
+    assert origin['reason'] == 'creator_pool' and (lp['status'], lp['reason']) == ('pass', 'lp_burned')
+    _, lp = B.evm_lp_check(rpc_for(1000, 0, 1), pool, 1)            # deployer still holds the LP: the rug path
+    assert (lp['status'], lp['reason']) == ('unknown', 'lp_not_burned')
+    def reverts(method, params):
+        raise ValueError('execution reverted')                     # a V3 pool has no LP totalSupply
+    assert B.evm_lp_check(reverts, pool, 1)[1]['reason'] == 'lp_supply_unreadable'
+    assert B.evm_lp_check(rpc_for(1000, 0, 0), '0x' + 'ab' * 32, 1)[1]['reason'] == 'lp_position_unprovable'
