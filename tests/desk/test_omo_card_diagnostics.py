@@ -48,3 +48,39 @@ console.log(JSON.stringify([omoCycleDiagnostics(cycle), omoCycleDiagnostics({id:
         ]},
     ]
     assert legacy == []
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node required for floor renderer test')
+def test_buying_uses_its_own_order_outcome_in_the_cycle_labels():
+    script = (Path(__file__).resolve().parents[2] / 'floor/static/office-desk.js').read_text()
+    start = script.index('  function cycleVerdictLabel(')
+    end = script.index('  function paintPipelineFigure(', start)
+    js = """
+const el = (_, text) => text;
+const clean = value => typeof value === 'string' ? value.trim() : '';
+const humanValue = value => clean(value).replaceAll('_', ' ');
+const cycleRows = rows => Array.isArray(rows) ? rows : [];
+const cycleToken = row => row.symbol ?? row.mint;
+const statement = input => input;
+const visibleOmoReason = input => input;
+const omoPipeline = () => ({state: 'running'});
+const cycleOutcome = () => 'completed';
+const runtimeText = () => 'Running';
+"""
+    js += script[start:end]
+    js += """
+const cycle = {verdicts: [
+  {network: 'bsc', mint: '0xAB', status: 'buying', symbol: 'GANG'},
+  {network: 'base', mint: '0xab', status: 'buying', symbol: 'OTHER'},
+  {network: 'solana', mint: 'SOL', status: 'buying', symbol: 'MISSING'},
+  {network: 'solana', mint: 'WATCH', status: 'stalking', symbol: 'WATCH'},
+], orders: [
+  {network: 'base', mint: '0xab', state: 'queued'},
+  {network: 'bsc', mint: '0xab', state: 'refused', reason: 'rug_check_unknown:round_trip_loss_pct'},
+]};
+console.log(JSON.stringify([cycle.verdicts.map(v => cycleVerdictLabel(v, cycle.orders)), pipelineFigureRow(cycle).actions]));
+"""
+    labels, actions = json.loads(subprocess.check_output(['node', '-e', js], text=True))
+    assert labels == ['Buying → refused: sell test unknown', 'Buying → queued', 'Buying → no order recorded', 'Stalking']
+    assert '1 buying → refused: sell test unknown' in actions[-1]
+    assert '1 buying → queued' in actions[-1] and '1 buying → no order recorded' in actions[-1]
