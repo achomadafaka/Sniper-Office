@@ -162,21 +162,6 @@ def rail(pol, filled_at, spend, peak, value, now):
     return None
 
 
-SPIKE_UP_X = 10.      # from the source desk's losses: a ~5000x phantom take-profit (a 10x jump in one 15 s sweep is not a market)
-SPIKE_DOWN_X = 20.    # and a 397x false collapse that fired a catastrophe exit; looser, so a real rug still walks the reference down
-
-
-def implausible_tick(reference, price):
-    """'quarantined_spike:<ratio>x_up|down' when price is not a believable next tick after the last accepted one, else None."""
-    if not (finite(reference) and finite(price) and reference > 0 and price > 0):
-        return None
-    if price / reference >= SPIKE_UP_X:
-        return 'quarantined_spike:%.0fx_up' % (price / reference)
-    if reference / price >= SPIKE_DOWN_X:
-        return 'quarantined_spike:%.0fx_down' % (reference / price)
-    return None
-
-
 def exit_value(pol, qty, quote):
     """(gross proceeds, fee, net, slip_bps) for selling qty at the quoted price, or None when liquidity is unknown."""
     notional = qty * quote['price_usd']
@@ -412,10 +397,6 @@ class Filler:
         self.outcome(req, 'accepted', None, now)
         self.ledger.execute('COMMIT')
 
-    def last_accepted_price(self, row):
-        mark = self.ledger.execute('SELECT price_usd FROM marks WHERE order_id=? AND price_usd>0 ORDER BY at DESC,id DESC LIMIT 1', (row['order_id'],)).fetchone()
-        return mark[0] if mark else row['entry_price_usd']
-
     def manage(self, row, now, now_host):
         pol = json.loads(row['policy_json'])
         quote = self.quote(row['mint'], row['pool'], row['network_id'])
@@ -424,10 +405,6 @@ class Filler:
             reason = quote.get('reason') if quote['state'] != 'known' else 'liquidity_unknown'
             self.ledger.execute('INSERT INTO marks(order_id,at,source,reason) VALUES(?,?,?,?)', (row['order_id'], now, SOURCE, reason))
             return self.write_off_if_due(row, pol, now, now_host, reason)
-        spike = implausible_tick(self.last_accepted_price(row), quote['price_usd'])
-        if spike:   # never let one corrupted tick fire a take-profit or a catastrophe exit; the evidence stays in the marks
-            self.ledger.execute('INSERT INTO marks(order_id,at,source,reason) VALUES(?,?,?,?)', (row['order_id'], now, SOURCE, spike))
-            return self.write_off_if_due(row, pol, now, now_host, spike)
         _, fee, net, slip = ev
         peak = max(row['peak_value_usd'] or 0., net)
         self.ledger.execute('INSERT INTO marks(order_id,at,price_usd,value_usd,source) VALUES(?,?,?,?,?)', (row['order_id'], now, quote['price_usd'], net, SOURCE))

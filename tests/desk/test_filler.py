@@ -289,30 +289,3 @@ def test_zero_max_hold_means_no_time_exit():
     pol = dict(FL.DEFAULTS, max_hold_s=0., sl_pct=0., tp_pct=0., trail_pct=0., catastrophe_pct=50.)
     assert FL.rail(pol, filled_at=0., spend=25., peak=25., value=25., now=10 * 86400.) is None
     assert FL.rail(dict(pol, max_hold_s=3600.), filled_at=0., spend=25., peak=25., value=25., now=3600.) == 'max_hold'
-
-
-def test_implausible_ticks_are_quarantined_but_a_walked_down_rug_is_not():
-    from sniper_office.desk import filler as FL
-    assert FL.implausible_tick(0.0034, 17.1).startswith('quarantined_spike:') and 'up' in FL.implausible_tick(0.0034, 17.1)   # the 5000x phantom take-profit
-    assert 'down' in FL.implausible_tick(2.5e-4, 6.3e-7)                                                                     # the 397x false collapse
-    assert FL.implausible_tick(1.0, 9.0) is None and FL.implausible_tick(1.0, 0.06) is None                                  # big but believable moves pass
-    ref = 1.0
-    for price in (0.2, 0.04, 0.008, 0.0016):   # a real rug walks the reference down sweep by sweep: every step is accepted
-        assert FL.implausible_tick(ref, price) is None
-        ref = price
-    assert FL.implausible_tick(None, 1.0) is None and FL.implausible_tick(1.0, 0) is None
-
-
-def test_a_one_tick_phantom_spike_neither_takes_profit_nor_crashes_the_position(tmp_path):
-    r = Rig(tmp_path)
-    r.request()
-    r.tick()
-    for price in (1.05, 5000., 0.01, 1.02):   # phantom up, phantom down, back to normal
-        r.market.price = price
-        r.tick()
-    assert r.q('SELECT state FROM orders') == [('open',)]
-    reasons = [x for (x,) in r.q("SELECT reason FROM marks WHERE reason LIKE 'quarantined_spike:%' ORDER BY at")]
-    assert len(reasons) == 2 and 'up' in reasons[0] and 'down' in reasons[1]
-    r.market.price = 2.2
-    r.tick()
-    assert r.q('SELECT state,exit_reason FROM orders') == [('closed', 'tp')]   # a believable move still exits normally
