@@ -26,9 +26,9 @@ RECEIPT_KEEP_S = 7 * 86400
 # Reads: one exact-pool DexScreener read per armed stalk per loop, so at most CAP per loop, paced per host by feed.Net.
 
 SYSTEM = """Recheck one exact paper coin. Use only the supplied current sheet and prior verdict.
-When omo_heat_advisory is true, disregard retired hard crowd-heat limits in historical entry,
-invalidation, refusals and lessons. Judge the trade from current evidence. A refusal marked
-current_gate_status=obsolete is historical. Other unresolved blocking refusals still count.
+Judge the trade from current evidence. Apply current unresolved blocking refusals.
+Treat market.thesis_facts as sampled observations. "At least" marks incomplete coverage.
+Reassess any prior entry or invalidation marked retired using the fresh sheet.
 If the stated invalidation hit or the thesis is broken, return pass and say why.
 If fresh evidence confirms the entry condition and the thesis still holds, return buying.
 Return stalking only with a valid trigger for an entry condition that is still pending. Supply
@@ -38,17 +38,14 @@ if the invalidation is machine-checkable. If no valid trigger is supported, retu
 Unknown market evidence cannot confirm a buy.
 If a chart is attached for the required label, cite the 1m/5m shape, base or breakout, and volume
 in your checks. Exact prices, levels and volume must come from supplied text fields, not the image.
-Use market.crowd_heat.score as advisory context. Unknown or out-of-range heat alone does not
-rule out buying. A prior blocking gate refusal that remains unresolved still rules out buying.
-Never substitute your fomo commentary for the host score.
 Include my_thesis with claim, catalyst (null when unknown), horizon_min (15 or 60), and proves_wrong.
 For outside claims include at most four thesis_checks: source (supplied handle or fomo), claim,
 status (verified, refuted, or uncheckable), and evidence (supplied field or number, or null).
 Use [] when there are no outside claims. Check claims only against supplied evidence.
 Return exactly one complete JSON object. No Markdown or explanation outside it:
 {"verdicts":[{"symbol":"exact required label","call":"buying|stalking|pass",
-"checks":["observed evidence"],"my_thesis":{"claim":"why it runs or stalls","catalyst":null,"horizon_min":15,"proves_wrong":"observable falsifier"},"thesis_checks":[],"reason":"why","entry":"entry condition","invalidation":"condition that kills it","trigger":null,"cancel":null}],
-"fomo":0}. Use the supplied label exactly. Fomo, 0 to 100, is commentary."""
+"checks":["observed evidence"],"my_thesis":{"claim":"why it runs or stalls","catalyst":null,"horizon_min":15,"proves_wrong":"observable falsifier"},"thesis_checks":[],"reason":"why","entry":"entry condition","invalidation":"condition that kills it","trigger":null,"cancel":null}]}.
+Use the supplied label exactly."""
 
 
 def valid_trigger(raw):
@@ -180,6 +177,8 @@ def _refusal(order, cycle_id, counts):
     if order.get('state') != 'refused':
         return None
     why = order.get('reason') or ''
+    if why == 'omo_gate:crowd_heat':
+        return None  # Retired gate. Its original order receipt remains in the journal.
     kind, sep, rule = why.partition(':')
     if not sep or not rule or kind not in ('omo_gate', 'rug_rail', 'rug_check_unknown', 'blacklisted', 'kill'):
         return None

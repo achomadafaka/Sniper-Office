@@ -86,12 +86,12 @@ def test_watch_sheet_reads_candidate_heat_only_after_rails_pass(monkeypatch, col
         calls.append((mint, now, network))
         return 60, now, None
 
-    def pipeline_heat(mint, now, *, network):
-        assert network == 'base'
-        return 100, now, None
+    def board(mint, now, *, network):
+        calls.append((mint, now, network, 'theses'))
+        return dict(state='known', fetched_at=now, theses=[])
 
     monkeypatch.setattr(watch.FR, 'reader_for_config', lambda cfg: SimpleNamespace(
-        score_for_order=heat, score_for_pipeline=pipeline_heat))
+        score_for_order=heat, theses_for_order=board))
     seat = SimpleNamespace(cfg={'office_db': 'office.db'})
     doc = watch.sheet(seat, 'base', mint, 1000)
     assert doc['holders'] == 200
@@ -100,11 +100,13 @@ def test_watch_sheet_reads_candidate_heat_only_after_rails_pass(monkeypatch, col
     assert doc['omo_inputs']['socials'] == ['https://x.com/project']
     assert doc['market_fetched_at'] == 1000
     assert doc['crowd_heat'] == dict(score=60, fetched_at=1000, reason=None)
-    followup = watch.sheet(seat, 'base', mint, 1000, pipeline_heat=True)
-    assert followup['crowd_heat'] == dict(score=100, fetched_at=1000, reason=None)
+    followup = watch.sheet(seat, 'base', mint, 1000, fomo='theses')
+    assert followup['fomo_theses'] == dict(state='known', fetched_at=1000, theses=[])
+    assert 'crowd_heat' not in followup
+    assert 'crowd_heat' not in watch.sheet(seat, 'base', mint, 1000, fomo=None)
     market['liquidity_usd'] = None
     assert watch.sheet(seat, 'base', mint, 1000)['crowd_heat']['reason'] == 'rug_check_unknown:liquidity_usd'
-    assert calls == [(mint, 1000, 'base')]
+    assert calls == [(mint, 1000, 'base'), (mint, 1000, 'base', 'theses')]
 
 
 def test_fresh_sheet_tool_refreshes_the_exact_pair_and_keeps_observation_time(monkeypatch):

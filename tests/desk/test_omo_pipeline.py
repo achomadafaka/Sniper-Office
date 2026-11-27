@@ -92,7 +92,7 @@ def test_golden_cycle_gates_seals_and_queues_to_the_paper_book(tmp_path, monkeyp
         return 'a', writer_verdict, 'fixture_hard_filter'
 
     monkeypatch.setattr(TicketWriter, 'ticket_for_pair', write_candidate)
-    monkeypatch.setattr(omo_runtime.watch, 'sheet', lambda seat, network, mint, now, *, pool, pipeline_heat:
+    monkeypatch.setattr(omo_runtime.watch, 'sheet', lambda seat, network, mint, now, *, pool, fomo:
                         dict(state='observed', pool=pool))
 
     def model(system, package):
@@ -118,7 +118,7 @@ def test_golden_cycle_gates_seals_and_queues_to_the_paper_book(tmp_path, monkeyp
     seal = json.loads(raw_seal)
     assert seal['request']['detail']['book_id'] == 'omo-1'
     assert seal['request']['detail']['pipeline'] == dict(cycle_id=str(report['id']), model=P.MODEL, model_fomo=99)
-    assert next(rule for rule in seal['gate_results'] if rule['id'] == 'crowd_heat')['pass']
+    assert all(rule['id'] != 'crowd_heat' for rule in seal['gate_results'])
 
 
 @pytest.mark.parametrize('enabled', [None, False])
@@ -321,37 +321,30 @@ def test_prompt_marks_old_heat_notes_and_summary_without_changing_evidence():
              dict(topic='flow', note='Buyers led while the base held.')]
     summary = dict(day='2026-11-26', lessons='Stop re-sending until heat is back inside the 25–90 band.')
     package = dict(candidates=[], remember=notes, self_summary=summary)
-    normal = json.loads(bounded_prompt(package))
-    advisory = json.loads(bounded_prompt(dict(package, omo_heat_advisory=True)))
-    assert normal['remember'] == notes
-    assert advisory['omo_heat_advisory'] is True
-    for original, projected in zip(notes[:2], advisory['remember'][:2]):
+    prompt = json.loads(bounded_prompt(package))
+    for original, projected in zip(notes[:2], prompt['remember'][:2]):
         assert projected['topic'] == original['topic']
         assert projected['note'].startswith('[Retired hard crowd-heat gate framing.')
         assert projected['note'].endswith(original['note'])
-    assert advisory['remember'][2] == notes[2]
-    assert advisory['self_summary']['lessons'] == summary['lessons']
-    assert 'Retired hard crowd-heat gate' in advisory['self_summary']['note']
+    assert prompt['remember'][2] == notes[2]
+    assert prompt['self_summary']['lessons'] == summary['lessons']
+    assert 'Retired hard crowd-heat gate' in prompt['self_summary']['note']
     assert notes[0]['note'] == 'Wait for heat under 90.'
 
 
-@pytest.mark.parametrize('advisory', [True, False, 'true'])
-def test_outdated_heat_refusal_is_annotated_only_under_current_advisory_policy(advisory):
+def test_retired_refusal_is_annotated_without_policy_flag():
     from sniper_office.services.omo_runtime import bounded_prompt
 
     row = dict(model_symbol='A')
     refusal = dict(rule_id='crowd_heat', reason='omo_gate:crowd_heat', count=2)
-    package = dict(candidates=[row], omo_heat_advisory=advisory, follow_up=dict(last_gate_refusal=refusal),
+    package = dict(candidates=[row], follow_up=dict(last_gate_refusal=refusal, entry='crowd heat falls under 90'),
                    coin_dossiers=[dict(network='base', mint='a', calls=[dict(order=dict(
                        state='refused', reason='omo_gate:crowd_heat'))])])
     prompt = json.loads(bounded_prompt(package))
     projected = prompt['follow_up']['last_gate_refusal']
     dossier_order = prompt['coin_dossiers'][0]['calls'][0]['order']
-    if advisory is True:
-        assert prompt['omo_heat_advisory'] is True
-        assert projected['current_gate_status'] == dossier_order['current_gate_status'] == 'obsolete'
-    else:
-        assert projected == refusal and 'current_gate_status' not in dossier_order
+    assert projected['current_gate_status'] == dossier_order['current_gate_status'] == 'obsolete'
+    assert prompt['follow_up']['entry'].startswith('[Retired hard crowd-heat gate framing.')
     assert 'current_gate_status' not in refusal
     safety = dict(rule_id='liquidity_usd', reason='rug_rail:liquidity_usd', count=2)
     package['follow_up']['last_gate_refusal'] = safety
@@ -446,16 +439,16 @@ def test_evidence_receipt_counts_what_reached_the_model():
                 market=dict(fomo_theses=dict(state='unknown', reason='outside_research_shortlist')),
                 story_matches=dict(state='unknown', reason='story_matches_unavailable'))
     a, b = evidence_receipts([full, bare], [dict(network='base', mint='0x' + 'ab' * 20, calls=[{}])])
-    a.pop('heat'), b.pop('heat'), a.pop('chart'), b.pop('chart')
+    assert a.pop('thesis_facts')['state'] == 'known' and b.pop('thesis_facts')['state'] == 'unknown'
+    a.pop('flow_60m'), b.pop('flow_60m'), a.pop('chart'), b.pop('chart')
     assert a == dict(symbol='A', network='base', mint=full['mint'], fomo_theses=dict(state='known', count=2, reason=None),
                      traders=1, story_matches=3, research=True, web=True, dossier=True)
     assert b['fomo_theses'] == dict(state='unknown', count=None, reason='outside_research_shortlist')
     assert (b['traders'], b['story_matches'], b['research'], b['web'], b['dossier']) == (None, None, False, False, False)
 
 
-def test_evidence_receipt_heat_block_pipeline_weighted_and_flow(tmp_path):
+def test_evidence_receipt_keeps_followed_trader_flow_separate_from_theses(tmp_path):
     from sniper_office.services.omo_pipeline import evidence_receipts, trader_flow
-    from sniper_office.desk import fomo_reader as FR
     now = 10_000
     theses = [dict(author='a', position_size_usd=500, pnl_pct=10, time=datetime.fromtimestamp(now - 60, timezone.utc).isoformat()),
               dict(author='b', position_size_usd=100, pnl_pct=-5, time=datetime.fromtimestamp(now - 600, timezone.utc).isoformat())]
@@ -471,11 +464,68 @@ def test_evidence_receipt_heat_block_pipeline_weighted_and_flow(tmp_path):
             ('base', '0x' + 'aa' * 20, 'sell', 30.0, now - 300), ('base', '0x' + 'aa' * 20, 'buy', 99.0, now - 4000),
             ('base', '0x' + 'aa' * 20, 'thesis', 1.0, now - 10), ('base', '0x' + 'aa' * 20, 'buy', 7.0, now + 5)])
     h, c = evidence_receipts([hot, cold], [], now, trader_flow(str(j7), [hot, cold], now))
-    weighted = FR.heat_score(FR.heat_inputs(theses, now))
-    assert weighted is not None
-    assert h['heat'] == dict(pipeline=100, weighted=weighted, reason=None,
-                             flow_60m=dict(buys=2, buy_usd=50.0, sells=1, sell_usd=30.0, reason=None))
-    assert c['heat'] == dict(pipeline=None, weighted=None, reason='rate_limited',
-                             flow_60m=dict(buys=0, buy_usd=0.0, sells=0, sell_usd=0.0, reason=None))
-    missing = evidence_receipts([hot], [], now, trader_flow(str(tmp_path / 'none.db'), [hot], now))[0]['heat']
-    assert missing['flow_60m'] == dict(buys=None, buy_usd=None, sells=None, sell_usd=None, reason='j7_unavailable')
+    assert h['flow_60m'] == dict(buys=2, buy_usd=50.0, sells=1, sell_usd=30.0, reason=None)
+    assert c['flow_60m'] == dict(buys=0, buy_usd=0.0, sells=0, sell_usd=0.0, reason=None)
+    assert c['thesis_facts'] == dict(state='unknown', fetched_at=None, reason='rate_limited')
+    missing = evidence_receipts([hot], [], now, trader_flow(str(tmp_path / 'none.db'), [hot], now))[0]['flow_60m']
+    assert missing == dict(buys=None, buy_usd=None, sells=None, sell_usd=None, reason='j7_unavailable')
+
+
+def test_ten_theses_reach_model_and_receipt_as_facts_instead_of_a_saturated_score():
+    from sniper_office.services.omo_runtime import bounded_prompt
+
+    now = 10_000
+    timestamp = datetime.fromtimestamp(now - 60, timezone.utc).isoformat()
+    board = dict(state='known', fetched_at=now - 3, thesis_total=18, limited=True,
+                 theses=[dict(time=timestamp, text='bullish') for _ in range(10)])
+    row = dict(symbol='A', model_symbol='A', network='base', mint='a', pool=None,
+               market=dict(fomo_theses=board, crowd_heat=dict(score=100)))
+    inputs = []
+
+    def reason(_, package):
+        inputs.append(json.loads(bounded_prompt(package)))
+        return dict(text='{"verdicts":[],"fomo":0}')
+
+    with closing(sqlite3.connect(':memory:')) as conn:
+        cycle = P.cycle(conn, gather=lambda _: dict(candidates=[row]), reason=reason,
+                        place=None, charts=False, clock=lambda: now)
+    market = inputs[0]['candidates'][0]['market']
+    facts = market['thesis_facts']
+    assert facts['theses_all_time'] == facts['theses_15m'] == facts['theses_60m'] == 'at least 10'
+    assert facts['sample_size'] == 10 and facts['provider_total_hint'] == 18
+    assert facts['fetched_at'] == now - 3 and facts['as_of'] == now
+    assert market['fomo_theses']['text_sample_size'] == len(market['fomo_theses']['theses']) == 8
+    assert 'crowd_heat' not in market
+    assert cycle['evidence_receipts'][0]['thesis_facts'] == facts
+    assert 'heat' not in cycle['evidence_receipts'][0]
+
+
+def test_full_look_can_place_a_buy_without_model_generated_fomo():
+    row = dict(symbol='A', model_symbol='A', network='base', mint='a', pool='p')
+    response = json.dumps(dict(verdicts=[dict(symbol='A', call='buying', reason='buyers led')]))
+    with closing(sqlite3.connect(':memory:')) as conn:
+        cycle = P.cycle(conn, gather=lambda _: dict(candidates=[row]), charts=False,
+                        reason=lambda *_: dict(text=response), place=lambda *_: dict(state='queued'), clock=lambda: 1000)
+    assert cycle['state'] == 'completed' and len(cycle['model_attempts']) == 1
+    assert cycle['orders'][0]['state'] == 'queued'
+
+
+def test_thesis_windows_direction_and_latest_known_author_position():
+    now = 10_000
+    rows = [
+        (900, 'Alice', 'bullish and accumulating', 'holding', 10),
+        (901, 'alice', 'selling', 'closed', 200),
+        (3600, 'bob', 'I don’t buy, short term only', 'closed', -5),
+        (3601, 'cat', 'Bullish but selling', 'holding', 25),
+        (-1, None, None, None, None),
+    ]
+    board = dict(state='known', fetched_at=now, thesis_total=5, limited=False, theses=[
+        dict(time=datetime.fromtimestamp(now - age, timezone.utc).isoformat(),
+             author=author, text=body, position_state=position, pnl_pct=pnl)
+        for age, author, body, position, pnl in rows])
+    facts = P.evidence_receipts([dict(network='base', mint='a', market=dict(fomo_theses=board))], [], now)[0]['thesis_facts']
+    assert facts['theses_15m'] == 'at least 1' and facts['theses_60m'] == 'at least 3'
+    assert facts['theses_all_time'] == 5 and facts['undated_or_future'] == 1 and facts['newest_thesis_age_s'] == 900
+    assert facts['direction'] == dict(bullish=1, bearish=1, unclear=3)
+    assert facts['authors'] == dict(holding=2, closed=1, unknown=0, pnl_sample_size=3,
+                                    median_pnl_pct=10, max_pnl_pct=25)

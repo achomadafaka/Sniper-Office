@@ -10,7 +10,7 @@ Results report the provider's author, thesis text, position size, realized and u
 
 `fomo_heat_inputs(mint, network="solana")` reports the sampled thesis count, distinct case-folded author names, total reported position USD, median reported P&L percentage and age of the newest dated thesis. Exposure and P&L use one latest sampled row per identifiable author. Coverage counts show how many authors contributed to each aggregate. The provider response is capped at ten rows. These figures describe that sample.
 
-The order host computes its own score after a current rug pass on the requested network. The Office heuristic sums these components and rounds to the nearest integer:
+The interactive seat's order host computes a score after a current rug pass on the requested network. The Office heuristic sums these components and rounds to the nearest integer:
 
 - `min(12, 3 × thesis count)`
 - `min(38, 6 × distinct authors)`
@@ -18,7 +18,7 @@ The order host computes its own score after a current rug pass on the requested 
 - `clamp((median P&L percent + 20) / 4, 0, 15)`
 - `15 × max(0, 1 − newest age in seconds / 3600)`
 
-A verified empty feed scores zero. Unavailable reads and nonempty samples missing recency or lacking exposure or P&L coverage for any identifiable author leave heat unknown. The Omo gate accepts 25 through 90 inclusive. The seat cannot submit an order score. It may describe its own interpretation in thesis text.
+A verified empty feed scores zero. Unavailable reads and nonempty samples missing recency or lacking exposure or P&L coverage for any identifiable author leave heat unknown. The seat score is evidence. Omo order admission uses the entry and rug rules, and the host pipeline model receives thesis facts from the existing sample.
 
 
 FOMO's public spot client maps Solana to 1399811149, BNB Chain to 56 (Office `bsc`, accepts `bnb`), Base to 8453, Ethereum to 1, Monad to 143, Robinhood Chain to 4663, Arc to 5042, and Elysium to 99901. The reader uses that ID in the thesis URL and chain header. The spot list establishes the routing IDs. Thesis availability still depends on the authenticated endpoint and the sample for each mint. Cache and rug-pass evidence are chain-bound. Unmapped chains return `unsupported_network`; upstream failures on mapped chains remain unknown.

@@ -134,7 +134,7 @@ def test_the_omo_gate_runs_after_the_rug_rails_and_names_the_first_failing_rule(
     t = gate_env(tmp_path, monkeypatch, LINKS)
     assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
     doc = json.loads(seals_rows(tmp_path)[0][1])
-    assert [r['id'] for r in doc['gate_results'] if r.get('rule') == 'omo'] == ['liquidity_floor', 'volume_alive', 'buy_pressure', 'not_newborn_fade', 'public_presence', 'crowd_heat', 'cash_available', 'already_held']
+    assert [r['id'] for r in doc['gate_results'] if r.get('rule') == 'omo'] == ['liquidity_floor', 'volume_alive', 'buy_pressure', 'not_newborn_fade', 'public_presence', 'cash_available', 'already_held']
     (tmp_path / 'b').mkdir()
     t = gate_env(tmp_path / 'b', monkeypatch, dict(listed_links=None))             # no info block: known empty, so no public presence
     d = j(P.paper_order(t, 'a', **PLAN))
@@ -190,16 +190,17 @@ def test_the_omo_book_refuses_seat_rails(tmp_path, monkeypatch):
     assert j(P.paper_order(t, 'a', sl_pct=20, **PLAN))['reason'] == 'rail_out_of_bounds:sl_pct'
 
 
-def test_crowd_heat_is_host_computed_after_the_rug_rails_and_sealed(tmp_path, monkeypatch):
+def test_seat_score_is_evidence_after_rug_rails_and_does_not_block(tmp_path, monkeypatch):
     heat = Heat(95.)
     t = gate_env(tmp_path, monkeypatch, LINKS, heat=heat)
     d = j(P.paper_order(t, 'a', **PLAN))
-    assert d['reason'] == 'omo_gate:crowd_heat' and heat.calls == ['mint_a']
+    assert d['state'] == 'queued' and heat.calls == ['mint_a']
     assert json.loads(seals_rows(tmp_path)[0][1])['inputs']['rug']['fomo'] == dict(score=95., fetched_at=NOW - 5, reason=None, formula='office-crowdheat')
     (tmp_path / 'b').mkdir()
     t = gate_env(tmp_path / 'b', monkeypatch, LINKS, heat=Heat(None, 'fomo_unavailable'))
     d = j(P.paper_order(t, 'a', **PLAN))
-    assert d['reason'] == 'omo_gate:crowd_heat' and next(r for r in d['rules'] if r['id'] == 'crowd_heat')['detail'] == 'unknown'
+    assert d['state'] == 'queued'
+    assert all(r['id'] != 'crowd_heat' for r in json.loads(seals_rows(tmp_path / 'b')[0][1])['gate_results'])
     (tmp_path / 'c').mkdir()
     heat = Heat(50.)
     t = gate_env(tmp_path / 'c', monkeypatch, LINKS, rug=dict(holders_min=500), heat=heat)
@@ -216,19 +217,18 @@ def bsc_env(tmp_path, monkeypatch, heat):
     return seat(tmp_path, monkeypatch, role='scout', cfg=dict(desk_db=desk(tmp_path / 'd.db', rows), ledger_db=ledger(tmp_path / 'l.db', []), book_policy=write_json(tmp_path / 'bp.json', dict(policy=pol))))
 
 
-def test_crowd_heat_is_not_applicable_on_a_chain_fomo_does_not_cover(tmp_path, monkeypatch):
+def test_unsupported_fomo_chain_can_queue_omo_order(tmp_path, monkeypatch):
     t = bsc_env(tmp_path, monkeypatch, Heat())
     assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
-    heat = next(r for r in json.loads(seals_rows(tmp_path)[0][1])['gate_results'] if r['id'] == 'crowd_heat')
-    assert heat['pass'] is True and heat['detail'] == 'not_applicable:bsc'
+    assert all(r['id'] != 'crowd_heat' for r in json.loads(seals_rows(tmp_path)[0][1])['gate_results'])
 
 
-def test_a_mapped_non_solana_chain_with_no_score_refuses(tmp_path, monkeypatch):
+def test_a_mapped_non_solana_chain_with_no_score_can_queue(tmp_path, monkeypatch):
     class Mapped(Heat):
         def score_for_order(self, mint, now, *, network='solana'):
             return None, None, 'provider_unavailable'
     t = bsc_env(tmp_path, monkeypatch, Mapped())
-    assert j(P.paper_order(t, 'a', **PLAN))['reason'] == 'omo_gate:crowd_heat'
+    assert j(P.paper_order(t, 'a', **PLAN))['state'] == 'queued'
 
 
 def test_on_an_advisory_book_the_would_block_is_sealed_and_the_order_queues_and_fills(tmp_path, monkeypatch):
@@ -278,7 +278,7 @@ def test_the_pipeline_orders_through_paper_order_with_the_cycle_sealed_and_model
     assert detail['pipeline'] == dict(cycle_id='cyc-1', model='claude-opus-5-5', model_fomo=99) and detail['plan']['thesis'] == 'breakout with buyers'
     doc = json.loads(seals_rows(tmp_path)[0][1])
     assert doc['request']['detail']['pipeline']['cycle_id'] == 'cyc-1'
-    assert next(g for g in doc['gate_results'] if g['id'] == 'crowd_heat')['pass'] is True   # host heat 50 gates; the model's 99 (out of range) does not
+    assert all(g['id'] != 'crowd_heat' for g in doc['gate_results'])
     set_role(t, 'scout')
     assert P.host_order(cfg, t.actor, 'a', dict(thesis='x'), 'cyc-2', clock=lambda: NOW)['reason'] == 'pipeline_seat_not_omo'
 
@@ -320,41 +320,29 @@ def test_a_pipeline_order_is_refused_unless_rails_gate_and_seal_are_all_on(tmp_p
     assert not sqlite3.connect(t.db_path).execute('SELECT 1 FROM desk_paper_requests').fetchall()
 
 
-def test_the_pipeline_uses_the_original_crowd_heat_formula_and_seats_the_office_one(tmp_path, monkeypatch):
-    heat = Heat(50.)
+@pytest.mark.parametrize('score', [None, 100])
+def test_omo_pipeline_has_no_heat_order_gate_or_provider_read(tmp_path, monkeypatch, score):
+    heat = Heat(score, 'rate_limited')
     t = gate_env(tmp_path, monkeypatch, LINKS, heat=heat)
     set_role(t, 'omo')
-    assert P.host_order(dict(t.cfg, office_db=str(t.db_path)), t.actor, 'a', dict(thesis='x', invalidation='y'), 'cyc-5', clock=lambda: NOW)['state'] == 'queued'
-    assert heat.calls == [('pipeline', 'mint_a')]
-    fomo = json.loads(seals_rows(tmp_path)[0][1])['inputs']['rug']['fomo']
-    assert fomo['formula'] == 'omo-pipeline-crowdheat-v1' and fomo['score'] == 50.
+    d = P.host_order(dict(t.cfg, office_db=str(t.db_path)), t.actor, 'a', dict(thesis='x', invalidation='y'),
+                     'no-heat', clock=lambda: NOW)
+    assert d['state'] == 'queued' and heat.calls == []
+    doc = json.loads(seals_rows(tmp_path)[0][1])
+    assert all(r['id'] != 'crowd_heat' for r in doc['gate_results'])
+    assert 'fomo' not in doc['inputs']['rug']
 
 
-@pytest.mark.parametrize('advisory,score,seat_call,queued', [
-    (True, 100, False, True),
-    (True, None, False, True),
-    (False, 100, False, False),
-    (True, 100, True, False),
-])
-def test_heat_advisory_only_applies_to_the_host_pipeline(tmp_path, monkeypatch, advisory, score, seat_call, queued):
-    t = gate_env(tmp_path, monkeypatch, LINKS, heat=Heat(score, 'rate_limited'))
+@pytest.mark.parametrize('advisory', [True, False])
+def test_legacy_advisory_policy_flag_cannot_restore_the_retired_gate(tmp_path, monkeypatch, advisory):
+    t = gate_env(tmp_path, monkeypatch, LINKS, heat=Heat(100))
     path = Path(t.cfg['book_policy'])
     policy = json.loads(path.read_text())
     policy['policy']['omo_heat_advisory'] = advisory
     path.write_text(json.dumps(policy))
     set_role(t, 'omo')
-    reply = (j(P.paper_order(t, 'a', **PLAN)) if seat_call else
-             P.host_order(dict(t.cfg, office_db=str(t.db_path)), t.actor, 'a',
-                          dict(thesis='x', invalidation='y'), 'cyc-6', clock=lambda: NOW))
+    reply = P.host_order(dict(t.cfg, office_db=str(t.db_path)), t.actor, 'a',
+                         dict(thesis='x', invalidation='y'), 'cyc-6', clock=lambda: NOW)
     seal = json.loads(seals_rows(tmp_path)[0][1])
-    assert seal['inputs']['rug']['fomo']['score'] == score
-    heat_rule = next(r for r in seal['gate_results'] if r['id'] == 'crowd_heat')
-    if queued:
-        assert reply['state'] == 'queued'
-        warning, = reply['rules']
-        assert warning['pass'] is True and warning['heat'] == score
-        assert warning['detail'].startswith('would_block:')
-        assert heat_rule == dict(warning, rule='omo')
-    else:
-        assert reply['reason'] == 'omo_gate:crowd_heat'
-        assert heat_rule['pass'] is False
+    assert reply['state'] == 'queued'
+    assert all(r['id'] != 'crowd_heat' for r in seal['gate_results'])

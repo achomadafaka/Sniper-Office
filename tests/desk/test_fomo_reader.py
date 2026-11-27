@@ -127,7 +127,7 @@ def test_host_score_shares_cache_without_requiring_a_prior_seal(tmp_path):
     r = F.Reader(env, store, request=request, clock=lambda: AT, timer=lambda: AT)
     score, fetched_at, reason = r.score_for_order(MINT, AT)
     assert score is not None and fetched_at == AT and reason is None
-    assert r.score_for_pipeline(MINT, AT) == (52, AT, None)
+    assert r.theses_for_evidence(MINT, AT)['limited'] is True
     assert r.read(MINT, ACTOR, EPOCH, AT)['reason'] == 'rug_evidence_unavailable'
     add_seal(store)
     assert r.read(MINT, ACTOR, EPOCH, AT)['theses'][0]['pnl_pct'] == 10 and len(calls) == 2

@@ -16,8 +16,7 @@ import sqlite3
 import time
 
 from .omo_prompt import SYSTEM
-from . import omo_chart, omo_dossiers, omo_events, omo_misses, omo_stalks, omo_summary
-from ..desk import fomo_reader as FR
+from . import omo_chart, omo_dossiers, omo_events, omo_misses, omo_stalks, omo_summary, omo_theses
 
 BOOK = 'omo-1'
 MODEL = 'claude-opus-5-5'
@@ -31,7 +30,7 @@ PREVIEW_LIMIT = 16
 LOG = logging.getLogger(__name__)
 JSON_FENCE = re.compile(r'\A```(?:json)?\s*(.*?)\s*```\Z', re.IGNORECASE | re.DOTALL)
 RETRY_FORMAT = ('\n\nOutput exactly one complete JSON object and nothing else. No Markdown fences. '
-                'Use a verdicts array, the exact supplied model labels, and a numeric fomo field.')
+                'Use a verdicts array and the exact supplied model labels.')
 
 
 def _json(value):
@@ -127,8 +126,6 @@ def _parse(raw, candidates, *, stalk=False):
     labels = {entry['model_symbol']: entry for entry in candidates}
     verdicts, seen = [], set()
     fomo = _number(doc.get('fomo'), 0, 100)
-    if fomo is None and not single:
-        raise ValueError('invalid_model_fomo')
     for row in rows[:32]:
         if not isinstance(row, dict):
             continue
@@ -185,7 +182,7 @@ def _parse_failure(raw, exc):
     fragment = text if len(text) <= 480 else text[:240] + '\n…\n' + text[-240:]
     shape = re.sub(r'[^{}\[\]:,"`\s]+', 'x', fragment)
     codes = {'empty_model_text', 'model_text_too_large', 'model_json_not_object', 'missing_verdicts_array',
-             'invalid_model_fomo', 'stalk_verdict_unbound', 'non_finite_json'}
+             'stalk_verdict_unbound', 'non_finite_json'}
     reason = 'json_syntax' if isinstance(exc, json.JSONDecodeError) else (
         str(exc) if str(exc) in codes else 'model_shape_invalid')
     return dict(reason=reason, chars=len(text), offset=exc.pos if isinstance(exc, json.JSONDecodeError) else None,
@@ -234,19 +231,6 @@ def _known_count(block, key):
 FLOW_WINDOW_S = 3600
 
 
-def _heat(theses, now):
-    """Pipeline (omo-pipeline-crowdheat-v1) and weighted (fomo_reader.heat_score) heat from the same board read."""
-    if theses.get('state') != 'known':
-        reason = theses.get('reason') or 'fomo_theses_absent'
-        return dict(pipeline=None, weighted=None, reason=reason)
-    rows = theses.get('theses') or []
-    total = theses.get('thesis_total')
-    total = total if type(total) is int else len(rows)
-    weighted = FR.heat_score(FR.heat_inputs(rows, now))
-    return dict(pipeline=min(100, 20 + 8 * total), weighted=weighted,
-                reason=None if weighted is not None else 'weighted_inputs_incomplete')
-
-
 def trader_flow(j7_db, candidates, now):
     """Followed-trader buys and sells per (network, mint) in the FLOW_WINDOW_S before now; None when unreadable."""
     if not j7_db:
@@ -273,25 +257,25 @@ def _flow_key(mint):
 
 
 def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
-    """Per candidate: which evidence actually reached the model this cycle, and heat computed at decision time."""
+    """Per-candidate evidence collected for the model, including decision-time thesis facts."""
     with_dossier = {(d['network'], d['mint']) for d in dossiers}
     receipts = []
     for index, row in enumerate(candidates):
         theses = (row.get('market') or {}).get('fomo_theses')
         theses = theses if isinstance(theses, dict) else {}
+        facts = omo_theses.facts(theses, now)
         traders = row.get('traders')
-        heat = _heat(theses, now) if now is not None else dict(pipeline=None, weighted=None, reason='clock_unavailable')
         block = None if flow is None else flow.get((row['network'], _flow_key(row['mint'])))
-        heat['flow_60m'] = (dict(block, reason=None) if block is not None else
-                            dict(buys=None, buy_usd=None, sells=None, sell_usd=None, reason='j7_unavailable'))
+        flow_60m = (dict(block, reason=None) if block is not None else
+                    dict(buys=None, buy_usd=None, sells=None, sell_usd=None, reason='j7_unavailable'))
         receipts.append(dict(
             symbol=row.get('symbol'), network=row['network'], mint=row['mint'],
-            fomo_theses=dict(state=theses.get('state', 'absent'), count=_known_count(theses, 'theses'),
-                             reason=theses.get('reason')),
+            fomo_theses=dict(state=facts['state'], count=facts.get('sample_size'), reason=facts['reason']),
+            thesis_facts=facts, flow_60m=flow_60m,
             traders=len(traders) if isinstance(traders, list) else None,
             story_matches=_known_count(row.get('story_matches'), 'items'),
             research=bool(row.get('research')), web=bool(row.get('web')),
-            dossier=omo_dossiers._identity(row) in with_dossier, heat=heat,
+            dossier=omo_dossiers._identity(row) in with_dossier,
             chart=(charts or {}).get(index) or dict(state='unavailable', reason='chart_not_attempted')))
     return receipts
 
@@ -336,8 +320,7 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
                                      for candidate in candidates[:PREVIEW_LIMIT]]
         doc['candidate_observations'] = [
             dict(symbol=row['symbol'], network=row['network'], mint=row['mint'], pool=row.get('pool'),
-                 **omo_dossiers.observation(row.get('market') or {}),
-                 **({'crowd_heat': (row.get('market') or {}).get('crowd_heat')} if stalk else {}))
+                 **omo_dossiers.observation(row.get('market') or {}))
             for row in candidates
         ]
         doc['thinking_at'] = clock()
@@ -346,6 +329,8 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
                                              else ([], {i: dict(state='unavailable', reason='no_model_call') for i in range(len(candidates))}))
         doc['evidence_receipts'] = evidence_receipts(candidates, package['coin_dossiers'], doc['thinking_at'],
                                                      trader_flow(j7_db, candidates, doc['thinking_at']), chart_receipts)
+        for row, receipt in zip(candidates, doc['evidence_receipts']):
+            row.setdefault('market', {})['thesis_facts'] = receipt['thesis_facts']
         _save(conn, doc)
         if failure := _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             doc.update(state='unknown', reason=failure)

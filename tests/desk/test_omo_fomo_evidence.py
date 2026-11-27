@@ -10,8 +10,11 @@ def test_gather_reads_fomo_for_every_candidate_even_with_missing_market(tmp_path
     runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0))
     monkeypatch.setattr(runtime, '_seat', object)
     monkeypatch.setattr(R.P, 'book_view', lambda seat: R.P.out(dict(state='known')))
-    monkeypatch.setattr(R.watch, 'sheet', lambda *a, **kw: dict(
-        state='observed', crowd_heat=dict(score=None, reason='rug_rail:liquidity_usd')))
+    def sheet(*args, fomo, **kwargs):
+        assert fomo is None
+        return dict(state='observed')
+
+    monkeypatch.setattr(R.watch, 'sheet', sheet)
     mints = ['0x' + format(i + 1, '040x') for i in range(6)]
     signals = [dict(signal_id=f's{i}', chain='base', token=mint, symbol=f'J{i}', side='buy', tier='tracked',
                     handle=None, usd=None, pnl_pct=None, holding_usd=None, recv_at=1000, text=None, trader_stats=None)
@@ -36,4 +39,4 @@ def test_gather_reads_fomo_for_every_candidate_even_with_missing_market(tmp_path
     assert calls == mints + [mints[-1]]
     assert sleeps == [1]
     assert all(c['market']['fomo_theses']['thesis_total'] == 1 for c in candidates)
-    assert candidates[0]['market']['crowd_heat']['reason'] == 'rug_rail:liquidity_usd'
+    assert all('crowd_heat' not in c['market'] for c in candidates)

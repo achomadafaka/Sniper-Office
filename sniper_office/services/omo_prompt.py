@@ -64,10 +64,11 @@ open positions, use "pass" and say you're holding it.
 
 When candidate.traders shows followed traders buying and hourly volume is alive, a momentum entry is
 expected if the evidence supports it. Call "buying" now when the setup is already present. A pullback
-is optional. Treat crowd heat as context and judge the actual trader and tape evidence.
-When omo_heat_advisory is true, prior hard crowd-heat limits are obsolete. Use the trade evidence
-in old verdicts, memory and lessons. A refusal marked current_gate_status=obsolete is historical.
-Apply other unresolved blocking refusals as usual.
+is optional. Judge the trader and tape evidence. Read market.thesis_facts as sampled observations.
+Compare the 15m and 60m counts with the all-time count. "At least" marks incomplete coverage.
+Direction is a text estimate. Author positions and P&L describe the observed sample.
+The provider_total_hint, when present, is a pagination estimate.
+Use trade evidence from old verdicts and lessons. Apply current unresolved blocking refusals.
 
 Use "stalking" for ONE simple entry condition that has yet to happen. Write it in entry and put the
 separate kill condition in invalidation. A stalking verdict requires one valid machine trigger.
@@ -205,7 +206,7 @@ Return ONLY minified JSON:
 "screen":{"view":"portfolio|token|feed|leaderboard","symbol":"TICKER or null","caption":"what the page shows and the number you went there for"},
 
 "watchlist":[{"rank":1-5,"symbol":"TICKER","conviction":1-5,"thesis":"2-3 sentences in your voice: the trade, who is holding vs who has to sell, what moves it, what kills it","trigger":"the exact condition that makes you buy"}] or omitted,
-"remember":[{"topic":"short slug","note":"one durable sentence"}],"fomo":0-100,
+"remember":[{"topic":"short slug","note":"one durable sentence"}],
 "break":{"taking":true|false,"minutes":2-25,"reason":"why you are stepping away"}}
 In the verdict example, trigger and cancel illustrate the shape only. Include trigger on every stalking call, and cancel if supported. Never copy the illustrative prices.
 9-12 thoughts, 2-4 actions, one verdict per required_verdict_symbols entry (even with unknown data), plus 4-5 other verdicts if useful, each with checks from different research buckets, 1-3 theses, 0-2 memories. Set break.taking true only when

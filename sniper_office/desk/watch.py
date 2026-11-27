@@ -2,7 +2,6 @@
 from contextlib import closing
 import json
 import sqlite3
-import time
 
 from ..markets.common import txn
 from . import chains as CH, cluster_watch as CW, feed as F, fomo_reader as FR, market as M, paper as P
@@ -90,7 +89,7 @@ def _recent_holders(desk, network, mint, pool, now):
     return {}
 
 
-def sheet(seat, network, mint, now, *, pool=None, include_theses=False, pipeline_heat=False):
+def sheet(seat, network, mint, now, *, pool=None, fomo='heat'):
     """Read a pair and its current rail inputs. An explicit pool pins the read to a ticket."""
     cfg = seat.cfg
     desk = P.path_of(seat, 'desk_db')
@@ -120,7 +119,8 @@ def sheet(seat, network, mint, now, *, pool=None, include_theses=False, pipeline
         return dict(state='unknown', reason=why or 'pool_identity_unknown', network=network, mint=mint, pool=pool,
                     checked_at=now, market_fetched_at=None, liquidity_usd=None,
                     holders=None, top10_pct=None, pool_share_pct=None, flow=None,
-                    crowd_heat=dict(score=None, reason='market_unknown'))
+                    **({'crowd_heat': dict(score=None, reason='market_unknown')} if fomo == 'heat' else {}),
+                    **({'fomo_theses': dict(state='unknown', reason='market_unknown')} if fomo == 'theses' else {}))
     pool, market, checks = evidence['pool'], evidence['market'], evidence['checks']
     now = max(now, market['fetched_at'])
     presence = F.public_presence(market, mint, network, net=M.net())
@@ -133,26 +133,17 @@ def sheet(seat, network, mint, now, *, pool=None, include_theses=False, pipeline
     rails = policy.get('rug_rails')
     score, fetched_at, reason = None, None, 'rug_policy_unavailable'
     board = None
-    if isinstance(rails, dict):
+    if fomo is not None and isinstance(rails, dict):
         advisory = policy.get('rug_rails_advisory')
         refusal = rug_refusal(rails, numbers, advisory if isinstance(advisory, list) else ())
         if refusal:
             reason = refusal[0]
         else:
             reader = FR.reader_for_config(cfg)
-            if reader and include_theses:
+            if reader and fomo == 'theses':
                 board = reader.theses_for_order(mint, now, network=network)
-                retry = board.get('retry_after_s')
-                if board.get('reason') == 'rate_limited' and type(retry) in (int, float) and 0 < retry <= 10:
-                    time.sleep(retry)
-                    board = reader.theses_for_order(mint, now, network=network)
-                if board['state'] == 'known':
-                    score, fetched_at, reason = reader.score_for_pipeline(mint, now, network=network)
-                else:
-                    reason = board['reason']
             elif reader:
-                read = reader.score_for_pipeline if pipeline_heat else reader.score_for_order
-                score, fetched_at, reason = read(mint, now, network=network)
+                score, fetched_at, reason = reader.score_for_order(mint, now, network=network)
             else:
                 reason = 'reader_unavailable'
     return dict(state='observed', network=network, mint=mint, pool=pool, checked_at=now,
@@ -166,8 +157,8 @@ def sheet(seat, network, mint, now, *, pool=None, include_theses=False, pipeline
                 concentration_at=checks['holders'].get('concentration_at', checks['holders'].get('at')),
                 rug_numbers=numbers, omo_inputs=inputs,
                 flow=dict(txns=market.get('txns'), volume_usd=market.get('volume_usd')),
-                crowd_heat=dict(score=score, fetched_at=fetched_at, reason=reason),
-                **({'fomo_theses': board or dict(state='unknown', reason=reason)} if include_theses else {}))
+                **({'crowd_heat': dict(score=score, fetched_at=fetched_at, reason=reason)} if fomo == 'heat' else {}),
+                **({'fomo_theses': board or dict(state='unknown', reason=reason)} if fomo == 'theses' else {}))
 
 
 def fresh_sheet(tools, mint, network, pool=None):

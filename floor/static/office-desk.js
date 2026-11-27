@@ -203,7 +203,6 @@
         badges.append(badge);
       }
       badges.append(el('span', Number.isInteger(row.today.orders) ? row.today.orders + ' orders today' : 'Orders today unavailable', 'od-output-badge'),
-        el('span', Number.isFinite(row.heat) ? 'Fomo ' + row.heat + '/100' : 'Fomo unavailable', 'od-output-badge'),
         el('span', Number.isFinite(row.costToday) ? amount(row.costToday, 6) + ' cost today (UTC)' : 'Cost today unavailable', 'od-output-badge'));
       return badges;
     }
@@ -418,19 +417,11 @@
       card.append(el('span', null, 'od-omo-latest-cycle'));
       if (!latestOmoCycle && activeRoles().has('omo')) {
         const omo = data.desk_now?.seats.find(seat => seat.role === 'omo')?.omo;
-        const heat = el('span', 'Fomo heat ' + (Number.isFinite(omo?.fomo_heat) ? omo.fomo_heat : 'unavailable'), 'od-pnl-note');
-        if (Number.isFinite(omo?.fomo_heat)) {
-          const gauge = el('meter', null, 'od-heat-gauge');
-          gauge.max = 100;
-          gauge.value = omo.fomo_heat;
-          gauge.setAttribute('aria-label', 'Fomo heat out of 100');
-          heat.append('/100', gauge, ' ', floorTime(omo.fomo_heat_at));
-        }
         const names = Array.isArray(omo?.shortlist) ? omo.shortlist.slice(0, 3)
           .map(row => clean(typeof row === 'string' ? row : row?.symbol ?? row?.ticker ?? row?.name ?? row?.mint)).filter(Boolean) : null;
         const shortlist = el('span', 'Shortlist ' + (names?.length ? names.join(' · ') : names ? 'empty' : 'unavailable'), 'od-pnl-note');
-        heat.dataset.legacyOmo = shortlist.dataset.legacyOmo = '';
-        card.append(heat, shortlist);
+        shortlist.dataset.legacyOmo = '';
+        card.append(shortlist);
       }
       card.append(el('span', null, 'od-latest-seal'));
     }
@@ -521,10 +512,11 @@
     line('Exit plan', plan?.exit_plan);
     line('Entry reason', body?.request?.reason);
     if (!body) line('Decision record', 'Unavailable');
-    if (Array.isArray(body?.gate_results) && body.gate_results.length) {
+    const visibleGates = cycleRows(body?.gate_results).filter(gate => gate.id !== 'crowd_heat');
+    if (visibleGates.length) {
       entry.append(el('h4', 'Gate results'));
       const gates = el('ul');
-      for (const gate of body.gate_results) {
+      for (const gate of visibleGates) {
         const result = gate.pass === true ? 'Pass' : gate.pass === false ? 'Fail' : 'Unavailable';
         gates.append(el('li', [read(gate.id) || 'Gate', result, read(gate.detail)].filter(Boolean).join(' · ')));
       }
@@ -554,7 +546,7 @@
     const outcome = row.outcome;
     const disposition = outcome?.state === 'known' ? read(outcome.outcome)
       : ({pending: 'Pending', not_queued: 'Not queued', absent: 'No outcome recorded'})[outcome?.state];
-    line('Outcome', [disposition || 'Unavailable', read(outcome?.reason),
+    line('Outcome', [disposition || 'Unavailable', read(visibleOmoReason(outcome?.reason)),
       Number.isFinite(outcome?.at) ? localClock(outcome.at) : ''].filter(Boolean).join(' · '));
 
     const fomo = row.fomo;
@@ -600,7 +592,7 @@
       : [cycle?.state === 'running' ? 'Screening candidates.' : cycle?.state === 'completed' ? 'No verdicts this cycle.' : 'Cycle unavailable.'];
     return {role: 'omo', pipeline: true, status: cycle?.state === 'running' ? 'working' : 'idle',
       pipelineLabel: cycle?.state === 'running' ? 'Working' : ['completed', 'aborted'].includes(cycle?.state) ? 'Idle · next on event' : 'Cycle unavailable',
-      last_activity_at: cycle?.completed_at ?? cycle?.at, heat: completed?.fomo,
+      last_activity_at: cycle?.completed_at ?? cycle?.at,
       today: {orders: today?.state === 'known' ? today.orders_queued : null},
       costToday: today?.state === 'known' && today.cost_state === 'known' ? today.cost_usd : null, actions};
   }
@@ -685,18 +677,7 @@
     }
     if (!cards.length) tape.append(el('p', running ? 'Waiting for the market screen.' : 'No verdicts in the latest completed cycle.'));
     const side = el('div', null, 'od-omo-side');
-    const heat = Number.isFinite(output?.fomo) ? Math.max(0, Math.min(100, output.fomo)) : null;
-    const gauge = el('div', null, 'od-omo-heat');
-    gauge.append(el('strong', heat === null ? 'Crowd heat unavailable' : 'Crowd heat ' + heat + '/100'));
-    const track = el('div', null, 'od-omo-heat-track');
-    track.setAttribute('aria-hidden', 'true');
-    if (heat !== null) {
-      const needle = el('i');
-      needle.style.left = heat + '%';
-      track.append(needle);
-    }
-    gauge.append(track, el('span', '25–90 entry band'));
-    side.append(gauge, omoJar);
+    side.append(omoJar);
     if (watch.childElementCount > 1) side.append(watch);
     omoTheater.replaceChildren(banner, sources, tape, side);
     omoTheater.classList.add('od-omo-animate');
@@ -711,6 +692,9 @@
     if (page?.state !== 'known' || page.book_id !== 'omo-1' || !Array.isArray(page.cycles)) throw new Error('Omo cycles unavailable');
     return page;
   }
+  function visibleOmoReason(reason) {
+    return ['omo_gate:crowd_heat', 'repeated_gate_refusal:crowd_heat'].includes(reason) ? '' : reason;
+  }
   function stalkSummary(rows, now) {
     const active = cycleRows(rows).filter(row => Number.isFinite(row?.expires_at) && row.expires_at > now);
     if (!active.length) return null;
@@ -720,7 +704,7 @@
       const time = el('span');
       time.dataset.stalkUntil = row.expires_at;
       const record = el('span', null, 'od-pnl-note');
-      const check = [humanValue(row.last_status), clean(row.last_reason)].filter(Boolean).join(' · ');
+      const check = [humanValue(row.last_status), clean(visibleOmoReason(row.last_reason))].filter(Boolean).join(' · ');
       record.append(el('strong', [cycleToken(row), clean(row.network)].filter(Boolean).join(' · ')), ' · ', time,
         el('span', 'Entry ' + (clean(row.entry) || 'condition unavailable'), 'od-pnl-note'),
         el('span', row.last_status || row.last_reason ? 'Last check ' + check : 'Awaiting first check', 'od-pnl-note'),
@@ -738,17 +722,6 @@
       details.push(el('span', 'Normal cycle ' + cycle.id + ' · Candidates: ' +
         sources.map(([key, label]) => label + ' ' + (counts[key] ?? 0)).join(' · ')));
     }
-    const verdicts = cycleRows(cycle?.verdicts);
-    for (const order of cycleRows(cycle?.orders)) {
-      const warnings = cycleRows(order.rules).filter(rule => rule.id === 'crowd_heat' && rule.pass === true &&
-        clean(rule.detail).startsWith('would_block:'));
-      if (!warnings.length) continue;
-      const coin = verdicts.find(row => row.network === order.network && row.mint === order.mint) ?? order;
-      for (const warning of warnings) {
-        const heat = Number.isFinite(warning.heat) ? warning.heat + '/100' : 'unknown';
-        details.push(el('span', cycleToken(coin) + ' · Crowd heat ' + heat + ' · Would block', 'od-pnl-note'));
-      }
-    }
     const receipts = cycleRows(cycle?.evidence_receipts);
     if (receipts.length) {
       const disclosure = el('details');
@@ -758,9 +731,14 @@
         const reason = clean(theses?.reason);
         const fomo = theses?.state === 'known' ? count(theses.count) :
           (theses?.state || 'unknown') + (reason ? ' (' + reason + ')' : '');
+        const facts = row.thesis_facts;
+        const observed = value => typeof value === 'string' ? value : count(value);
+        const thesisSummary = facts?.state === 'known' ?
+          'FOMO theses 15m ' + observed(facts.theses_15m) + ' / 60m ' + observed(facts.theses_60m) +
+          ' / all-time ' + observed(facts.theses_all_time) : 'FOMO theses ' + fomo;
         const included = [['research', 'Research'], ['web', 'Web'], ['dossier', 'Dossier']]
           .filter(([key]) => row[key]).map(([, label]) => label);
-        return el('p', [cycleToken(row), clean(row.network), 'FOMO theses ' + fomo, 'Traders ' + count(row.traders),
+        return el('p', [cycleToken(row), clean(row.network), thesisSummary, 'Traders ' + count(row.traders),
           'Story matches ' + count(row.story_matches), 'Included: ' + (included.join(', ') || 'none of Research, Web, Dossier')]
           .filter(Boolean).join(' · '), 'od-pnl-note');
       }));
@@ -786,14 +764,11 @@
         const count = verdicts.filter(v => cycleVerdictLabel(v) === label).length;
         return count ? liveChip(count + ' ' + label.toLowerCase(), tone) : null;
       }).filter(Boolean);
-      const heat = Number.isFinite(completed?.fomo) ? 'Fomo ' + completed.fomo + '/100' : verdicts.filter(v => Number.isFinite(v.fomo)).slice(0, 3)
-        .map(v => cycleToken(v) + ' ' + v.fomo + '/100').join(' · ');
       const evidenceOpen = slot.querySelector('details')?.open ?? false;
       slot.replaceChildren(
         el('span', 'Cycle ' + cycle.id + ' · ' + cycleState(cycle)),
         el('span', completed ? 'Last completed: ' + cycleScreen(completed) + ' · ' + orders.length + ' order decisions' : 'No completed cycle'),
         el('span', null, 'od-omo-verdicts'),
-        el('span', heat ? (Number.isFinite(completed?.fomo) ? heat : 'Fomo ' + heat) : 'Fomo unavailable'),
         el('span', (clean(completed?.model ?? cycle.model) || 'Model unavailable') + ' · ' + (completed ? cycleCost(completed) : 'Cost unavailable')),
         age,
         ...omoCycleDiagnostics(normalOmoCycle),
@@ -834,7 +809,6 @@
       floorTime(cycle.completed_at ?? cycle.at, cycle.completed_at ? 'Completed' : 'Started'));
     box.append(summary, el('p', [cycleScreen(cycle), clean(cycle.model) || 'Model unavailable', cycleCost(cycle)].join(' · ')));
     if (clean(cycle.reason)) box.append(el('p', clean(cycle.reason)));
-    if (Number.isFinite(cycle.fomo)) box.append(el('p', 'Fomo ' + cycle.fomo + '/100'));
     const triggers = cycleRows(cycle.triggers);
     if (triggers.length) {
       box.append(el('h5', 'Triggers'));
@@ -851,8 +825,7 @@
     if (!verdicts.length) box.append(el('p', 'No verdicts recorded.'));
     for (const verdict of verdicts) {
       const record = el('div', null, 'od-omo-record');
-      record.append(el('strong', [cycleToken(verdict), clean(verdict.network), cycleVerdictLabel(verdict),
-        Number.isFinite(verdict.fomo) ? 'Fomo ' + verdict.fomo + '/100' : 'Fomo unavailable'].filter(Boolean).join(' · ')));
+      record.append(el('strong', [cycleToken(verdict), clean(verdict.network), cycleVerdictLabel(verdict)].filter(Boolean).join(' · ')));
       for (const [label, text] of [['Reason', verdict.reason], ['Entry', verdict.entry], ['Invalidation', verdict.invalidation]]) {
         if (clean(text)) record.append(el('p', label + ' ' + clean(text)));
       }
@@ -870,7 +843,8 @@
     for (const order of orders) {
       const identity = verdicts.find(v => v.network === order.network && v.mint === order.mint);
       box.append(el('p', [cycleToken(identity ?? order), clean(order.network), humanValue(order.state) || 'State unavailable',
-        humanValue(order.reason), order.request_id ? 'Request ' + clean(order.request_id) : ''].filter(Boolean).join(' · ')));
+        humanValue(visibleOmoReason(order.reason)),
+        order.request_id ? 'Request ' + clean(order.request_id) : ''].filter(Boolean).join(' · ')));
     }
     return box;
   }
@@ -1502,7 +1476,7 @@
         Number.isFinite(row.holder_count) ? row.holder_count.toLocaleString() + ' holders' : '', floorTime(row.holder_count_at, 'Holder read'),
         decision?.seat === 'omo' ? liveChip(decision.decision === 'ordered' ? 'omo ordered' : 'omo skipped',
           decision.decision === 'ordered' ? 'good' : 'bad') : '',
-        decision?.seat === 'omo' ? humanValue(decision.reason) : '', floorTime(at, 'Ticket'));
+        decision?.seat === 'omo' ? humanValue(visibleOmoReason(decision.reason)) : '', floorTime(at, 'Ticket'));
     }, 'No scanner tickets recorded.');
   }
   function copyBoard() {
@@ -1516,7 +1490,7 @@
         liveChip(humanValue(signal.side) || 'Side unavailable'), amtLabel(signal.usd, 'signal'),
         verdict ? liveChip(verdict === 'ordered' ? 'omo chose copy' : 'omo skipped', verdict === 'ordered' ? 'good' : 'bad')
           : decision ? 'No omo decision recorded' : 'omo decision unavailable',
-        verdict ? humanValue(decision.reason) : '', floorTime(signal.recv_at));
+        verdict ? humanValue(visibleOmoReason(decision.reason)) : '', floorTime(signal.recv_at));
     }, 'No recent buy signals.');
   }
   const amtLabel = (amountUsd, label) => Number.isFinite(amountUsd) ? amount(amountUsd, 0) + ' ' + label : '';

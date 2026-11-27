@@ -7,7 +7,7 @@ import pytest
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='Node required for floor renderer test')
-def test_omo_cycle_diagnostics_preserve_counts_and_show_each_advisory():
+def test_omo_cycle_diagnostics_show_thesis_facts_and_omit_legacy_heat():
     script = (Path(__file__).resolve().parents[2] / 'floor/static/office-desk.js').read_text()
     start = script.index('  function omoCycleDiagnostics(')
     end = script.index('  function paintLatestOmoCycle(', start)
@@ -31,6 +31,7 @@ const cycle = {id: 19, candidate_source_counts: {
 orders: [{network: 'sol', mint: 'abc', rules: warnings}, {network: 'base', mint: 'def'}],
 evidence_receipts: [
   {network: 'sol', symbol: 'COIN', fomo_theses: {state: 'known', count: 0},
+   thesis_facts: {state: 'known', theses_15m: 0, theses_60m: 'at least 2', theses_all_time: 'at least 12'},
    traders: 3, story_matches: 0, research: true, web: false, dossier: true},
   {network: 'base', symbol: 'OTHER', fomo_theses: {state: 'refused', count: null, reason: 'rate limited'},
    traders: null, story_matches: null, research: false, web: true, dossier: false}
@@ -40,11 +41,9 @@ console.log(JSON.stringify([omoCycleDiagnostics(cycle), omoCycleDiagnostics({id:
     rendered, legacy = json.loads(subprocess.check_output(['node', '-e', js], text=True))
     assert rendered == [
         'Normal cycle 19 · Candidates: J7 armed 2 · J7 watch 1 · J7 tracked 5 · Screen 4 · Trigger 2 · Scanner 3',
-        'COIN · Crowd heat 100/100 · Would block',
-        'COIN · Crowd heat unknown · Would block',
         {'rows': [
             'Evidence by coin (2)',
-            'COIN · sol · FOMO theses 0 · Traders 3 · Story matches 0 · Included: Research, Dossier',
+            'COIN · sol · FOMO theses 15m 0 / 60m at least 2 / all-time at least 12 · Traders 3 · Story matches 0 · Included: Research, Dossier',
             'OTHER · base · FOMO theses refused (rate limited) · Traders unknown · Story matches unknown · Included: Web',
         ]},
     ]

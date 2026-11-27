@@ -603,7 +603,7 @@ def _omo_book_rules(tools, mint, policy):
 
 
 HOLDER_COUNT_MAX_AGE_S = 90.
-OMO_ZERO = dict(liquidity_usd=0., vol1h_usd=0., buys1h=0., sells1h=0., chg1h_pct=0., age_h=0., socials=[], has_site=False, fomo=0.)   # the original pipeline's `?? 0` defaults
+OMO_ZERO = dict(liquidity_usd=0., vol1h_usd=0., buys1h=0., sells1h=0., chg1h_pct=0., age_h=0., socials=[], has_site=False)   # the original pipeline's `?? 0` defaults
 
 
 def _rug_gate(tools, rails, inputs_json, chain, mint, pool, advisory=()):
@@ -724,9 +724,9 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     rug, rug_seen = (policy or {}).get('rug_rails'), None
     if path_of(tools, 'book_policy') and policy is None:
         return unknown('book_policy_unknown')
-    heat_warnings = []
     sealed = omo_active(policy, _now(tools) or tools.clock())
-    if isinstance(getattr(tools, 'host_detail', None), dict):   # a pipeline order needs the whole protocol in this same policy read: rug rails, the omo gate and an active seal
+    pipeline = isinstance(getattr(tools, 'host_detail', None), dict)
+    if pipeline:   # a pipeline order needs the whole protocol in this same policy read: rug rails, the omo gate and an active seal
         o = (policy or {}).get('omo')
         if not (isinstance(rug, dict) and sealed and isinstance(o, dict) and o.get('gate') is True):
             return refused('pipeline_requires_omo_protocol', rug_rails=isinstance(rug, dict), seal=sealed, gate=isinstance(o, dict) and o.get('gate') is True)
@@ -743,14 +743,11 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
             return refused(hit[0], **hit[1])
         o = (policy or {}).get('omo')
         if isinstance(o, dict) and o.get('gate') is True and type(o.get('since')) in (int, float) and (_now(tools) or tools.clock()) >= o['since']:   # omo's fixed entry rules, after the rug rails
-            net = network_id or 'solana'
-            reader = FR.reader_for_config(tools.cfg)   # host-computed crowd heat, read only after the rug rails passed; the seat never supplies it
-            pipeline = isinstance(getattr(tools, 'host_detail', None), dict)   # the omo pipeline takes the original's crowd-heat arithmetic; seats keep the Office score
-            formula = 'omo-pipeline-crowdheat-v1' if pipeline else 'office-crowdheat'
-            read = (reader.score_for_pipeline if pipeline else reader.score_for_order) if reader is not None else None
-            heat, heat_at, heat_why = read(mint, _now(tools) or tools.clock(), network=net) if read is not None else (None, None, 'fomo_reader_unconfigured')
-            rug_seen = dict(rug_seen or {}, fomo=dict(score=heat, fetched_at=heat_at, reason=heat_why, formula=formula))
-            inputs = dict((rug_seen or {}).get('omo') or {}, fomo=heat)
+            reader = FR.reader_for_config(tools.cfg) if not pipeline else None
+            if reader is not None:   # Legacy seat evidence only. Entry rules do not use it.
+                heat, heat_at, heat_why = reader.score_for_order(mint, _now(tools) or tools.clock(), network=network_id or 'solana')
+                rug_seen = dict(rug_seen or {}, fomo=dict(score=heat, fetched_at=heat_at, reason=heat_why, formula='office-crowdheat'))
+            inputs = dict((rug_seen or {}).get('omo') or {})
             defaulted = []
             if pipeline:   # the omo pipeline follows the original: a missing input reads as 0 (no links as none), recorded as defaulted:<field>
                 for k, zero in OMO_ZERO.items():
@@ -759,13 +756,6 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
                         defaulted.append(k)
             rules = OMO.entry_rules(inputs) + _omo_book_rules(tools, mint, policy)
             gate_results += [{'id': 'omo_input', 'pass': True, 'detail': 'defaulted:' + k} for k in defaulted]
-            if heat is None and heat_why == 'unsupported_network':   # fomo does not cover this chain: crowd heat is skipped and says so, instead of refusing every order here
-                rules = [dict(r, **{'pass': True, 'detail': 'not_applicable:' + net}) if r['id'] == 'crowd_heat' else r for r in rules]
-            elif pipeline and policy.get('omo_heat_advisory') is True:
-                for rule in rules:
-                    if rule['id'] == 'crowd_heat' and not rule['pass']:
-                        rule.update({'pass': True, 'detail': 'would_block:' + rule['detail'], 'heat': heat})
-                        heat_warnings.append(rule)
             gate_results += [dict(r, rule='omo') for r in rules]
             failed = next((r for r in rules if not r['pass']), None)
             if failed:
@@ -795,8 +785,7 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
         return unknown('seal_store_unavailable', why=str(exc))
     except sqlite3.IntegrityError:
         return out(dict(state='duplicate', reason='coin_already_requested'), False)
-    return out(dict(state='queued', request_id=request_id, order_id=None, filled=False, note=NOT_FILLED,
-                    **({'rules': heat_warnings} if heat_warnings else {})))
+    return out(dict(state='queued', request_id=request_id, order_id=None, filled=False, note=NOT_FILLED))
 
 
 def paper_exit(tools, order_id, reason):
@@ -834,7 +823,7 @@ class _HostSeat:
 
 
 def host_order(cfg, actor, ticket_id, verdict, cycle_id, *, clock=None):
-    """The omo pipeline's one order path (host side): paper_order for the omo seat's roster row, so every rail, the omo gate, crowd heat (host-read), the seal and the
+    """The omo pipeline's one order path (host side): paper_order for the omo seat's roster row, so every rail, the omo gate, the seal and the
     queue are the seat path's own. The model's verdict supplies the plan text only; its fomo number is recorded as commentary (pipeline.model_fomo) and never gates.
     Returns paper_order's result dict."""
     import time as _time

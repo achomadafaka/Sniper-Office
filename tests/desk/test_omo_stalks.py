@@ -2,6 +2,8 @@ from contextlib import closing
 import json
 import sqlite3
 
+import pytest
+
 from sniper_office.services import omo_pipeline as P, omo_stalks as S
 
 
@@ -59,10 +61,11 @@ def test_recheck_reads_only_the_bound_pool_and_refuses_expired_buys(tmp_path, mo
     monkeypatch.setattr(runtime, '_seat', lambda: object())
     calls = []
 
-    def sheet(seat, network, mint, now, *, pool, pipeline_heat):
+    def sheet(seat, network, mint, now, *, pool, fomo):
         calls.append((network, mint, pool, now))
-        assert pipeline_heat
-        return dict(state='observed', pool=pool, price_usd=1.2, crowd_heat=dict(score=100, fetched_at=1199))
+        assert fomo == 'theses'
+        return dict(state='observed', pool=pool, price_usd=1.2,
+                    fomo_theses=dict(state='known', fetched_at=1199, theses=[]))
 
     monkeypatch.setattr(R.watch, 'sheet', sheet)
     refusal = dict(rule_id='crowd_heat', detail='host crowd heat 100', count=1)
@@ -70,8 +73,8 @@ def test_recheck_reads_only_the_bound_pool_and_refuses_expired_buys(tmp_path, mo
     assert calls == [(row['network'], row['mint'], row['pool'], 1200)]
     assert package['follow_up']['prior_verdict'] == row['prior_verdict']
     prompt = json.loads(R.bounded_prompt(package))
-    assert prompt['candidates'][0]['market']['crowd_heat']['score'] == 100
-    assert prompt['follow_up']['last_gate_refusal'] == refusal
+    assert 'crowd_heat' not in prompt['candidates'][0]['market']
+    assert prompt['follow_up']['last_gate_refusal'] == dict(refusal, current_gate_status='obsolete')
     candidate, = package['candidates']
     assert runtime.place(candidate, {}, 12) == dict(state='refused', reason='stalk_expired')
 
@@ -84,40 +87,45 @@ def test_repeated_gate_refusal_ends_stalk_and_keeps_both_receipts(tmp_path):
         S.sync(conn, 1000)
         stalk = S.due(conn, 1150)
         trigger = dict(kind='stalk', stalk_id=stalk['id'])
-        order = dict(state='refused', reason='omo_gate:crowd_heat',
-                     rules=[{'id': 'crowd_heat', 'pass': False, 'detail': 'host crowd heat 100 (range 25 to 90)'}])
+        order = dict(state='refused', reason='omo_gate:buy_pressure',
+                     rules=[{'id': 'buy_pressure', 'pass': False, 'detail': '1h buys 5, sells 8'}])
         for cycle_id, at in [(2, 1150), (3, 1300)]:
             insert(conn, cycle_id, at, triggers=[trigger], verdicts=[verdict(0, 'buying')], orders=[order])
             S.sync(conn, at)
             latest = P.recent(path)['cycles'][0]
             receipt = latest['stalk_updates'][0]['last_gate_refusal']
             assert (receipt['rule_id'], receipt['detail'], receipt['count'], receipt['cycle_id']) == (
-                'crowd_heat', order['rules'][0]['detail'], cycle_id - 1, cycle_id)
+                'buy_pressure', order['rules'][0]['detail'], cycle_id - 1, cycle_id)
         assert S.active(conn, 1300) == []
         assert latest['stalk_updates'][0]['last_status'] == 'pass'
-        assert latest['stalk_updates'][0]['last_reason'] == 'repeated_gate_refusal:crowd_heat'
+        assert latest['stalk_updates'][0]['last_reason'] == 'repeated_gate_refusal:buy_pressure'
         assert latest['verdicts'][0]['status'] == 'buying'
 
 
-def test_rollout_uses_existing_refusals_for_active_stalk(tmp_path):
+@pytest.mark.parametrize('rule,closed', [('buy_pressure', True), ('crowd_heat', False)])
+def test_rollout_restores_only_current_blocking_refusals(tmp_path, rule, closed):
     with closing(sqlite3.connect(tmp_path / 'journal.db')) as conn:
         conn.executescript(P.SCHEMA + S.SCHEMA)
         insert(conn, 1, 1000, verdicts=[verdict(0)])
         S.sync(conn, 1000)
         stalk = S.due(conn, 1150)
         trigger = dict(kind='stalk', stalk_id=stalk['id'])
-        order = dict(state='refused', reason='omo_gate:crowd_heat',
-                     rules=[{'id': 'crowd_heat', 'pass': False, 'detail': 'host crowd heat 100'}])
+        order = dict(state='refused', reason=f'omo_gate:{rule}',
+                     rules=[{'id': rule, 'pass': False, 'detail': 'historical refusal'}])
         insert(conn, 2, 1150, triggers=[trigger], orders=[order])
         insert(conn, 3, 1300, triggers=[trigger], orders=[order])
         with conn:
             conn.execute("UPDATE omo_stalk_state SET value=3 WHERE key='last_cycle'")
             conn.execute("UPDATE omo_stalks SET payload=json_remove(payload,'$.gate_refusals')")
         S.sync(conn, 1300)
-        assert S.active(conn, 1300) == []
         row = json.loads(conn.execute('SELECT payload FROM cycles WHERE id=3').fetchone()[0])
-        assert row['stalk_updates'][0]['last_gate_refusal']['count'] == 2
-        assert row['stalk_updates'][0]['last_status'] == 'pass'
+        assert row['orders'] == [order]
+        if closed:
+            assert S.active(conn, 1300) == []
+            assert row['stalk_updates'][0]['last_gate_refusal']['count'] == 2
+            assert row['stalk_updates'][0]['last_status'] == 'pass'
+        else:
+            assert len(S.active(conn, 1300)) == 1 and 'stalk_updates' not in row
 
 
 POOL = '0x' + 'f' * 40
