@@ -124,20 +124,33 @@ def holder_snapshot(rpc, mint, pool, start, through, now, *, network='bsc', max_
 
 EVM_PAIR = re.compile(r'0x[0-9a-fA-F]{40}\Z')
 LP_BURNED_MIN_PCT = 95.
+# Vetted Uniswap-V2-style factories. A pool's own LP numbers are trusted only after the factory confirms the pool is its pair,
+# because a fake "pair" contract can report any totalSupply and balances.
+V2_FACTORIES = {'bsc': '0xca143ce32fe78f1f7019d7d551a6402fc5350c73'}   # PancakeSwap V2
 
 
-def evm_lp_check(rpc, pool, at, *, network='bsc'):
+def evm_lp_check(rpc, pool, at, *, network='bsc', mint=None):
     """(pool_origin, lp) checks for an EVM DEX pool. The deployer seeds a plain V2 pair and keeps its LP tokens unless they
-    are burned, so every such pool is a creator pool and the LP passes only when >= 95% of the pair's LP supply sits at the
-    dead or zero address. A 32-byte pool id or a pool with no ERC-20 LP supply (V3/V4 positions) cannot be proven.
-    ponytail: burn-only proof; LP held by a third-party locker contract reads as unproven, add vetted locker addresses if they matter."""
+    are burned, so every such pool is a creator pool and the LP passes only when the pool is a vetted factory's pair for the
+    mint and >= 95% of its LP supply sits at the dead or zero address. Anything else (V3/V4 positions, an unvetted factory,
+    an unreadable pool) is unproven, which the scalp creator-pool gate refuses.
+    ponytail: burn-only proof at 'latest'; LP held by a third-party locker reads as unproven, add vetted lockers if they matter."""
     from .rugcheck import check
     origin = check('pass', 'creator_pool', f'{network}:dex_pair', at)
     src = f'{network}:pair_lp_supply'
-    if not isinstance(pool, str) or not EVM_PAIR.fullmatch(pool):
+    factory = V2_FACTORIES.get(network)
+    if not isinstance(pool, str) or not EVM_PAIR.fullmatch(pool) or not isinstance(mint, str) or not EVM_PAIR.fullmatch(mint):
         return origin, check('unknown', 'lp_position_unprovable', src, at)
-    call = lambda data: int(_hex(rpc('eth_call', [dict(to=pool, data=data), 'latest']), 32), 16)
+    if factory is None:
+        return origin, check('unknown', 'lp_factory_not_vetted', src, at)
+    word = lambda value: '0x' + _hex(value, 32)[-40:].lower()
+    read = lambda to, data: rpc('eth_call', [dict(to=to, data=data), 'latest'])
+    call = lambda data: int(_hex(read(pool, data), 32), 16)
     try:
+        t0, t1 = word(read(pool, '0x0dfe1681')), word(read(pool, '0xd21220a7'))
+        if (word(read(pool, '0xc45a0155')) != factory or mint.lower() not in (t0, t1)
+                or word(read(factory, '0xe6a43905' + t0[2:].rjust(64, '0') + t1[2:].rjust(64, '0'))) != pool.lower()):
+            return origin, check('unknown', 'lp_pool_not_factory_pair', src, at)
         total = call('0x18160ddd')
         burned = sum(call('0x70a08231' + a[2:].rjust(64, '0')) for a in (BURN, ZERO))
     except (ValueError, OSError, KeyError, TypeError, AttributeError):
@@ -250,7 +263,7 @@ class Scanner:
         else:
             if self.metadata_net is not None:
                 checks['sell_probe'] = evm_sell.probe(self.metadata_net, 'bsc', mint, pool, self.clock())
-            checks['pool_origin'], checks['lp'] = evm_lp_check(self.rpc, pool, self.clock())
+            checks['pool_origin'], checks['lp'] = evm_lp_check(self.rpc, pool, self.clock(), mint=mint)
             numbers = dict(rugrails.rug_numbers(evidence, market_cut, self.clock()), network='bsc')
             hit = rugrails.rug_refusal(self.rails, numbers)
             reason = hit[0] if hit else None

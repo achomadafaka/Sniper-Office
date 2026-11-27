@@ -70,7 +70,7 @@ def test_bsc_scan_publishes_reconciled_market_and_paper_pricer_matches_chain(tmp
         if method == 'eth_getLogs':
             assert params[0]['address'] == FOUR
             return [log()]
-        if method == 'eth_call':   # LP supply 1000, half at the dead and half at the zero address: burned
+        if method == 'eth_call':   # not a vetted factory pair: the LP reads as unproven, the hard filter is unchanged
             return '0x' + f'{1000 if params[0]["data"] == "0x18160ddd" else 500:064x}'
         raise AssertionError(method)
     monkeypatch.setattr(B, 'holder_snapshot', lambda *a: dict(holder_count=120, holder_count_at=now, top10_pct=15,
@@ -96,19 +96,31 @@ def test_bsc_scan_publishes_reconciled_market_and_paper_pricer_matches_chain(tmp
     assert quote['price_usd'] == .000025 and urls[0].endswith('/bsc/' + POOL)
 
 
-def test_evm_lp_check_passes_only_a_burned_v2_lp():
-    def rpc_for(total, dead, zero):
+def test_evm_lp_check_passes_only_a_burned_lp_on_a_vetted_factory_pair():
+    pool, mint, wbnb = '0x' + 'ab' * 20, '0x' + 'cd' * 20, '0x' + 'ef' * 20
+    factory = B.V2_FACTORIES['bsc']
+    word = lambda a: '0x' + a[2:].rjust(64, '0')
+    def rpc_for(total, dead, zero, *, pair_factory=factory, registered=pool):
         def rpc(method, params):
-            data = params[0]['data']
-            n = total if data == '0x18160ddd' else dead if data.endswith('dead') else zero
-            return '0x' + f'{n:064x}'
+            to, data = params[0]['to'], params[0]['data']
+            if to == factory:
+                return word(registered)                                    # getPair(token0, token1)
+            answers = {'0xc45a0155': word(pair_factory), '0x0dfe1681': word(mint), '0xd21220a7': word(wbnb),
+                       '0x18160ddd': '0x' + f'{total:064x}'}
+            if data in answers:
+                return answers[data]
+            return '0x' + f'{dead if data.endswith("dead") else zero:064x}'
         return rpc
-    pool = '0x' + 'ab' * 20
-    origin, lp = B.evm_lp_check(rpc_for(1000, 990, 1), pool, 1)
+    origin, lp = B.evm_lp_check(rpc_for(1000, 990, 1), pool, 1, mint=mint)
     assert origin['reason'] == 'creator_pool' and (lp['status'], lp['reason']) == ('pass', 'lp_burned')
-    _, lp = B.evm_lp_check(rpc_for(1000, 0, 1), pool, 1)            # deployer still holds the LP: the rug path
+    _, lp = B.evm_lp_check(rpc_for(1000, 0, 1), pool, 1, mint=mint)       # deployer still holds the LP: the rug path
     assert (lp['status'], lp['reason']) == ('unknown', 'lp_not_burned')
+    fake = '0x' + '99' * 20                                                 # a fake pair that reports a fully burned LP
+    assert B.evm_lp_check(rpc_for(1000, 1000, 0, pair_factory=fake), pool, 1, mint=mint)[1]['reason'] == 'lp_pool_not_factory_pair'
+    assert B.evm_lp_check(rpc_for(1000, 1000, 0, registered=fake), pool, 1, mint=mint)[1]['reason'] == 'lp_pool_not_factory_pair'
+    assert B.evm_lp_check(rpc_for(1000, 1000, 0), pool, 1, mint=wbnb.replace('ef', '12'))[1]['reason'] == 'lp_pool_not_factory_pair'
     def reverts(method, params):
-        raise ValueError('execution reverted')                     # a V3 pool has no LP totalSupply
-    assert B.evm_lp_check(reverts, pool, 1)[1]['reason'] == 'lp_supply_unreadable'
-    assert B.evm_lp_check(rpc_for(1000, 0, 0), '0x' + 'ab' * 32, 1)[1]['reason'] == 'lp_position_unprovable'
+        raise ValueError('execution reverted')                             # a V3 pool has no factory()/LP supply
+    assert B.evm_lp_check(reverts, pool, 1, mint=mint)[1]['reason'] == 'lp_supply_unreadable'
+    assert B.evm_lp_check(rpc_for(1000, 0, 0), '0x' + 'ab' * 32, 1, mint=mint)[1]['reason'] == 'lp_position_unprovable'
+    assert B.evm_lp_check(rpc_for(1000, 1000, 0), pool, 1, mint=mint, network='base')[1]['reason'] == 'lp_factory_not_vetted'
