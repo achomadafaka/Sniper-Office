@@ -1,4 +1,6 @@
 
+from concurrent.futures import ThreadPoolExecutor
+
 from sniper_office.desk import fomo_reader as F, seals
 from sniper_office.plugins import load
 
@@ -153,6 +155,64 @@ def test_readers_sharing_a_credential_share_the_http_budget(tmp_path):
     now[0] += 10
     assert second.score_for_order(OTHER, now[0]) == (0, AT+10, None)
     assert len(calls) == 4
+
+
+def test_evidence_cache_never_spends_budget_and_required_read_bypasses_cache(tmp_path, monkeypatch):
+    clock = [AT]
+    calls = []
+
+    def request(url, *_):
+        calls.append(url)
+        return 200, {'responseObject': {'items': []}}
+
+    monkeypatch.setattr(F, 'read_secret', lambda _: ('test', 'test-refresh'))
+    r = F.Reader(tmp_path / 'private', tmp_path / 'seals.db', request=request,
+                 clock=lambda: clock[0], timer=lambda: clock[0])
+    r.access_token, r.expires_at = 'test-access', AT + 600
+    assert r.theses_for_evidence(MINT, AT, fresh=True)['read_state'] == 'fresh'
+    clock[0] += 5
+    with monkeypatch.context() as m:
+        def no_budget(*_):
+            raise AssertionError('cache-only evidence must never open the provider budget')
+
+        m.setattr(F, 'open_budget', no_budget)
+        cached = r.theses_for_evidence(MINT, clock[0], fresh=False)
+        assert cached['read_state'] == 'cached' and cached['fetched_at'] == AT
+        assert r.theses_for_evidence(OTHER, clock[0], fresh=False)['read_state'] == 'rate_limited'
+        assert r.theses_for_evidence(MINT, clock[0], network='base', fresh=False)['reason'] == 'invalid_network_mint'
+    capped = r.theses_for_evidence(MINT, clock[0], fresh=True)
+    assert capped['read_state'] == 'rate_limited' and capped['retry_after_s'] == 5
+    assert len(calls) == 1
+    clock[0] += 5
+    assert r.theses_for_evidence(MINT, clock[0], fresh=True)['fetched_at'] == AT + 10
+    assert len(calls) == 2
+    assert 'read_state' not in r.theses_for_order(MINT, clock[0])
+    with ThreadPoolExecutor(max_workers=1) as worker, r.lock:
+        blocked = worker.submit(r.theses_for_evidence, MINT, clock[0], fresh=False)
+        assert blocked.result(timeout=1)['read_state'] == 'rate_limited'
+    clock[0] += 60
+    assert r.theses_for_evidence(MINT, clock[0], fresh=False)['read_state'] == 'rate_limited'
+    assert len(calls) == 2
+
+
+def test_evidence_rate_limit_labels_provider_backoff_without_exposing_cached_board(tmp_path, monkeypatch):
+    clock = [AT]
+    calls = []
+
+    def request(url, *_):
+        calls.append(url)
+        return 429, None
+
+    monkeypatch.setattr(F, 'read_secret', lambda _: ('test', 'test-refresh'))
+    r = F.Reader(tmp_path / 'private', tmp_path / 'seals.db', request=request,
+                 clock=lambda: clock[0], timer=lambda: clock[0])
+    r.access_token, r.expires_at = 'test-access', AT + 600
+    limited = r.theses_for_evidence(MINT, AT, fresh=True)
+    assert limited['read_state'] == 'rate_limited' and limited['retry_after_s'] == 60
+    clock[0] += 10
+    limited = r.theses_for_evidence(OTHER, clock[0], fresh=True)
+    assert limited['read_state'] == 'rate_limited' and limited['retry_after_s'] == 50
+    assert len(calls) == 1
 
 
 def test_omo_thesis_registration_checks_current_role(tmp_path, monkeypatch):

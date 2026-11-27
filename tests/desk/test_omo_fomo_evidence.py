@@ -1,9 +1,10 @@
 import json
+import sqlite3
 
-from sniper_office.services import omo_runtime as R
+from sniper_office.services import omo_pipeline as P, omo_runtime as R
 
 
-def test_gather_reads_fomo_for_every_candidate_even_with_missing_market(tmp_path, monkeypatch):
+def test_gather_prioritizes_fresh_required_fomo_over_optional_cache(tmp_path, monkeypatch):
     paper = tmp_path / 'paper.json'
     paper.write_text(json.dumps(dict(actor='omo', role='omo', ledger_epoch='omo-1',
                                     desk_db=str(tmp_path / 'desk.db'), ledger_db=str(tmp_path / 'ledger.db'))))
@@ -27,20 +28,50 @@ def test_gather_reads_fomo_for_every_candidate_even_with_missing_market(tmp_path
     calls = []
 
     class Reader:
-        def theses_for_evidence(self, mint, now, *, network):
-            calls.append(mint)
-            if mint == mints[-1] and calls.count(mint) == 1:
-                return dict(state='unknown', reason='rate_limited', retry_after_s=1)
-            return dict(state='known', thesis_total=1, theses=[dict(text='Evidence thesis')])
+        def theses_for_evidence(self, mint, now, *, network, fresh=None):
+            calls.append((mint, fresh))
+            if mint in (mints[0], mints[5]) and calls.count((mint, fresh)) == 1:
+                wait = 10 if fresh else 2
+                return dict(state='unknown', reason='rate_limited', read_state='rate_limited', retry_after_s=wait)
+            if mint == mints[2]:
+                return dict(state='unknown', reason='rate_limited', read_state='rate_limited', retry_after_s=60)
+            if mint == mints[4]:
+                return dict(state='unknown', reason='unsupported_network', read_state='unavailable')
+            return dict(state='known', read_state='fresh' if fresh else 'cached', fetched_at=1010 if fresh else 990,
+                        thesis_total=1, theses=[dict(text='Evidence thesis')])
 
     monkeypatch.setattr(R.P.FR, 'reader_for_config', lambda cfg: Reader())
     sleeps = []
     monkeypatch.setattr(R.time, 'sleep', sleeps.append)
-    candidates = runtime.gather(1000, triggers=[dict(kind='j7', event_key='s0', network='base', mint=mints[0])])['candidates']
-    assert calls == mints + [mints[-1]]
-    assert sleeps == [1]
-    assert all(c['market']['fomo_theses']['thesis_total'] == 1 for c in candidates)
+    triggers = [dict(kind='story', network='base', mint=mints[2]),
+                dict(kind='j7', event_key='s0', network='base', mint=mints[0]),
+                dict(kind='scanner', ticket_id='office:feed:x', ticket_at=999, network='base', mint=mints[1])]
+    package = runtime.gather(1000, triggers=triggers)
+    assert calls == [(mints[idx], fresh) for idx, fresh in
+                     [(1, True), (0, True), (0, True), (2, True), (3, False), (4, False), (5, False)]]
+    assert sleeps == [10]
+    candidates = package['candidates']
+    sent = []
+
+    def reason(system, package):
+        sent.append(json.loads(R.bounded_prompt(package)))
+        return dict(text=json.dumps(dict(verdicts=[dict(symbol=row['model_symbol'], call='pass',
+                                                       reason='Fixture') for row in candidates])))
+
+    with sqlite3.connect(':memory:') as conn:
+        cycle = P.cycle(conn, gather=lambda _: package, reason=reason, place=lambda *a: None,
+                        clock=lambda: 1020, charts=False)
+    assert cycle['state'] == 'completed'
+    (prompt,) = sent
+    reads = {r['mint']: r['fomo_read'] for r in cycle['evidence_receipts']}
+    assert [reads[mint]['state'] for mint in mints] == ['fresh', 'fresh', 'rate_limited', 'cached', 'unavailable', 'rate_limited']
+    assert reads[mints[3]]['age_s'] == 30 and reads[mints[0]]['age_s'] == 10
+    assert reads[mints[4]]['reason'] == 'unsupported_network'
     assert all('crowd_heat' not in c['market'] for c in candidates)
+    for row in prompt['candidates']:
+        assert row['market']['fomo_read'] == reads[row['mint']]
+    known = next(row for row in prompt['candidates'] if row['mint'] == mints[0])
+    assert known['market']['fomo_theses']['theses'] == [dict(text='Evidence thesis')]
 
 
 def test_scanner_trigger_wins_same_mint_dedup_over_story(tmp_path, monkeypatch):

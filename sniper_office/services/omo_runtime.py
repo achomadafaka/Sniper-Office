@@ -192,7 +192,8 @@ def bounded_prompt(package, *, dropped=None):
         return _attach_dossiers(_attach_summary(payload, package.get('self_summary')), package.get('coin_dossiers'), encode, dropped)
     keys = ('symbol', 'model_symbol', 'network', 'mint', 'pool', 'source', 'ticket_id', 'signal_id', 'required_verdict',
             'boosted', 'age_h', 'vol1h', 'vol24h', 'buys1h', 'sells1h')
-    price_keys = ('state', 'reason', 'market_fetched_at', 'price_usd', 'liquidity_usd', 'market_cap_usd', 'fdv_usd', 'thesis_facts')
+    price_keys = ('state', 'reason', 'market_fetched_at', 'price_usd', 'liquidity_usd',
+                  'market_cap_usd', 'fdv_usd', 'thesis_facts', 'fomo_read')
     book = package.get('book') or {}
     out = {key: package[key] for key in ('at', 'book_id', 'on_break', 'notes') if key in package}
     out['candidates'] = [_compact({key: row[key] for key in keys if key in row}) for row in raw]
@@ -229,7 +230,7 @@ def bounded_prompt(package, *, dropped=None):
         board = market.get('fomo_theses')
         if not isinstance(board, dict) or _empty_thesis_board(market.get('thesis_facts')):
             continue
-        board = {key: value for key, value in board.items() if key != 'thesis_total'}
+        board = {key: value for key, value in board.items() if key not in ('thesis_total', 'read_state')}
         limit = 2 if row.get('required_verdict') or row.get('source') == 'j7' else 1
         if isinstance(theses := board.get('theses'), list) and len(theses) > limit:
             board.update(theses=theses[:limit], text_sample_size=limit)
@@ -659,15 +660,19 @@ class Runtime:
         _labels(candidates)
         fomo_reader = P.FR.reader_for_config(self.paper)
         run_shadow = bool(shadow_triggers(triggers))
-        for index, candidate in enumerate(candidates):
+        required_priority = {'scanner': 0, 'j7': 1}
+        schedule = sorted(enumerate(candidates), key=lambda item:
+                          required_priority.get(item[1]['source'], 2) if item[1].get('required_verdict') else 3)
+        for index, candidate in schedule:
             network, mint, pool = (candidate[key] for key in ('network', 'mint', 'pool'))
-            board = dict(state='unknown', reason='reader_unavailable')
+            board = dict(state='unknown', reason='reader_unavailable', read_state='unavailable')
             if fomo_reader:
-                board = fomo_reader.theses_for_evidence(mint, now, network=network)
+                required = bool(candidate.get('required_verdict'))
+                board = fomo_reader.theses_for_evidence(mint, now, network=network, fresh=required)
                 retry = board.get('retry_after_s')
-                if board.get('reason') == 'rate_limited' and type(retry) in (int, float) and 0 < retry <= 10:
+                if required and board.get('reason') == 'rate_limited' and type(retry) in (int, float) and 0 < retry <= 10:
                     time.sleep(retry)
-                    board = fomo_reader.theses_for_evidence(mint, now, network=network)
+                    board = fomo_reader.theses_for_evidence(mint, now, network=network, fresh=True)
             snapshot = candidate.pop('snapshot', None)
             if snapshot is not None:
                 candidate['market'] = dict(state='observed', pool=pool, market_fetched_at=snapshot['fetched_at'],

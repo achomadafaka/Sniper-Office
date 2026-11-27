@@ -15,6 +15,7 @@ import re
 import sqlite3
 import time
 
+from ..desk import fomo_reader as FR
 from .omo_prompt import CLOSE_REVIEWS, DECISION_SHADOW, SYSTEM
 from . import omo_chart, omo_close_reviews, omo_dossiers, omo_events, omo_misses, omo_stalks, omo_summary, omo_theses
 
@@ -375,6 +376,11 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
         theses = (row.get('market') or {}).get('fomo_theses')
         theses = theses if isinstance(theses, dict) else {}
         facts = omo_theses.facts(theses, now)
+        fomo_read = None
+        if (read_state := theses.get('read_state')) in ('fresh', 'cached', 'rate_limited', 'unavailable'):
+            as_of, fetched = FR.numeric(now), facts['fetched_at']
+            age = round(as_of - fetched, 1) if as_of is not None and fetched is not None and 0 <= fetched <= as_of else None
+            fomo_read = dict(state=read_state, age_s=age, reason=facts['reason'])
         traders = row.get('traders')
         mint = _flow_key(row['mint'])
         block = None if flow is None else flow.get((row['network'], mint))
@@ -394,6 +400,7 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
             symbol=row.get('symbol'), network=row['network'], mint=row['mint'],
             fomo_theses=dict(state=facts['state'], count=facts.get('sample_size'), reason=facts['reason']),
             thesis_facts=facts, flow_60m=flow_60m,
+            **({'fomo_read': fomo_read} if fomo_read is not None else {}),
             traders=len(traders) if isinstance(traders, list) else None,
             story_matches=_known_count(row.get('story_matches'), 'items'),
             research=bool(row.get('research')), web=bool(row.get('web')),
@@ -462,6 +469,8 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
                                                      trader_flow(j7_db, candidates, doc['thinking_at']), chart_receipts)
         for row, receipt in zip(candidates, doc['evidence_receipts']):
             row.setdefault('market', {})['thesis_facts'] = receipt['thesis_facts']
+            if 'fomo_read' in receipt:
+                row['market']['fomo_read'] = receipt['fomo_read']
             row['flow_60m'] = receipt['flow_60m']
         if close_review_seat is not None and not stalk:
             review_seat, review_facts, doc['close_reviews'] = omo_close_reviews.prepare(close_review_seat, clock())

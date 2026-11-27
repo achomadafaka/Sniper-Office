@@ -292,7 +292,7 @@ class Reader:
             return dict(state='unknown', reason='rug_evidence_unavailable')
         return self._read_budgeted_board(mint, network)
 
-    def _validated_board(self, mint, now, *, network='solana'):
+    def _validated_board(self, mint, now, *, network='solana', fresh=None):
         network = network_slug(network)
         if network not in NETWORKS:
             return dict(state='unknown', reason='unsupported_network')
@@ -301,10 +301,18 @@ class Reader:
             return dict(state='unknown', reason='invalid_network_mint')
         if numeric(now) is None:
             return dict(state='unknown', reason='clock_unavailable')
-        return self._read_budgeted_board(mint, network)
+        return self._read_budgeted_board(mint, network, fresh=fresh)
 
     theses_for_order = _validated_board      # host order path only: call after the current network rug gate passes
-    theses_for_evidence = _validated_board   # host model input only: no seat tool or order admission consumes it
+
+    def theses_for_evidence(self, mint, now, *, network='solana', fresh=None):
+        """Full-look model input: force a provider read or use only a current cached board."""
+        board = self._validated_board(mint, now, network=network, fresh=fresh)
+        if fresh is None:
+            return board
+        if board['state'] == 'known':
+            return dict(board, read_state='fresh' if fresh else 'cached')
+        return dict(board, read_state='rate_limited' if board['reason'] == 'rate_limited' else 'unavailable')
 
     def score_for_order(self, mint, now, *, network='solana'):
         data = self.theses_for_order(mint, now, network=network)
@@ -314,12 +322,16 @@ class Reader:
         score = heat_score(heat_inputs(data['theses'], max(now, at)))
         return score, at, 'heat_inputs_incomplete' if score is None else None
 
-    def _read_budgeted_board(self, mint, network):
-        with self.lock:
+    def _read_budgeted_board(self, mint, network, *, fresh=None):
+        if not self.lock.acquire(blocking=fresh is not False):
+            return dict(state='unknown', reason='rate_limited')
+        try:
             hit = self.cache.get((network, mint))
             wall_now = self.clock()
-            if hit is not None and 0 <= wall_now - hit['fetched_at'] < 60:
+            if fresh is not True and hit is not None and 0 <= wall_now - hit['fetched_at'] < 60:
                 return hit
+            if fresh is False:
+                return dict(state='unknown', reason='rate_limited')
             try:
                 with open_budget(self.secret_path) as budget:
                     deadline = float(budget.read().strip() or 0)
@@ -328,11 +340,16 @@ class Reader:
                     remaining = deadline - self.clock()
                     if remaining > 0:
                         return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(remaining))
-                    return self._read_uncached(mint, network, budget, wall_now)
+                    board = self._read_uncached(mint, network, budget, wall_now)
+                    if fresh is True and board['state'] != 'known' and (provider_backoff := self.next_read - self.timer()) > 10:
+                        return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(provider_backoff))
+                    return board
             except BlockingIOError:
                 return dict(state='unknown', reason='rate_limited', retry_after_s=10)
             except (OSError, ValueError):
                 return dict(state='unknown', reason='rate_budget_unavailable')
+        finally:
+            self.lock.release()
 
     def _read_uncached(self, mint, network, budget, wall_now):
         elapsed = self.timer()
