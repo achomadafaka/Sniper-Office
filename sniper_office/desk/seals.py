@@ -80,8 +80,8 @@ def _normalize(request):
     return row, detail.get('seal')
 
 
-def persist(path, request, gate_results, inputs, *, verdict='queued', outcome_reason=None):
-    """Commit the seal before publishing the Office request. A queue failure leaves audit evidence."""
+def persist(path, request, gate_results, inputs, *, verdict='queued', outcome_reason=None, connection=None):
+    """Store the seal before publishing the request, optionally in the caller's transaction."""
     row, link = _normalize(request)
     if link is not None or verdict not in ('queued', 'refused') or verdict == 'refused' and not outcome_reason:
         raise ValueError('invalid_seal_decision')
@@ -91,16 +91,22 @@ def persist(path, request, gate_results, inputs, *, verdict='queued', outcome_re
         raise ValueError('seal_preimage_too_large')
     nonce = secrets.token_hex(16)
     digest = _digest(VERSION, nonce, preimage)
+    if connection is not None:
+        return _store(connection, row['request_id'], digest, nonce, preimage)
     with closing(sqlite3.connect(path, timeout=2)) as conn, conn:
-        conn.execute(SCHEMA)
-        conn.execute('INSERT OR IGNORE INTO seals(request_id,version,sha256,nonce,preimage) VALUES(?,?,?,?,?)',
-                     (row['request_id'], VERSION, digest, nonce, preimage))
-        stored = conn.execute('SELECT version,sha256,nonce,preimage FROM seals WHERE request_id=?',
-                              (row['request_id'],)).fetchone()
-        status, _ = inspect_record(row['request_id'], *stored)
-        if status['state'] != 'verified' or stored[3] != preimage:
-            raise ValueError('seal_request_id_conflict')
-        return dict(version=stored[0], sha256=stored[1])
+        return _store(conn, row['request_id'], digest, nonce, preimage)
+
+
+def _store(conn, request_id, digest, nonce, preimage):
+    conn.execute(SCHEMA)
+    conn.execute('INSERT OR IGNORE INTO seals(request_id,version,sha256,nonce,preimage) VALUES(?,?,?,?,?)',
+                 (request_id, VERSION, digest, nonce, preimage))
+    stored = conn.execute('SELECT version,sha256,nonce,preimage FROM seals WHERE request_id=?',
+                          (request_id,)).fetchone()
+    status, _ = inspect_record(request_id, *stored)
+    if status['state'] != 'verified' or stored[3] != preimage:
+        raise ValueError('seal_request_id_conflict')
+    return dict(version=stored[0], sha256=stored[1])
 
 
 def inspect_record(request_id, version, sha256, nonce, preimage):

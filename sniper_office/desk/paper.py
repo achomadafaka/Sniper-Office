@@ -562,8 +562,8 @@ def _request(tools, kind, request_id, at, fields, detail):
 
 
 def _censored_omo_request(tools, previous, fields, ticket_at, now, collation):
-    old_id, old_ticket, old_at, actor, book = previous
-    if actor != tools.actor or book != 'omo-1' or old_ticket == fields['ticket_id']:
+    old_id, old_ticket, actor, book = previous
+    if actor != tools.actor or book != 'omo-1' or old_ticket == fields['ticket_id'] or now is None:
         return False
     ledger = path_of(tools, 'ledger_db')
     if ledger is None:
@@ -576,7 +576,7 @@ def _censored_omo_request(tools, previous, fields, ticket_at, now, collation):
                                      )""", (old_id, old_id, book, fields['mint'])).fetchone()
     except (OSError, sqlite3.Error) as exc:
         raise RetryLedgerUnavailable from exc
-    return bool(ended and F.finite(ended[0]) and F.finite(old_at) and old_at <= ended[0] < ticket_at <= now)
+    return bool(ended and F.finite(ended[0]) and 0 <= ended[0] < ticket_at <= now)
 
 
 def _retry_request(conn, tools, fields, ticket_at, request_id, now):
@@ -584,7 +584,7 @@ def _retry_request(conn, tools, fields, ticket_at, request_id, now):
     migrated = any(row[1] == 'superseded_by' for row in conn.execute('PRAGMA table_info(desk_paper_requests)'))
     collation = ' COLLATE NOCASE' if isinstance(fields.get('mint'), str) and CH.EVM_ADDRESS.fullmatch(fields['mint']) else ''
     active = ' AND superseded_by IS NULL' if migrated else ''
-    rows = conn.execute(f"""SELECT request_id,ticket_id,at,actor_id,
+    rows = conn.execute(f"""SELECT request_id,ticket_id,actor_id,
                                    json_extract(CASE WHEN json_valid(detail_json) THEN detail_json END, '$.book_id')
                             FROM desk_paper_requests
                             WHERE kind='order' AND epoch_id=? AND network_id IS ?
@@ -617,7 +617,8 @@ def _queued(tools, kind, seal=None, retry_ticket_at=None, **fields):
     with closing(own(tools)) as conn, conn:
         if seal is not None:
             conn.execute('BEGIN IMMEDIATE')
-            if old_id := _retry_request(conn, tools, fields, retry_ticket_at, request_id, at):
+            corrected = K.corrected_now(tools.cfg.get('clock_file') or '', host_now=at) if retry_ticket_at is not None else None
+            if old_id := _retry_request(conn, tools, fields, retry_ticket_at, request_id, corrected):
                 detail['retry_of'] = old_id
         conn.execute("""INSERT INTO desk_paper_requests
                         (request_id,kind,epoch_id,actor_id,incarnation,at,ticket_id,network_id,mint,pool,order_id,reason,detail_json)
@@ -626,8 +627,10 @@ def _queued(tools, kind, seal=None, retry_ticket_at=None, **fields):
                       fields.get('order_id'), fields['reason'], json.dumps(detail)))
         if seal is not None:
             try:
-                detail['seal'] = SL.persist(SL.config_path(tools.cfg, path_of(tools, 'desk_db') or '.'),
-                                            _request(tools, kind, request_id, at, fields, detail), *seal)
+                seal_path = SL.config_path(tools.cfg, path_of(tools, 'desk_db') or '.')
+                same_store = seal_path.resolve() == Path(tools.db_path).resolve()
+                detail['seal'] = SL.persist(seal_path, _request(tools, kind, request_id, at, fields, detail), *seal,
+                                            connection=conn if same_store else None)
             except (OSError, sqlite3.Error, ValueError) as exc:
                 raise SealUnavailable(str(exc)[:80])
             conn.execute('UPDATE desk_paper_requests SET detail_json=? WHERE request_id=?',

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -121,6 +122,57 @@ def test_concurrent_censored_omo_retries_queue_one_request_and_one_new_seal(tmp_
         assert conn.execute('SELECT request_id,superseded_by FROM desk_paper_requests ORDER BY at').fetchall() == [
             (old, new), (new, None)]
     assert sorted(r[0] for r in seals_rows(tmp_path)) == sorted((old, new))
+
+
+@pytest.mark.parametrize('offset', [-.25, 120.])
+def test_censored_omo_retry_uses_corrected_ticket_and_censor_timestamps(tmp_path, monkeypatch, offset):
+    rig, t = setup(tmp_path, monkeypatch)
+    Path(rig.cfg['clock_file']).write_text(json.dumps(dict(offset_s=offset, at=NOW)))
+    ticket(t, 'first', NOW - offset)
+    initial = submit(rig, t, 'first')
+    assert initial['state'] == 'queued'
+    assert rig.tick(61)['results'] == ['censored']
+    assert rig.q('SELECT at FROM request_outcomes') == [(NOW + 61 - offset,)]
+
+    rig.now += 2
+    corrected = rig.now - offset
+    ticket(t, 'future', corrected + .25)
+    assert submit(rig, t, 'future')['reason'] == 'coin_already_requested'
+    ticket(t, 'fresh-corrected', corrected)
+    replacement = submit(rig, t, 'fresh-corrected')
+    assert replacement['state'] == 'queued', replacement
+    with closing(sqlite3.connect(t.db_path)) as conn:
+        assert conn.execute('SELECT at FROM desk_paper_requests WHERE request_id=?',
+                            (replacement['request_id'],)).fetchone() == (NOW + 63.,)
+
+
+def test_ordinary_omo_order_supports_seals_in_the_office_db(tmp_path, monkeypatch):
+    rig, t = setup(tmp_path, monkeypatch)
+    t.cfg['seal_db'] = rig.cfg['seal_db'] = t.db_path
+    ticket(t, 'first', NOW)
+    reply = submit(rig, t, 'first')
+    assert reply['state'] == 'queued', reply
+    reqs, _ = rig.f.requests()
+    with closing(SL.readonly(t.db_path)) as conn:
+        assert SL.verify_request(conn, reqs[0])['state'] == 'verified'
+
+
+def test_censored_omo_retry_keeps_both_seals_in_the_office_db(tmp_path, monkeypatch):
+    rig, t = setup(tmp_path, monkeypatch)
+    old = censor(rig, t)
+    with closing(sqlite3.connect(t.db_path)) as conn, conn:
+        conn.execute('ATTACH DATABASE ? AS original', (str(tmp_path / 'seals.db'),))
+        conn.execute(SL.SCHEMA)
+        conn.execute('INSERT INTO seals SELECT * FROM original.seals')
+    t.cfg['seal_db'] = rig.cfg['seal_db'] = t.db_path
+    rig.now += 2
+    ticket(t, 'new', NOW + 62)
+    reply = submit(rig, t, 'new')
+    assert reply['state'] == 'queued', reply
+    reqs, _ = rig.f.requests()
+    with closing(SL.readonly(t.db_path)) as conn:
+        assert [SL.verify_request(conn, req)['state'] for req in reqs] == ['verified', 'verified']
+        assert conn.execute('SELECT request_id FROM seals ORDER BY seq').fetchall() == [(old,), (reply['request_id'],)]
 
 
 @pytest.mark.parametrize('prior', ['pending', 'refused', 'filled', 'wrong-kind', 'unknown-ledger', 'other-book', 'seat-tool',
