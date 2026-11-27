@@ -1,4 +1,7 @@
-from sniper_office.services.omo_prompt import SYSTEM
+import json
+
+from sniper_office.services.omo_hold_reviews import parse
+from sniper_office.services.omo_prompt import HELD_REVIEWS, SYSTEM
 
 
 def test_persona_reads_narrative_participants_and_value_from_supplied_evidence():
@@ -26,3 +29,13 @@ def test_persona_tests_coordination_without_buying_on_a_theory():
         assert sign in persona
     assert 'what observable would confirm or clear it' in persona
     assert 'A theory may justify a pass or stalk. A theory alone never justifies a buy.' in persona
+
+
+def test_held_review_reply_example_has_every_required_field_even_with_missing_evidence():
+    raw = next((line for line in HELD_REVIEWS.splitlines() if line.startswith('{')), '{}')
+    example = json.loads(raw)
+    assert list(example) == ['position_reviews', 'verdicts']
+    review, = example['position_reviews']
+    answers = parse(example['position_reviews'], [dict(order_id=review['order_id'])])
+    assert answers[review['order_id']]['comparison'] == review['comparison']
+    assert 'unknown' in review['comparison']
