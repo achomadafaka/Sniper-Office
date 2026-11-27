@@ -138,3 +138,52 @@ def test_host_trigger_keeps_prior_forecast_and_does_not_schedule_a_new_forecast(
         D.sync(conn, NOW + 10)
         grade = D.read(conn, [coin], NOW + 10)[0]['calls'][0]['outcome']['thesis_grade']
         assert grade['horizon_mark'] is None and grade['reason'] == 'no_new_forecast'
+
+
+@pytest.mark.parametrize('stalk', [False, True])
+def test_gathered_forecasts_use_observed_market_cap_in_both_prompt_modes(tmp_path, monkeypatch, stalk):
+    from types import SimpleNamespace
+
+    from sniper_office.services import omo_runtime as R
+
+    paper = tmp_path / 'paper.json'
+    paper.write_text(json.dumps(dict(actor='omo', role='omo', ledger_epoch='omo-1',
+                                    desk_db=str(tmp_path / 'desk.db'), ledger_db=str(tmp_path / 'ledger.db'))))
+    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0))
+    monkeypatch.setattr(runtime, '_seat', object if stalk else lambda: None)
+    cap = 20_000
+
+    def market():
+        return candidate(market_cap_usd=cap, fdv_usd=21_000)['market']
+
+    monkeypatch.setattr(R.watch, 'sheet', lambda *_args, **_kwargs: market())
+    monkeypatch.setattr(R.market, 'net', lambda: SimpleNamespace(get=lambda *_: None))
+    monkeypatch.setattr(R.market, 'read_pair', lambda **_: (dict(market(), pair=POOL), NOW, None))
+    monkeypatch.setattr(R.P.FR, 'reader_for_config', lambda _: None)
+    monkeypatch.setattr(R, '_copy_signals', lambda *_: dict(state='known', items=[]))
+    monkeypatch.setattr(R, '_screen', lambda *_: [])
+    monkeypatch.setattr(R.omo_screen, 'scan', lambda *_: [])
+    source = dict(candidate(), expires_at=NOW + 120)
+
+    def check():
+        package = (runtime.gather_stalk(source, NOW) if stalk else
+                   runtime.gather(NOW, triggers=[dict(kind='story', network='base', mint=MINT, symbol='X')]))
+        row, = json.loads(R.bounded_prompt(package))['candidates']
+        assert row['market']['market_cap_usd'] == cap
+        raw = json.dumps(reply(forecast(target_price_usd=None, target_mcap_usd=30_000)))
+        verdict, = P._parse(raw, package['candidates'], thinking_at=NOW, stalk=stalk)['verdicts']
+        return verdict['my_thesis']
+
+    first = check()
+    assert first['state'] == 'valid' and first['entry_mcap_usd'] == 20_000
+    cap = None
+    second = check()
+    assert second['state'] == 'invalid' and second['reason'] == 'entry_mcap_unavailable'
+
+
+def test_prompt_reserves_new_numeric_values_for_structured_forecasts():
+    from sniper_office.services.omo_prompt import SYSTEM
+
+    assert 'Only structured forecast fields may introduce numeric estimates' in SYSTEM
+    assert 'Observed numbers must come from the snapshot' in SYSTEM
+    assert 'Every observed number in the shortlist' in SYSTEM

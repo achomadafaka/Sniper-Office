@@ -688,6 +688,7 @@ class Runtime:
             if snapshot is not None:
                 candidate['market'] = dict(state='observed', pool=pool, market_fetched_at=snapshot['fetched_at'],
                                            price_usd=snapshot.get('price_usd'), liquidity_usd=snapshot.get('liquidity_usd'),
+                                           market_cap_usd=snapshot.get('market_cap_usd'),
                                            flow=dict(txns=snapshot.get('txns'), volume_usd=snapshot.get('volume_usd')),
                                            run_up_pct=snapshot.get('run_up_pct'), listed_links=snapshot.get('listed_links'),
                                            presence_state=snapshot.get('presence_state'))
@@ -804,7 +805,7 @@ class Runtime:
         candidate = {key: stalk[key] for key in ('network', 'mint', 'pool', 'symbol')}
         evidence = (watch.sheet(seat, stalk['network'], stalk['mint'], now, pool=stalk['pool'], fomo='theses')
                     if seat else dict(state='unknown', reason='paper_identity_unavailable'))
-        market_fields = ('state', 'reason', 'pool', 'market_fetched_at', 'price_usd', 'liquidity_usd',
+        market_fields = ('state', 'reason', 'pool', 'market_fetched_at', 'price_usd', 'market_cap_usd', 'liquidity_usd',
                          'flow', 'run_up_pct', 'listed_links', 'presence_state', 'omo_inputs', 'fomo_theses',
                          'holders', 'top10_pct', 'pool_share_pct')
         market_fields = {key: evidence[key] for key in market_fields if key in evidence}
