@@ -618,6 +618,10 @@ def _release_spent(conn, tools, fields, request_id):
         return
     try:
         with closing(ro(ledger)) as lc:
+            # Re-checked inside this transaction: a request filled since the caller's ledger read must not lose its slot.
+            if lc.execute(f"SELECT 1 FROM orders WHERE book_id=? AND mint=?{collation} AND state<>'closed' LIMIT 1",
+                          (book_id(tools), fields.get('mint'))).fetchone():
+                return
             spent = {r[0] for r in lc.execute('SELECT request_id FROM request_outcomes WHERE request_id IN (%s)' % ','.join('?' * len(rows)), rows)}
     except (OSError, sqlite3.Error) as exc:
         raise RetryLedgerUnavailable from exc

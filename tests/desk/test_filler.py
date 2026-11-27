@@ -75,7 +75,7 @@ def _seed_omo_outcome(rig, order_id, at, *, book='omo-1', state='closed', spend=
         conn.execute('''INSERT INTO orders(order_id,book_id,epoch_id,mint,state,requested_at,filled_at,closed_at,spend_usd,
                                          exit_usd,costs_usd,policy_json,voided_at)
                         VALUES (?,?,'ep',?,?,?,?,?,?,?,?,?,?)''',
-                     (order_id, book, MINT, state, at - 10, at - 5, close_at, spend,
+                     (order_id, book, 'seed-' + order_id, state, at - 10, at - 5, close_at, spend,   # history on other coins
                       gross if state == 'closed' else None, costs, policy, voided_at))
         if cash is not None:
             conn.executemany('INSERT INTO cashflows(order_id,kind,at,usd) VALUES(?,?,?,?)',

@@ -290,3 +290,15 @@ def test_another_seats_order_on_the_coin_does_not_lock_this_seat_out(tmp_path, m
                         VALUES('scalp-req','order',?,'another-seat',1,?,'office:feed:x','bsc',?,?,NULL,'scalp','{}')""", (t.epoch, NOW, MINT, POOL))
     ticket(t, 'first', NOW)
     assert submit(rig, t, 'first')['state'] == 'queued'
+
+
+def test_the_filler_never_opens_a_second_position_on_a_coin_the_book_holds(tmp_path, monkeypatch):
+    rig, t = reentry_setup(tmp_path, monkeypatch, 0)
+    ticket(t, 'first', NOW)
+    assert submit(rig, t, 'first')['state'] == 'queued'
+    rig.tick(1)
+    assert rig.q("SELECT count(*) FROM orders WHERE state='open'") == [(1,)]
+    pol = dict(clip_usd=25., max_concurrent=None, daily_loss_usd=None)
+    assert rig.f.entry_refusal(dict(epoch_id='omo-1', mint=MINT.upper().replace('0X', '0x')), 'omo-1', pol, rig.now, {}) == 'coin_already_open'
+    assert rig.f.entry_refusal(dict(epoch_id='omo-1', mint='0x' + 'ef' * 20), 'omo-1', pol, rig.now, {}) is None
+    assert rig.f.entry_refusal(dict(epoch_id='scalp-1', mint=MINT), 'scalp-1', pol, rig.now, {}) is None   # another book may hold it

@@ -403,6 +403,13 @@ class Filler:
             return 'book_halted'
         if not finite(pol['clip_usd']) or pol['clip_usd'] <= 0:
             return 'clip_usd_unknown'
+        # One open position per coin per book, checked where the fill happens: request slots are per seat and re-entry may
+        # free a spent slot, so two requests for one coin can both reach the filler; only the first may open a position.
+        mint = req.get('mint')
+        same = ' COLLATE NOCASE' if isinstance(mint, str) and CH.EVM_ADDRESS.fullmatch(mint) else ''
+        if mint and self.ledger.execute(f"SELECT 1 FROM orders WHERE book_id=? AND mint=?{same} AND state IN ('pending','open') LIMIT 1",
+                                        (book, mint)).fetchone():
+            return 'coin_already_open'
         cap = pol['max_concurrent']
         if finite(cap) and self.ledger.execute("SELECT COUNT(*) FROM orders WHERE book_id=? AND state='open'", (book,)).fetchone()[0] >= cap:
             return 'max_concurrent'
