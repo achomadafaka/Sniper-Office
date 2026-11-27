@@ -105,10 +105,13 @@ def _model_json(text, *, stalk=False):
             return doc
         clean = []
         for index, row in enumerate(positions):
-            if isinstance(row, dict) and len(pairs := original_pairs[id(row)]) != len(row):
-                # Keep each claimed ID non-actionable, including if a separate row repeats it.
-                clean.extend({'order_id': value} for key, value in pairs if key == 'order_id')
-            elif index in invalid_rows:
+            if isinstance(row, dict):
+                pairs = original_pairs[id(row)]
+                if index in invalid_rows or len(pairs) != len(row):
+                    # Keep each claimed ID non-actionable, including if a separate row repeats it.
+                    clean.extend({'order_id': value} for key, value in pairs if key == 'order_id' and type(value) is str)
+                    continue
+            if index in invalid_rows:
                 clean.append(False)
             else:
                 if index in invalid_forecasts and isinstance(row, dict):

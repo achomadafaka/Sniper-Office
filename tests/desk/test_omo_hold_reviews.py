@@ -130,7 +130,7 @@ def test_only_unique_well_formed_exact_id_can_exit(tmp_path, monkeypatch, sideca
     assert [(row['order_id'], row['status']) for row in report['verdicts']] == [('held', 'ungraded')]
 
 
-@pytest.mark.parametrize('duplicate', ['call', 'order_id', 'sidecar', 'fenced_nonfinite', 'repeated_row'])
+@pytest.mark.parametrize('duplicate', ['call', 'order_id', 'sidecar', 'fenced_nonfinite', 'repeated_row', 'nonfinite_row'])
 def test_duplicate_held_output_cannot_sell_or_interrupt_other_verdicts(tmp_path, monkeypatch, duplicate):
     runtime, ledger = make_runtime(tmp_path, monkeypatch)
     seed_order(ledger)
@@ -147,6 +147,8 @@ def test_duplicate_held_output_cannot_sell_or_interrupt_other_verdicts(tmp_path,
         sell = sell[:-1] + ', "forecast": {"horizon_min": NaN}}'
     if duplicate == 'repeated_row':
         sell += ',' + json.dumps(position_answer('held', 'sell', 'unknown'))
+    if duplicate == 'nonfinite_row':
+        sell = json.dumps(position_answer('held', 'hold', 'unknown', comparison=float('nan'))) + ',' + sell
     raw = '{"verdicts": [' + json.dumps(VERDICT) + '],' + prefix + field + '[' + sell + ',' + hold + ']}'
     if duplicate == 'fenced_nonfinite':
         raw = '```json\n' + raw + '\n```'
