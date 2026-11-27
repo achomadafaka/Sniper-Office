@@ -7,6 +7,7 @@ from .feed import finite
 BOOK = 'omo-1'
 CLIP_CAP_USD = 25
 SAMPLE_LIMIT = 60
+SCAN_LIMIT = 600
 CONFIDENCE_SAMPLES = 12
 VERSION = 'omo_closed_ledger_v1'
 UNAVAILABLE = 'omo_sizing_unavailable'
@@ -24,9 +25,12 @@ def _valid_order_id(value):
 def _sample(conn, now):
     rows = conn.execute('''SELECT order_id,filled_at,closed_at,spend_usd,exit_usd,costs_usd
                            FROM orders WHERE book_id=? AND state='closed' AND voided_at IS NULL AND closed_at<=?
-                           ORDER BY closed_at DESC,order_id DESC LIMIT ?''', (BOOK, now, SAMPLE_LIMIT)).fetchall()
+                           ORDER BY closed_at DESC,order_id DESC LIMIT ?''', (BOOK, now, SCAN_LIMIT + 1))
     sample = []
-    for order_id, filled, closed, spend, gross, costs in rows:
+    examined = 0
+    for examined, (order_id, filled, closed, spend, gross, costs) in enumerate(rows, start=1):
+        if examined > SCAN_LIMIT:
+            return None  # The unexamined history may contain usable closes.
         if not _valid_order_id(order_id) or not all(finite(v) for v in (filled, closed, spend, gross, costs)):
             continue
         if not 0 <= filled <= closed or spend <= 0 or gross < 0 or costs < 0:
@@ -35,10 +39,12 @@ def _sample(conn, now):
         pnl = (proceeds - base - fees) * 100 / base
         if pnl.is_finite() and finite(float(pnl)):
             sample.append((order_id, pnl))
-    return sample, len(rows) - len(sample)
+            if len(sample) == SAMPLE_LIMIT:
+                break
+    return sample, examined - len(sample)
 
 
-def _realized_today(conn, now):
+def realized_today(conn, now):
     # Use the existing signed-cashflow basis. An incomplete settlement cannot establish loss capacity.
     realized, closes, complete = conn.execute('''
         SELECT SUM(net), COUNT(*), SUM(complete) FROM (
@@ -62,10 +68,15 @@ def sizing(conn, now, *, configured, daily_loss, fee_bps):
         return None, UNAVAILABLE
     if configured <= 0 or daily_loss <= 0 or not 0 <= fee_bps <= 10_000:
         return None, UNAVAILABLE
-    realized = _realized_today(conn, now)
+    realized = realized_today(conn, now)
     if realized is None:
         return None, UNAVAILABLE
-    sample, skipped = _sample(conn, now)
+    if realized <= -daily_loss:
+        return None, 'daily_loss_halted'
+    history = _sample(conn, now)
+    if history is None:
+        return None, UNAVAILABLE
+    sample, skipped = history
     wins = [pct for _, pct in sample if pct > 0]
     nonwins = [pct for _, pct in sample if pct <= 0]  # The source calibration includes flats in the loss mean.
     n = len(sample)
@@ -95,10 +106,10 @@ def sizing(conn, now, *, configured, daily_loss, fee_bps):
 
 def proof_sizing(raw):
     """Expose the bounded sizing proof without changing whether a fill receipt is readable."""
-    if not isinstance(raw, str) or len(raw.encode('utf-8')) > PROOF_BYTES:
+    if not isinstance(raw, bytes) or len(raw) > PROOF_BYTES:
         return None
     try:
-        proof = json.loads(raw)
+        proof = json.loads(raw.decode('utf-8'))
     except (ValueError, RecursionError):
         return None
     sizing = proof.get('sizing') if isinstance(proof, dict) else None

@@ -134,3 +134,14 @@ def test_proof_exposes_only_fill_sizing_and_keeps_legacy_or_bad_fill_rows(tmp_pa
     assert all(fill['state'] == 'known' for fill in fills.values())
     assert fills['sized']['sizing'] == sizing and 'other_field' not in fills['sized']
     assert all('sizing' not in fills[order] for order in ('legacy', 'corrupt', 'invalid-number', 'oversized'))
+
+
+def test_proof_invalid_utf8_fill_proof_does_not_hide_order(tmp_path):
+    store, office, ledger = [tmp_path / (name + '.db') for name in ('seals', 'office', 'ledger')]
+    seals.persist(store, request('one', book='omo-1'), [], {})
+    with closing(filler.open_ledger(ledger)) as conn:
+        conn.execute('''INSERT INTO orders(order_id,book_id,epoch_id,mint,state,requested_at,filled_at,spend_usd,fill_proof)
+                        VALUES('one','omo-1','ep','abc','open',100,102,24.16,CAST(x'ff' AS TEXT))''')
+    [decision] = proof.page(store, office, [ledger])['rows']
+    fill = decision['fill']
+    assert fill['state'] == 'known' and fill['spend_usd'] == 24.16 and 'sizing' not in fill

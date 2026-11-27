@@ -406,8 +406,12 @@ class Filler:
         cap = pol['max_concurrent']
         if finite(cap) and self.ledger.execute("SELECT COUNT(*) FROM orders WHERE book_id=? AND state='open'", (book,)).fetchone()[0] >= cap:
             return 'max_concurrent'
-        if finite(pol['daily_loss_usd']) and self.realized_today(book, now) <= -pol['daily_loss_usd']:
-            return 'daily_loss_halted'
+        if finite(pol['daily_loss_usd']):
+            realized = OC.realized_today(self.ledger, now) if book == OC.BOOK else self.realized_today(book, now)
+            if realized is None:
+                return OC.UNAVAILABLE
+            if realized <= -pol['daily_loss_usd']:
+                return 'daily_loss_halted'
         return None
 
     def defer(self, req, why, now):

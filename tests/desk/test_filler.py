@@ -150,6 +150,70 @@ def test_omo_clip_bounds_extreme_loss_with_sample_confidence(tmp_path, count, ex
     assert r.q("SELECT spend_usd FROM orders WHERE order_id='req1'") == [(expected,)]
 
 
+def test_omo_sample_limit_counts_usable_closes(tmp_path):
+    r = Rig(tmp_path, book_id='omo-1')
+    yesterday = NOW - 86400
+    for i in range(12):
+        _seed_omo_outcome(r, f'loss-{i}', yesterday + i, gross=0.)
+    for i in range(60):
+        _seed_omo_outcome(r, f'malformed-{i}', yesterday + 100 + i, costs='invalid')
+    r.request()
+    assert _try_omo_entry(r) == 'filled'
+    [(spend, raw)] = r.q("SELECT spend_usd,fill_proof FROM orders WHERE order_id='req1'")
+    assert spend == 15.
+    sizing = json.loads(raw)['sizing']
+    assert sizing['sample_n'] == 12 and sizing['skipped_invalid'] == 60
+
+
+def test_omo_unresolved_scan_limit_does_not_imply_cold_start(tmp_path):
+    r = Rig(tmp_path, book_id='omo-1')
+    yesterday = NOW - 86400
+    with sqlite3.connect(r.cfg['ledger_db']) as conn:
+        conn.executemany('''INSERT INTO orders(order_id,book_id,epoch_id,mint,state,requested_at,filled_at,closed_at,
+                                              spend_usd,exit_usd,costs_usd)
+                            VALUES (?,'omo-1','ep',?,'closed',?,?,?,25.,20.,'invalid')''',
+                         [(f'malformed-{i}', MINT, yesterday + i, yesterday + i, yesterday + i) for i in range(601)])
+    r.request()
+    assert _try_omo_entry(r) == 'deferred:omo_sizing_unavailable'
+    assert not r.q("SELECT 1 FROM orders WHERE order_id='req1'")
+
+
+@pytest.mark.parametrize('book,expected', [('omo-1', 'filled'), ('ep', 'deferred:daily_loss_halted')])
+def test_omo_daily_loss_precheck_uses_only_settlements_as_of_fill(tmp_path, book, expected):
+    r = Rig(tmp_path, book_id=book)
+    _seed_omo_outcome(r, 'future-loss', NOW + 5, book=book, spend=100., gross=0., costs=1., cash=(-101., 0.))
+    r.request()
+    assert _try_omo_entry(r) == expected
+    if book == 'omo-1':
+        [(spend, raw)] = r.q("SELECT spend_usd,fill_proof FROM orders WHERE order_id='req1'")
+        assert spend == 25.
+        assert json.loads(raw)['sizing']['realized_today_usd'] == 0.
+
+
+def test_omo_loss_precheck_defers_when_a_current_close_has_a_future_cashflow(tmp_path):
+    r = Rig(tmp_path, book_id='omo-1')
+    _seed_omo_outcome(r, 'late-settlement', NOW - 5, spend=100., gross=0., costs=1., cash=(-101., 0.))
+    with sqlite3.connect(r.cfg['ledger_db']) as conn:
+        conn.execute("UPDATE cashflows SET at=? WHERE order_id='late-settlement' AND kind='exit'", (NOW + 5,))
+    r.request()
+    assert _try_omo_entry(r) == 'deferred:omo_sizing_unavailable'
+    assert not r.q("SELECT 1 FROM orders WHERE order_id='req1'")
+
+
+def test_omo_locked_sizing_preserves_daily_halt_if_a_close_arrived_during_quote(tmp_path, monkeypatch):
+    r = Rig(tmp_path, book_id='omo-1')
+    quote = r.f.quote
+
+    def with_settlement(*args):
+        _seed_omo_outcome(r, 'todays-close', NOW - 1, spend=100., gross=1., costs=1., cash=(-101., 1.))
+        return quote(*args)
+
+    monkeypatch.setattr(r.f, 'quote', with_settlement)
+    r.request()
+    assert _try_omo_entry(r) == 'deferred:daily_loss_halted'
+    assert not r.q("SELECT 1 FROM orders WHERE order_id='req1'")
+
+
 @pytest.mark.parametrize('loss,expected', [(95., 4.95), (99.995, None)])
 def test_omo_daily_allowance_includes_the_entry_fee_and_rounds_down(tmp_path, loss, expected):
     r = Rig(tmp_path, book_id='omo-1')

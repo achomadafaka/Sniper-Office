@@ -32,7 +32,8 @@ def _single(conn, table, keys, key, rid):
             columns += ',' + void_fields(conn)
             keys += tuple(name for name, _ in VOID_COLUMNS)
             if 'fill_proof' in order_columns(conn):
-                columns += f", CASE WHEN book_id='{omo_clip.BOOK}' THEN substr(fill_proof,1,{omo_clip.PROOF_BYTES + 1}) END"
+                columns += (f", CASE WHEN book_id='{omo_clip.BOOK}' "
+                            f"THEN substr(CAST(fill_proof AS BLOB),1,{omo_clip.PROOF_BYTES + 1}) END")
                 keys += ('_fill_proof',)
         row = conn.execute(f'SELECT {columns} FROM {table} WHERE {key}=?', (rid,)).fetchone()
     except sqlite3.Error:
