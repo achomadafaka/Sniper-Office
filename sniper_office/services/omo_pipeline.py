@@ -15,7 +15,7 @@ import re
 import sqlite3
 import time
 
-from .omo_prompt import SYSTEM
+from .omo_prompt import DECISION_SHADOW, SYSTEM
 from . import omo_chart, omo_dossiers, omo_events, omo_misses, omo_stalks, omo_summary, omo_theses
 
 BOOK = 'omo-1'
@@ -105,7 +105,7 @@ def _thesis_fields(row):
     return fields
 
 
-def _parse(raw, candidates, *, stalk=False):
+def _parse(raw, candidates, *, stalk=False, shadow_symbol=None):
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError('empty_model_text')
     if len(raw) > 60_000:
@@ -167,7 +167,17 @@ def _parse(raw, candidates, *, stalk=False):
     extras = {name: _rows(doc, name, cap) for name, cap in
               [('thoughts', 12), ('actions', 4), ('theses', 3), ('watchlist', 5)]}
     extras['screen'] = doc['screen'] if isinstance(doc.get('screen'), dict) else None
-    return dict(verdicts=verdicts, remember=remember, fomo=fomo, **{'break': pause}, **extras)
+    result = dict(verdicts=verdicts, remember=remember, fomo=fomo, **{'break': pause}, **extras)
+    if shadow_symbol is not None:
+        reply = doc.get('decision_shadow')
+        if reply is None:
+            result['decision_shadow'] = dict(state='unavailable', reason='shadow_reply_missing')
+        elif (not isinstance(reply, dict) or reply.get('symbol') != shadow_symbol
+              or reply.get('call') not in ('buy', 'pass') or not (why := _text(reply.get('reason')))):
+            result['decision_shadow'] = dict(state='unavailable', reason='shadow_reply_invalid')
+        else:
+            result['decision_shadow'] = dict(state='recorded', call=reply['call'], reason=why)
+    return result
 
 
 def _save(conn, doc):
@@ -191,6 +201,9 @@ def _parse_failure(raw, exc):
 
 def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
     attempts = doc['model_attempts'] = []
+    requested = package.get('decision_shadow')
+    if requested:
+        system += DECISION_SHADOW
     for instruction in (system, system + RETRY_FORMAT):
         reply = reason(instruction, package)
         attempt = dict(cost_usd=_number(reply.get('cost_usd'), 0, 10_000))
@@ -206,13 +219,59 @@ def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             return reply['reason']
         raw = reply.get('text')
         try:
-            doc.update(_parse(raw, candidates, stalk=stalk))
+            usage = attempt.get('model_usage')
+            dropped = usage.get('prompt_dropped_fields') if isinstance(usage, dict) else None
+            shown = requested and not (isinstance(dropped, list) and 'decision_shadow' in dropped)
+            parsed = _parse(raw, candidates, stalk=stalk, shadow_symbol=requested['symbol'] if shown else None)
+            if requested:
+                doc['decision_shadow'].update(parsed.pop('decision_shadow', None) or
+                                              dict(state='unavailable', reason='shadow_prompt_budget'))
+            doc.update(parsed)
             return None
         except (ValueError, TypeError, OverflowError) as exc:
             failure = attempt['parse_failure'] = _parse_failure(raw, exc)
             LOG.warning('omo_parse_failed cycle=%s attempt=%s diagnostic=%s', doc['id'], len(attempts), _json(failure))
             _save(conn, doc)
     return 'invalid_model_output'
+
+
+def shadow_triggers(triggers):
+    kinds = dict.fromkeys(t.get('kind') for t in triggers)
+    return [kind for kind in kinds if kind in ('heartbeat', 'j7', 'story', 'dex')] if 'stalk' not in kinds else []
+
+
+def shadow_candidate(row):
+    return dict(symbol=row.get('model_symbol'), **{key: row.get(key) for key in ('network', 'mint', 'pool', 'source')})
+
+
+def _prepare_shadow(doc, package, candidates, check, clock, kinds):
+    selection = package.get('shadow_selection') or dict(state='unavailable', reason='shadow_selection_unavailable')
+    receipt = doc['decision_shadow'] = dict(selection, trigger_kinds=kinds)
+    target = selection.get('candidate')
+    if not target:
+        return
+    row = next((row for row in candidates if shadow_candidate(row) == target), None)
+    now = clock()
+    try:
+        why = check(row, now) if row is not None and check else 'shadow_recheck_unavailable'
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, OverflowError):
+        why = 'shadow_recheck_unavailable'
+    receipt['checked_at'] = now
+    if why is not None:
+        receipt.update(state='unavailable', reason=why)
+        return
+    receipt['state'] = 'pending'
+    package['decision_shadow'] = target
+
+
+def _pair_shadow(doc):
+    shadow = doc.get('decision_shadow')
+    if not shadow or not (target := shadow.get('candidate')):
+        return
+    if shadow['state'] == 'pending':
+        shadow.update(state='unavailable', reason=doc.get('reason') or 'shadow_reply_unavailable')
+    shadow['board_verdict'] = next((v['status'] for v in doc['verdicts'] if v['model_symbol'] == target['symbol']), None)
+    shadow.setdefault('board_order', None)
 
 
 def abort_interrupted(conn, now):
@@ -296,7 +355,8 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
     return receipts
 
 
-def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, charts=True, j7_db=None, ledger_db=None):
+def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, charts=True, j7_db=None,
+          ledger_db=None, shadow_check=None):
     now = clock()
     conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_dossiers.SCHEMA)
     triggers, expired = omo_events.reviewable(conn, triggers, now)
@@ -312,11 +372,14 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
                    at=now, completed_at=None, state='running', model=MODEL, screen_count=0,
                    verdicts=[], orders=[], cost_usd=None, triggers=list(triggers),
                    candidates_preview=[], thinking_at=None, screen_counts_by_chain={})
+        if (shadow_kinds := [] if stalk else shadow_triggers(triggers)):
+            doc['decision_shadow'] = dict(state='unavailable', reason='shadow_selection_unavailable', trigger_kinds=shadow_kinds)
         conn.execute('UPDATE cycles SET payload=? WHERE id=?', (_json(doc), doc['id']))
         if triggers and not stalk:
             omo_events.consume(conn, triggers, now)
     try:
         package = gather(now)
+        package.pop('decision_shadow', None)
         candidates = package['candidates']
         doc['screen_count'] = len(candidates)
         source_counts = doc['candidate_source_counts'] = dict(
@@ -365,6 +428,8 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
             expired_keys = set(expired)
             candidates = package['candidates'] = [row for row in candidates if not (
                 row.get('source') == 'j7' and row.get('required_verdict') and row.get('signal_id') in expired_keys)]
+        if (shadow_kinds := [] if stalk else shadow_triggers(triggers)):
+            _prepare_shadow(doc, package, candidates, shadow_check, clock, shadow_kinds)
         _save(conn, doc)
         if failure := _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             doc.update(state='unknown', reason=failure)
@@ -398,8 +463,11 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
             fields = {key: order[key] for key in
                       ('state', 'reason', 'ticket_id', 'request_id', 'sealed', 'rules', 'gate_results') if key in order}
             doc['orders'].append(dict(network=candidate['network'], mint=candidate['mint'], **fields))
+            if (shadow := doc.get('decision_shadow')) and shadow.get('candidate') == shadow_candidate(candidate):
+                shadow['board_order'] = {key: fields[key] for key in ('state', 'reason') if key in fields}
             _save(conn, doc)
         doc['state'] = 'completed'
+    _pair_shadow(doc)
     doc['completed_at'] = clock()
     _save(conn, doc)
     return doc
@@ -498,7 +566,8 @@ def main():
                 if full_look_first(triggers, stalk_row, now, poll):
                     report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers),
                                    reason=runtime.reason, place=runtime.place, triggers=triggers,
-                                   j7_db=runtime.paper.get('j7_db'), ledger_db=runtime.paper.get('ledger_db'))
+                                   j7_db=runtime.paper.get('j7_db'), ledger_db=runtime.paper.get('ledger_db'),
+                                   shadow_check=runtime.shadow_refusal)
                 elif stalk_row:
                     trigger = dict(kind='stalk', stalk_id=stalk_row['id'], network=stalk_row['network'],
                                    mint=stalk_row['mint'], pool=stalk_row['pool'], symbol=stalk_row['symbol'])

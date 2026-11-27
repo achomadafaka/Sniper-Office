@@ -217,3 +217,12 @@ Return ONLY minified JSON:
 In the verdict example, trigger and cancel illustrate the shape only. Include trigger on every stalking call, and cancel if supported. Never copy the illustrative prices.
 9-12 thoughts, 2-4 actions, one verdict per required_verdict_symbols entry (even with unknown data), plus 4-5 other verdicts if useful, each with checks from different research buckets, 1-3 theses, 0-2 memories. Set break.taking true only when
 you genuinely want to step away; most ticks it is false."""
+
+
+DECISION_SHADOW = """
+
+If the input includes decision_shadow, make a second, independent read of that exact candidate
+using the same supplied evidence. Would you buy now, or pass? Return an additional top-level
+decision_shadow object with symbol copied exactly from the request, call "buy" or "pass", and
+one concrete sentence as reason. This comparison has no trading effect. Keep all normal board
+verdicts and actions independent of it. Omit decision_shadow if the input has no request."""
