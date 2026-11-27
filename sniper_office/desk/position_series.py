@@ -35,8 +35,8 @@ def coin(ledgers, order_id, *, now, points=300, tf=300, provider=None):
                 marks = c.execute('SELECT at,price_usd,value_usd,reason FROM marks WHERE order_id=? AND at<=? ORDER BY at LIMIT ?', (order_id, until, MAX_SOURCE_ROWS)).fetchall()
         except sqlite3.Error as exc:
             return dict(state='unknown', reason='ledger_unreadable:' + type(exc).__name__)
-        priced = [m for m in marks if m['price_usd']]
-        unpriced = [m for m in marks if not m['price_usd']]
+        priced = [m for m in marks if m['price_usd'] and m['value_usd'] is not None]   # a quarantined spike keeps its price as evidence but is never charted or valued
+        unpriced = [m for m in marks if not (m['price_usd'] and m['value_usd'] is not None)]
         pol = json.loads(o['policy_json'] or '{}')
         pct = lambda k: float(pol[k]) if isinstance(pol.get(k), (int, float)) and pol[k] > 0 else None
         entry = o['entry_price_usd']
