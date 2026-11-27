@@ -240,6 +240,11 @@ class Recorder:
         for (chain, token), (prio, hint) in sorted(watch.items(), key=lambda kv: (kv[1][0], kv[0])):
             row = self.pair_of(chain, token)
             pair = row[0] if row else None
+            if hint and pair != hint:
+                # An open order's own pool beats a pair cached earlier for the token (a J7 lookup or another book's pool):
+                # the filler only takes ticks from the order's exact pool, so a stale pair here leaves the position unticked.
+                # ponytail: one pool per token; two books open on different pools of one token tick only the first.
+                pair = self.resolve(chain, token, hint, now)
             if (pair is None and (row is None or now - row[1] >= self.cfg['pair_retry_s'])) and resolves < self.cfg['resolve_per_cycle']:
                 resolves += 1
                 reqs += 0 if hint else 1

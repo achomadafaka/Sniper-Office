@@ -269,6 +269,18 @@ def test_the_recorder_watches_open_positions_first_and_publishes_live_pnl_to_the
     assert row[0] == 1.2 and row[1] < 120. - 101. + 1e-9
 
 
+
+def test_an_open_orders_own_pool_replaces_a_pair_cached_earlier_for_the_token(tmp_path):
+    r = Rig(tmp_path)
+    seed_open_position(r, None)
+    clock, dex = [NOW + 1], Dex()
+    rec = recorder(tmp_path, dex, clock, ledger_db=r.cfg['ledger_db'], books=['ep'])
+    stale = '0x' + 'ef' * 20                                   # an earlier J7 or other-book pool for the same token
+    rec.db.execute('INSERT OR REPLACE INTO tick_pairs VALUES(?,?,?,?,?)', ('base', EVM, stale, 1.0, NOW))
+    rec.cycle()
+    assert rec.db.execute('SELECT DISTINCT pair FROM ticks').fetchall() == [(EVM2,)]
+    assert rec.db.execute('SELECT pair FROM tick_pairs WHERE token=?', (EVM,)).fetchone() == (EVM2,)
+
 def tick_rig(tmp_path):
     r = Rig(tmp_path)
     r.cfg.update(ticks_db=str(tmp_path / 't.db'), tick_max_age_s=5.)
