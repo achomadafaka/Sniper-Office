@@ -663,7 +663,9 @@
   const cycleToken = row => clean(row.symbol ?? row.mint) || 'Coin unavailable';
   function cycleVerdictLabel(verdict, orders, heldReviews) {
     const status = verdict.status ?? verdict.call;
-    if (status === 'ungraded' && clean(verdict.order_id)) return 'Position review unavailable';
+    if (status === 'ungraded' && clean(verdict.order_id)) {
+      return cycleReviewNotDue(verdict, heldReviews) ? 'Review not due' : 'Position review unavailable';
+    }
     if (status === 'sell') {
       const exit = cycleRows(heldReviews?.results).find(row => row.order_id === verdict.order_id)?.exit;
       if (!exit) return 'Sell → no exit recorded';
@@ -681,7 +683,12 @@
     const outcome = order.state === 'refused' ? 'refused' : 'order outcome unknown';
     return 'Buying → ' + outcome + (reason ? ': ' + reason : '');
   }
-  function cycleVerdictReason(verdict) {
+  function cycleReviewNotDue(verdict, heldReviews) {
+    return (verdict.status ?? verdict.call) === 'ungraded' && clean(verdict.order_id) &&
+      (verdict.reason === 'position_review_not_due' || heldReviews?.due === 0);
+  }
+  function cycleVerdictReason(verdict, heldReviews) {
+    if (cycleReviewNotDue(verdict, heldReviews)) return 'A recent position review is on file.';
     if (verdict.reason === 'model_omitted_position_review' && clean(verdict.order_id)) {
       return 'No valid hold or sell review returned.';
     }
@@ -801,7 +808,7 @@
       const node = el('article', null, 'od-omo-tape-card is-' + state + ' from-' + origin);
       node.style.setProperty('--omo-delay', index * 280 + 'ms');
       node.append(el('strong', cycleToken(card)), el('span', label, 'od-omo-verdict'));
-      const reason = running ? '' : cycleVerdictReason(card);
+      const reason = running ? '' : cycleVerdictReason(card, output?.held_reviews);
       if (reason) node.append(el('p', reason));
       if (state === 'stalking' && !running) watch.append(node);
       else tape.append(node);
@@ -962,7 +969,7 @@
     for (const verdict of verdicts) {
       const record = el('div', null, 'od-omo-record');
       record.append(el('strong', [cycleToken(verdict), clean(verdict.network), cycleVerdictLabel(verdict, cycle.orders, cycle.held_reviews)].filter(Boolean).join(' · ')));
-      for (const [label, text] of [['Reason', cycleVerdictReason(verdict)], ['Entry', verdict.entry], ['Invalidation', verdict.invalidation]]) {
+      for (const [label, text] of [['Reason', cycleVerdictReason(verdict, cycle.held_reviews)], ['Entry', verdict.entry], ['Invalidation', verdict.invalidation]]) {
         if (clean(text)) record.append(el('p', label + ' ' + clean(text)));
       }
       const checks = cycleRows(verdict.checks).map(clean).filter(Boolean);

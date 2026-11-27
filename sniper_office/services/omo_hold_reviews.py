@@ -273,25 +273,57 @@ def prepare(journal, seat_factory, now, *, candidates=()):
     return seat, facts, dict(receipt, state='known', held=len(facts), missing=len(facts), due=due, due_missing=due)
 
 
-def parse(value, facts):
+def parse(value, facts, *, diagnostics=None):
     ids = {row['order_id'] for row in facts}
-    answers, seen = {}, set()
-    for row in value if isinstance(value, list) else ():
-        if type(row) is not dict or type(row.get('order_id')) is not str or row['order_id'] not in ids:
+    answers, seen, rejected = {}, {}, []
+    rejected_count = 0
+
+    def reject(index, order_id, reason):
+        nonlocal rejected_count
+        rejected_count += 1
+        if len(rejected) < 64:
+            rejected.append(dict(row=index, order_id=order_id[:128] if type(order_id) is str else None, reason=reason))
+
+    if not isinstance(value, list):
+        missing = value is None and not (diagnostics or {}).get('present')
+        reject(None, None, 'missing_position_reviews' if missing else 'bad_position_reviews')
+    for index, row in enumerate(value if isinstance(value, list) else ()):
+        if type(row) is not dict:
+            reject(index, None, 'bad_review_row')
             continue
-        order_id = row['order_id']
+        order_id = row.get('order_id')
+        if type(order_id) is not str or not order_id:
+            reject(index, order_id, 'bad_order_id')
+            continue
+        if order_id not in ids:
+            reject(index, order_id, 'unknown_order_id')
+            continue
         if order_id in seen:
-            answers.pop(order_id, None)
+            if answers.pop(order_id, None) is not None:
+                reject(seen[order_id], order_id, 'duplicate_order_id')
+            reject(index, order_id, 'duplicate_order_id')
             continue
-        seen.add(order_id)
+        seen[order_id] = index
+        try:
+            # A JSON number such as 1e309 decodes to infinity without invoking parse_constant.
+            json.dumps({key: field for key, field in row.items() if key != 'forecast'}, allow_nan=False)
+        except ValueError:
+            reject(index, order_id, 'non_finite_review')
+            continue
         why, comparison, keep = (_text(row.get(key), 160) for key in ('reason', 'comparison', 'keep_reason'))
-        call, edge = row.get('call'), row.get('edge')
-        if (call in ('hold', 'sell') and edge in ('intact', 'weakened', 'lost')
-                and row.get('closer') in ('target', 'stop', 'equal', 'unknown') and why and comparison
-                and (edge != 'lost' or call != 'hold' or keep)
-                and not set(row).difference(('order_id', 'call', 'closer', 'reason', 'forecast', 'edge', 'comparison', 'keep_reason'))):
-            answers[order_id] = dict(call=call, edge=edge, closer=row['closer'], reason=why, comparison=comparison, keep_reason=keep,
-                                     **({'forecast': row['forecast']} if 'forecast' in row else {}))
+        call, edge, closer = row.get('call'), row.get('edge'), row.get('closer')
+        checks = ((call in ('hold', 'sell'), 'bad_call'),
+                  (edge in ('intact', 'weakened', 'lost'), 'bad_edge'),
+                  (closer in ('target', 'stop', 'equal', 'unknown'), 'bad_closer'),
+                  (why, 'missing_reason'), (comparison, 'missing_comparison'),
+                  (edge != 'lost' or call != 'hold' or keep, 'missing_keep_reason'))
+        if reason := next((code for valid, code in checks if not valid), None):
+            reject(index, order_id, reason)
+            continue
+        answers[order_id] = dict(call=call, edge=edge, closer=closer, reason=why, comparison=comparison, keep_reason=keep,
+                                 **({'forecast': row['forecast']} if 'forecast' in row else {}))
+    if diagnostics is not None:
+        diagnostics.update(rejected=rejected, rejected_count=rejected_count)
     return answers
 
 
@@ -337,7 +369,8 @@ def record(journal, seat, facts, answers, candidates, *, validate, clock, cycle_
                        model_symbol=match.get('model_symbol') or row['symbol'], network=row['network'],
                        mint=row['mint'], pool=row['pool'])
         if answer is None:
-            verdicts.append(dict(verdict, status='ungraded', reason=unavailable or 'model_omitted_position_review'))
+            reason = (unavailable or 'model_omitted_position_review') if row['review_due'] else 'position_review_not_due'
+            verdicts.append(dict(verdict, status='ungraded', reason=reason))
             continue
         reviewed_at = clock()
         verdicts.append(dict(verdict, status=answer['call'], reason=answer['reason'], edge=answer['edge'],

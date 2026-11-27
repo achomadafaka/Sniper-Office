@@ -103,8 +103,8 @@ def test_held_mint_is_hold_or_sell_never_pass_or_buy(tmp_path, monkeypatch):
         assert next(iter(prompt)) == 'held_positions'
         calls.append(prompt['held_positions'])
         return dict(text=json.dumps(dict(verdicts=[dict(symbol='HELD', call='buying', reason='add'), VERDICT],
-                                         position_reviews=[position_answer(closer='unknown'),
-                                                           position_answer('off-board', 'sell', 'unknown')])))
+                                         position_reviews=[position_answer(closer='unknown', symbol='HELD'),
+                                                           position_answer('off-board', 'sell', 'unknown', horizon=15)])))
 
     with closing(sqlite3.connect(':memory:')) as journal:
         report = run_cycle(journal, runtime, model, place=lambda c, *_: buys.append(c['symbol']) or dict(state='queued'))
@@ -114,6 +114,30 @@ def test_held_mint_is_hold_or_sell_never_pass_or_buy(tmp_path, monkeypatch):
     assert {(row.get('order_id'), row['status']) for row in report['verdicts']} == {
         (None, 'buying'), ('held', 'hold'), ('off-board', 'sell')}
     assert exit_rows(runtime) == [('off-board',)]
+
+
+def test_held_review_rejections_are_receipted_and_raw_preview_stays_in_journal(tmp_path, monkeypatch):
+    runtime, ledger = make_runtime(tmp_path, monkeypatch)
+    seed_order(ledger)
+    seed_order(ledger, 'other')
+    reviews = [position_answer('unknown', 'sell'), position_answer('held', 'sell', edge='LOST'),
+               position_answer('other', 'sell', comparison='', notes='é' * 5000)]
+    path = tmp_path / 'review-journal.db'
+
+    with closing(sqlite3.connect(path)) as journal:
+        report = run_cycle(journal, runtime, lambda *_: dict(text=json.dumps(dict(verdicts=[], position_reviews=reviews))),
+                           candidates=())
+        stored = json.loads(journal.execute('SELECT payload FROM cycles WHERE id=?', (report['id'],)).fetchone()[0])
+    receipt = stored['held_review_diagnostics']
+    assert receipt['rejected'] == [
+        dict(row=0, order_id='unknown', reason='unknown_order_id'),
+        dict(row=1, order_id='held', reason='bad_edge'),
+        dict(row=2, order_id='other', reason='missing_comparison'),
+    ]
+    assert receipt['raw_truncated'] and len(receipt['raw_preview'].encode()) == 4096
+    assert '"order_id":"unknown"' in receipt['raw_preview']
+    assert 'held_review_diagnostics' not in omo_pipeline.recent(path)['cycles'][0]
+    assert report['held_reviews']['due_missing'] == 2 and exit_rows(runtime) == []
 
 
 @pytest.mark.parametrize('sidecar', [None, 'bad', [position_answer('other', 'sell')],
@@ -132,8 +156,8 @@ def test_only_unique_well_formed_exact_id_can_exit(tmp_path, monkeypatch, sideca
     assert [(row['order_id'], row['status']) for row in report['verdicts']] == [('held', 'ungraded')]
 
 
-@pytest.mark.parametrize('duplicate', ['call', 'order_id', 'sidecar', 'fenced_nonfinite', 'repeated_row', 'nonfinite_row'])
-def test_duplicate_held_output_cannot_sell_or_interrupt_other_verdicts(tmp_path, monkeypatch, duplicate):
+@pytest.mark.parametrize('duplicate', ['call', 'order_id', 'sidecar', 'fenced_nonfinite', 'repeated_row', 'nonfinite_row', 'overflow_ancillary'])
+def test_invalid_held_output_cannot_sell_or_interrupt_other_verdicts(tmp_path, monkeypatch, duplicate):
     runtime, ledger = make_runtime(tmp_path, monkeypatch)
     seed_order(ledger)
     seed_order(ledger, 'other')
@@ -151,6 +175,8 @@ def test_duplicate_held_output_cannot_sell_or_interrupt_other_verdicts(tmp_path,
         sell += ',' + json.dumps(position_answer('held', 'sell', 'unknown'))
     if duplicate == 'nonfinite_row':
         sell = json.dumps(position_answer('held', 'hold', 'unknown', comparison=float('nan'))) + ',' + sell
+    if duplicate == 'overflow_ancillary':
+        sell = sell[:-1] + ', "extra": 1e309}'
     raw = '{"verdicts": [' + json.dumps(VERDICT) + '],' + prefix + field + '[' + sell + ',' + hold + ']}'
     if duplicate == 'fenced_nonfinite':
         raw = '```json\n' + raw + '\n```'
@@ -167,6 +193,8 @@ def test_duplicate_held_output_cannot_sell_or_interrupt_other_verdicts(tmp_path,
     states = {row.get('order_id'): row['status'] for row in report['verdicts']}
     assert states == {None: 'buying', 'held': 'ungraded',
                       'other': 'ungraded' if duplicate in ('order_id', 'sidecar') else 'hold'}
+    if duplicate == 'overflow_ancillary':
+        assert report['held_review_diagnostics']['rejected'] == [dict(row=0, order_id='held', reason='non_finite_review')]
 
 
 @pytest.mark.parametrize('change', [None, 'filled_at', 'pool', 'mint', 'network_id', 'voided_at', 'state', 'book_id'])
@@ -346,6 +374,7 @@ def test_lost_hold_requires_explicit_keep_reason_and_persists_edge_history(tmp_p
         base = position_answer(closer='unknown', edge='lost', comparison='volume fell from $8000 to $2000')
         stale = run_cycle(journal, runtime, model(base), candidates=())
         kept = run_cycle(journal, runtime, model(dict(base, keep_reason='trying to distinguish a one-hour outage')), candidates=())
+        recent = run_cycle(journal, runtime, lambda *_: dict(text='{"verdicts":[]}'), candidates=())
         acted = run_cycle(journal, runtime, model(dict(base, call='sell')), candidates=())
         history = hold_reviews().edge_history(journal, 'held', NOW - 350)
         _, available, _ = hold_reviews().prepare(journal, runtime._seat, NOW)
@@ -356,7 +385,10 @@ def test_lost_hold_requires_explicit_keep_reason_and_persists_edge_history(tmp_p
         _, close_facts, _ = omo_close_reviews.prepare(runtime._seat, NOW,
             edge_history=lambda order, at: hold_reviews().edge_history(journal, order, at))
     assert stale['held_reviews']['due_missing'] == 1 and stale['verdicts'][0]['status'] == 'ungraded'
+    assert stale['verdicts'][0]['reason'] == 'model_omitted_position_review'
     assert kept['verdicts'][0]['status'] == 'hold' and kept['verdicts'][0]['edge'] == 'lost'
+    assert recent['held_reviews']['due_missing'] == 0 and recent['verdicts'][0]['status'] == 'ungraded'
+    assert recent['verdicts'][0]['reason'] == 'position_review_not_due'
     assert acted['held_reviews']['results'][0]['exit']['state'] == 'queued'
     assert history == dict(review_count=2, first_lost_at=NOW, exit_requested_at=NOW)
     assert close_facts[0]['edge_history'] == dict(history, first_exit_after_loss_s=0)

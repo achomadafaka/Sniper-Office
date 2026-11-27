@@ -56,6 +56,9 @@ def recent(path, *, limit=10, before_id=None):
                 base['active_stalks'] = [{k: v for k, v in row.items() if k != 'prior_verdict'}
                                          for row in omo_stalks.active(conn, time.time())]
         reports = [json.loads(row[0]) for row in rows[:limit]]
+        for report in reports:
+            if isinstance(report, dict):
+                report.pop('held_review_diagnostics', None)
         return dict(base, state='known', cycles=reports, next_before_id=reports[-1]['id'] if len(rows) > limit else None)
     except (OSError, sqlite3.Error, ValueError):
         return dict(base, state='unknown', reason='pipeline_db_unreadable')
@@ -308,7 +311,14 @@ def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=(), t
     if review_ids:
         result['close_review_answers'] = omo_close_reviews.parse(doc.get('close_reviews'), review_ids)
     if show_held:
-        result['held_review_answers'] = omo_hold_reviews.parse(doc.get(omo_hold_reviews.OUTPUT_FIELD), held)
+        field = omo_hold_reviews.OUTPUT_FIELD
+        wire = json.loads(fenced[1] if fenced else text, parse_constant=str)
+        diagnostics = dict(present=field in wire)
+        if field in wire:
+            preview = json.dumps(wire[field], ensure_ascii=True, separators=(',', ':'))
+            diagnostics.update(raw_preview=preview[:4096], raw_truncated=len(preview) > 4096)
+        result['held_review_answers'] = omo_hold_reviews.parse(doc.get(field), held, diagnostics=diagnostics)
+        result['held_review_diagnostics'] = diagnostics
     return result
 
 
