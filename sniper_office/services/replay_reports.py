@@ -23,7 +23,10 @@ LINK_SCHEMA = """CREATE TABLE IF NOT EXISTS bk_strategy_backtests (
 
 
 def terms(db):
-    missing = set()
+    """lookup(symbol, at) -> (funding rate, max leverage); missing names symbols with no usable terms. Max leverage was only
+    recorded from 2026-11-25, so a bar older than the first observation uses that first observation: a venue setting that
+    rarely moves, assumed rather than observed, and named in `assumed` so the report says so. Funding is never assumed."""
+    missing, assumed = set(), set()
 
     def lookup(symbol, at):
         funding = db.execute(
@@ -35,10 +38,15 @@ def terms(db):
             "SELECT max_leverage FROM market_terms WHERE symbol=? AND at<=? ORDER BY at DESC LIMIT 1",
             (symbol, at),
         ).fetchone()
+        if leverage is None:
+            leverage = db.execute("SELECT max_leverage FROM market_terms WHERE symbol=? ORDER BY at LIMIT 1", (symbol,)).fetchone()
+            if leverage is not None:
+                assumed.add(symbol)
         if funding is None or leverage is None:
             missing.add(symbol)
         return funding[0] if funding else None, leverage[0] if leverage else None
 
+    lookup.assumed = assumed
     return lookup, missing
 
 
@@ -124,6 +132,7 @@ def one(db, bars, symbols, code, params, span, pol, deadline):
         and bool(result["equity_curve"]) and not result["equity_curve"][-1]["open"]
     )
     result["missing_terms"] = sorted(missing)
+    result["assumed_leverage_terms"] = sorted(lookup.assumed)   # first observed max leverage applied to earlier bars
     return result
 
 

@@ -54,9 +54,11 @@ def test_office_snapshot_imports_point_in_time_leverage(tmp_path):
         assert [tuple(row) for row in db.execute("SELECT at,max_leverage FROM market_terms ORDER BY at")] == [
             (11, 40), (16, 20),
         ]
-        lookup, _ = terms(db)
-        assert lookup("BTC", 10) == (0, None)
-        assert lookup("BTC", 15) == (0, 40)
+        lookup, missing = terms(db)
+        assert lookup("BTC", 15) == (0, 40) and lookup.assumed == set()
+        assert lookup("BTC", 10) == (0, 40)   # before the first observation: that observation, named as assumed
+        assert lookup.assumed == {"BTC"} and missing == set()
+        assert lookup("ETH", 15) == (None, None) and missing == {"ETH"}   # nothing observed at all stays missing
         assert lookup("BTC", 16) == (0, 20)
 
 
