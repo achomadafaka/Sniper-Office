@@ -3,7 +3,9 @@
 # The instance name picks the config file. After a publish, restart the unit.
 [Unit]
 Description=Office seat host %i
-After=network-online.target
+After=network-online.target office-host-watchdog.service
+# Without a fresh guard the seat parks (host_guard:guard_stale); bring the watchdog up with it.
+Wants=office-host-watchdog.service
 
 [Service]
 Type=simple

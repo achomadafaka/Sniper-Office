@@ -1,6 +1,8 @@
 [Unit]
 Description=Office Omo paper reasoning pipeline
-After=network-online.target
+After=network-online.target office-host-watchdog.service
+# Without a fresh guard the seat parks (host_guard:guard_stale); bring the watchdog up with it.
+Wants=office-host-watchdog.service
 
 [Service]
 Type=simple
