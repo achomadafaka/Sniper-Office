@@ -16,7 +16,7 @@ import sqlite3
 import time
 
 from .omo_prompt import SYSTEM
-from . import omo_dossiers, omo_events, omo_misses, omo_stalks, omo_summary
+from . import omo_chart, omo_dossiers, omo_events, omo_misses, omo_stalks, omo_summary
 from ..desk import fomo_reader as FR
 
 BOOK = 'omo-1'
@@ -267,11 +267,11 @@ def _flow_key(mint):
     return mint.lower() if isinstance(mint, str) and mint.startswith('0x') else mint
 
 
-def evidence_receipts(candidates, dossiers, now=None, flow=None):
+def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
     """Per candidate: which evidence actually reached the model this cycle, and heat computed at decision time."""
     with_dossier = {(d['network'], d['mint']) for d in dossiers}
     receipts = []
-    for row in candidates:
+    for index, row in enumerate(candidates):
         theses = (row.get('market') or {}).get('fomo_theses')
         theses = theses if isinstance(theses, dict) else {}
         traders = row.get('traders')
@@ -286,11 +286,12 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None):
             traders=len(traders) if isinstance(traders, list) else None,
             story_matches=_known_count(row.get('story_matches'), 'items'),
             research=bool(row.get('research')), web=bool(row.get('web')),
-            dossier=omo_dossiers._identity(row) in with_dossier, heat=heat))
+            dossier=omo_dossiers._identity(row) in with_dossier, heat=heat,
+            chart=(charts or {}).get(index) or dict(state='unavailable', reason='chart_not_attempted')))
     return receipts
 
 
-def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, j7_db=None, ledger_db=None):
+def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, charts=True, j7_db=None, ledger_db=None):
     now = clock()
     conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_dossiers.SCHEMA)
     omo_dossiers.sync(conn, now)
@@ -336,8 +337,10 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         ]
         doc['thinking_at'] = clock()
         package['coin_dossiers'] = omo_dossiers.read(conn, candidates, doc['thinking_at'], ledger_db=ledger_db)
+        package['charts'], chart_receipts = (omo_chart.charts_for(candidates, doc['thinking_at'], stalk=stalk) if charts
+                                             else ([], {i: dict(state='unavailable', reason='no_model_call') for i in range(len(candidates))}))
         doc['evidence_receipts'] = evidence_receipts(candidates, package['coin_dossiers'], doc['thinking_at'],
-                                                     trader_flow(j7_db, candidates, doc['thinking_at']))
+                                                     trader_flow(j7_db, candidates, doc['thinking_at']), chart_receipts)
         _save(conn, doc)
         if failure := _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             doc.update(state='unknown', reason=failure)
@@ -414,7 +417,7 @@ def run_triggers(conn, runtime, read_pair, poll, clock=time.time):
                            pool=stalk['pool'], symbol=stalk['symbol'], host_trigger=stalk['trigger'])
             reports.append(cycle(conn, gather=lambda at, s=stalk: runtime.gather_stalk(s, at),
                                  reason=host_trigger_buy(stalk, observed), place=runtime.place, triggers=[trigger],
-                                 system='host trigger', stalk=True, ledger_db=runtime.paper.get('ledger_db')))
+                                 system='host trigger', stalk=True, charts=False, ledger_db=runtime.paper.get('ledger_db')))
             omo_stalks.sync(conn, clock())   # close the stalk as ordered before the next check
     return reports
 

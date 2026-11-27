@@ -382,7 +382,7 @@ def test_evidence_receipt_counts_what_reached_the_model():
                 market=dict(fomo_theses=dict(state='unknown', reason='outside_research_shortlist')),
                 story_matches=dict(state='unknown', reason='story_matches_unavailable'))
     a, b = evidence_receipts([full, bare], [dict(network='base', mint='0x' + 'ab' * 20, calls=[{}])])
-    a.pop('heat'), b.pop('heat')
+    a.pop('heat'), b.pop('heat'), a.pop('chart'), b.pop('chart')
     assert a == dict(symbol='A', network='base', mint=full['mint'], fomo_theses=dict(state='known', count=2, reason=None),
                      traders=1, story_matches=3, research=True, web=True, dossier=True)
     assert b['fomo_theses'] == dict(state='unknown', count=None, reason='outside_research_shortlist')
