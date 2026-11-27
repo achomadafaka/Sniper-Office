@@ -199,6 +199,8 @@ def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
         doc['cost_usd'] = sum(costs) if costs else None
         if 'model_usage' in reply:
             attempt['model_usage'] = doc['model_usage'] = reply['model_usage']
+        if 'model_timing' in reply:
+            attempt['model_timing'] = doc['model_timing'] = reply['model_timing']
         if reply.get('reason'):
             attempt['reason'] = reply['reason']
             return reply['reason']

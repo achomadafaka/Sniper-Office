@@ -83,7 +83,7 @@ class DenyRefresher:
             time.sleep(self.INTERVAL_S)
 
 
-def start_proxies(cfg,seat,host):
+def start_proxies(cfg,seat,host,*,model_tunnel_idle_s=P.IDLE_S):
     deny,version=P.load_denylist(cfg['denylist'])
     if host.deny_host_sources:
         # Fails closed if a plug-in's hosts cannot be read. Only the count is logged: hostnames can carry keys.
@@ -96,7 +96,7 @@ def start_proxies(cfg,seat,host):
     uid=B.office_uid();log=Path(cfg['proxy_log_dir']);log.mkdir(parents=True,exist_ok=True)
     tool=P.Proxy(str(seat/'tool-proxy.sock'),peer_uid=uid,deny=deny,ca=ca,log=str(log/'tool-%Y%m%d.jsonl'),search_broker=P.S.from_config(cfg),read_only_hosts=P.load_read_only_hosts(cfg['denylist']));tool.start()
     if cfg.get('family')=='codex':model=MP.ModelProxy(str(seat/'model-proxy.sock'),peer_uid=uid,deny=deny,ca=ca,actor=cfg['actor'],account_alias=cfg['account_alias'],quota_db=cfg['quota_db'],auth_file=cfg['codex_auth'],log=str(log/'model-%Y%m%d.jsonl'))
-    else:model=P.Proxy(str(seat/'model-proxy.sock'),peer_uid=uid,deny=deny,allow=frozenset(cfg.get('model_hosts',MODEL_HOSTS)),log=str(log/'model-%Y%m%d.jsonl'))
+    else:model=P.Proxy(str(seat/'model-proxy.sock'),peer_uid=uid,deny=deny,allow=frozenset(cfg.get('model_hosts',MODEL_HOSTS)),log=str(log/'model-%Y%m%d.jsonl'),tunnel_idle_s=model_tunnel_idle_s)
     model.start()
     LOG.warning('proxies_up denylist_sha=%s',version)
     return tool,model

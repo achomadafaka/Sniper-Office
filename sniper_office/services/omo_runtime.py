@@ -30,6 +30,7 @@ SCREEN_FILLER = 4  # keyword-screen rows only fill what J7 leaves
 PROMPT_BYTES = 80 * 1024
 STALK_PROMPT_BYTES = 8 * 1024
 DOSSIER_BYTES = 24 * 1024
+MODEL_CLEANUP_S = 30  # The SDK can spend about 20 seconds closing the CLI before returning its receipt.
 LOG = logging.getLogger(__name__)
 HEAT_GATE_REFERENCE = re.compile(r'\bheat\b[^.!?\n]{0,45}\b(?:gate|band|under|below|above|100)\b', re.I)
 RETIRED_HEAT_NOTE = '[Retired hard crowd-heat gate framing. Use the trade evidence and ignore old heat thresholds.]'
@@ -354,10 +355,12 @@ class Runtime:
         self.screen_max = cfg.get('screen_max', SCREEN_MAX)
         self.search_max = cfg.get('search_max', 2)
         self.networks = cfg.get('networks') or omo_screen.NETWORKS
-        self.deadline = self.model_cfg.get('wake_deadline_s', 75)
+        self.stall_s = self.model_cfg.get('stall_s', 120)
+        self.ceiling_s = self.model_cfg.get('ceiling_s', 900)
         if (type(self.screen_max) is not int or not 1 <= self.screen_max <= SCREEN_MAX
                 or type(self.search_max) is not int or not 0 <= self.search_max <= 3
-                or type(self.deadline) is not int or not 10 <= self.deadline <= 120
+                or type(self.stall_s) is not int or type(self.ceiling_s) is not int
+                or not 10 <= self.stall_s <= self.ceiling_s <= 3600
                 or not isinstance(self.networks, (tuple, list)) or not all(CH.valid_chain(c) for c in self.networks)):
             raise ValueError('invalid_omo_pipeline_bounds')
 
@@ -367,7 +370,8 @@ class Runtime:
     def start(self):
         self.seat = seat_main.prepare(self.model_cfg)
         host = plugins.load(self.model_cfg)
-        proxies = seat_main.start_proxies(self.model_cfg, self.seat, host)
+        proxies = seat_main.start_proxies(self.model_cfg, self.seat, host,
+                                         model_tunnel_idle_s=self.ceiling_s + MODEL_CLEANUP_S)
         if host.deny_host_sources:
             self.deny_refresher = seat_main.DenyRefresher(host, proxies)
             threading.Thread(target=self.deny_refresher.run, daemon=True).start()
@@ -587,22 +591,37 @@ class Runtime:
             images, image_usage = _chart_images(package, dropped)
         except (TypeError, ValueError):
             return dict(reason='model_package_budget_exceeded')
-        request = dict(model=MODEL, system=system, deadline_s=self.deadline, prompt=prompt)
+        request = dict(model=MODEL, system=system, stall_s=self.stall_s, ceiling_s=self.ceiling_s, prompt=prompt)
         if images:
             request['images'] = images
-        argv = B.unit_args(unit, runtime_s=self.deadline + 15) + B.harness_args(
+        unit_limit = self.ceiling_s + MODEL_CLEANUP_S
+        argv = B.unit_args(unit, runtime_s=unit_limit) + B.harness_args(
             self.actor, cfg['state_dir'], bridge=self.bridge, host_sock=False)
-        argv += ['/opt/runtime/bin/python3', T.RELEASE + 'services/omo_model_child.py']
+        argv += ['--setenv', 'CLAUDE_CODE_STREAM_CLOSE_TIMEOUT', str(self.ceiling_s * 1000),
+                 '/opt/runtime/bin/python3', T.RELEASE + 'services/omo_model_child.py']
+        call_started = time.monotonic()
+        ended_by = 'error'
         try:
             done = run_child(argv, input_bytes=(json.dumps(request, ensure_ascii=False) + '\n').encode(),
-                             timeout_s=self.deadline + 30, cwd='/', env=None, max_output_bytes=100000)
-            reply = json.loads(done['stdout'].splitlines()[-1]) if done['outcome'] == 'success' else dict(reason='model_' + done['outcome'])
+                             timeout_s=unit_limit + MODEL_CLEANUP_S, cwd='/', env=None, max_output_bytes=100000)
+            if done['outcome'] == 'success':
+                reply = json.loads(done['stdout'].splitlines()[-1])
+                if not isinstance(reply, dict):
+                    raise ValueError('invalid_model_reply')
+            elif done['outcome'] == 'timeout':
+                ended_by = 'ceiling'
+                reply = dict(reason='model_ceiling')
+            else:
+                reply = dict(reason='model_' + done['outcome'])
         except (IndexError, OSError, ValueError):
             reply = dict(reason='model_transport_failed')
         finally:
+            elapsed = time.monotonic() - call_started
             stopped = T.stop_unit(unit, B.office_uid())
         if not stopped:
             raise RuntimeError('model_unit_cleanup_unknown')
+        reply.setdefault('model_timing', dict(ended_by=ended_by, duration_s=round(elapsed, 3),
+                                              last_stream_message_age_s=None))
         receipt = Q.record_wake(quota, epoch_id=cfg['epoch'], actor_id=self.actor, generation=cfg['generation'],
                                 incarnation='pipeline', session_id=reply.get('session_id') or 'none', wake_id=wake_id,
                                 account_alias=cfg['account_alias'], outcome='ok' if reply.get('text') else 'failed',
@@ -621,7 +640,8 @@ class Runtime:
             if receipt['reason'] == 'absolute_ceiling_breach':
                 LOG.warning('omo_absolute_ceiling_breach used=%s ceiling=%s prompt_bytes=%s receipt=%s',
                             usage['charged_tokens'], usage['absolute_ceiling'], usage['prompt_bytes'], wake_id)
-            return dict(reason=reply.get('reason') or receipt['reason'], cost_usd=reply.get('cost_usd'), model_usage=usage)
+            return dict(reason=reply.get('reason') or receipt['reason'], cost_usd=reply.get('cost_usd'),
+                        model_usage=usage, model_timing=reply['model_timing'])
         reply['model_usage'] = usage
         return reply
 

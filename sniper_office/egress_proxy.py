@@ -162,11 +162,12 @@ def parse_connect(head):
 class Proxy:
     """`allow` set means model-harness mode: only those domains. `deny` always applies first."""
 
-    def __init__(self,path,*,peer_uid,deny,allow=None,ca=None,rate_per_min=120,log=None,clock=time.monotonic,search_broker=None,read_only_hosts=frozenset()):
+    def __init__(self,path,*,peer_uid,deny,allow=None,ca=None,rate_per_min=120,log=None,clock=time.monotonic,search_broker=None,read_only_hosts=frozenset(),tunnel_idle_s=IDLE_S):
         if (ca is None)==(allow is None):raise ValueError('egress_mode')
         self.path,self.peer_uid,self.deny,self.allow,self.rate=path,peer_uid,deny,allow,rate_per_min
         self.log,self.clock,self.ca=log,clock,ca
         self.search_broker=search_broker
+        self.tunnel_idle_s=tunnel_idle_s
         self.read_only_hosts=read_only_hosts if ca is not None else frozenset()   # a tunnel cannot see the method
         self.hits=defaultdict(deque);self.lock=threading.Lock();self.slots=threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.sock=None
@@ -228,7 +229,8 @@ class Proxy:
                 return
             if client_hello_sni(client.recv(16384,socket.MSG_PEEK))!=host:raise netguard.Denied('denied_sni_mismatch')
             upstream=netguard.connect(target,time.monotonic()+10)
-            upstream.settimeout(IDLE_S)
+            client.settimeout(self.tunnel_idle_s)
+            upstream.settimeout(self.tunnel_idle_s)
             sent,received=self._pump(client,upstream)
             self._record(host,'ok',sent,received)
         except netguard.Denied as exc:

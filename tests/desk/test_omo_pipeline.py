@@ -134,7 +134,8 @@ def test_pipeline_owns_the_claude_snapshot_when_seats_are_paused(tmp_path, monke
     now = 1800000000
     runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=cfg), clock=lambda: now)
     monkeypatch.setattr(R.seat_main, 'prepare', lambda cfg: tmp_path)
-    monkeypatch.setattr(R.seat_main, 'start_proxies', lambda *args: ())
+    proxy_limits = []
+    monkeypatch.setattr(R.seat_main, 'start_proxies', lambda *args, **kw: proxy_limits.append(kw) or ())
     monkeypatch.setattr(R.search_broker, 'from_config', lambda cfg: None)
     calls, threads = [], []
 
@@ -146,6 +147,7 @@ def test_pipeline_owns_the_claude_snapshot_when_seats_are_paused(tmp_path, monke
     monkeypatch.setattr(R.seat_main.quota_read, 'poll_claude', poll)
     monkeypatch.setattr('threading.Thread', lambda **kw: type('Thread', (), {'start': lambda self: threads.append(kw)})())
     runtime.start()
+    assert proxy_limits == [dict(model_tunnel_idle_s=930)]
 
     with closing(sqlite3.connect(cfg['quota_db'])) as conn:
         guard = R.Q.account_guard(conn, account_alias='claude-main', now=now, max_age_s=300)
@@ -355,8 +357,11 @@ def test_invalid_output_retries_once_and_keeps_redacted_receipts(tmp_path):
     path = tmp_path / 'cycles.db'
     calls = []
     secret = 'sk-secret-fixture-123'
-    replies = iter([dict(text='{"unknown":"' + secret, cost_usd=.01, model_usage={'charged_tokens': 200}),
-                    dict(text='{"verdicts":[],"fomo":30}', cost_usd=.02, model_usage={'charged_tokens': 300})])
+    timings = [dict(ended_by='result', duration_s=n, last_stream_message_age_s=0) for n in (80, 99)]
+    replies = iter([dict(text='{"unknown":"' + secret, cost_usd=.01, model_usage={'charged_tokens': 200},
+                         model_timing=timings[0]),
+                    dict(text='{"verdicts":[],"fomo":30}', cost_usd=.02, model_usage={'charged_tokens': 300},
+                         model_timing=timings[1])])
 
     def reason(system, package):
         calls.append(system)
@@ -367,6 +372,8 @@ def test_invalid_output_retries_once_and_keeps_redacted_receipts(tmp_path):
     assert len(calls) == 2 and 'complete JSON object' in calls[1]
     assert row['state'] == 'completed' and row['cost_usd'] == pytest.approx(.03)
     assert [attempt['model_usage']['charged_tokens'] for attempt in row['model_attempts']] == [200, 300]
+    assert [attempt['model_timing'] for attempt in row['model_attempts']] == timings
+    assert row['model_timing'] == timings[-1]
     failure = row['model_attempts'][0]['parse_failure']
     assert failure['reason'] == 'json_syntax'
     assert failure['sample'] and secret not in json.dumps(row)

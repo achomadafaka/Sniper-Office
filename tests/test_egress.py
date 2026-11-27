@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -92,6 +92,28 @@ def test_tunnel_pins_the_resolved_address_and_logs_host_only(tmp_path,monkeypatc
         time.sleep(.05)
     log=(tmp_path/'log').read_text()
     assert len(calls)==1 and json.loads(log)['host']=='x.test'
+
+
+def test_long_model_tunnel_uses_its_idle_limit_in_both_directions(tmp_path, monkeypatch):
+    origin, peer = socket.socketpair()
+    target = netguard.Target('x.test', 443, True, '/', socket.AF_INET, ('127.0.0.1', 443))
+    monkeypatch.setattr(netguard, 'resolve', lambda url: target)
+    monkeypatch.setattr(netguard, 'connect', lambda *_: origin)
+    timeouts = []
+
+    def pump(proxy, client, upstream):
+        client.recv(4096)
+        timeouts.append((client.gettimeout(), upstream.gettimeout()))
+        return 0, 0
+
+    monkeypatch.setattr(E.Proxy, '_pump', pump)
+    with closing(origin), closing(peer), _proxy(tmp_path, tunnel_idle_s=915) as proxy:
+        client, response = _connect(proxy, 'x.test')
+        with closing(client):
+            assert '200' in response
+            client.sendall(_hello('x.test'))
+            assert client.recv(1) == b''
+    assert timeouts == [(915, 915)]
 
 
 def _ca(tmp_path):return E.load_or_create_ca(str(tmp_path/'ca'),'t')
