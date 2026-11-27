@@ -250,8 +250,9 @@ def evaluate(feed, led, cfg, now, *, history=None):
         seed(led, now)
     cache, quotes, status = {}, {}, {}
     fills = 0
-    for sid, (family, lane, seconds, side, leverage, thesis) in S.CATALOG.items():
+    for sid, (family, lane, seconds, side, stock_leverage, thesis) in S.CATALOG.items():
         book_id = S.BOOKS[lane]
+        leverage = pol['perp_max_leverage'] if lane == 'perps' else stock_leverage
         outcome = Counter()
         if led.execute('SELECT status FROM bk_strategies WHERE strategy_id=?', (sid,)).fetchone()[0] not in ('testing', 'kept'):
             status[sid] = {'inactive': 1}

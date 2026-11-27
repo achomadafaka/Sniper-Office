@@ -220,7 +220,7 @@ def open_perps(led, feed, b, now, args, pol):
     _gate(led, b, pol, margin + fee)
     liq = perp_liq_price(fill, side, lev_applied, q['max_leverage'] or 20.0)
     proof = dict(model='perp-mid-v1', mid=q['price'], mark=q['mark'], slip_bps=pol['perp_slip_bps'], fee_bps=pol['perp_fee_bps'], quote_at=q['at'], source=q['source'], filled_at=now, leverage_asked=lev,
-                 funding=q['funding'], funding_h=q['funding_h'])
+                 leverage_applied=lev_applied, funding=q['funding'], funding_h=q['funding_h'])
     return _insert(led, b, now, instrument='%s:%s' % (venue, coin), label='%s %s x%g' % (side, coin, lev_applied), side=side, qty=qty, entry_price=fill, leverage=lev_applied, margin=margin, notional=notional,
                    liq_price=liq, tp_price=fill * (1 + s * tp / 100.0), sl_price=fill * (1 - s * sl / 100.0), strategy_id=sid, news_id=args.get('news_id'), entry_fee=fee,
                    meta_json=json.dumps(dict(venue=venue, coin=coin, max_leverage=q['max_leverage'], max_hold_s=pol['perp_max_hold_s'], leverage_asked=lev)), proof_json=json.dumps(proof), **plan)

@@ -6,18 +6,18 @@ from statistics import mean
 CATALOG_PREFIX = 'catalog-v1-'
 OWNER = 'rules'
 BOOKS = {'perps': 'perps-rules', 'stocks': 'stocks-rules'}
-# family, lane, timeframe seconds, requested leverage, entry hypothesis
+# family, lane, timeframe seconds, fixed stock leverage (perps use policy), entry hypothesis
 SPECS = (
     ('opening_range', 'stocks', 300, 2, 'Close crosses the first 30-minute range'),
     ('opening_range', 'stocks', 900, 2, 'Close crosses the first 30-minute range'),
     ('vwap', 'stocks', 300, 2, 'Close reclaims or rejects the session volume-weighted bar price'),
-    *[('ema', lane, seconds, 3, 'Close resumes the EMA9/21 trend after a pullback')
+    *[('ema', lane, seconds, 3 if lane == 'stocks' else None, 'Close resumes the EMA9/21 trend after a pullback')
       for lane in BOOKS for seconds in (900, 3600)],
     *[('rsi', 'stocks', seconds, 2, 'RSI(2) extreme reverses toward session volume-weighted bar price')
       for seconds in (300, 900)],
-    *[('rsi', 'perps', seconds, 2, 'RSI(2) extreme reverses toward EMA21') for seconds in (300, 900)],
-    ('donchian', 'perps', 14400, 3, 'Close crosses the prior 20-bar channel'),
-    ('funding', 'perps', 3600, 2, 'Counter-trend entry on reversal at an extreme annualized funding rate'),
+    *[('rsi', 'perps', seconds, None, 'RSI(2) extreme reverses toward EMA21') for seconds in (300, 900)],
+    ('donchian', 'perps', 14400, None, 'Close crosses the prior 20-bar channel'),
+    ('funding', 'perps', 3600, None, 'Counter-trend entry on reversal at an extreme annualized funding rate'),
     ('gap_go', 'stocks', 300, 2, 'Opening gap extends in its original direction'),
     ('gap_fill', 'stocks', 300, 2, 'Opening gap starts to revert toward the previous close'),
 )

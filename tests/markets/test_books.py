@@ -159,6 +159,8 @@ def test_perp_fill_fee_liq_and_applied_leverage(dbs):
     assert p['liq_price'] == pytest.approx(B.perp_liq_price(100.02, 'long', 5, 20))
     assert p['sl_price'] == pytest.approx(100.02 * 0.98) and p['tp_price'] == pytest.approx(100.02 * 1.05)
     assert json.loads(p['meta_json'])['leverage_asked'] == 50
+    proof = json.loads(p['proof_json'])
+    assert proof['leverage_asked'] == 50 and proof['leverage_applied'] == 5
     assert led.execute('SELECT cash FROM bk_books').fetchone()[0] == pytest.approx(1000 - 100 - 0.225)
 
 

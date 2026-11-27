@@ -98,15 +98,16 @@ def test_native_15m_uses_complete_same_coin_five_minute_bars_and_stops_at_a_hole
 def test_service_fills_current_quote_and_respects_rails(dbs):
     feed, led, tmp = dbs
     end = 1800000000 // 3600 * 3600
-    sid, cfg, funding = SID, rules_cfg(tmp, R.DEFAULTS), -.00005
+    sid, cfg, funding = SID, rules_cfg(tmp, dict(R.DEFAULTS, perp_max_leverage=17)), -.00005
     seed_hours(feed, end)
     put_perp(feed, mid=104, funding=funding, at=end+1)
     assert json.loads(R.tick(cfg, end+1))['strategies'][sid] == {'filled': 1}
     pos = led.execute("SELECT * FROM bk_positions WHERE strategy_id=? AND book_id='perps-rules'", (sid,)).fetchone()
     proof = json.loads(pos['proof_json'])
-    assert pos['margin'] == 20 and pos['leverage'] == 2
+    assert pos['margin'] == 20 and pos['leverage'] == 17
+    assert proof['leverage_asked'] == proof['leverage_applied'] == 17
     assert pos['entry_price'] == pytest.approx(104 * 1.0002)
-    assert pos['entry_fee'] == pytest.approx(40 * .00045)
+    assert pos['entry_fee'] == pytest.approx(340 * .00045)
     assert pos['liq_price'] < pos['sl_price'] < pos['entry_price'] < pos['tp_price']
     assert proof['rule_signal']['bar_end'] == end
     assert proof['rule_signal']['features']['funding_apr'] == pytest.approx(funding * 8760)
@@ -168,6 +169,7 @@ def test_stock_opening_range_fills_only_after_closed_trigger(dbs):
     assert json.loads(R.tick(cfg, start+1800))['strategies'][sid] != {'filled': 1}
     assert json.loads(R.tick(cfg, start+4801))['strategies'][sid] == {'filled': 1}
     pos = led.execute("SELECT * FROM bk_positions WHERE strategy_id=? AND book_id='stocks-rules'", (sid,)).fetchone()
+    assert pos['leverage'] == json.loads(pos['proof_json'])['leverage_asked'] == 2
     assert pos['entry_price'] == pytest.approx(101.75 * 1.0002)
     assert pos['liq_price'] < pos['sl_price'] < pos['entry_price'] < pos['tp_price']
     assert pos['entry_fee'] == 0
