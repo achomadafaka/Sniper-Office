@@ -149,7 +149,9 @@ def test_gathered_forecasts_use_observed_market_cap_in_both_prompt_modes(tmp_pat
     paper = tmp_path / 'paper.json'
     paper.write_text(json.dumps(dict(actor='omo', role='omo', ledger_epoch='omo-1',
                                     desk_db=str(tmp_path / 'desk.db'), ledger_db=str(tmp_path / 'ledger.db'))))
-    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0))
+    clock = [NOW]
+    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0),
+                        clock=lambda: clock[0])
     monkeypatch.setattr(runtime, '_seat', object if stalk else lambda: None)
     cap = 20_000
 
@@ -158,7 +160,7 @@ def test_gathered_forecasts_use_observed_market_cap_in_both_prompt_modes(tmp_pat
 
     monkeypatch.setattr(R.watch, 'sheet', lambda *_args, **_kwargs: market())
     monkeypatch.setattr(R.market, 'net', lambda: SimpleNamespace(get=lambda *_: None))
-    monkeypatch.setattr(R.market, 'read_pair', lambda **_: (dict(market(), pair=POOL), NOW, None))
+    monkeypatch.setattr(R.market, 'read_pairs', lambda keys, **_: {key: (dict(market(), pair=POOL), clock[0]) for key in keys})
     monkeypatch.setattr(R.P.FR, 'reader_for_config', lambda _: None)
     monkeypatch.setattr(R, '_copy_signals', lambda *_: dict(state='known', items=[]))
     monkeypatch.setattr(R, '_screen', lambda *_: [])
@@ -171,12 +173,13 @@ def test_gathered_forecasts_use_observed_market_cap_in_both_prompt_modes(tmp_pat
         row, = json.loads(R.bounded_prompt(package))['candidates']
         assert row['market']['market_cap_usd'] == cap
         raw = json.dumps(reply(forecast(target_price_usd=None, target_mcap_usd=30_000)))
-        verdict, = P._parse(raw, package['candidates'], thinking_at=NOW, stalk=stalk)['verdicts']
+        verdict, = P._parse(raw, package['candidates'], thinking_at=clock[0], stalk=stalk)['verdicts']
         return verdict['my_thesis']
 
     first = check()
     assert first['state'] == 'valid' and first['entry_mcap_usd'] == 20_000
     cap = None
+    clock[0] += 46
     second = check()
     assert second['state'] == 'invalid' and second['reason'] == 'entry_mcap_unavailable'
 

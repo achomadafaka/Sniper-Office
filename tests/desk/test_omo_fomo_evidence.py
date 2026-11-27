@@ -8,14 +8,11 @@ def test_gather_prioritizes_fresh_required_fomo_over_optional_cache(tmp_path, mo
     paper = tmp_path / 'paper.json'
     paper.write_text(json.dumps(dict(actor='omo', role='omo', ledger_epoch='omo-1',
                                     desk_db=str(tmp_path / 'desk.db'), ledger_db=str(tmp_path / 'ledger.db'))))
-    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0))
+    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0),
+                        clock=lambda: 1010)
     monkeypatch.setattr(runtime, '_seat', object)
+    monkeypatch.setattr(R.watch, 'sheet', lambda *a, **k: {})
     monkeypatch.setattr(R.P, 'book_view', lambda seat: R.P.out(dict(state='known')))
-    def sheet(*args, fomo, **kwargs):
-        assert fomo is None
-        return dict(state='observed')
-
-    monkeypatch.setattr(R.watch, 'sheet', sheet)
     mints = ['0x' + format(i + 1, '040x') for i in range(6)]
     signals = [dict(signal_id=f's{i}', chain='base', token=mint, symbol=f'J{i}', side='buy', tier='watch',
                     watch_until=1100, ticket_passed=True,
@@ -23,33 +20,24 @@ def test_gather_prioritizes_fresh_required_fomo_over_optional_cache(tmp_path, mo
                for i, mint in enumerate(mints)]
     monkeypatch.setattr(R, '_copy_signals', lambda *a: dict(state='known', items=signals))
     monkeypatch.setattr(R, '_screen', lambda *a: [])
-    monkeypatch.setattr(R.market, 'read_pair', lambda mint, chain, pool=None: (dict(pair=mint), 1000, None))
+    for mint in mints:
+        for pool in (mint, None):
+            runtime.prefetch.put('dex', ('base', mint, pool), (dict(pair=mint), 1000), 1000)
     tape = dict(state='fresh', trades_n=3, fetched_at=1004)
-    tape_calls = []
-    calls = []
+    tape_calls, calls = [], []
 
-    class TapeRead:
-        def __init__(self, rows, get, clock):
-            assert not calls
-            tape_calls.extend(row['mint'] for row in rows)
+    def read_tape(network, pool, mint, now, **kwargs):
+        assert pool == mint
+        tape_calls.append(mint)
+        return tape.copy() if mint != mints[2] else dict(state='unavailable', reason='rate_limited')
 
-        def finish(self):
-            assert calls == [(mints[idx], True) for idx in (1, 0, 0, 2)]
-            tape_calls.append('finish')
-            return [tape.copy(), None, tape.copy()]
-
-    def scan(*args):
-        assert tape_calls == [mints[1], mints[2], mints[0], 'finish']
-        return []
-
-    monkeypatch.setattr(R.omo_pool_trades, 'TapeRead', TapeRead, raising=False)
-    monkeypatch.setattr(R.omo_screen, 'scan', scan)
+    monkeypatch.setattr(R.omo_pool_trades, 'read', read_tape)
 
     class Reader:
         def theses_for_evidence(self, mint, now, *, network, fresh=None):
             calls.append((mint, fresh))
             if mint in (mints[0], mints[5]) and calls.count((mint, fresh)) == 1:
-                wait = 10 if fresh else 2
+                wait = .01 if fresh else 2
                 return dict(state='unknown', reason='rate_limited', read_state='rate_limited', retry_after_s=wait)
             if mint == mints[2]:
                 return dict(state='unknown', reason='rate_limited', read_state='rate_limited', retry_after_s=60)
@@ -59,15 +47,13 @@ def test_gather_prioritizes_fresh_required_fomo_over_optional_cache(tmp_path, mo
                         thesis_total=1, theses=[dict(text='Evidence thesis')])
 
     monkeypatch.setattr(R.P.FR, 'reader_for_config', lambda cfg: Reader())
-    sleeps = []
-    monkeypatch.setattr(R.time, 'sleep', sleeps.append)
     triggers = [dict(kind='story', network='base', mint=mints[2]),
                 dict(kind='j7', event_key='s0', network='base', mint=mints[0]),
                 dict(kind='scanner', ticket_id='office:feed:x', ticket_at=999, network='base', mint=mints[1])]
     package = runtime.gather(1000, triggers=triggers, pool_trade_get=lambda _: None)
     assert calls == [(mints[idx], fresh) for idx, fresh in
                      [(1, True), (0, True), (0, True), (2, True), (3, False), (4, False), (5, False)]]
-    assert sleeps == [10]
+    assert tape_calls == [mints[idx] for idx in (1, 0, 2)]
     candidates = package['candidates']
     sent = []
 
@@ -93,51 +79,45 @@ def test_gather_prioritizes_fresh_required_fomo_over_optional_cache(tmp_path, mo
     assert known['market']['pool_trades_60m'] == dict(tape, age_at_thinking_s=16)
     assert next(row for row in cycle['evidence_receipts'] if row['mint'] == mints[0])['pool_trades_60m'] == known['market']['pool_trades_60m']
     pending = next(row for row in cycle['evidence_receipts'] if row['mint'] == mints[2])['pool_trades_60m']
-    assert (pending['state'], pending['reason']) == ('unavailable', 'tape_fomo_window_closed')
+    assert (pending['state'], pending['reason']) == ('unavailable', 'rate_limited')
 
 
-def test_stalk_tape_starts_before_the_sheet_and_finishes_without_another_read(monkeypatch):
+def test_stalk_uses_prefetched_exact_pool_and_tape(monkeypatch):
     runtime = object.__new__(R.Runtime)
     runtime.clock = lambda: 1000
-    monkeypatch.setattr(runtime, '_seat', object)
+    runtime.paper = {}
+    runtime.prefetch = R.EvidencePrefetch(runtime.clock)
+    monkeypatch.setattr(runtime, '_seat', lambda: None)
     stalk = dict(network='base', mint='0x' + '1' * 40, pool='0x' + '2' * 40, symbol='A', expires_at=1010)
-    events = []
+    key = stalk['network'], stalk['mint'], stalk['pool']
+    runtime.prefetch.put('dex', key, (dict(pair=stalk['pool'], price_usd=1.), 990), 990)
+    runtime.prefetch.put('tape', key, dict(state='fresh', fetched_at=992), 992)
 
-    class TapeRead:
-        def __init__(self, rows, get, clock):
-            assert rows[0]['required_verdict'] and rows[0]['pool'] == stalk['pool']
-            events.append('started')
+    def unexpected(*args, **kwargs):
+        raise AssertionError('warm stalk should not make a provider read')
 
-        def finish(self):
-            events.append('finished')
-            return [None]
-
-    def sheet(*args, fomo, **kwargs):
-        assert fomo == 'theses'
-        events.append('sheet')
-        return dict(state='observed')
-
-    monkeypatch.setattr(R.omo_pool_trades, 'TapeRead', TapeRead)
-    monkeypatch.setattr(R.watch, 'sheet', sheet)
-    (row,) = runtime.gather_stalk(stalk, 1000, pool_trade_get=lambda _: None)['candidates']
-    assert events == ['started', 'sheet', 'finished']
-    assert row['market']['pool_trades_60m']['reason'] == 'tape_fomo_window_closed'
+    monkeypatch.setattr(R.market, 'read_pairs', unexpected)
+    monkeypatch.setattr(R.omo_pool_trades, 'read', unexpected)
+    (row,) = runtime.gather_stalk(stalk, 1000, pool_trade_get=unexpected)['candidates']
+    assert row['market']['market_age_s'] == 10
+    assert row['market']['pool_trades_60m']['state'] == 'cached'
+    assert row['market']['pool_trades_60m']['missing_tail_s'] == 8
 
 
 def test_scanner_trigger_wins_same_mint_dedup_over_story(tmp_path, monkeypatch):
     paper = tmp_path / 'paper.json'
     paper.write_text(json.dumps(dict(actor='omo', role='omo', ledger_epoch='omo-1',
                                     desk_db=str(tmp_path / 'desk.db'), ledger_db=str(tmp_path / 'ledger.db'))))
-    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0))
+    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0),
+                        clock=lambda: 1010)
     monkeypatch.setattr(runtime, '_seat', object)
+    monkeypatch.setattr(R.watch, 'sheet', lambda *a, **k: {})
     monkeypatch.setattr(R.P, 'book_view', lambda seat: R.P.out(dict(state='known')))
-    monkeypatch.setattr(R.watch, 'sheet', lambda *a, **k: dict(state='observed'))
     monkeypatch.setattr(R, '_copy_signals', lambda *a: dict(state='known', items=[]))
     monkeypatch.setattr(R, '_screen', lambda *a: [])
-    monkeypatch.setattr(R.market, 'read_pair', lambda mint, chain, pool=None: (dict(pair=mint), 1000, None))
-    monkeypatch.setattr(R.omo_screen, 'scan', lambda *a: [])
     monkeypatch.setattr(R.P.FR, 'reader_for_config', lambda cfg: None)
     mint = '0x' + '1' * 40
+    runtime.prefetch.put('dex', ('base', mint, None), (dict(pair=mint), 1010), 1010)
     triggers = [dict(kind='story', network='base', mint=mint),
                 dict(kind='scanner', network='base', mint=mint, ticket_id='office:feed:x', ticket_at=999)]
     (cand,) = [c for c in runtime.gather(1000, triggers=triggers)['candidates'] if c['mint'] == mint]

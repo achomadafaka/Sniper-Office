@@ -382,32 +382,19 @@ def test_forecast_revision_retains_old_value_and_requires_a_new_basis(tmp_path, 
     assert facts[0]['target_price_usd'] == result['value']['target_price_usd'] == .035
 
 
-def test_held_context_reuses_exact_candidate_and_rotates_one_fresh_board(tmp_path, monkeypatch):
-    from sniper_office.services import omo_runtime
-
+def test_held_context_reuses_exact_candidate_and_warm_evidence(tmp_path, monkeypatch):
     runtime, ledger = make_runtime(tmp_path, monkeypatch)
     for order in ('held', 'a-missing', 'b-cached'):
         seed_order(ledger, order)
-    calls, pair_calls, waits = [], [], []
+    runtime.prefetch.put('fomo', (HELD['network'], 'mint-b-cached', None),
+                         dict(state='known', fetched_at=NOW - 40, theses=[]), NOW - 40)
 
-    class Reader:
-        def theses_for_evidence(self, mint, now, *, network, fresh):
-            calls.append((mint, fresh))
-            if fresh:
-                if sum(call == (mint, True) for call in calls) == 1:
-                    return dict(state='unknown', reason='rate_limited', read_state='rate_limited', retry_after_s=4)
-                return dict(state='known', read_state='fresh', fetched_at=now, theses=[])
-            if mint == 'mint-b-cached':
-                return dict(state='known', read_state='cached', fetched_at=now - 40, theses=[])
-            return dict(state='unknown', reason='rate_limited', read_state='rate_limited')
+    def unexpected(*args, **kwargs):
+        raise AssertionError('held review starts no provider calls')
 
-    def pair_for(*, mint, pool, chain):
-        pair_calls.append((mint, pool, chain))
-        return dict(pair=pool, price_usd=.02, volume_usd={'h1': 4600}), NOW, None
-
-    monkeypatch.setattr(omo_runtime.P.FR, 'reader_for_config', lambda _: Reader())
-    monkeypatch.setattr(omo_runtime.market, 'read_pair', pair_for)
-    monkeypatch.setattr(omo_runtime.time, 'sleep', waits.append)
+    from sniper_office.services import omo_runtime
+    monkeypatch.setattr(omo_runtime.P.FR, 'reader_for_config', unexpected)
+    monkeypatch.setattr(omo_runtime.market, 'read_pair', unexpected)
     candidate = dict(HELD, market=dict(state='observed', pool=HELD['pool'], price_usd=.021, market_fetched_at=NOW - 2,
                                       flow=dict(volume_usd={'m5': 500, 'h1': 12000}, txns={'m5': dict(buys=11, sells=2)}),
                                       fomo_theses=dict(state='known', read_state='fresh', fetched_at=NOW - 2, theses=[])))
@@ -419,9 +406,7 @@ def test_held_context_reuses_exact_candidate_and_rotates_one_fresh_board(tmp_pat
         runtime.held_context(second, [candidate], full_look=True)
         runtime.held_context(second, [candidate], full_look=False)
     by_id = {row['order_id']: row for row in first}
-    assert waits == [4, 4] and [mint for mint, fresh in calls if fresh] == ['mint-a-missing'] * 2 + ['mint-b-cached'] * 2
-    assert all(mint != 'mint-held' for mint, _ in calls)
-    assert all(mint != 'mint-held' for mint, _, _ in pair_calls)
+    assert by_id['a-missing']['current_market']['state'] == 'unknown'
     assert by_id['held']['current_market']['buys_5m'] == 11
     assert by_id['held']['fomo']['state'] == 'fresh' and by_id['held']['fomo']['age_s'] == 2
     assert by_id['b-cached']['fomo']['state'] == 'cached' and by_id['b-cached']['fomo']['age_s'] == 40

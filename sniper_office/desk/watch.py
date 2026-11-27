@@ -2,6 +2,8 @@
 from contextlib import closing
 import json
 import sqlite3
+from types import SimpleNamespace
+import time
 
 from ..markets.common import txn
 from . import chains as CH, cluster_watch as CW, feed as F, fomo_reader as FR, market as M, paper as P
@@ -89,16 +91,37 @@ def _recent_holders(desk, network, mint, pool, now):
     return {}
 
 
-def sheet(seat, network, mint, now, *, pool=None, fomo='heat'):
+def _solana_watch_checks(store, mint, pool, market):
+    """Collect watch-sheet holder observations against a pair already verified by the host."""
+    deadline = time.monotonic() + 20
+    net = SimpleNamespace(rpc=CW.public_reader(store, budget=6, deadline_s=20))
+    checks = F.token_checks(net, time.time, mint, pool, F.DEFAULTS['holders_top10_kill_pct'])
+    holders = checks['holders']
+    holders.pop('_book', None)
+    holders.update(CW.holder_observation(mint, checks['token_safety'].get('owner_program'), store,
+                                         budget_s=max(0, min(5, deadline - time.monotonic()))))
+    return dict(pool=pool, market=market, checks=checks)
+
+
+def sheet(seat, network, mint, now, *, pool=None, fomo='heat', observation=None):
     """Read a pair and its current rail inputs. An explicit pool pins the read to a ticket."""
     cfg = seat.cfg
     desk = P.path_of(seat, 'desk_db')
     store = CW.config_path(cfg, desk or cfg['office_db'])
+    if observation is not None:
+        chain, snap, at = observation
+        if (chain != network or not CH.same_address(snap.get('pair'), pool) or
+                not CH.same_address((snap.get('reserves') or {}).get('base_token'), mint) or
+                type(at) not in (int, float) or not 0 <= now - at <= 45):
+            return dict(state='unknown', reason='watch_snapshot_unbound_or_stale')
     # Solana's existing public evidence helper resolves the pool and checks current supply and holders.
     if network == 'solana':
-        evidence, why = CW.j7_order_evidence(mint, pool, store, now)
+        if observation is None:
+            evidence, why = CW.j7_order_evidence(mint, pool, store, now)
+        else:
+            evidence, why = _solana_watch_checks(store, mint, pool, dict(snap, fetched_at=at)), None
     else:
-        market, at, why = M.read_pair(mint=mint, pool=pool, chain=network)
+        market, at, why = (M.read_pair(mint=mint, pool=pool, chain=network) if observation is None else (snap, at, None))
         evidence = None
         if market and CH.valid_address(market.get('pair')):
             pool = market['pair']

@@ -3,6 +3,7 @@ Transport is feed.py's: https, fixed host allowlist, no redirects, 2 MB cap, per
 from datetime import datetime
 from threading import Lock
 import time
+from urllib.parse import quote
 
 from . import chains as CH, feed as F
 
@@ -10,16 +11,22 @@ FETCH = F.http_fetch          # tests replace this
 INTERVALS = dict(F.DEFAULTS['min_interval_s'])
 TRADE_CAP = 300               # GeckoTerminal returns at most this many recent trades
 _NET = None
+_NET_LOCK = Lock()
 
 
 class _MarketNet(F.Net):
     def __init__(self, fetch, clock, sleep, intervals):
         super().__init__(fetch, clock, sleep, intervals)
         self._gecko_lock = Lock()
+        self._dex_lock = Lock()
 
     def get(self, url, body=None):
-        if self._key(url) == 'geckoterminal':
+        key = self._key(url)
+        if key == 'geckoterminal':
             return self._get_gecko(url, body, wait=True)
+        if key == 'dexscreener':
+            with self._dex_lock:
+                return super().get(url, body)
         return super().get(url, body)
 
     def get_tape(self, url):
@@ -46,13 +53,47 @@ class _MarketNet(F.Net):
 
 def net():
     global _NET
-    if _NET is None:
-        _NET = _MarketNet(lambda url, body=None: FETCH(url, body), time.time, time.sleep, INTERVALS)
+    with _NET_LOCK:
+        if _NET is None:
+            _NET = _MarketNet(lambda url, body=None: FETCH(url, body), time.time, time.sleep, INTERVALS)
     return _NET
 
 
 def _addr_ok(chain, v):
     return bool(F.B58.fullmatch(v)) if chain == 'solana' else CH.valid_address(v)
+
+
+def read_pairs(keys, *, get, clock=time.time):
+    """Fetch exact pools in chain-specific batches. Only pool-less keys may resolve by mint."""
+    groups = {}
+    for chain, mint, pool in dict.fromkeys(keys):
+        if (CH.valid_chain(chain) and isinstance(mint, str) and _addr_ok(chain, mint)
+                and (pool is None or isinstance(pool, str) and _addr_ok(chain, pool))):
+            groups.setdefault((chain, pool is not None), []).append((chain, mint, pool))
+    out = {}
+    for (chain, exact), group in groups.items():
+        root = f'https://api.dexscreener.com/latest/dex/pairs/{chain}/' if exact else 'https://api.dexscreener.com/latest/dex/tokens/'
+        for offset in range(0, len(group), 30):
+            batch = group[offset:offset + 30]
+            query = ','.join(dict.fromkeys(quote(pool if exact else mint, safe='') for _, mint, pool in batch))
+            body, _ = get(root + query)
+            at = clock()
+            rows = body.get('pairs') if isinstance(body, dict) else None
+            if not isinstance(rows, list):
+                continue
+            rows = [row for row in rows if isinstance(row, dict) and row.get('chainId') == chain
+                    and isinstance(row.get('baseToken'), dict)
+                    and isinstance(row.get('pairAddress'), str) and _addr_ok(chain, row['pairAddress'])]
+            for key in batch:
+                _, mint, pool = key
+                if exact:
+                    pair = next((row for row in rows if CH.same_address(row['pairAddress'], pool)
+                                 and CH.same_address(row['baseToken'].get('address'), mint)), None)
+                else:
+                    pair = F.best_pair({'pairs': rows}, mint, chain)
+                if pair is not None:
+                    out[key] = F.snapshot(pair, at), at
+    return out
 
 
 def read_pair(mint=None, pool=None, chain='solana'):

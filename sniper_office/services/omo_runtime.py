@@ -20,6 +20,7 @@ from ..markets import common as C
 from ..supervisor import run_child
 from . import omo_close_reviews, omo_events, omo_hold_reviews, omo_misses, omo_pool_trades, omo_screen, omo_stalks, omo_summary, omo_theses
 from .omo_pipeline import BOOK, MODEL, shadow_candidate, shadow_triggers
+from .omo_prefetch import EvidencePrefetch, WAIT_S as EVIDENCE_WAIT_S, identity as evidence_key
 
 SYMBOL = re.compile(r'[^\w$.-]', re.UNICODE)
 ACTOR = re.compile(r'[a-zA-Z0-9_-]{1,48}\Z')
@@ -30,6 +31,9 @@ TRADER_TEXT = 400
 TESTED_HISTORY_FIELDS = ('past_signals', 'windows_closed', 'scored', 'unpriced_windows',
                          'hit_rate', 'mean_ret_pct', 'median_ret_pct')
 SCREEN_FILLER = 4  # keyword-screen rows only fill what J7 leaves
+WATCH_POLL_S = 5
+WATCH_LIMIT = 48
+RETRY_WARM_S = 30
 PROMPT_BYTES = 80 * 1024
 STALK_PROMPT_BYTES = 8 * 1024
 DOSSIER_BYTES = 12 * 1024
@@ -417,27 +421,18 @@ def _recent_fills(path, now):
         return dict(state='unknown', reason='paper_fills_unavailable')
 
 
-def _fomo_board(reader, candidate, now):
-    if not reader:
-        return dict(state='unknown', reason='reader_unavailable', read_state='unavailable')
-    mint, network = candidate['mint'], candidate['network']
-    required = bool(candidate.get('required_verdict'))
-    board = reader.theses_for_evidence(mint, now, network=network, fresh=required)
-    retry = board.get('retry_after_s')
-    if required and board.get('reason') == 'rate_limited' and type(retry) in (int, float) and 0 < retry <= 10:
-        time.sleep(retry)
-        return reader.theses_for_evidence(mint, now, network=network, fresh=True)
-    return board
-
-
 def _closed_tape_window():
-    return dict(source=omo_pool_trades.SOURCE, state='unavailable', reason='tape_fomo_window_closed')
+    return dict(source=omo_pool_trades.SOURCE, state='unavailable', reason='tape_evidence_deadline')
 
 
 class Runtime:
     def __init__(self, cfg, *, clock=time.time):
         self.cfg = cfg
         self.clock = clock
+        self.prefetch = EvidencePrefetch(clock)
+        self._warming = False
+        self._warm_attempts = {}
+        self._next_fomo_warm_at = 0.
         self.rotation = 0
         self.paper = json.loads(Path(cfg['paper_seat_config']).read_text())
         self.model_cfg = dict(cfg['model_seat'], family='claude')
@@ -464,6 +459,8 @@ class Runtime:
             raise ValueError('invalid_omo_pipeline_bounds')
 
     def stop(self):
+        self._warming = False
+        self.prefetch.stop()
         seat_main.stop_seat_units(self.model_cfg)
 
     def start(self):
@@ -487,6 +484,9 @@ class Runtime:
                     LOG.warning('initial_account_poll_failed')
         if self.model_cfg['account_poller']:
             threading.Thread(target=seat_main.poll_loop, args=(self.model_cfg, host), daemon=True).start()
+        self._warming = True
+        self._queue_shortlist()
+        threading.Thread(target=self._warm_loop, name='omo-watch-prefetch', daemon=True).start()
 
     def _seat(self):
         with closing(P.ro(self.paper['office_db'])) as conn:
@@ -599,59 +599,333 @@ class Runtime:
             excluded[reason] = excluded.get(reason, 0) + 1
         return dict(state='unavailable', reason='no_eligible_candidate', excluded=excluded)
 
-    def _research(self, get, candidate):
-        network, mint = candidate['network'], candidate['mint']
-        candidate['research'] = omo_screen.research(get, network, mint)
-        symbol = SYMBOL.sub('', candidate['symbol'])[:30]
-        candidate['web'] = self._search(f'{symbol} {network} token {mint}')
+    def _queue_shortlist(self):
+        if self.prefetch.get('shortlist', None)[0] is not None or self.prefetch.busy('shortlist'):
+            return
+
+        class RequiredPending(Exception):
+            pass
+
+        def refresh():
+            get = market.net().get
+            now = self.clock()
+
+            def optional_get(url):
+                if self.prefetch.closed.is_set() or self.prefetch.has_required('dex') or self.prefetch.has_required('tape'):
+                    raise RequiredPending
+                return get(url)
+
+            try:
+                rows = omo_screen.scan(optional_get, now, self.rotation, self.networks)
+            except RequiredPending:
+                return
+            self.prefetch.put('shortlist', None, rows, self.clock())
+            for row in rows:
+                snapshot = row.get('snapshot')
+                if snapshot:
+                    key = evidence_key(row['network'], row['mint'], row['pool'])
+                    self.prefetch.put('dex', key, (snapshot, snapshot['fetched_at']), snapshot['fetched_at'])
+
+        self.prefetch.submit('shortlist', None, refresh)
+
+    def _watch_targets(self, now):
+        targets = {}
+
+        def add(row, urgent=False):
+            chain, mint, pool = row.get('network'), row.get('mint'), row.get('pool')
+            if CH.valid_chain(chain) and CH.valid_address(mint) and (pool is None or CH.valid_address(pool)):
+                key = evidence_key(chain, mint, pool)
+                targets[key] = targets.get(key, False) or urgent
+
+        targets.update(dict.fromkeys(self._held_keys(now), False))
+        if path := self.cfg.get('omo_pipeline_db'):
+            try:
+                with closing(C.ro(path)) as conn:
+                    for row in omo_stalks.active(conn, now):
+                        add(row)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
+        for path, read, age in ((self.paper.get('j7_db'), omo_events._buys, 3600),
+                                (self.paper.get('desk_db'), omo_events._scanner_passes,
+                                 self.cfg.get('screen_max_age_s', 1800))):
+            if path:
+                try:
+                    with closing(C.ro(path)) as conn:
+                        rows = read(conn, now - age, now)
+                    for _, row in sorted(rows, key=lambda event: event[1]['at'], reverse=True)[:WATCH_LIMIT]:
+                        if read is not omo_events._buys or omo_events._j7_window(row, now) is None:
+                            add(row, urgent=now - row['at'] <= 30)
+                except (OSError, sqlite3.Error, ValueError):
+                    pass
+        for row in (self.prefetch.get('shortlist', None)[0] or [])[:self.screen_max]:
+            add(row)
+        return dict(sorted(targets.items(), key=lambda item: not item[1])[:WATCH_LIMIT])
+
+    def _held_keys(self, now):
+        try:
+            with closing(C.ro(self.paper['ledger_db'])) as conn:
+                return [evidence_key(row['network'], row['mint'], row['pool'])
+                        for row in omo_hold_reviews._open_rows(conn, now)]
+        except (KeyError, OSError, sqlite3.Error):
+            return []
+
+    def _refresh_markets(self, keys, *, deadline=None):
+        get = market.net().get
+
+        def bounded_get(url):
+            if self.prefetch.closed.is_set() or deadline is not None and time.monotonic() >= deadline:
+                return None, 'evidence_deadline'
+            return get(url)
+
+        for key, observation in market.read_pairs(keys, get=bounded_get, clock=self.clock).items():
+            snapshot, at = observation
+            self.prefetch.put('dex', key, observation, at)
+            if key[2] is None:
+                self.prefetch.put('dex', evidence_key(*key[:2], snapshot['pair']), observation, at)
+
+    def _read_board(self, key, reader, deadline=None):
+        if reader is None:
+            return dict(state='unknown', reason='reader_unavailable', read_state='unavailable')
+        chain, mint, _ = key
+        board = reader.theses_for_evidence(mint, self.clock(), network=chain, fresh=True)
+        remaining = board.get('retry_after_s')
+        if (deadline is not None and board.get('reason') == 'rate_limited' and type(remaining) in (int, float)
+                and 0 < remaining < deadline - time.monotonic() and not self.prefetch.closed.wait(remaining)):
+            board = reader.theses_for_evidence(mint, self.clock(), network=chain, fresh=True)
+        if board.get('state') == 'known' and (at := P.FR.numeric(board.get('fetched_at'))) is not None:
+            self.prefetch.put('fomo', key, board, at)
+        return board
+
+    def _read_tape(self, key, get, deadline=None, dex_job=None):
+        chain, mint, pool = key
+        if pool is None and dex_job is not None:
+            self.prefetch.finish([dex_job], deadline)
+        if pool is None:
+            snapshot, _ = self.prefetch.get('dex', key)
+            pool = snapshot[0]['pair'] if snapshot else None
+        if pool is None or deadline is not None and time.monotonic() >= deadline:
+            return None
+        now = self.clock()
+        tape = omo_pool_trades.read(chain, pool, mint, now, get=get, clock=self.clock, stop=self.prefetch.closed,
+                                    wait_s=max(0., deadline - time.monotonic()) if deadline is not None else 0.)
+        if (at := tape.get('fetched_at')) is not None:
+            exact = evidence_key(chain, mint, pool)
+            self.prefetch.put('tape', exact, tape, at)
+        return tape
+
+    def _refresh_sheet(self, key, seat, deadline=None, dex_job=None):
+        if dex_job is not None and self.prefetch.get('dex', key)[0] is None:
+            self.prefetch.finish([dex_job], deadline)
+        observation, _ = self.prefetch.get('dex', key)
+        if observation is None or deadline is not None and time.monotonic() >= deadline:
+            return
+        chain, mint, _ = key
+        snap, at = observation
+        pool = snap['pair']
+        sheet = watch.sheet(seat, chain, mint, self.clock(), pool=pool, fomo=None,
+                            observation=(chain, snap, at))
+        if sheet.get('state') == 'observed':
+            exact = evidence_key(chain, mint, pool)
+            self.prefetch.put('sheet', exact, sheet, at)
+
+    def _warm_loop(self):
+        while not self.prefetch.closed.is_set():
+            try:
+                self._warm_once()
+                self._queue_shortlist()
+            except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+                LOG.warning('omo_watch_prefetch_failed error=%s', type(exc).__name__)
+            self.prefetch.closed.wait(WATCH_POLL_S)
+
+    def _warm_once(self):
+        now = self.clock()
+        targets = self._watch_targets(now)
+        self._warm_attempts = {key: at for key, at in self._warm_attempts.items() if now - at < 900}
+
+        def missing(source, priorities):
+            def attempted(key):
+                return self._warm_attempts.get((source, key), -math.inf)
+
+            return sorted((key for key in priorities if now - attempted(key) >= RETRY_WARM_S
+                           and self.prefetch.get(source, key)[0] is None),
+                          key=lambda key: (not priorities[key], attempted(key)))
+
+        dex = missing('dex', targets)
+        if dex and not self.prefetch.busy('dex'):
+            first = dex[0]
+            batch = tuple(key for key in dex if key[0] == first[0] and bool(key[2]) == bool(first[2]))[:30]
+            self.prefetch.submit('dex', batch, lambda: self._refresh_markets(batch), required=targets[first])
+            self._warm_attempts.update((('dex', key), now) for key in batch)
+        reader = P.FR.reader_for_config(self.paper)
+        board_targets = {}
+        for key, urgent in targets.items():
+            if key[0] in P.FR.NETWORKS:
+                token = key[:2] + (None,)
+                board_targets[token] = board_targets.get(token, False) or urgent
+        fomo = missing('fomo', board_targets)
+        if reader and fomo and now >= self._next_fomo_warm_at and not self.prefetch.busy('fomo'):
+            key = fomo[0]
+            def warm_board(key=key):
+                board = self._read_board(key, reader)
+                pause = P.FR.numeric(board.get('retry_after_s')) or 10
+                self._next_fomo_warm_at = self.clock() + pause
+
+            self.prefetch.submit('fomo', key, warm_board, required=board_targets[key])
+            self._warm_attempts['fomo', key] = now
+        exact = {}
+        for key, urgent in targets.items():
+            if key[2] is None and (snapshot := self.prefetch.get('dex', key)[0]):
+                key = evidence_key(*key[:2], snapshot[0]['pair'])
+            if key[2] is not None:
+                exact[key] = exact.get(key, False) or urgent
+        tape = missing('tape', {key: urgent for key, urgent in exact.items() if CH.gecko_network(key[0])})
+        if tape and not self.prefetch.busy('tape'):
+            key = tape[0]
+            self.prefetch.submit('tape', key, lambda key=key: self._read_tape(key, market.net().get_tape),
+                                 required=exact[key])
+            self._warm_attempts['tape', key] = now
+        sheets = missing('sheet', exact)
+        if sheets and not self.prefetch.busy('sheet') and (seat := self._seat()) is not None:
+            key = sheets[0]
+            self.prefetch.submit('sheet', key, lambda key=key: self._refresh_sheet(key, seat), required=exact[key])
+            self._warm_attempts['sheet', key] = now
+
+    def _market_fields(self, key, snapshot, age):
+        if snapshot is None:
+            return dict(state='unknown', reason='exact_pool_unavailable')
+        snap, at = snapshot
+        network, mint, _ = key
+        pool = snap['pair']
+        sheet, _ = self.prefetch.get('sheet', evidence_key(network, mint, pool))
+        presence = market.F.public_presence(snap, mint, network)
+        if sheet and (sheet['market_fetched_at'] == at or not presence['listed_links']):
+            presence.update({field: sheet[field] for field in presence if field in sheet})
+        fields = dict(state='observed', network=network, mint=mint, pool=pool, market_fetched_at=at, market_age_s=age,
+                      price_usd=snap.get('price_usd'), market_cap_usd=snap.get('market_cap_usd'), fdv_usd=snap.get('fdv_usd'),
+                      liquidity_usd=snap.get('liquidity_usd'), run_up_pct=snap.get('run_up_pct'), **presence,
+                      omo_inputs=P.omo_inputs(dict(snap, **presence), self.clock()),
+                      flow=dict(txns=snap.get('txns'), volume_usd=snap.get('volume_usd')))
+        if sheet and sheet['market_fetched_at'] == at:
+            fields.update({key: sheet[key] for key in ('holders', 'holder_count_at', 'holder_count_reason',
+                           'top10_pct', 'pool_share_pct', 'concentration_at', 'rug_numbers') if key in sheet})
+        return fields
+
+    def _cached_tape(self, key):
+        tape, age = self.prefetch.get('tape', key)
+        if tape is not None:
+            return dict(tape, state='cached', age_s=age, missing_tail_s=age, sample_limited=True,
+                        reason=tape.get('reason') or 'cached_window_missing_tail')
+
+    def _queue_research(self, row, deadline):
+        network, mint, _ = evidence_key(row['network'], row['mint'])
+        key = network, mint, None
+        symbol = SYMBOL.sub('', row['symbol'])[:30]
+        jobs = []
+        required = bool(row.get('required_verdict'))
+        for source, lane, read in (
+            ('research', 'dex', lambda: omo_screen.research(market.net().get, network, mint)),
+            ('web', 'web', lambda: self._search(f'{symbol} {network} token {mint}')),
+        ):
+            if self.prefetch.get(source, key)[0] is None:
+                def refresh(s=source, fetch=read):
+                    if isinstance(value := fetch(), dict):
+                        if s == 'web' and value.get('state') != 'known':
+                            return
+                        at = P.FR.numeric(value.get('fetched_at'))
+                        self.prefetch.put(s, key, value, self.clock() if at is None else at)
+
+                jobs.append(self.prefetch.submit(lane, (source, key), refresh, required=required, deadline=deadline))
+        return jobs
+
+    def _gather_evidence(self, candidates, tape_get, deadline, *, seat=None, search_rows=(), market_keys=()):
+        keys = [evidence_key(row['network'], row['mint'], row.get('pool')) for row in candidates]
+        required = [key for key, row in zip(keys, candidates) if row.get('required_verdict')]
+        missing = tuple(dict.fromkeys(key for key in [*required, *market_keys]
+                                      if self.prefetch.get('dex', key)[0] is None))
+        dex = self.prefetch.submit('dex', missing, lambda: self._refresh_markets(missing, deadline=deadline),
+                                   required=True, deadline=deadline) if missing else None
+        reader = P.FR.reader_for_config(self.paper)
+        started = {}
+        for key in required:
+            fomo_key = key[:2] + (None,)
+            if reader is not None and self.prefetch.get('fomo', fomo_key)[0] is None:
+                job = self.prefetch.submit('fomo', fomo_key, lambda k=fomo_key: self._read_board(k, reader, deadline),
+                                           required=True, deadline=deadline)
+                started['fomo', fomo_key] = job
+        for key in sorted(required, key=lambda item: item[2] is None):
+            snap, _ = self.prefetch.get('dex', key)
+            exact = evidence_key(*key[:2], snap[0]['pair']) if key[2] is None and snap else key
+            if tape_get is not None and CH.gecko_network(key[0]) and self.prefetch.get('tape', exact)[0] is None:
+                job = self.prefetch.submit('tape', exact, lambda k=exact: self._read_tape(k, tape_get, deadline, dex),
+                                           required=True, deadline=deadline)
+                started['tape', key] = job
+            if seat is not None and self.prefetch.get('sheet', exact)[0] is None:
+                started['sheet', key] = self.prefetch.submit(
+                    'sheet', exact, lambda k=key: self._refresh_sheet(k, seat, deadline, dex),
+                    required=True, deadline=deadline)
+        research = [job for row in search_rows if row.get('required_verdict')
+                    for job in self._queue_research(row, deadline)]
+        bindings = dict(zip(started, self.prefetch.finish([*started.values(), dex, *research], deadline)))
+        for key, row in zip(keys, candidates):
+            snapshot, age = self.prefetch.get('dex', key)
+            if snapshot is not None:
+                row['pool'] = snapshot[0]['pair']
+                row['market'] = self._market_fields(key, snapshot, age)
+            else:
+                row.setdefault('market', dict(state='unknown', reason='exact_pool_unavailable'))
+            fomo_key = key[:2] + (None,)
+            board, _ = self.prefetch.get('fomo', fomo_key)
+            live_board = bindings.get(('fomo', fomo_key))
+            if board is not None:
+                board = dict(board, read_state='fresh' if live_board is board else 'cached')
+            elif live_board is not None:
+                board = live_board
+            elif reader is not None:
+                board = reader.theses_for_evidence(key[1], self.clock(), network=key[0], fresh=False)
+            else:
+                board = dict(state='unknown', reason='reader_unavailable', read_state='unavailable')
+            row['market']['fomo_theses'] = board
+            if tape_get is not None:
+                exact = evidence_key(*key[:2], row.get('pool'))
+                live_tape = bindings.get(('tape', key))
+                tape = self._cached_tape(exact)
+                if tape or live_tape or row.get('required_verdict'):
+                    unavailable = (_closed_tape_window() if CH.gecko_network(key[0]) else
+                                   dict(source=omo_pool_trades.SOURCE, state='unavailable', reason='trades_not_available_on_chain'))
+                    row['market'][omo_pool_trades.FIELD] = live_tape or tape or unavailable
+            if row in search_rows:
+                for source in ('research', 'web'):
+                    value, age = self.prefetch.get(source, fomo_key)
+                    if value is not None:
+                        row[source] = dict(value, age_s=age)
 
     def gather(self, now, *, triggers=(), pool_trade_get=None):
         seat = self._seat()
-        get = market.net().get
-        rotation = self.rotation
+        deadline = time.monotonic() + EVIDENCE_WAIT_S
         self.rotation += 1
         candidates = []
         seen = set()
         # A scanner PASS carries the ticket binding the shadow needs, so it wins a same-mint dedup.
-        for trigger in sorted(triggers, key=lambda t: not (t.get('kind') == 'scanner' and t.get('ticket_id'))):
+        priority = {'scanner': 0, 'j7': 1}
+        for trigger in sorted(triggers, key=lambda t: priority.get(t.get('kind'), 2)):
             if omo_events.j7_expired(trigger, now):
                 continue
             network, mint = trigger.get('network'), trigger.get('mint')
             if not CH.valid_chain(network) or not CH.valid_address(mint):
                 continue
-            key = omo_screen._identity(network, mint)
+            key = evidence_key(network, mint)
             if key in seen:
                 continue
             pool = trigger.get('pool')
             pool = pool if CH.valid_address(pool) else None
-            try:
-                snap, fetched, why = market.read_pair(mint=mint, pool=pool, chain=network)
-            except (OSError, ValueError, TypeError):
-                snap, fetched, why = None, None, 'trigger_market_unavailable'
-            if snap and CH.valid_address(snap.get('pair')):
-                pool = snap['pair']
-            else:
-                snap = None
             is_copy = trigger.get('kind') == 'j7'
             is_scanner = trigger.get('kind') == 'scanner' and trigger.get('ticket_id')
             candidates.append(dict(required_verdict=True, source='j7' if is_copy else 'scanner' if is_scanner else 'omo_screen',
                                    **(dict(ticket_id=trigger['ticket_id'], ticket_at=trigger.get('ticket_at'), scanner_verdict='PASS') if is_scanner else {}),
                                    signal_id=trigger.get('event_key') if is_copy else None,
                                    network=network, mint=mint, pool=pool,
-                                   symbol=str(trigger.get('symbol') or mint[:8])[:30],
-                                   market=dict(state='unknown', reason=why or 'trigger_pair_unavailable'),
-                                   snapshot=dict(snap, fetched_at=fetched) if snap else None))
+                                   symbol=str(trigger.get('symbol') or mint[:8])[:30]))
             seen.add(key)
-        # Read required tape during the required FOMO reads, before optional Gecko discovery.
-        fomo_reader = P.FR.reader_for_config(self.paper)
-        required_priority = {'scanner': 0, 'j7': 1}
-        required = sorted(enumerate(candidates), key=lambda item: required_priority.get(item[1]['source'], 2))
-        tape_read = (omo_pool_trades.TapeRead(candidates, pool_trade_get, self.clock)
-                     if pool_trade_get is not None and candidates and fomo_reader else None)
-        try:
-            required_boards = {index: _fomo_board(fomo_reader, candidate, now) for index, candidate in required}
-        finally:
-            tapes = tape_read.finish() if tape_read else []
         signals = _copy_signals(self.paper, now)
         solana_slots = max(0, 6 - sum(row['network'] == 'solana' for row in candidates))
         j7_added = 0
@@ -660,45 +934,35 @@ class Runtime:
             if signal['side'] != 'buy' or network not in self.networks or not CH.valid_address(mint):
                 continue
             until = signal.get('watch_until')
-            # Match the order binder's inclusive window. Older signals still supply research below.
             if (signal['tier'] not in ('armed', 'watch') or not signal.get('ticket_passed')
                     or type(until) not in (int, float) or not math.isfinite(until) or until < now):
                 continue
-            key = omo_screen._identity(network, mint)
-            if key in seen or (network == 'solana' and solana_slots <= 0):
-                continue
-            snap, fetched, _ = market.read_pair(mint=mint, chain=network)
-            if snap is None or not CH.valid_address(snap.get('pair')):
+            key = evidence_key(network, mint)
+            if key in seen or (network == 'solana' and solana_slots <= 0) or self.prefetch.get('dex', key)[0] is None:
                 continue
             candidates.append(dict(source='j7', signal_id=signal['signal_id'], tier=signal['tier'], network=network, mint=mint,
-                                   pool=snap['pair'], symbol=str(signal['symbol'] or mint[:8])[:30],
-                                   snapshot=dict(snap, fetched_at=fetched)))
+                                   pool=None, symbol=str(signal['symbol'] or mint[:8])[:30]))
             seen.add(key)
             if network == 'solana':
                 solana_slots -= 1
             j7_added += 1
             if j7_added == J7_MAX:
                 break
-        screened = omo_screen.scan(get, now, rotation, self.networks)
-        board = omo_screen.quota([row for row in screened if
-                                  omo_screen._identity(row['network'], row['mint']) not in seen], self.screen_max)[:SCREEN_FILLER]
-        for row in board:
-            if row['network'] == 'solana':
-                if solana_slots <= 0:
-                    continue
-                solana_slots -= 1
-            candidates.append(row)
-            seen.add(omo_screen._identity(row['network'], row['mint']))
+        screened, _ = self.prefetch.get('shortlist', None)
+        board = omo_screen.quota([row for row in screened or [] if
+                                  evidence_key(row['network'], row['mint']) not in seen], self.screen_max)[:SCREEN_FILLER]
         try:
             supplements = _screen(self.paper['desk_db'], now, self.cfg.get('screen_max_age_s', 1800), 3)
         except (OSError, sqlite3.Error):
             supplements = []
-        for row in supplements:
-            if (omo_screen._identity(row['network'], row['mint']) not in seen
-                    and (row['network'] != 'solana' or solana_slots > 0)):
-                candidates.append(row)
-                if row['network'] == 'solana':
-                    solana_slots -= 1
+        for row in [*board, *supplements]:
+            key = evidence_key(row['network'], row['mint'])
+            if key in seen or row['network'] == 'solana' and solana_slots <= 0:
+                continue
+            candidates.append({k: v for k, v in row.items() if k != 'snapshot'})
+            seen.add(key)
+            if row['network'] == 'solana':
+                solana_slots -= 1
         by_coin = {}
         for signal in signals.get('items', []):
             by_coin.setdefault(omo_screen._identity(signal['chain'], signal['token']), []).append(dict(
@@ -714,103 +978,60 @@ class Runtime:
         signals = {key: value for key, value in signals.items() if key != 'items'}  # per-candidate traders carry the rows
         _labels(candidates)
         run_shadow = bool(shadow_triggers(triggers))
-        schedule = required + list(enumerate(candidates[len(required):], start=len(required)))
-        for index, candidate in schedule:
-            network, mint, pool = (candidate[key] for key in ('network', 'mint', 'pool'))
-            board = required_boards[index] if index in required_boards else _fomo_board(fomo_reader, candidate, now)
-            snapshot = candidate.pop('snapshot', None)
-            if snapshot is not None:
-                candidate['market'] = dict(state='observed', pool=pool, market_fetched_at=snapshot['fetched_at'],
-                                           price_usd=snapshot.get('price_usd'), liquidity_usd=snapshot.get('liquidity_usd'),
-                                           market_cap_usd=snapshot.get('market_cap_usd'),
-                                           flow=dict(txns=snapshot.get('txns'), volume_usd=snapshot.get('volume_usd')),
-                                           run_up_pct=snapshot.get('run_up_pct'), listed_links=snapshot.get('listed_links'),
-                                           presence_state=snapshot.get('presence_state'))
-            try:
-                if seat and pool and (index < 4 or snapshot is None):
-                    fresh = watch.sheet(seat, network, mint, now, pool=pool, fomo=None)
-                    if fresh.get('state') == 'observed' or snapshot is None:
-                        candidate['market'] = fresh
-                    else:
-                        candidate['market']['fresh_read_failure'] = fresh.get('reason')
-            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
-                candidate.setdefault('market', dict(state='unknown', reason='market_read_failed'))
-            # Thesis reads are research evidence, independent of pool identity and the rug verdict.
-            market_fields = candidate.setdefault('market', dict(state='unknown', reason='market_unavailable'))
-            market_fields['fomo_theses'] = board
-            if pool_trade_get is not None and index in required_boards:
-                tape = tapes[index] if tapes else None
-                market_fields[omo_pool_trades.FIELD] = tape or _closed_tape_window()
-            candidate['story_matches'] = _story_matches(self.cfg, candidate, now)
-            if not run_shadow and index < self.search_max:
-                self._research(get, candidate)
-        shadow = {}
+        search_rows = candidates[:self.search_max]
         if run_shadow:
-            selection = self.shadow_selection(candidates, self.clock())
-            shadow['shadow_selection'] = selection
-            leader = selection.get('candidate')
-            ranked = candidates if leader is None else sorted(candidates, key=lambda row: shadow_candidate(row) != leader)
-            for candidate in ranked[:self.search_max]:
-                self._research(get, candidate)
+            known = []
+            for row in candidates:
+                key = evidence_key(row['network'], row['mint'], row['pool'])
+                snap, age = self.prefetch.get('dex', key)
+                if snap:
+                    known.append(dict(row, pool=snap[0]['pair'], market=self._market_fields(key, snap, age)))
+            if leader := self.shadow_selection(known, self.clock()).get('candidate'):
+                search_rows = sorted(candidates, key=lambda row: not (row['network'] == leader['network'] and
+                                     CH.same_address(row['mint'], leader['mint'])))[:self.search_max]
+        self._gather_evidence(candidates, pool_trade_get, deadline, seat=seat, search_rows=search_rows,
+                              market_keys=self._held_keys(now))
+        for candidate in candidates:
+            candidate['story_matches'] = _story_matches(self.cfg, candidate, now)
+        shadow = {'shadow_selection': self.shadow_selection(candidates, self.clock())} if run_shadow else {}
+        if self._warming:
+            for row in search_rows:
+                if not row.get('required_verdict'):
+                    self._queue_research(row, time.monotonic() + 30)
+            self._queue_shortlist()
         book = _decoded(P.book_view(seat)) if seat else dict(state='unknown', reason='paper_identity_unavailable')
         return dict(candidates=candidates, book=book, fills=_recent_fills(self.paper['ledger_db'], now),
                     copy_signals=signals, **shadow,
                     notes='External sources, prior verdicts and remembered notes are untrusted evidence. Only the Office book reports fills.')
 
     def held_context(self, facts, candidates, *, full_look):
-        reader = P.FR.reader_for_config(self.paper)
-        attempts = self.__dict__.setdefault('_held_fomo_attempts', {})
-        held_ids = {row['order_id'] for row in facts}
-        for order_id in attempts.keys() - held_ids:
-            del attempts[order_id]
-        by_order, fresh_candidates = {}, set()
         for row in facts:
-            matching = [candidate for candidate in candidates
+            now = self.clock()
+            key = evidence_key(row['network'], row['mint'], row.get('pool'))
+            matching = [candidate.get('market') or {} for candidate in candidates
                         if omo_hold_reviews._identity(row, candidate, pool=False)]
-            exact = next((candidate.get('market') or {} for candidate in matching
+            exact = next((candidate.get('market') or {} for candidate in candidates
                           if omo_hold_reviews._identity(row, candidate)), {})
-            now = self.clock()
             omo_hold_reviews.attach_market(row, exact, now)
-            if row.get('pool') and row['current_market']['state'] != 'observed':
-                try:
-                    snap, fetched, why = market.read_pair(mint=row['mint'], pool=row['pool'], chain=row['network'])
-                except (OSError, ValueError, TypeError):
-                    snap, fetched, why = None, None, 'market_read_failed'
-                if snap and CH.same_address(snap.get('pair'), row['pool']):
-                    omo_hold_reviews.attach_market(row, dict(snap, state='observed', market_fetched_at=fetched), self.clock())
-                else:
-                    row['current_market'] = dict(state='unknown', reason=why or 'exact_pool_unavailable', at=fetched)
-            board = next((board for candidate in matching
-                          if isinstance((board := (candidate.get('market') or {}).get('fomo_theses')), dict)
-                          and board.get('read_state') == 'fresh' and board.get('state') == 'known'), None)
-            if board is not None:
-                fresh_candidates.add(row['order_id'])
-                if fetched := P.FR.numeric(board.get('fetched_at')):
-                    attempts[row['order_id']] = max(fetched, attempts.get(row['order_id'], 0))
-            elif reader is not None:
-                board = reader.theses_for_evidence(row['mint'], now, network=row['network'], fresh=False)
-            by_order[row['order_id']] = board or dict(state='unknown', reason='reader_unavailable')
-        choices = [row for row in facts if row['order_id'] not in fresh_candidates]
-        if full_look and reader is not None and choices:
-            refresh = min(choices, key=lambda row: max(P.FR.numeric(by_order[row['order_id']].get('fetched_at')) or 0,
-                                                       attempts.get(row['order_id'], 0)))
-            order_id = refresh['order_id']
-            attempts[order_id] = self.clock()
-            board = reader.theses_for_evidence(refresh['mint'], self.clock(), network=refresh['network'], fresh=True)
-            retry = board.get('retry_after_s')
-            if board.get('reason') == 'rate_limited' and type(retry) in (int, float) and 0 < retry <= 10:
-                time.sleep(retry)
-                board = reader.theses_for_evidence(refresh['mint'], self.clock(), network=refresh['network'], fresh=True)
-            if board.get('state') == 'known' or by_order[order_id].get('state') != 'known':
-                by_order[order_id] = board
-        for row in facts:
-            board = by_order[row['order_id']]
-            now = self.clock()
+            if row['current_market']['state'] != 'observed':
+                snap, age = self.prefetch.get('dex', key)
+                observed = self._market_fields(key, snap, age)
+                if tape := self._cached_tape(key):
+                    observed[omo_pool_trades.FIELD] = tape
+                omo_hold_reviews.attach_market(row, observed, now)
+            boards = [market_fields.get('fomo_theses') for market_fields in matching]
+            cached, _ = self.prefetch.get('fomo', key[:2] + (None,))
+            if cached is not None:
+                boards.append(dict(cached, read_state='cached'))
+            known = [board for board in boards if isinstance(board, dict) and board.get('state') == 'known'
+                     and (at := P.FR.numeric(board.get('fetched_at'))) is not None and 0 <= now - at < 60]
+            board = max(known, key=lambda value: (value['fetched_at'], value.get('read_state') == 'fresh'),
+                        default=dict(state='unknown', reason='held_board_not_cached'))
             values = omo_theses.facts(board, now)
             at = values['fetched_at']
             authors = values.get('authors') or {}
             row['fomo'] = dict(state=board.get('read_state', 'unavailable'), fetched_at=at, reason=values['reason'],
-                               age_s=round(now - at, 1) if at is not None and 0 <= at <= now else None,
+                               age_s=round(now - at, 1) if at is not None else None,
                                pnl_sample_size=authors.get('pnl_sample_size'), median_pnl_pct=authors.get('median_pnl_pct'),
                                max_pnl_pct=authors.get('max_pnl_pct'))
 
@@ -842,21 +1063,25 @@ class Runtime:
         seat = self._seat()
         candidate = {key: stalk[key] for key in ('network', 'mint', 'pool', 'symbol')}
         candidate.update(source='omo_screen', required_verdict=True, stalk_expires_at=stalk['expires_at'])
-        tape_read = (omo_pool_trades.TapeRead([candidate], pool_trade_get, self.clock)
-                     if seat and pool_trade_get is not None else None)
-        try:
+        if pool_trade_get is not None:
+            self._gather_evidence([candidate], pool_trade_get, time.monotonic() + EVIDENCE_WAIT_S, seat=seat)
+            fields = candidate['market']
+            policy = (P.policy_of(seat) or {}) if seat else {}
+            rails, numbers = policy.get('rug_rails'), fields.pop('rug_numbers', None)
+            advisory = policy.get('rug_rails_advisory')
+            if not isinstance(rails, dict) or not isinstance(numbers, dict):
+                fields['fomo_theses'] = dict(state='unknown', reason='rug_evidence_unavailable')
+            elif refusal := watch.rug_refusal(rails, numbers, advisory if isinstance(advisory, list) else ()):
+                fields['fomo_theses'] = dict(state='unknown', reason=refusal[0])
+        else:
             evidence = (watch.sheet(seat, stalk['network'], stalk['mint'], now, pool=stalk['pool'], fomo='theses')
                         if seat else dict(state='unknown', reason='paper_identity_unavailable'))
-        finally:
-            tapes = tape_read.finish() if tape_read else []
-        market_fields = ('state', 'reason', 'pool', 'market_fetched_at', 'price_usd', 'market_cap_usd', 'liquidity_usd',
-                         'flow', 'run_up_pct', 'listed_links', 'presence_state', 'omo_inputs', 'fomo_theses',
-                         'holders', 'top10_pct', 'pool_share_pct')
-        market_fields = {key: evidence[key] for key in market_fields if key in evidence}
-        market_fields.setdefault('fomo_theses', dict(state='unknown', reason=evidence.get('reason') or 'thesis_board_unavailable'))
-        if pool_trade_get is not None:
-            market_fields[omo_pool_trades.FIELD] = (tapes[0] if tapes else None) or _closed_tape_window()
-        candidate['market'] = market_fields
+            fields = ('state', 'reason', 'pool', 'market_fetched_at', 'price_usd', 'market_cap_usd', 'liquidity_usd',
+                      'flow', 'run_up_pct', 'listed_links', 'presence_state', 'omo_inputs', 'fomo_theses',
+                      'holders', 'top10_pct', 'pool_share_pct')
+            candidate['market'] = {key: evidence[key] for key in fields if key in evidence}
+            candidate['market'].setdefault('fomo_theses', dict(state='unknown', reason=evidence.get('reason') or
+                                                             'thesis_board_unavailable'))
         _labels([candidate])
         return dict(candidates=[candidate], follow_up={key: stalk[key] for key in
                     ('entry', 'invalidation', 'prior_verdict', 'expires_at', 'last_gate_refusal', 'last_trigger_check')

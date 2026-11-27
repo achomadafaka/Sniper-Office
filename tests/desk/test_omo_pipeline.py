@@ -106,7 +106,8 @@ def test_golden_cycle_gates_seals_and_queues_to_the_paper_book(tmp_path, monkeyp
     from sniper_office.services import omo_runtime
     screened = dict(source='omo_screen', symbol='JACKET', network='solana', mint=MINT, pool=POOL,
                     snapshot=dict(fetched_at=NOW))
-    monkeypatch.setattr(omo_runtime.omo_screen, 'scan', lambda *args: [screened] if writer_verdict else [])
+    runtime.prefetch.put('shortlist', None, [screened] if writer_verdict else [], NOW)
+    runtime.prefetch.put('dex', ('solana', MINT, POOL), (dict(evidence['market'], pair=POOL), NOW), NOW)
     writer_calls = []
 
     def write_candidate(self, network, mint, pool, source, now, *, signal_id):
@@ -114,9 +115,6 @@ def test_golden_cycle_gates_seals_and_queues_to_the_paper_book(tmp_path, monkeyp
         return 'a', writer_verdict, 'fixture_hard_filter'
 
     monkeypatch.setattr(TicketWriter, 'ticket_for_pair', write_candidate)
-    monkeypatch.setattr(omo_runtime.watch, 'sheet', lambda seat, network, mint, now, *, pool, fomo:
-                        dict(state='observed', pool=pool))
-
     def model(system, package):
         candidate, = package['candidates']
         assert candidate['market']['fomo_theses']['state'] == 'known'
@@ -168,6 +166,7 @@ def test_pipeline_owns_the_claude_snapshot_when_seats_are_paused(tmp_path, monke
 
     monkeypatch.setattr(R.seat_main.quota_read, 'poll_claude', poll)
     monkeypatch.setattr('threading.Thread', lambda **kw: type('Thread', (), {'start': lambda self: threads.append(kw)})())
+    monkeypatch.setattr(runtime, '_queue_shortlist', lambda: None)
     runtime.start()
     assert proxy_limits == [dict(model_tunnel_idle_s=930)]
 
@@ -175,7 +174,7 @@ def test_pipeline_owns_the_claude_snapshot_when_seats_are_paused(tmp_path, monke
         guard = R.Q.account_guard(conn, account_alias='claude-main', now=now, max_age_s=300)
     assert guard['allowed'] is (enabled is None)
     assert calls == (['fixture-path'] if enabled is None else [])
-    assert [thread['target'] for thread in threads] == ([R.seat_main.poll_loop] if enabled is None else [])
+    assert [thread['target'] for thread in threads] == ([R.seat_main.poll_loop] if enabled is None else []) + [runtime._warm_loop]
     assert runtime.model_cfg['account_poll_s'] < cfg['account_max_age_s']
 
 
@@ -429,7 +428,8 @@ def test_gather_puts_followed_trader_buys_before_keyword_filler(tmp_path, monkey
     paper.write_text(json.dumps(dict(actor='old-omo', role='omo', ledger_epoch='omo-1',
                                     desk_db=str(tmp_path / 'desk.db'), ledger_db=str(tmp_path / 'ledger.db'),
                                     j7_db=str(j7_db))))
-    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0))
+    runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0),
+                        clock=lambda: 1000)
     monkeypatch.setattr(runtime, '_seat', lambda: None)
     mint = lambda i: '0x' + format(i, '040x')
     signals = [(f's{i}', i, 'armed' if i % 2 else 'watch', 990 - i, 1000 if i == 8 else 1100, 'buy', None)
@@ -454,16 +454,11 @@ def test_gather_puts_followed_trader_buys_before_keyword_filler(tmp_path, monkey
                          (signal_id, 'base', mint(coin), 'SKIP' if signal_id == 'skipped' else 'PASS',
                           json.dumps(dict(evidence=dict(trader=dict(tier=tier, stats=dict(hits=1)))))))
     monkeypatch.setattr(R, '_screen', lambda *a: [])
-    reads = []
-
-    def read_pair(mint, chain, pool=None):
-        reads.append(mint)
-        return dict(pair=mint), 1000, None
-
-    monkeypatch.setattr(R.market, 'read_pair', read_pair)
+    for i in range(12):
+        runtime.prefetch.put('dex', ('base', mint(i), None), (dict(pair=mint(i)), 1000), 1000)
     screened = [dict(source='omo_screen', network='base', mint=mint(i), pool=mint(i), symbol=f'K{i}')
                 for i in (0, 9, 10, 11, *range(100, 110))]
-    monkeypatch.setattr(R.omo_screen, 'scan', lambda *a: screened)
+    runtime.prefetch.put('shortlist', None, screened, 1000)
     package = runtime.gather(1000)
     candidates = package['candidates']
     sources = [c['source'] for c in candidates]
@@ -471,7 +466,6 @@ def test_gather_puts_followed_trader_buys_before_keyword_filler(tmp_path, monkey
     assert R.J7_MAX == 8 and R.SCREEN_FILLER <= 4
     assert [c['signal_id'] for c in candidates[:8]] == [f's{i}' for i in range(1, 9)]
     assert {c['tier'] for c in candidates[:8]} == {'armed', 'watch'}
-    assert reads == [mint(i) for i in range(1, 9)]
     assert [c['mint'] for c in candidates[8:]] == [mint(i) for i in (0, 9, 10, 11)]
     assert [(c['traders'][0]['tier'], c['traders'][0]['watch_until']) for c in candidates[8:]] == [
         ('armed', 999.9), ('tracked', 1100), ('watch', None), ('watch', 1100)]

@@ -231,20 +231,23 @@ def test_full_look_reuses_research_slot_without_reordering_board(runtime, monkey
     monkeypatch.setattr(runtime, '_seat', lambda: None)
     monkeypatch.setattr(R, '_copy_signals', lambda *_: dict(state='known', items=[]))
     monkeypatch.setattr(R, '_screen', lambda *_: [scanner])
-    monkeypatch.setattr(R.omo_screen, 'scan', lambda *_: [screened])
-    reads, searches = [], []
-    monkeypatch.setattr(R.omo_screen, 'research', lambda _, chain, mint: reads.append((chain, mint)) or {})
-    monkeypatch.setattr(runtime, '_search', lambda q: searches.append(q) or {})
+    runtime.prefetch.put('shortlist', None, [screened], NOW)
+    for row in (screened, scanner):
+        key = row['network'], row['mint'], row['pool']
+        snap = dict(pair=row['pool'], price_usd=.05, liquidity_usd=30000, pair_created_at_ms=(NOW - 4 * 3600) * 1000,
+                    volume_usd={'h1': 16000}, txns={'h1': {'buys': 40, 'sells': 20}}, run_up_pct={'h1': 10},
+                    listed_links=[{'kind': 'website', 'url': 'https://example.org'}])
+        runtime.prefetch.put('dex', key, (snap, NOW), NOW)
+        for source in ('research', 'web'):
+            runtime.prefetch.put(source, key[:2] + (None,), {'candidate': row['symbol']}, NOW - 2)
 
     package = runtime.gather(NOW, triggers=triggers)
     assert [row['symbol'] for row in package['candidates']] == ['C1', 'C2']
     assert package['shadow_selection']['candidate']['symbol'] == 'C2'
-    assert reads == [('base', scanner['mint'])][:search_max] and len(searches) == search_max
-    reads.clear()
-    searches.clear()
+    assert [row['research']['candidate'] for row in package['candidates'] if 'research' in row] == ['C2'][:search_max]
     package = runtime.gather(NOW)
     assert 'shadow_selection' not in package
-    assert reads == [('base', screened['mint'])][:search_max] and len(searches) == search_max
+    assert [row['web']['candidate'] for row in package['candidates'] if 'web' in row] == ['C1'][:search_max]
 
 
 def test_stalk_does_not_request_or_receive_a_shadow_decision():
