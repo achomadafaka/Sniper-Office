@@ -10,6 +10,7 @@ Wants=office-host-watchdog.service
 [Service]
 Type=simple
 Environment=PYTHONUNBUFFERED=1
+Environment=OFFICE_GT_CACHE_DB=%h/.local/share/sniper-office/gt_shared.db
 # Path of the Python that has sniper_office (and your plug-in) installed, and of your seat configs.
 ExecStart=/usr/bin/python3 -m sniper_office.seat_main --config /etc/myproject/seat_%i.json
 # On any exit, crash included: a wake runs under the sandbox user's manager and outlives this process.

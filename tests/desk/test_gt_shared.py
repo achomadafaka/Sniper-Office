@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import sqlite3
 from threading import Event
+import time
 
 from sniper_office.desk import gt_shared as GS
 
@@ -28,10 +29,66 @@ def test_429_backs_off_for_everyone_and_serves_the_last_good_body(tmp_path):
     assert GS.get(URL, lambda url: (None, 'http_500'), now=1000 + GS.STALE_S + 200, path=db) == (None, 'http_500')   # too old to serve
 
 
-def test_unusable_cache_file_falls_back_to_the_direct_fetch(tmp_path):
+def test_unusable_cache_file_never_bypasses_shared_admission(tmp_path):
     blocker = tmp_path / 'file'
     blocker.write_text('x')
-    assert GS.get(URL, lambda url: ({'ok': 1}, None), now=1, path=blocker / 'gt.db') == ({'ok': 1}, None)
+    assert GS.get(URL, lambda url: ({'ok': 1}, None), now=1, path=blocker / 'gt.db') == (None, 'shared_cache_unavailable')
+
+
+def test_discovery_aliases_share_body_and_transport_counts_distinguish_local_denials(tmp_path):
+    db = tmp_path / 'gt.db'
+    url = 'https://api.geckoterminal.com/api/v2/networks/solana/new_pools'
+    called = []
+
+    def fetch(address):
+        called.append(address)
+        return ({'data': []}, None) if address == url else (None, 'rate_limited')
+
+    assert GS.read(url + '?page=1', fetch, now=1200, path=db) == ({'data': []}, None, 1200, False)
+    assert GS.read(url, fetch, now=1201, path=db) == ({'data': []}, None, 1200, True)
+    assert GS.read(URL, fetch, now=1202, path=db)[1] == 'rate_limited'
+    assert GS.read(URL, fetch, now=1203, path=db)[1] == 'rate_limited'
+    assert GS.read(URL + '&other', fetch, now=1214, path=db)[1] == 'rate_limited'
+    assert called == [url, URL]
+    assert GS.request_counts(path=db) == [{'minute': 1200, 'sent': 2, 'http_429': 1, 'local_denials': 2}]
+
+
+def test_required_waiter_beats_older_optional_waiter_and_duplicate_url_is_fetched_once(tmp_path):
+    db = tmp_path / 'gt.db'
+    active, release = Event(), Event()
+    dispatch = []
+
+    def fetch(url):
+        dispatch.append(url)
+        if url == URL:
+            active.set()
+            assert release.wait(2)
+        return {'data': url}, None
+
+    def seen_waiters(count):
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            with sqlite3.connect(db) as conn:
+                if conn.execute('SELECT count(*) FROM waiters').fetchone()[0] == count:
+                    return True
+            time.sleep(.01)
+        return False
+
+    kwargs = {'path': db, 'wait_s': 2, 'interval_s': .04}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        first = pool.submit(GS.read, URL, fetch, **kwargs)
+        try:
+            assert active.wait(1)
+            optional = pool.submit(GS.read, URL + '&optional', fetch, priority=GS.OPTIONAL, **kwargs)
+            assert seen_waiters(1)
+            required = pool.submit(GS.read, URL + '&tape', fetch, priority=GS.REQUIRED_TAPE, **kwargs)
+            duplicate = pool.submit(GS.read, URL, fetch, priority=GS.REQUIRED_TAPE, **kwargs)
+            assert seen_waiters(3)
+        finally:
+            release.set()
+        assert first.result(timeout=2)[0] == duplicate.result(timeout=2)[0]
+        assert required.result(timeout=2)[0] and optional.result(timeout=2)[0]
+    assert dispatch == [URL, URL + '&tape', URL + '&optional']
 
 
 def test_waiting_readers_queue_for_successive_turns_instead_of_failing(tmp_path):
@@ -78,7 +135,7 @@ def test_waiter_rechecks_the_actual_slot_and_cache_after_a_competing_reader(tmp_
     def wait(seconds):
         nonlocal now
         now += seconds
-        assert GS.read(shared, fetch, path=db) == ({'data': 'tape'}, None, 1003, False)
+        assert GS.read(shared, fetch, path=db, priority=GS.REQUIRED_TAPE) == ({'data': 'tape'}, None, 1003, False)
 
     assert GS.read(shared, fetch, path=db, wait_s=10, sleep=wait) == ({'data': 'tape'}, None, 1003, True)
     assert dispatch == [(shared, 1003)]

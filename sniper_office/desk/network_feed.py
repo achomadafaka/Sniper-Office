@@ -19,7 +19,7 @@ from ..services import common
 from ..services.creator import _proofs
 from ..services.creator._proofs import _Response, _quantity
 from ..services.creator.rpc import ResearchRpc
-from . import chains, cluster_watch as CW, evm_sell, feed, market, rugrails
+from . import chains, cluster_watch as CW, evm_sell, feed, gt_shared as GS, market, rugrails
 from .bsc_feed import HOLDER_SPAN, corrected_clock, evm_lp_check, holder_snapshot
 
 LOG = logging.getLogger(__name__)
@@ -230,7 +230,7 @@ class Scanner:
             if probe.get('status') == 'kill':
                 reason = 'kill:sell_probe:' + probe['reason']
         if reason is None and not refresh:
-            market_cut.update(feed.public_presence(market_cut, mint, spec.id, net=self.metadata_net))
+            market_cut.update(feed.public_presence(market_cut, mint, spec.id, net=self.metadata_net, gecko_priority=GS.DISCOVERY))
         return dict(network_id=spec.id, mint=mint, pool=pool, verdict='SKIP' if reason else 'PASS',
                     reason=reason or 'network_hard_filter_pass', ts=datetime.fromtimestamp(now, timezone.utc).isoformat(),
                     inputs_json=json.dumps(dict(evidence=evidence, market_reason=why)))
@@ -277,12 +277,14 @@ def run(scanner, specs, once):
         for spec in specs:
             try:
                 url = f'https://api.geckoterminal.com/api/v2/networks/{spec.gecko}/new_pools'
-                doc, why = market.net().get(url)
+                doc, why, at, cached = market.net().read_gecko(url, wait_s=GS.DISCOVERY_WAIT_S, stale_s=180)
                 rows = doc.get('data') if isinstance(doc, dict) else None
                 if not isinstance(rows, list):
                     LOG.warning('network=%s discovery_unavailable=%s', spec.id, why or 'invalid_response')
                 else:
-                    LOG.info('network=%s tickets_written=%d', spec.id, scanner.scan(spec, rows[:20]))
+                    age = max(0., time.time() - at)
+                    LOG.info('network=%s tickets_written=%d discovery_cached=%s discovery_age_s=%.1f',
+                             spec.id, scanner.scan(spec, rows[:20]), cached, age)
             except (OSError, ValueError, sqlite3.Error):
                 LOG.exception('network=%s scan_failed', spec.id)
                 if once:

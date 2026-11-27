@@ -26,7 +26,7 @@ WAIT_S = 10.   # a chart click queues this long for its shared GeckoTerminal tur
 
 
 def _shared_get(url):
-    return GS.get(url, market.net().get, wait_s=WAIT_S)
+    return GS.get(url, market.net().get_tape, wait_s=WAIT_S, priority=GS.FLOOR_CHART)
 
 
 def resample(candles, tf):

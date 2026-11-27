@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from sniper_office.desk import market as M
+from sniper_office.desk import gt_shared, market as M
 
 MINT, POOL = 'MintAAAA' + '1' * 34, 'PooBBBB' + '2' * 35
 
@@ -35,9 +35,10 @@ class FakeMarket:
 
 
 @pytest.fixture(autouse=True)
-def market(monkeypatch):
+def market(monkeypatch, tmp_path):
     fake = FakeMarket()
     monkeypatch.setattr(M, 'FETCH', fake)
     monkeypatch.setattr(M, 'INTERVALS', dict(dexscreener=0, geckoterminal=0, jupiter=0, rpc=0))
     monkeypatch.setattr(M, '_NET', None)
+    monkeypatch.setattr(gt_shared, 'PATH', tmp_path / 'gt_shared.db')
     return fake

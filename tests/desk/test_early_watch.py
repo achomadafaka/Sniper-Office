@@ -20,15 +20,20 @@ def test_early_watch_promotes_after_two_cuts_and_preserves_original(rig, monkeyp
     world.mcap = 4900
     world.created_ms = (NOW - 360) * 1000
     original = feed.net.get
+    original_fetch = feed.net.fetch
 
     def get(url, body=None):
         if '/latest/dex/pairs/solana/' in url:
             return {'pairs': [world.pair()]}, None
-        if url.endswith('/trades'):
-            return {'data': _prints(t[0])}, None
         return original(url, body)
 
+    def fetch(url, body):
+        if url.endswith('/trades'):
+            return 200, {'data': _prints(t[0])}, None
+        return original_fetch(url, body)
+
     monkeypatch.setattr(feed.net, 'get', get)
+    monkeypatch.setattr(feed.net, 'fetch', fetch)
     feed.cycle()
     assert feed.db.execute('SELECT verdict FROM desk_tickets').fetchall() == [('WATCH',)]
     world.mcap = 11000

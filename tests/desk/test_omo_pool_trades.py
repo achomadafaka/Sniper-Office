@@ -294,8 +294,7 @@ def test_invalid_shared_pace_keeps_optional_tape_out_of_ordinary_order_path(tmp_
     assert cycle['state'] == 'completed'
     assert cycle['orders'][0]['state'] == 'queued'
     assert cycle['evidence_receipts'][0]['pool_trades_60m']['reason'] == 'shared_cache_unavailable'
-    assert GS.get(chart, lambda _: ({'data': 'legacy-fallback'}, None), now=NOW + GS.FRESH_S) == (
-        {'data': 'legacy-fallback'}, None)
+    assert GS.get(chart, forbidden, now=NOW + GS.FRESH_S) == (None, 'shared_cache_unavailable')
 
 
 def test_a_failed_pool_read_is_shared_by_exact_pool_aliases(monkeypatch):

@@ -19,6 +19,7 @@ import unicodedata
 import uuid
 from pathlib import Path
 
+from ..desk import gt_shared as GS
 from . import common
 
 SLOT_S, EXPIRY_S, STALE_AFTER_S, N_GUESSES, MAX_CANDIDATES = 600, 7200, 1500., 5, 8
@@ -168,18 +169,24 @@ def label(conn, network_id, mint, name, symbol, seen, venue, now):
 
 
 def poll_geckoterminal(src, now, fetch=None):
-    """New pools of one network: [(network_id, mint, name, symbol, first_seen_at)]. first_seen is OUR fetch time (the provider's pool time is not a sighting). An unreachable provider is [] with no row written."""
-    status, doc = (fetch or FETCH)(GT % src.get('network', 'solana'))
+    """New pools with first_seen taken from the shared observation, never the provider's pool time."""
+    def request(url):
+        status, body = (fetch or FETCH)(url)
+        return (body, None) if status == 200 else (None, 'rate_limited' if status == 429 else 'unreachable')
+
+    doc, _, fetched_at, _ = GS.read(GT % src.get('network', 'solana'), request, priority=GS.OPTIONAL,
+                                    wait_s=GS.DISCOVERY_WAIT_S, stale_s=180)
     out = []
-    if status != 200 or not isinstance(doc, dict):
+    if not isinstance(doc, dict):
         return out
+    seen = min(now, fetched_at)
     for item in (doc.get('data') or [])[:100]:
         try:
             attrs, base = item['attributes'], item['relationships']['base_token']['data']['id']
             net, _, mint = base.partition('_')
             name = str(attrs.get('name') or '').split(' / ')[0]
             if mint and net:
-                out.append((net, mint, name, name, now))
+                out.append((net, mint, name, name, seen))
         except (KeyError, TypeError):
             continue
     return out

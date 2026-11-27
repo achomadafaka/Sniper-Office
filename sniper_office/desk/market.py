@@ -5,7 +5,7 @@ from threading import Lock
 import time
 from urllib.parse import quote
 
-from . import chains as CH, feed as F
+from . import chains as CH, feed as F, gt_shared as GS
 
 FETCH = F.http_fetch          # tests replace this
 INTERVALS = dict(F.DEFAULTS['min_interval_s'])
@@ -17,38 +17,20 @@ _NET_LOCK = Lock()
 class _MarketNet(F.Net):
     def __init__(self, fetch, clock, sleep, intervals):
         super().__init__(fetch, clock, sleep, intervals)
-        self._gecko_lock = Lock()
         self._dex_lock = Lock()
 
     def get(self, url, body=None):
         key = self._key(url)
-        if key == 'geckoterminal':
-            return self._get_gecko(url, body, wait=True)
         if key == 'dexscreener':
             with self._dex_lock:
                 return super().get(url, body)
         return super().get(url, body)
 
     def get_tape(self, url):
+        """Transport callback for GeckoTerminal tape already admitted by gt_shared."""
         if self._key(url) != 'geckoterminal':
             return None, 'host_not_allowed'
-        return self._get_gecko(url, None, wait=False)
-
-    def _get_gecko(self, url, body, *, wait):
-        # The tape worker shares Net's cooldown with foreground Gecko metadata and discovery.
-        if not self._gecko_lock.acquire(blocking=False):
-            return None, 'geckoterminal_read_in_flight'
-        try:
-            key = 'geckoterminal'
-            if not wait:
-                now = self.clock()
-                if now < self.stop_until.get(key, 0.):
-                    return None, 'geckoterminal_process_cooldown'
-                if now < self.next_ok.get(key, 0.):
-                    return None, 'geckoterminal_process_pace'
-            return super().get(url, body)
-        finally:
-            self._gecko_lock.release()
+        return self._gecko_fetch(url)
 
 
 def net():
@@ -138,8 +120,8 @@ def trades_window(pool, now, window_s=60, chain='solana'):
     gecko = CH.gecko_network(chain)
     if gecko is None:
         return dict(state='unknown', reason='trades_not_available_on_chain', source='geckoterminal:pool_trades')
-    doc, why = net().get('https://api.geckoterminal.com/api/v2/networks/%s/pools/%s/trades' % (gecko, pool))
-    at = time.time()
+    url = 'https://api.geckoterminal.com/api/v2/networks/%s/pools/%s/trades' % (gecko, pool)
+    doc, why, at, cached = net().read_gecko(url, priority=GS.DISCOVERY, fresh_s=5, stale_s=0)
     rows = doc.get('data') if isinstance(doc, dict) else None
     if not isinstance(rows, list):
         return dict(state='unknown', reason=why or 'trades_unreadable', source='geckoterminal:pool_trades', fetched_at=at)
@@ -152,5 +134,6 @@ def trades_window(pool, now, window_s=60, chain='solana'):
     inside = [s for s in stamps if now - window_s <= s[0] <= now + 5]
     covered = (len(rows) < TRADE_CAP and (bool(stamps) or not rows)) or bool(stamps) and min(s[0] for s in stamps) <= now - window_s
     return dict(state='known' if covered else 'unknown', reason=None if covered else 'list_does_not_reach_window_start',
-                source='geckoterminal:pool_trades', fetched_at=at, window_s=window_s, trades_n=len(inside), buys_n=sum(s[1] == 'buy' for s in inside), sells_n=sum(s[1] == 'sell' for s in inside),
+                source='geckoterminal:pool_trades', fetched_at=at, age_s=max(0., time.time() - at), cached=cached,
+                window_s=window_s, trades_n=len(inside), buys_n=sum(s[1] == 'buy' for s in inside), sells_n=sum(s[1] == 'sell' for s in inside),
                 volume_usd=round(sum(s[2] for s in inside), 2), newest_trade_age_s=round(now - max(s[0] for s in stamps)) if stamps else None, listed_n=len(rows))

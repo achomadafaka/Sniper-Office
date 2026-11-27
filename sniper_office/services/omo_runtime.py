@@ -14,7 +14,7 @@ import uuid
 
 from .. import host_guard, plugins, quota_measurement as Q, search_broker, seat_host, seat_main, seat_sandbox as B
 from .. import seat_tools as T
-from ..desk import chains as CH, copydesk, market, omo as OMO, paper as P, watch
+from ..desk import chains as CH, copydesk, gt_shared as GS, market, omo as OMO, paper as P, watch
 from ..ledger_voids import active_orders
 from ..markets import common as C
 from ..supervisor import run_child
@@ -607,13 +607,19 @@ class Runtime:
             pass
 
         def refresh():
-            get = market.net().get
+            net = market.net()
             now = self.clock()
 
             def optional_get(url):
                 if self.prefetch.closed.is_set() or self.prefetch.has_required('dex') or self.prefetch.has_required('tape'):
                     raise RequiredPending
-                return get(url)
+                if url.startswith(f'https://{GS.HOST}/'):
+                    doc, why, at, _ = net.read_gecko(url, priority=GS.OPTIONAL, stale_s=180,
+                                                   wait_s=GS.DISCOVERY_WAIT_S, stop=self.prefetch.closed)
+                    if at is not None:
+                        LOG.debug('omo_discovery_gecko_age_s %.1f', max(0., self.clock() - at))
+                    return doc, why
+                return net.get(url)
 
             try:
                 rows = omo_screen.scan(optional_get, now, self.rotation, self.networks)
@@ -696,7 +702,7 @@ class Runtime:
             self.prefetch.put('fomo', key, board, at)
         return board
 
-    def _read_tape(self, key, get, deadline=None, dex_job=None):
+    def _read_tape(self, key, get, deadline=None, dex_job=None, priority=GS.REQUIRED_TAPE):
         chain, mint, pool = key
         if pool is None and dex_job is not None:
             self.prefetch.finish([dex_job], deadline)
@@ -707,7 +713,8 @@ class Runtime:
             return None
         now = self.clock()
         tape = omo_pool_trades.read(chain, pool, mint, now, get=get, clock=self.clock, stop=self.prefetch.closed,
-                                    wait_s=max(0., deadline - time.monotonic()) if deadline is not None else 0.)
+                                    wait_s=max(0., deadline - time.monotonic()) if deadline is not None else 0.,
+                                    priority=priority)
         if (at := tape.get('fetched_at')) is not None:
             exact = evidence_key(chain, mint, pool)
             self.prefetch.put('tape', exact, tape, at)
@@ -781,7 +788,8 @@ class Runtime:
         tape = missing('tape', {key: urgent for key, urgent in exact.items() if CH.gecko_network(key[0])})
         if tape and not self.prefetch.busy('tape'):
             key = tape[0]
-            self.prefetch.submit('tape', key, lambda key=key: self._read_tape(key, market.net().get_tape),
+            priority = GS.REQUIRED_TAPE if exact[key] else GS.OPTIONAL
+            self.prefetch.submit('tape', key, lambda key=key: self._read_tape(key, market.net().get_tape, priority=priority),
                                  required=exact[key])
             self._warm_attempts['tape', key] = now
         sheets = missing('sheet', exact)

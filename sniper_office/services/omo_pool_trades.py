@@ -101,7 +101,8 @@ def _summarize(rows, mint, now):
                 net_whale_usd=round(whale['buy'] - whale['sell'], 2)), reason
 
 
-def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None, wait_s=0., clock=None, stop=None):
+def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None, wait_s=0., clock=None, stop=None,
+         priority=GS.REQUIRED_TAPE):
     """Return one exact-pool tape snapshot under GeckoTerminal's shared pace."""
     unavailable = dict(source=SOURCE, state='unavailable')
     if not CH.valid_chain(network) or (chain := CH.gecko_network(network)) is None:
@@ -112,7 +113,7 @@ def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None, wait_
     pool = pool.lower() if CH.EVM_ADDRESS.fullmatch(pool) else pool
     url = f'https://api.geckoterminal.com/api/v2/networks/{chain}/pools/{quote(pool, safe="")}/trades'
     if per_pool is None or url not in per_pool:
-        snapshot = GS.read(url, get, now=now, path=cache_path, wait_s=wait_s, clock=clock, stop=stop)
+        snapshot = GS.read(url, get, now=now, path=cache_path, wait_s=wait_s, clock=clock, stop=stop, priority=priority)
         if per_pool is not None:
             per_pool[url] = snapshot
     else:

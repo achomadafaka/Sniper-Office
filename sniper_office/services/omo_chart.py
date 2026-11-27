@@ -37,7 +37,7 @@ def ohlcv(network, pool, mint, now, *, get=None):
     hit = _CACHE.get(key)
     if hit and 0 <= now - hit[1] < CACHE_S:
         return hit
-    get = get or (lambda url: GS.get(url, market.net().get))
+    get = get or (lambda url: GS.get(url, market.net().get_tape, priority=GS.OMO_CHART))
     doc, why = get(f'https://api.geckoterminal.com/api/v2/networks/{gecko}/pools/{pool}/ohlcv/minute'
                    f'?aggregate=1&limit={MAX_CANDLES}&currency=usd&token=base')
     data = doc.get('data') if isinstance(doc, dict) else None
@@ -149,6 +149,8 @@ def chart_for(candidate, now, *, get=None):
 
 def charts_for(candidates, now, *, stalk=False, get=None):
     """(charts for the package, receipts keyed by candidate index). Required candidates first, then candidate order."""
+    if get is None:
+        return [], {i: dict(state='unavailable', reason='omo_chart_disabled_for_tape_budget') for i, _ in enumerate(candidates)}
     limit = MAX_STALK if stalk else MAX_FULL_LOOK
     order = sorted(range(len(candidates)), key=lambda i: (not candidates[i].get('required_verdict'),
                                                           candidates[i].get('source') != 'j7', i))

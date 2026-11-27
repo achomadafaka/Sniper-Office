@@ -9,6 +9,7 @@ After=network-online.target
 [Service]
 Type=simple
 Environment=PYTHONUNBUFFERED=1
+Environment=OFFICE_GT_CACHE_DB=%h/.local/share/sniper-office/gt_shared.db
 # Path of the Python that has sniper_office installed, and of the config.
 ExecStart=/usr/bin/python3 -m sniper_office.services.narrative --config /etc/myproject/narrative.json
 Restart=on-failure

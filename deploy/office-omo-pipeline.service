@@ -7,6 +7,7 @@ Wants=office-host-watchdog.service
 [Service]
 Type=simple
 Environment=PYTHONUNBUFFERED=1
+Environment=OFFICE_GT_CACHE_DB=%h/.local/share/sniper-office/gt_shared.db
 ExecStart=/usr/bin/python3 -m sniper_office.services.omo_pipeline --config /etc/myproject/omo_pipeline.json
 ExecStopPost=/usr/bin/python3 -m sniper_office.services.omo_pipeline --config /etc/myproject/omo_pipeline.json --stop-children
 Restart=on-failure

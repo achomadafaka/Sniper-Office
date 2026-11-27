@@ -11,6 +11,15 @@ MINT = 'M' * 44
 QUOTE = 'Q' * 44
 
 
+def test_live_looks_skip_gecko_charts_without_calling_the_chart_reader(monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail('the live Omo wrapper should not start a chart read')
+
+    monkeypatch.setattr(C, 'chart_for', unexpected)
+    assert C.charts_for([{'pool': POOL, 'mint': MINT}], NOW) == (
+        [], {0: {'state': 'unavailable', 'reason': 'omo_chart_disabled_for_tape_budget'}})
+
+
 def ohlcv_doc(n=240, start=1e-5):
     rows, price = [], start
     for i in range(n):

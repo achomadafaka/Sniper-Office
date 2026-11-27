@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import time
 
 from ..markets.common import txn
-from . import chains as CH, cluster_watch as CW, feed as F, fomo_reader as FR, market as M, paper as P
+from . import chains as CH, cluster_watch as CW, feed as F, fomo_reader as FR, gt_shared as GS, market as M, paper as P
 from .rugrails import rug_numbers, rug_refusal
 
 CAP = 20
@@ -146,7 +146,7 @@ def sheet(seat, network, mint, now, *, pool=None, fomo='heat', observation=None)
                     **({'fomo_theses': dict(state='unknown', reason='market_unknown')} if fomo == 'theses' else {}))
     pool, market, checks = evidence['pool'], evidence['market'], evidence['checks']
     now = max(now, market['fetched_at'])
-    presence = F.public_presence(market, mint, network, net=M.net())
+    presence = F.public_presence(market, mint, network, net=M.net(), gecko_priority=GS.OPTIONAL)
     inputs = P.omo_inputs(dict(market, **presence), now)
     if presence['presence_state'] == 'unknown':
         inputs.update(socials=None, has_site=None)

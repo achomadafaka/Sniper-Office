@@ -382,7 +382,8 @@ def test_labeller_matches_a_launch_to_the_prior_guess_and_a_silent_seat_makes_ma
     assert view['counts'] == {'unknown': 2, 'exact': 1} and 'name' not in view['rows'][0]
 
 
-def test_launch_sources_table_cursor_future_rows_and_geckoterminal_fake(tmp_path):
+def test_launch_sources_table_cursor_future_rows_and_geckoterminal_fake(tmp_path, monkeypatch):
+    monkeypatch.setattr(NR.GS, 'PATH', tmp_path / 'gt_shared.db')
     src = sqlite3.connect(tmp_path / 'launches.db')
     src.execute('CREATE TABLE launches(mint,name,symbol,received_at)')
     src.executemany('INSERT INTO launches VALUES(?,?,?,?)', [('M1', 'One', 'ONE', NOW - 10), ('M2', 'Two', 'TWO', NOW + 999)])

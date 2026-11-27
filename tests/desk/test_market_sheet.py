@@ -9,7 +9,7 @@ from conftest import MINT, POOL
 from test_desk_plugin import NOW, call, desk, seat, ticket
 from test_feed import World, rig  # noqa: F401
 
-from sniper_office.desk import feed as F, market as M
+from sniper_office.desk import feed as F, gt_shared as GS, market as M
 
 
 def add(path, tid, verdict, reason, age_s, blob='{}'):
@@ -160,7 +160,7 @@ def test_market_data_is_a_separate_group_and_the_transport_allowlist_holds(tmp_p
     assert M.net().get('https://evil.example.test/x') == (None, 'host_not_allowed')
 
 
-def test_tape_transport_never_sleeps_or_overlaps_an_inflight_gecko_read():
+def test_tape_and_market_metadata_share_gecko_admission_without_delaying_dex():
     gecko = 'https://api.geckoterminal.com/trades'
     dex = 'https://api.dexscreener.com/tokens'
     entered, release = threading.Event(), threading.Event()
@@ -175,19 +175,19 @@ def test_tape_transport_never_sleeps_or_overlaps_an_inflight_gecko_read():
         return 200, {'data': []}, None
 
     net = M._MarketNet(fetch, lambda: NOW, sleeps.append, F.DEFAULTS['min_interval_s'])
-    worker = threading.Thread(target=net.get_tape, args=(gecko,), daemon=True)
+    worker = threading.Thread(target=GS.read, args=(gecko, net.get_tape),
+                              kwargs={'now': NOW, 'priority': GS.REQUIRED_TAPE}, daemon=True)
     worker.start()
     try:
         assert entered.wait(2)
-        assert net.get(gecko) == (None, 'geckoterminal_read_in_flight')
+        assert net.get(gecko) == (None, 'rate_limited')
         assert net.get(dex) == ({'data': []}, None)
     finally:
         release.set()
         worker.join(2)
-    assert net.get_tape(gecko) == (None, 'geckoterminal_process_cooldown')
     assert net.get(gecko) == (None, 'rate_limited')
-    net.stop_until.clear()
-    assert net.get_tape(gecko) == (None, 'geckoterminal_process_pace')
+    stats, = GS.request_counts()
+    assert (stats['sent'], stats['http_429'], stats['local_denials']) == (1, 1, 2)
     assert sleeps == []
     assert calls == [gecko, dex]
 

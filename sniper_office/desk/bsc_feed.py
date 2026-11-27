@@ -18,7 +18,7 @@ from ..services.creator import _proofs as proofs
 from ..services.creator._proofs import _hex, _quantity
 from ..services.creator.rpc import ResearchRpc
 from ..services.creator.venue_watch import FOUR, FOUR_CREATED, decode_venue_log
-from . import cluster_watch as CW, evm_sell, market, rugrails
+from . import cluster_watch as CW, evm_sell, gt_shared as GS, market, rugrails
 from .feed import open_db, public_presence
 
 LOG = logging.getLogger(__name__)
@@ -270,7 +270,7 @@ class Scanner:
             if (checks.get('sell_probe') or {}).get('status') == 'kill':
                 reason = 'kill:sell_probe:simulated_sell_blocked'
         if reason is None:
-            market_cut.update(public_presence(market_cut, mint, 'bsc', net=self.metadata_net))
+            market_cut.update(public_presence(market_cut, mint, 'bsc', net=self.metadata_net, gecko_priority=GS.DISCOVERY))
         tid = 'office:bsc:' + event['event_id']
         return (tid, 'bsc', mint, pool, 'SKIP' if reason else 'PASS', reason or 'four_meme_hard_filter_pass',
                 datetime.fromtimestamp(self.clock(), timezone.utc).isoformat(), json.dumps(dict(evidence=evidence, market_reason=why)))

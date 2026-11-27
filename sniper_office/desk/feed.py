@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 
 from ..markets.common import _NoRedirect
 from . import chains as CH
+from . import gt_shared as GS
 from . import omo as OMO
 from . import rugcheck as RC
 from .rugcheck import WSOL, check
@@ -130,6 +131,11 @@ class Net:
         key = self._key(url)
         if key is None:
             return None, 'host_not_allowed'
+        if key == 'geckoterminal':
+            if body is not None:
+                return None, 'host_not_allowed'
+            doc, why, _, cached = self.read_gecko(url)
+            return doc, None if cached else why
         now = self.clock()
         if now < self.stop_until.get(key, 0.):
             return None, 'rate_limited'
@@ -145,6 +151,18 @@ class Net:
         if status != 200 or doc is None:
             return None, 'http_%s' % status if status else 'unreachable'
         return doc, None
+
+    def _gecko_fetch(self, url):
+        """Raw transport for a request already admitted by gt_shared."""
+        status, body, _ = self.fetch(url, None)
+        if status == 429:
+            return None, 'rate_limited'
+        if status != 200 or body is None:
+            return None, f'http_{status}' if status else 'unreachable'
+        return body, None
+
+    def read_gecko(self, url, **options):
+        return GS.read(url, self._gecko_fetch, clock=self.clock, sleep=self.sleep, **options)
 
     def rpc(self, method, params):
         if self.rpc_url is None:
@@ -174,6 +192,13 @@ def rpc_url_from(env_file):
 
 # ---- discovery ----------------------------------------------------------------------------------------------------------------------------------------------------------
 
+def gecko_observation(net, url, clock, **options):
+    if read := getattr(net, 'read_gecko', None):
+        return read(url, **options)
+    doc, why = net.get(url)
+    return doc, why, clock(), False
+
+
 def discover(net, clock):
     """New-token candidates [(mint, source, claim)] from the public sources. A source that fails contributes nothing; its reason is returned for the log."""
     found, notes = {}, {}
@@ -185,8 +210,8 @@ def discover(net, clock):
             if isinstance(row, dict) and row.get('chainId') == 'solana' and isinstance(row.get('tokenAddress'), str) and B58.fullmatch(row['tokenAddress']):
                 found.setdefault(row['tokenAddress'], (name, dict(fetched_at=at, url=url, claim=dict(chainId='solana', tokenAddress=row['tokenAddress']))))
     url = 'https://api.geckoterminal.com/api/v2/networks/solana/new_pools'
-    doc, why = net.get(url)
-    at = clock()
+    doc, why, at, cached = gecko_observation(net, url, clock, wait_s=GS.DISCOVERY_WAIT_S, stale_s=180)
+    age = max(0., clock() - at) if at is not None else None
     notes['geckoterminal:new_pools'] = why or 'ok'
     for row in (doc or {}).get('data', []) if isinstance(doc, dict) else []:
         try:
@@ -194,7 +219,8 @@ def discover(net, clock):
             attrs = row['attributes']
             mint = base.split('_', 1)[1]
             if base.startswith('solana_') and B58.fullmatch(mint):
-                found.setdefault(mint, ('geckoterminal:new_pools', dict(fetched_at=at, url=url, claim=dict(pool=attrs.get('address'), pool_created_at=attrs.get('pool_created_at')))))
+                found.setdefault(mint, ('geckoterminal:new_pools', dict(fetched_at=at, age_s=age, cached=cached, url=url,
+                                 claim=dict(pool=attrs.get('address'), pool_created_at=attrs.get('pool_created_at')))))
         except (KeyError, TypeError, IndexError, AttributeError):
             continue
     return [(m, s, c) for m, (s, c) in found.items()], notes
@@ -257,15 +283,17 @@ def four_meme_presence(mint, get):
     return links, 'known'
 
 
-def public_presence(snapshot, mint, network, *, net=None):
+def public_presence(snapshot, mint, network, *, net=None, gecko_priority=GS.ORDER_INFO):
     """Public profile claims for this exact token. Metadata is a bounded fallback."""
     snapshot = snapshot or {}
     links = snapshot.get('listed_links')
     sources = {'dexscreener': 'known' if isinstance(links, list) else 'info_missing'}
     gecko = CH.gecko_network(network)
     if not links and net is not None and gecko and CH.valid_address(mint):
-        doc, why = net.get('https://api.geckoterminal.com/api/v2/networks/%s/tokens/%s/info'
-                           % (gecko, urllib.parse.quote(mint, safe='')))
+        url = 'https://api.geckoterminal.com/api/v2/networks/%s/tokens/%s/info' % (gecko, urllib.parse.quote(mint, safe=''))
+        order_time = gecko_priority == GS.ORDER_INFO
+        doc, why, _, _ = gecko_observation(net, url, time.time, priority=gecko_priority,
+                                            fresh_s=0 if order_time else 30, stale_s=0, wait_s=3. if order_time else 0.)
         row = doc.get('data') if isinstance(doc, dict) else None
         attrs = row.get('attributes') if isinstance(row, dict) else None
         if isinstance(attrs, dict) and CH.same_address(attrs.get('address'), mint):
@@ -524,7 +552,7 @@ class Feed:
         if v == 'PASS':
             from . import cluster_watch as CW
 
-            market.update(public_presence(market, mint, 'solana', net=self.net))
+            market.update(public_presence(market, mint, 'solana', net=self.net, gecko_priority=GS.DISCOVERY))
             CW.enrich_ticket_holders(checks, mint, CW.config_path(self.cfg, self.cfg['desk_db']), self.clock)
         return self.row(mint, pool, source, claim, now, checks, v, reason, market)
 

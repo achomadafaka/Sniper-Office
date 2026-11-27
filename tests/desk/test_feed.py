@@ -8,6 +8,7 @@ import pytest
 from test_desk_plugin import NOW, call, desk, seat
 
 from sniper_office.desk import feed as F
+from sniper_office.desk import gt_shared as GS
 from sniper_office.desk import rugcheck as RC
 from sniper_office.desk.onchain import b58
 
@@ -17,6 +18,23 @@ LP_MINT, CREATOR, LP_ACCT = addr(11), addr(12), addr(13)
 TOKEN_VAULT, SOL_VAULT = addr(14), addr(15)
 RPC = 'https://rpc.example.test/?api-key=SECRETKEY'
 SECRET = 'SECRETKEY'
+
+
+def test_order_presence_requires_a_live_shared_turn_even_with_cached_token_metadata():
+    url = f'https://api.geckoterminal.com/api/v2/networks/solana/tokens/{MINT}/info'
+    doc = {'data': {'attributes': {'address': MINT, 'twitter_handle': 'ExampleCoin'}}}
+    assert GS.read(url, lambda _: (doc, None), now=1000)[0] == doc
+    assert GS.read(url + '?other', lambda _: (None, 'rate_limited'), now=1003)[0] is None
+    requests = []
+
+    def wire(address, body):
+        requests.append(address)
+        return 200, doc, None
+
+    net = F.Net(wire, lambda: 1004, lambda _: None, F.DEFAULTS['min_interval_s'])
+    assert F.public_presence({}, MINT, 'solana', net=net)['presence_state'] == 'unknown'
+    assert F.public_presence({}, MINT, 'solana', net=net, gecko_priority=GS.DISCOVERY)['presence_state'] == 'known'
+    assert requests == []
 
 
 def test_public_presence_uses_exact_token_metadata_without_treating_unknown_as_empty():

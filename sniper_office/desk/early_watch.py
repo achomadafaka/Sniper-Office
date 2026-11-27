@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from . import cluster_watch as CW
 from . import feed as F
+from . import gt_shared as GS
 
 RECHECK_S = 30
 MAX_AGE_S = 3600
@@ -139,7 +140,9 @@ class EarlyWatch:
             return 0
         if at - first_at < RECHECK_S or age < MIN_AGE_S or depth is None or depth < self.exit_depth:
             return 0
-        trades, _ = self.feed.net.get('https://api.geckoterminal.com/api/v2/networks/solana/pools/' + pool + '/trades')
+        url = 'https://api.geckoterminal.com/api/v2/networks/solana/pools/' + pool + '/trades'
+        trades, _, _, _ = F.gecko_observation(self.feed.net, url, self.feed.clock, priority=GS.DISCOVERY,
+                                              fresh_s=0, stale_s=0)
         flow_at = self.feed.clock()
         observed = flow(trades.get('data') if isinstance(trades, dict) else None, mint, flow_at,
                         shared=cluster.get('cluster_wallets', ()))
