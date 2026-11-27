@@ -24,6 +24,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 import threading
@@ -42,6 +43,9 @@ HOST, PATH, REFRESH_URL = 'https://nj.j7tracker.io', '/wallets/socket.io/', 'htt
 HEADERS = {'Origin': 'https://j7tracker.io', 'Referer': 'https://j7tracker.io/',
            'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'}   # J7's edge refuses clients that do not look like its site
 DEFAULTS = dict(max_age_s=300., watch_after_signal_s=600., thesis_min_holding_usd=0., min_mcap_ratio=0., accept_unlisted=False, refresh=True, backoff_s=[5, 10, 30, 60, 120])
+FOLLOW_KINDS = ('fomo', 'pump')
+_FOMO_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
+_PUMP_WALLET = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS j7_signals(signal_id TEXT PRIMARY KEY, kind TEXT NOT NULL, trader_id TEXT NOT NULL, handle TEXT, chain TEXT NOT NULL, network_id TEXT, token TEXT NOT NULL, symbol TEXT,
   side TEXT NOT NULL, usd REAL, price_usd REAL, token_qty REAL, native_amount REAL, mcap_usd REAL, holding_usd REAL, pnl_usd REAL, pnl_pct REAL, text TEXT, tx_ref TEXT, trade_at REAL, j7_at REAL,
@@ -49,6 +53,11 @@ CREATE TABLE IF NOT EXISTS j7_signals(signal_id TEXT PRIMARY KEY, kind TEXT NOT 
 CREATE INDEX IF NOT EXISTS j7_signals_recv ON j7_signals(recv_at);
 CREATE INDEX IF NOT EXISTS j7_signals_trader ON j7_signals(trader_id, recv_at);
 CREATE INDEX IF NOT EXISTS j7_signals_coin ON j7_signals(chain, token, recv_at);
+CREATE TABLE IF NOT EXISTS j7_roster_snapshot(account INTEGER NOT NULL, kind TEXT NOT NULL,
+  received_at REAL, state TEXT NOT NULL, reported_count INTEGER, parsed_count INTEGER, identities_json TEXT,
+  PRIMARY KEY(account, kind));
+CREATE TABLE IF NOT EXISTS j7_roster_tracking(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  since REAL NOT NULL, through REAL NOT NULL, last_event_at REAL, counts_json TEXT NOT NULL);
 ''' + F.SCHEMA
 
 
@@ -251,6 +260,31 @@ def store(db, sig, cfg, trader=None, protocol=None):
         raise
 
 
+def _follow_snapshot(kind, payload):
+    users = payload.get(f'{kind}_users') if isinstance(payload, dict) else None
+    if not isinstance(users, list):
+        return 'malformed', None, None, None
+    identities = {}
+    for user in users:
+        if not isinstance(user, dict):
+            continue
+        if kind == 'fomo':
+            uid = user.get('fomo_user_id')
+            handle = user.get('handle')
+            if not isinstance(uid, str) or not _FOMO_ID.fullmatch(uid):
+                continue
+        else:
+            wallet = user.get('wallet') or user.get('address') or user.get('pump_user_id')
+            handle = user.get('username') or user.get('handle')
+            if not isinstance(wallet, str) or not _PUMP_WALLET.fullmatch(wallet.removeprefix('pump:')):
+                continue
+            uid = 'pump:' + wallet.removeprefix('pump:')
+        identities[uid] = handle if isinstance(handle, str) and len(handle) <= 64 else None
+    reported, parsed = len(users), len(identities)
+    state = 'complete' if reported == parsed else 'partial'
+    return state, reported, parsed, json.dumps(identities, sort_keys=True)
+
+
 class Listener:
     """Routes events to the filter and the store. `handle(account, name, payload)` is the whole decision path, so tests drive it without a socket."""
     def __init__(self, cfg, db=None, clock=time.time):
@@ -259,31 +293,68 @@ class Listener:
         self.db = db or open_db(cfg['j7_db'])
         self.roster = Roster(cfg.get('traders_file'), cfg.get('traders'))
         self.counts, self.lock, self.tracked, self.example = {}, threading.Lock(), {}, None
+        self.last_event_at = None
 
-    def count(self, key):
+    def start_roster_audit(self, accounts):
+        now = self.clock()
+        expected = [(account, kind) for account in accounts for kind in FOLLOW_KINDS]
+        with self.lock:
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                self.db.execute('DELETE FROM j7_roster_snapshot')
+                self.db.executemany("INSERT INTO j7_roster_snapshot(account,kind,state) VALUES(?,?,'unseen')", expected)
+                self.db.execute("INSERT OR REPLACE INTO j7_roster_tracking VALUES(1,?,?,NULL,'{}')", (now, now))
+                self.db.execute('COMMIT')
+            except sqlite3.Error:
+                self.db.execute('ROLLBACK')
+                raise
+
+    def reset_roster_account(self, account):
+        with self.lock:
+            self.db.execute("UPDATE j7_roster_snapshot SET received_at=NULL,state='unseen',reported_count=NULL,"
+                            "parsed_count=NULL,identities_json=NULL WHERE account=?", (account,))
+            for kind in FOLLOW_KINDS:
+                self.tracked.pop((account, f'tracked_{kind}'), None)
+
+    def flush_roster_counts(self):
+        with self.lock:
+            try:
+                self.db.execute('UPDATE j7_roster_tracking SET through=?,last_event_at=?,counts_json=? WHERE singleton=1',
+                                (self.clock(), self.last_event_at, json.dumps(self.counts, sort_keys=True)))
+            except sqlite3.Error as exc:
+                # Counts are cumulative within the listener lifetime. The next flush can retry.
+                log.warning('could not save J7 audit counters: %s', exc)
+
+    def count(self, key, recv):
         with self.lock:
             self.counts[key] = self.counts.get(key, 0) + 1
+            if self.last_event_at is None or recv > self.last_event_at:
+                self.last_event_at = recv
 
     def handle(self, account, name, payload):
         recv = self.clock()
         if name in ('tracked_fomo', 'tracked_pump'):
-            users = (payload or {}).get('fomo_users' if name == 'tracked_fomo' else 'pump_users') if isinstance(payload, dict) else None
-            self.tracked[(account, name)] = len(users) if isinstance(users, list) else None
+            kind = name.removeprefix('tracked_')
+            frame = _follow_snapshot(kind, payload)
+            with self.lock:
+                self.db.execute('INSERT OR REPLACE INTO j7_roster_snapshot VALUES(?,?,?,?,?,?,?)',
+                                (account, kind, recv, *frame))
+                self.tracked[(account, name)] = frame[1]
             return 'tracked'
         if name not in ('fomo_event', 'pump_event'):
             return 'ignored'
         sig, why = normalize(name, payload, recv)
         if sig is None:
-            self.count('drop:' + why)
+            self.count('drop:' + why, recv)
             return why
         sig['account'] = account
         ok, why, trader = decide(sig, self.cfg, self.roster, recv)
         if not ok:
-            self.count('reject:' + why)
+            self.count('reject:' + why, recv)
             return why
         with self.lock:   # one writer connection shared by the account threads
             new = store(self.db, sig, self.cfg, trader, self.roster.protocol)
-        self.count('accepted' if new else 'duplicate')
+        self.count('accepted' if new else 'duplicate', recv)
         if new and self.example is None:
             self.example = {k: sig[k] for k in ('kind', 'chain', 'side', 'usd', 'symbol', 'trade_at', 'recv_at', 'j7_at') if k in sig}
         return 'accepted' if new else 'duplicate'
@@ -312,6 +383,7 @@ class Listener:
                     if stop.is_set():
                         break
                     if name == 'connect':
+                        self.reset_roster_account(index)
                         status[index], n = 'connected', 0
                     elif name == 'connect_error':
                         status[index] = 'auth_error' if str(payload).strip().lower() == 'invalid token' else 'connect_error'
@@ -339,7 +411,9 @@ def run(cfg, once=False, duration=120., no_refresh=False):
     cfg = dict(cfg, **({'refresh': False} if no_refresh else {}))
     lis = Listener(cfg)
     stop, status, threads = threading.Event(), {}, []
-    for i, key in enumerate(accounts(cfg['j7_env'])):
+    keys = accounts(cfg['j7_env'])
+    lis.start_roster_audit(range(len(keys)))
+    for i, key in enumerate(keys):
         t = threading.Thread(target=lis.run_account, args=(i, cfg['j7_env'], key, stop, status), daemon=True)
         t.start()
         threads.append(t)
@@ -353,10 +427,12 @@ def run(cfg, once=False, duration=120., no_refresh=False):
             time.sleep(1.)
             if time.time() - last >= 60:
                 last = time.time()
+                lis.flush_roster_counts()
                 log.info('status=%s counts=%s', {k: v for k, v in status.items() if k < 10}, dict(lis.counts))
     except KeyboardInterrupt:
         pass
     stop.set()
+    lis.flush_roster_counts()
     if once:
         print(json.dumps(dict(status={k: v for k, v in status.items()}, counts=lis.counts, tracked={'%s:%s' % k: v for k, v in lis.tracked.items()}, example=lis.example), default=str, sort_keys=True))
     return 0
