@@ -29,6 +29,8 @@ SYSTEM = """Recheck one exact paper coin. Use only the supplied current sheet an
 If the stated invalidation hit or the thesis is broken, return pass and say why.
 If fresh evidence confirms the entry condition and the thesis still holds, return buying.
 Otherwise return stalking. Unknown market evidence cannot confirm a buy.
+If a chart is attached for the required label, cite the 1m/5m shape, base or breakout, and volume
+in your checks. Exact prices, levels and volume must come from supplied text fields, not the image.
 Use market.crowd_heat.score as advisory context. Unknown or out-of-range heat alone does not
 rule out buying. A prior blocking gate refusal that remains unresolved still rules out buying.
 Never substitute your fomo commentary for the host score.

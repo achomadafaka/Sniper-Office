@@ -1,4 +1,5 @@
 """Office adapters for the paper Omo pipeline. Model output has no tool access."""
+import base64
 from contextlib import closing
 import json
 import logging
@@ -30,6 +31,44 @@ PROMPT_BYTES = 80 * 1024
 STALK_PROMPT_BYTES = 8 * 1024
 DOSSIER_BYTES = 24 * 1024
 LOG = logging.getLogger(__name__)
+
+
+def _chart_images(package, dropped):
+    """Bind and bound PNG blocks without including base64 in the text prompt."""
+    labels = {row['model_symbol'] for row in package['candidates']}
+    charts = package.get('charts')
+    limit = 1 if 'follow_up' in package else 8
+    images, seen = [], set()
+    raw_bytes = visual_tokens = 0
+    for chart in charts if isinstance(charts, list) else ():
+        if not isinstance(chart, dict):
+            dropped.append('charts')
+            continue
+        label, data = chart.get('model_symbol'), chart.get('data_b64')
+        path = f'charts.{label[:32]}' if isinstance(label, str) else 'charts'
+        if (len(images) >= limit or not isinstance(label, str) or label not in labels or label in seen
+                or chart.get('media_type') != 'image/png' or not isinstance(data, str) or len(data) > 96_000):
+            dropped.append(path)
+            continue
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except ValueError:
+            dropped.append(path)
+            continue
+        width = int.from_bytes(raw[16:20], 'big')
+        height = int.from_bytes(raw[20:24], 'big')
+        if raw[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' or not (1 <= width <= 1000 and 1 <= height <= 600):
+            dropped.append(path)
+            continue
+        caption = chart.get('label')
+        caption = caption[:160] if isinstance(caption, str) else ''
+        images.append(dict(label=f'Chart {label}: {caption}', media_type='image/png', data_b64=data))
+        seen.add(label)
+        raw_bytes += len(raw)
+        # Claude vision pads to 28px patches within these dimensions.
+        visual_tokens += ((width + 27) // 28) * ((height + 27) // 28)
+    return images, dict(images_n=len(images), image_bytes=raw_bytes, image_tokens=visual_tokens,
+                        image_tokens_source='visual_estimate' if images else 'none')
 
 
 def _compact(value, depth=0):
@@ -512,14 +551,17 @@ class Runtime:
         try:
             dropped = []
             prompt = bounded_prompt(package, dropped=dropped)
+            images, image_usage = _chart_images(package, dropped)
         except (TypeError, ValueError):
             return dict(reason='model_package_budget_exceeded')
         request = dict(model=MODEL, system=system, deadline_s=self.deadline, prompt=prompt)
+        if images:
+            request['images'] = images
         argv = B.unit_args(unit, runtime_s=self.deadline + 15) + B.harness_args(
             self.actor, cfg['state_dir'], bridge=self.bridge, host_sock=False)
         argv += ['/opt/runtime/bin/python3', T.RELEASE + 'services/omo_model_child.py']
         try:
-            done = run_child(argv, input_bytes=(json.dumps(request) + '\n').encode(),
+            done = run_child(argv, input_bytes=(json.dumps(request, ensure_ascii=False) + '\n').encode(),
                              timeout_s=self.deadline + 30, cwd='/', env=None, max_output_bytes=100000)
             reply = json.loads(done['stdout'].splitlines()[-1]) if done['outcome'] == 'success' else dict(reason='model_' + done['outcome'])
         except (IndexError, OSError, ValueError):
@@ -535,9 +577,13 @@ class Runtime:
                                 ended_at=time.time(), per_wake_max=cfg['per_wake_max'],
                                 absolute_ceiling=cfg['absolute_ceiling'], usage_scope=seat_host.scope_for(reply, cfg),
                                 sdk_version=reply.get('sdk_version'), model=MODEL, uncapped=cfg.get('uncapped') is True)
+        provider_usage = reply.get('usage')
+        provider_images = provider_usage.get('image_tokens') if isinstance(provider_usage, dict) else None
+        if images and type(provider_images) is int and provider_images >= 0:
+            image_usage.update(image_tokens=provider_images, image_tokens_source='provider')
         usage = dict(charged_tokens=receipt.get('used'), absolute_ceiling=cfg['absolute_ceiling'],
                      counters=receipt.get('counters'), receipt_id=wake_id, prompt_bytes=len(prompt.encode()),
-                     prompt_dropped_fields=dropped)
+                     prompt_dropped_fields=dropped, **image_usage)
         if receipt.get('reason'):
             if receipt['reason'] == 'absolute_ceiling_breach':
                 LOG.warning('omo_absolute_ceiling_breach used=%s ceiling=%s prompt_bytes=%s receipt=%s',

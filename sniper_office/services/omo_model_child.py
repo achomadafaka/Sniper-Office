@@ -8,6 +8,15 @@ sys.path.insert(0, '/opt/release')
 from sniper_office import claude_seat_auth, seat_forward
 
 
+async def image_prompt(prompt, images):
+    content = [dict(type='text', text=prompt)]
+    for image in images:
+        content.append(dict(type='text', text=image['label']))
+        content.append(dict(type='image', source=dict(type='base64', media_type=image['media_type'],
+                                                      data=image['data_b64'])))
+    yield dict(type='user', session_id='', message=dict(role='user', content=content), parent_tool_use_id=None)
+
+
 async def reason(doc):
     from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, __version__, query
     from sniper_office.seat_child import CLI
@@ -17,17 +26,20 @@ async def reason(doc):
                                  system_prompt=doc['system'], max_turns=1,
                                  env=dict(seat_forward.start(), HOME='/opt/workspace'))
     assistant_text = []
-    async for message in query(prompt=doc['prompt'], options=options):
+    result = None
+    prompt = image_prompt(doc['prompt'], doc['images']) if doc.get('images') else doc['prompt']
+    async for message in query(prompt=prompt, options=options):
         if isinstance(message, (AssistantMessage, ResultMessage)) and claude_seat_auth.message_reason(message):
             return dict(reason='claude_auth_failed')
         if isinstance(message, AssistantMessage):
             assistant_text.extend(block.text for block in message.content if type(block).__name__ == 'TextBlock')
         if isinstance(message, ResultMessage):
             text = message.result or ''.join(assistant_text)
-            return dict(text=text if not message.is_error and message.num_turns == 1 else None,
-                        cost_usd=message.total_cost_usd, usage=message.usage, sdk_version=__version__,
-                        session_id=message.session_id, result_id=getattr(message, 'uuid', None),
-                        num_turns=message.num_turns, is_error=message.is_error)
+            result = dict(text=text if not message.is_error and message.num_turns == 1 else None,
+                          cost_usd=message.total_cost_usd, usage=message.usage, sdk_version=__version__,
+                          session_id=message.session_id, result_id=getattr(message, 'uuid', None),
+                          num_turns=message.num_turns, is_error=message.is_error)
+    return result
 
 
 if __name__ == '__main__':

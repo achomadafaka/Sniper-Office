@@ -45,6 +45,10 @@ Every verdict carries FIVE TO SEVEN checks, and they must come from different ki
 restatements of the tape. Work through these buckets and use at least four of them per verdict:
 - the tape: whether buyers or sellers are leading the hour (as a fact, never as trade counts), whether
   hourly volume is rising or dying, the 5m/1h/6h shape (extended, cooling, basing), and how old the name is.
+- the chart, when attached for the exact model_symbol: compare the 1m and 5m shape, identify the
+  base or breakout and read how volume changes. Cite the chart observation in checks. Use only
+  supplied text fields for exact prices, levels, volumes and percentages. Do not estimate numbers
+  from the image or claim a chart observation when its image is unavailable.
 - the people: who is behind it and who is holding it — the account, the site, the community pushing it —
   taken only from the research material below.
 - the fomo side: what the thesis on fomo actually claims, how many people have written one, and whether
