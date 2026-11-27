@@ -102,7 +102,11 @@ def run(bars, on_bar, *, terms, policy=None):
                          if trade["exit_reason"] != "liquidated" else 0)
             trade["slippage_cost"] = entry_cost + exit_cost
         refusals = ledger.execute("SELECT count(*) FROM bk_events WHERE kind='refused'").fetchone()[0]
-        return {"trades": trades, "equity_curve": curve, "refusals": refusals,
+        # Why entries were refused, so a strategy author can fix its orders (e.g. order_fields: sl_pct/tp_pct out of range).
+        refusal_reasons = dict(ledger.execute(
+            "SELECT coalesce(json_extract(detail_json,'$.reason'),'unknown'), count(*) FROM bk_events "
+            "WHERE kind='refused' GROUP BY 1 ORDER BY 2 DESC").fetchall())
+        return {"trades": trades, "equity_curve": curve, "refusals": refusals, "refusal_reasons": refusal_reasons,
                 "price_model": "bar_open_close", "starting_cash": pol["start_cash"]}
 
 
