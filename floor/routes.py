@@ -244,8 +244,6 @@ def _runtime_unit(row):
         return dict(state='stopped', since=row.get('inactive_at') or row.get('changed_at'))
     if active in ('failed', 'deactivating'):
         return dict(state='stopped', since=row.get('changed_at'))
-    if row.get('enabled') in ('disabled', 'masked', 'masked-runtime'):
-        return dict(state='stopped', since=None)
     if active in ('active', 'reloading'):
         return dict(state='running', since=row.get('activated_at'))
     return dict(state='unknown', since=None)
