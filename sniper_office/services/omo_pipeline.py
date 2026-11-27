@@ -81,6 +81,45 @@ def _reject_constant(_):
     raise ValueError('non_finite_json')
 
 
+def _model_json(text):
+    """Quarantine non-finite constants only in the two optional reply fields."""
+    try:
+        return json.loads(text, parse_constant=_reject_constant)
+    except ValueError as exc:
+        if str(exc) != 'non_finite_json':
+            raise
+        marker = object()
+        original_pairs = {}
+
+        def keep_pairs(pairs):
+            obj = dict(pairs)
+            original_pairs[id(obj)] = pairs
+            return obj
+
+        try:
+            doc = json.loads(text, parse_constant=lambda _: marker, object_pairs_hook=keep_pairs)
+        except (ValueError, RecursionError):
+            raise exc from None
+        if not isinstance(doc, dict):
+            raise
+        # Inspect overwritten keys too. Strict decoding would reject their constants.
+        pending = list(original_pairs[id(doc)])
+        invalid = set()
+        while pending:
+            field, value = pending.pop()
+            if value is marker:
+                if field not in ('decision_shadow', 'close_reviews'):
+                    raise
+                invalid.add(field)
+            elif isinstance(value, dict):
+                pending.extend((field, child) for _, child in original_pairs[id(value)])
+            elif isinstance(value, list):
+                pending.extend((field, child) for child in value)
+        for field in invalid:
+            doc[field] = False  # Existing field validators report it as invalid, not absent.
+        return doc
+
+
 def _thesis_fields(row):
     fields = {}
     thesis = row.get('my_thesis')
@@ -112,7 +151,7 @@ def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=()):
         raise ValueError('model_text_too_large')
     text = raw.strip().removeprefix('\ufeff').strip()
     fenced = JSON_FENCE.fullmatch(text)
-    doc = json.loads(fenced[1] if fenced else text, parse_constant=_reject_constant)
+    doc = _model_json(fenced[1] if fenced else text)
     if not isinstance(doc, dict):
         raise ValueError('model_json_not_object')
     single = stalk and len(candidates) == 1

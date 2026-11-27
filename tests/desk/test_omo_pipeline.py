@@ -57,6 +57,28 @@ def test_invalid_model_result_and_break_cannot_place_an_order(tmp_path):
         assert second['state'] == 'unknown' and second['reason'] == 'invalid_model_output'
 
 
+@pytest.mark.parametrize('reply', [
+    '{"verdicts":[{"symbol":"X","call":"buying","reason":"bid","proof":[Infinity]}]}',
+    '{"verdicts":[{"symbol":"X","call":"buying","reason":NaN,"reason":"bid"}],"decision_shadow":{"score":NaN}}',
+    '{"verdicts":[{"symbol":"X","call":"buying","reason":"bid"}],"decision_shadow":{"score":NaN,}}',
+])
+def test_primary_nonfinite_and_malformed_json_still_require_a_retry(reply):
+    candidate = dict(symbol='X', model_symbol='X', network='base', mint='x', pool='p', ticket_id='t')
+    calls, orders = [], []
+
+    def reason(*_):
+        calls.append(reply)
+        return dict(text=reply)
+
+    with closing(sqlite3.connect(':memory:')) as conn:
+        result = P.cycle(conn, gather=lambda _: dict(candidates=[candidate]), reason=reason,
+                         place=lambda *args: orders.append(args), clock=lambda: 1000, charts=False)
+    assert result['state'] == 'unknown' and result['reason'] == 'invalid_model_output'
+    assert len(calls) == 2
+    assert all(a['parse_failure']['reason'] == 'non_finite_json' for a in result['model_attempts'])
+    assert not orders
+
+
 @pytest.mark.parametrize('writer_verdict', [None, 'PASS', 'SKIP'])
 def test_golden_cycle_gates_seals_and_queues_to_the_paper_book(tmp_path, monkeypatch, writer_verdict):
     from sniper_office.desk.candidate_tickets import TicketWriter
@@ -572,6 +594,19 @@ def test_model_gets_exact_market_facts_and_receipted_copy_flow(tmp_path, stalk):
     candidate, = json.loads(bounded_prompt(package))['candidates']
     assert candidate['socials'] is None and candidate['has_site'] is None
     assert all(candidate[key] is None for key in ('chg5m', 'chg1h', 'chg6h', 'chg24h'))
+
+
+def test_model_preserves_provider_site_presence_beyond_display_byte_budget():
+    from sniper_office.desk.feed import listed_links
+    from sniper_office.services.omo_runtime import bounded_prompt
+
+    url = 'https://example.com/' + '界' * 100
+    links = listed_links(dict(info=dict(websites=[dict(url=url)], socials=[dict(url=url)])))
+    assert len(url) == 120 and len(url.encode()) == 320 and len(links) == 2
+    row = dict(symbol='A', model_symbol='A', network='base', mint='x', pool='p',
+               market=dict(state='observed', listed_links=links))
+    candidate, = json.loads(bounded_prompt(dict(candidates=[row])))['candidates']
+    assert candidate['has_site'] is True and candidate['socials'] == []
 
 
 def test_ten_theses_reach_model_and_receipt_as_facts_instead_of_a_saturated_score():

@@ -161,8 +161,8 @@ def _candidate_facts(row, market):
     links = market.get('listed_links')
     if market.get('presence_state') != 'unknown' and isinstance(links, list):
         links = [link for link in links[:10] if isinstance(link, dict) and isinstance(link.get('url'), str)
-                 and link['url'].startswith(('https://', 'http://')) and len(link['url'].encode()) <= 300]
-        socials = [link['url'] for link in links if link.get('kind') == 'social']
+                 and link['url'].startswith(('https://', 'http://')) and len(link['url']) <= 300]
+        socials = [link['url'] for link in links if link.get('kind') == 'social' and len(link['url'].encode()) <= 300]
         facts.update(socials=socials[:4], has_site=any(link.get('kind') == 'website' for link in links))
     else:
         facts.update(socials=None, has_site=None)

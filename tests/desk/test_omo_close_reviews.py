@@ -102,7 +102,11 @@ def test_full_look_reviews_wins_flat_and_losses_once_before_its_order(tmp_path, 
     assert [row[:2] for row in reviews(ledger)] == [('flat', 'omo'), ('loss', 'omo'), ('winner', 'omo')]
 
 
-@pytest.mark.parametrize('sidecar', ['bad', [dict(order_id='loss', cause=['wrong'], change='check bid')]])
+@pytest.mark.parametrize('sidecar', [
+    'bad',
+    [dict(order_id='loss', cause=['wrong'], change='check bid')],
+    [dict(result_row('loss'), extra=dict(scores=[float('inf')]))],
+])
 def test_bad_review_field_does_not_retry_or_steer_orders(tmp_path, monkeypatch, sidecar):
     runtime, ledger = make_runtime(tmp_path, monkeypatch)
     runtime.paper['review_gate'] = False
@@ -117,6 +121,7 @@ def test_bad_review_field_does_not_retry_or_steer_orders(tmp_path, monkeypatch, 
         report = cycle(journal, runtime, model)
     assert len(calls) == 1 and report['orders'][0]['state'] == 'queued', report
     assert report['close_reviews']['missing'] == 1
+    assert report['close_reviews']['recorded'] == 0
     assert not reviews(ledger)
 
 

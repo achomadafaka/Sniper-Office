@@ -66,6 +66,7 @@ def _j7_pass(runtime, row, *, until):
     ('pass', dict(symbol='C1', call='buy', reason='market setup'), 'recorded', 0),
     ('buying', dict(symbol='C1', call='pass', reason='insufficient edge'), 'recorded', 1),
     ('buying', dict(symbol='C1', call=[], reason='invalid shape'), 'unavailable', 1),
+    ('pass', dict(symbol='C1', call='buy', reason='market setup', extra=dict(scores=[float('nan')])), 'unavailable', 0),
     ('buying', dict(symbol='not the bound coin', call='buy', reason='wrong label'), 'unavailable', 1),
     ('buying', None, 'unavailable', 1),
 ])
@@ -100,6 +101,8 @@ def test_shadow_reply_is_paired_and_never_buys(runtime, board, shadow_reply, exp
     assert shadow['state'] == expected_shadow
     if expected_shadow == 'recorded':
         assert shadow['call'] == shadow_reply['call']
+    else:
+        assert shadow['reason'] == ('shadow_reply_missing' if shadow_reply is None else 'shadow_reply_invalid')
     assert shadow['board_verdict'] == board
     assert shadow['board_order'] == (dict(state='refused', reason='fixture_rail') if expected_orders else None)
     assert persisted['decision_shadow'] == shadow
