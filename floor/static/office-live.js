@@ -410,7 +410,8 @@
   }
   function haltPanel(d) {
     const books = d.mk?.control?.books;
-    if (!books) return section('Halt a book', el('p', 'Unknown: ' + (reasonOf(d) ?? 'no control data.')));
+    if (!books) return section('Halt a book', el('p', 'Unknown: ' + (d.mkUnknown?.control ?? d.mk?.control?.reason
+      ?? (d.mk ? 'no control data.' : 'the markets database is not readable.'))));
     const box = block();
     const status = el('p', writable === false ? 'Actions are off: start office-ui with --token-file to enable halting.' : 'Halting stops new entries in one book; exits and rails keep running. Needs the operator token.', 'ol-status');
     status.setAttribute('role', 'status');
