@@ -501,9 +501,10 @@ def unreviewed_losses(conn, book):
     return [dict(zip(('order_id', 'mint', 'spend_usd', 'exit_usd', 'costs_usd', 'exit_reason', 'closed_at'), r), net_usd=r[3] - r[2] - (r[4] or 0.0)) for r in conn.execute(sql, (book,))]
 
 
-def order_review(tools, order_id, cause, change):
+def order_review(tools, order_id, cause, change, *, expected_closed_at=None):
     """The review that lifts review_pending: what went wrong and what the seat will do differently, on one closed order of its own book. Written to the ledger's order_reviews table (created here when missing)."""
-    if role_of(tools) not in ORDER_ROLES:
+    role = role_of(tools)
+    if role not in ORDER_ROLES or (expected_closed_at is not None and role != 'omo'):
         return refused('role_cannot_review')
     if type(order_id) is not str or not order_id or len(order_id) > 128 or any(type(v) is not str or not v.strip() or len(v) > 600 for v in (cause, change)):
         return refused('cause_and_change_required', rule='order_id, cause (what went wrong) and change (what you will do differently): non-empty, at most 600 characters')
@@ -512,13 +513,20 @@ def order_review(tools, order_id, cause, change):
         return unknown('ledger_config_unknown')
     try:
         with closing(sqlite3.connect(ledger, timeout=5)) as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
             conn.execute(REVIEWS)
-            row = conn.execute('SELECT state FROM orders WHERE order_id=? AND book_id=?', (order_id, book_id(tools))).fetchone()
+            row = conn.execute(f'SELECT o.state,o.closed_at,{active_orders(conn)} FROM orders o WHERE o.order_id=? AND o.book_id=?',
+                               (order_id, book_id(tools))).fetchone()
             if row is None:
                 return refused('order_not_in_this_book')
             if row[0] != 'closed':
                 return refused('order_not_closed')
-            known = conn.execute('INSERT OR IGNORE INTO order_reviews VALUES(?,?,?,?,?)', (order_id, role_of(tools), cause.strip(), change.strip(), tools.clock())).rowcount == 0
+            if not row[2]:
+                return refused('order_voided')
+            if expected_closed_at is not None and row[1] != expected_closed_at:
+                return refused('order_close_changed')
+            known = conn.execute('INSERT INTO order_reviews VALUES(?,?,?,?,?) ON CONFLICT(order_id) DO NOTHING',
+                                 (order_id, role, cause.strip(), change.strip(), tools.clock())).rowcount == 0
     except (OSError, sqlite3.Error):
         return unknown('ledger_unreadable')
     return out(dict(state='known' if known else 'recorded', order_id=order_id, note='already reviewed; the first review stands' if known else None))

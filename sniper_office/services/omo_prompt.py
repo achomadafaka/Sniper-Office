@@ -226,3 +226,12 @@ using the same supplied evidence. Would you buy now, or pass? Return an addition
 decision_shadow object with symbol copied exactly from the request, call "buy" or "pass", and
 one concrete sentence as reason. This comparison has no trading effect. Keep all normal board
 verdicts and actions independent of it. Omit decision_shadow if the input has no request."""
+
+
+CLOSE_REVIEWS = """
+
+If close_review_facts is present, review each supplied settled paper order, including wins,
+flat exits and losses. Add a top-level close_reviews array to the same JSON object. Each row
+has order_id copied exactly, cause grounded in the supplied entry and exit evidence, and a
+specific change or rule to keep. Say when evidence is missing instead of inventing a cause.
+Keep each cause and change to one short sentence. Omit the array when no facts are supplied."""

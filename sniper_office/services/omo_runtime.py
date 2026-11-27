@@ -18,7 +18,7 @@ from ..desk import chains as CH, copydesk, market, omo as OMO, paper as P, watch
 from ..ledger_voids import active_orders
 from ..markets import common as C
 from ..supervisor import run_child
-from . import omo_events, omo_misses, omo_screen, omo_stalks, omo_summary
+from . import omo_close_reviews, omo_events, omo_misses, omo_screen, omo_stalks, omo_summary
 from .omo_pipeline import BOOK, MODEL, shadow_candidate, shadow_triggers
 
 SYMBOL = re.compile(r'[^\w$.-]', re.UNICODE)
@@ -215,6 +215,8 @@ def bounded_prompt(package, *, dropped=None):
             return False
         return True
 
+    if reviews := package.get(omo_close_reviews.INPUT_FIELD):
+        add(out, omo_close_reviews.INPUT_FIELD, reviews)
     if 'positions' in book:
         add(out['book'], 'positions', book['positions'])
     for field in ('flow', 'run_up_pct', 'omo_inputs', 'listed_links'):

@@ -15,8 +15,8 @@ import re
 import sqlite3
 import time
 
-from .omo_prompt import DECISION_SHADOW, SYSTEM
-from . import omo_chart, omo_dossiers, omo_events, omo_misses, omo_stalks, omo_summary, omo_theses
+from .omo_prompt import CLOSE_REVIEWS, DECISION_SHADOW, SYSTEM
+from . import omo_chart, omo_close_reviews, omo_dossiers, omo_events, omo_misses, omo_stalks, omo_summary, omo_theses
 
 BOOK = 'omo-1'
 MODEL = 'claude-opus-5-5'
@@ -105,7 +105,7 @@ def _thesis_fields(row):
     return fields
 
 
-def _parse(raw, candidates, *, stalk=False, shadow_symbol=None):
+def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=()):
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError('empty_model_text')
     if len(raw) > 60_000:
@@ -177,6 +177,8 @@ def _parse(raw, candidates, *, stalk=False, shadow_symbol=None):
             result['decision_shadow'] = dict(state='unavailable', reason='shadow_reply_invalid')
         else:
             result['decision_shadow'] = dict(state='recorded', call=reply['call'], reason=why)
+    if review_ids:
+        result['close_review_answers'] = omo_close_reviews.parse(doc.get('close_reviews'), review_ids)
     return result
 
 
@@ -204,6 +206,9 @@ def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
     requested = package.get('decision_shadow')
     if requested:
         system += DECISION_SHADOW
+    review_ids = {row['order_id'] for row in package.get(omo_close_reviews.INPUT_FIELD) or []}
+    if review_ids:
+        system += CLOSE_REVIEWS
     for instruction in (system, system + RETRY_FORMAT):
         reply = reason(instruction, package)
         attempt = dict(cost_usd=_number(reply.get('cost_usd'), 0, 10_000))
@@ -216,23 +221,26 @@ def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             attempt['model_timing'] = doc['model_timing'] = reply['model_timing']
         if reply.get('reason'):
             attempt['reason'] = reply['reason']
-            return reply['reason']
+            return reply['reason'], None
         raw = reply.get('text')
         try:
             usage = attempt.get('model_usage')
             dropped = usage.get('prompt_dropped_fields') if isinstance(usage, dict) else None
-            shown = requested and not (isinstance(dropped, list) and 'decision_shadow' in dropped)
-            parsed = _parse(raw, candidates, stalk=stalk, shadow_symbol=requested['symbol'] if shown else None)
+            dropped = dropped if isinstance(dropped, list) else []
+            shown = requested and 'decision_shadow' not in dropped
+            parsed = _parse(raw, candidates, stalk=stalk, shadow_symbol=requested['symbol'] if shown else None,
+                            review_ids=review_ids if omo_close_reviews.INPUT_FIELD not in dropped else ())
             if requested:
                 doc['decision_shadow'].update(parsed.pop('decision_shadow', None) or
                                               dict(state='unavailable', reason='shadow_prompt_budget'))
+            review_answers = parsed.pop('close_review_answers', None)
             doc.update(parsed)
-            return None
+            return None, review_answers
         except (ValueError, TypeError, OverflowError) as exc:
             failure = attempt['parse_failure'] = _parse_failure(raw, exc)
             LOG.warning('omo_parse_failed cycle=%s attempt=%s diagnostic=%s', doc['id'], len(attempts), _json(failure))
             _save(conn, doc)
-    return 'invalid_model_output'
+    return 'invalid_model_output', None
 
 
 def shadow_triggers(triggers):
@@ -356,7 +364,7 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
 
 
 def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, charts=True, j7_db=None,
-          ledger_db=None, shadow_check=None):
+          ledger_db=None, shadow_check=None, close_review_seat=None):
     now = clock()
     conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_dossiers.SCHEMA)
     triggers, expired = omo_events.reviewable(conn, triggers, now)
@@ -377,9 +385,11 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         conn.execute('UPDATE cycles SET payload=? WHERE id=?', (_json(doc), doc['id']))
         if triggers and not stalk:
             omo_events.consume(conn, triggers, now)
+    review_facts = []
     try:
         package = gather(now)
         package.pop('decision_shadow', None)
+        package.pop(omo_close_reviews.INPUT_FIELD, None)
         candidates = package['candidates']
         doc['screen_count'] = len(candidates)
         source_counts = doc['candidate_source_counts'] = dict(
@@ -414,6 +424,10 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         for row, receipt in zip(candidates, doc['evidence_receipts']):
             row.setdefault('market', {})['thesis_facts'] = receipt['thesis_facts']
             row['flow_60m'] = receipt['flow_60m']
+        if close_review_seat is not None and not stalk:
+            review_seat, review_facts, doc['close_reviews'] = omo_close_reviews.prepare(close_review_seat, clock())
+            if review_facts:
+                package[omo_close_reviews.INPUT_FIELD] = review_facts
         if any(trigger.get('kind') == 'j7' for trigger in triggers):
             triggers, expired_now = omo_events.reviewable(conn, triggers, clock())
             expired += expired_now
@@ -431,7 +445,13 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         if (shadow_kinds := [] if stalk else shadow_triggers(triggers)):
             _prepare_shadow(doc, package, candidates, shadow_check, clock, shadow_kinds)
         _save(conn, doc)
-        if failure := _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
+        failure, review_answers = _reason_with_retry(conn, doc, reason, system, package, candidates, stalk)
+        if review_facts:
+            if review_answers is not None:
+                doc['close_reviews'].update(omo_close_reviews.record(review_seat, review_facts, review_answers))
+            else:
+                doc['close_reviews']['reason'] = 'model_unavailable' if failure else 'prompt_budget'
+        if failure:
             doc.update(state='unknown', reason=failure)
         if doc['state'] == 'unknown':
             doc['verdicts'] = _ungraded(candidates, set(), doc['reason'])
@@ -567,7 +587,7 @@ def main():
                     report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers),
                                    reason=runtime.reason, place=runtime.place, triggers=triggers,
                                    j7_db=runtime.paper.get('j7_db'), ledger_db=runtime.paper.get('ledger_db'),
-                                   shadow_check=runtime.shadow_refusal)
+                                   shadow_check=runtime.shadow_refusal, close_review_seat=runtime._seat)
                 elif stalk_row:
                     trigger = dict(kind='stalk', stalk_id=stalk_row['id'], network=stalk_row['network'],
                                    mint=stalk_row['mint'], pool=stalk_row['pool'], symbol=stalk_row['symbol'])
