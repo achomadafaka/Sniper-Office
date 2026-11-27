@@ -28,3 +28,14 @@ def test_unusable_cache_file_falls_back_to_the_direct_fetch(tmp_path):
     blocker = tmp_path / 'file'
     blocker.write_text('x')
     assert GS.get(URL, lambda url: ({'ok': 1}, None), now=1, path=blocker / 'gt.db') == ({'ok': 1}, None)
+
+
+def test_waiting_readers_queue_for_successive_turns_instead_of_failing(tmp_path):
+    db, slept = tmp_path / 'gt.db', []
+    GS.get(URL, lambda url: ({'data': 0}, None), now=1000, path=db)                 # turn taken until 1003
+    fetch = lambda url: ({'data': url}, None)
+    a = GS.read(URL + '&a', fetch, now=1001, path=db, wait_s=10, sleep=slept.append)
+    b = GS.read(URL + '&b', fetch, now=1001, path=db, wait_s=10, sleep=slept.append)
+    assert a[0] == {'data': URL + '&a'} and b[0] == {'data': URL + '&b'}
+    assert slept == [2, 5] and (a[2], b[2]) == (1003, 1006)                           # reserved 1003, then 1006
+    assert GS.read(URL + '&c', fetch, now=1001, path=db, wait_s=3)[1] == 'rate_limited'   # next turn 1009 is too far

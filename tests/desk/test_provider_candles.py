@@ -9,14 +9,19 @@ def doc(rows, base=MINT, quote=COIN):
     return dict(data=dict(attributes=dict(ohlcv_list=rows)), meta=dict(base=dict(address=base), quote=dict(address=quote)))
 
 
-def test_closed_candles_for_the_coin_on_either_side_and_stale_reuse_on_429():
+def test_one_1m_read_serves_every_minute_timeframe_and_stale_reuse_on_429():
     PC._CACHE.clear()
     now = 10_000
-    rows = [[9_600, 1, 2, 0.5, 1.5, 10], [9_900, 1.5, 1.6, 1.4, 1.5, 5], [9_700, 1, 1, 1, 1, 1]]   # 9_900 still open at tf 300
-    got, why = PC.pool_candles('solana', POOL, COIN, 300, now, get=lambda url: (doc(rows), None))
-    assert why is None and [c['t'] for c in got] == [9_600, 9_700]
+    rows = [[9_600, 1, 2, 0.5, 1.5, 10], [9_660, 1.5, 3, 1.4, 2.5, 5], [9_900, 2.5, 2.6, 2.4, 2.5, 1]]
+    urls = []
+    get = lambda url: (urls.append(url), (doc(rows), None))[1]
+    one, why = PC.pool_candles('solana', POOL, COIN, 60, now, get=get)
+    assert why is None and [c['t'] for c in one] == [9_600, 9_660, 9_900]
+    five, _ = PC.pool_candles('solana', POOL, COIN, 300, now, get=get)    # 9_900's 5m bucket is still open
+    assert [(c['t'], c['o'], c['h'], c['l'], c['c'], c['v']) for c in five] == [(9_600, 1, 3, 0.5, 2.5, 15)]
+    assert len(urls) == 1 and 'minute?aggregate=1&limit=1000' in urls[0]
     got, why = PC.pool_candles('solana', POOL, COIN, 300, now + 120, get=lambda url: (None, 'rate_limited'))
-    assert why is None and len(got) == 2                       # last good read within STALE_OK_S
+    assert why is None and len(got) == 1                        # last good read within STALE_OK_S
     PC._CACHE.clear()
     assert PC.pool_candles('solana', POOL, COIN, 300, now, get=lambda url: (None, 'rate_limited')) == ([], 'rate_limited')
 

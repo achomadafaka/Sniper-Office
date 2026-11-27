@@ -32,16 +32,18 @@ def _conn(path):
     return conn
 
 
-def get(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, interval_s=MIN_INTERVAL_S):
-    """(doc or None, why or None), the same contract as desk.market.net().get."""
+def get(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, interval_s=MIN_INTERVAL_S, wait_s=0.):
+    """(doc or None, why or None), the same contract as desk.market.net().get. wait_s > 0 queues for the next shared turn."""
     doc, why, _, cached = read(url, fetch, now=now, path=path, fresh_s=fresh_s, stale_s=stale_s,
-                               interval_s=interval_s, allow_unshared=True)
+                               interval_s=interval_s, allow_unshared=True, wait_s=wait_s)
     return doc, None if cached else why
 
 
 def read(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, interval_s=MIN_INTERVAL_S,
-         allow_unshared=False):
-    """Return (body, provider reason, fetched_at, cached), using the shared host allowance."""
+         allow_unshared=False, wait_s=0., sleep=time.sleep):
+    """Return (body, provider reason, fetched_at, cached), using the shared host allowance. With wait_s, a caller whose
+    turn is at most wait_s away reserves that turn (pushing the next one back by interval_s) and sleeps until it, so
+    waiting readers queue in order instead of racing for the same slot."""
     now = time.time() if now is None else now
     host = urlsplit(url).hostname or ''
     try:
@@ -57,13 +59,20 @@ def read(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, i
             nxt = conn.execute('SELECT next_ok FROM pace WHERE host=?', (host,)).fetchone()
             if nxt and (type(nxt[0]) not in (int, float) or not math.isfinite(nxt[0])):
                 raise ValueError('invalid shared pacing deadline')
-            if nxt and now < nxt[0]:
+            turn = nxt[0] if nxt and now < nxt[0] else now
+            if turn > now and turn - now <= wait_s:
+                conn.execute('INSERT INTO pace VALUES(?,?) ON CONFLICT(host) DO UPDATE SET next_ok=excluded.next_ok', (host, turn + interval_s))
+                conn.execute('COMMIT')
+                sleep(turn - now)
+                now = turn
+            elif nxt and now < nxt[0]:
                 conn.execute('COMMIT')
                 if cached is not None and age < stale_s:
                     return cached, 'rate_limited', row[1], True
                 return None, 'rate_limited', None, False
-            conn.execute('INSERT INTO pace VALUES(?,?) ON CONFLICT(host) DO UPDATE SET next_ok=excluded.next_ok', (host, now + interval_s))
-            conn.execute('COMMIT')
+            else:
+                conn.execute('INSERT INTO pace VALUES(?,?) ON CONFLICT(host) DO UPDATE SET next_ok=excluded.next_ok', (host, now + interval_s))
+                conn.execute('COMMIT')
             doc, why = fetch(url)
             if isinstance(doc, dict):
                 body = json.dumps(doc, separators=(',', ':'))

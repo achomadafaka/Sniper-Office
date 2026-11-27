@@ -11,8 +11,10 @@ from . import chains as CH, gt_shared as GS, market
 
 CACHE_S = 60
 STALE_OK_S = 900
-LIMIT = 300
-PERIODS = {60: ('minute', 1), 300: ('minute', 5), 900: ('minute', 15), 3600: ('hour', 1), 14400: ('hour', 4)}
+LIMIT = 1000   # GeckoTerminal's maximum: 1m bars cover ~16 h, 1h bars ~41 days
+# Every chart timeframe is built from one of two provider reads per pool, so switching timeframe never spends
+# another request on GeckoTerminal's shared per-IP limit. ponytail: 15m spans ~16 h of 1m bars; a 15m read if longer holds matter.
+PERIODS = {60: ('minute', 60), 300: ('minute', 60), 900: ('minute', 60), 3600: ('hour', 3600), 14400: ('hour', 3600)}
 _CACHE = {}
 
 
@@ -20,23 +22,46 @@ def _finite(*values):
     return all(type(v) in (int, float) and math.isfinite(v) for v in values)
 
 
+WAIT_S = 10.   # a chart click queues this long for its shared GeckoTerminal turn rather than failing at once
+
+
+def _shared_get(url):
+    return GS.get(url, market.net().get, wait_s=WAIT_S)
+
+
+def resample(candles, tf):
+    """Group closed base candles (oldest first) into tf buckets: first open, max high, min low, last close, summed volume."""
+    out = {}
+    for c in candles:
+        t = c['t'] // tf * tf
+        b = out.get(t)
+        out[t] = dict(c, t=t) if b is None else dict(b, h=max(b['h'], c['h']), l=min(b['l'], c['l']), c=c['c'], v=b['v'] + c['v'])
+    return [out[t] for t in sorted(out)]
+
+
 def pool_candles(network, pool, mint, tf, now, *, get=None):
     """([{t, o, h, l, c, v}] closed candles oldest first, reason). Reason is None when candles came back."""
     if tf not in PERIODS:
         return [], 'tf_unsupported'
+    period, base = PERIODS[tf]
+    got, why = _base_candles(network, pool, mint, period, base, now, get=get)
+    return [c for c in resample(got, tf) if c['t'] + tf <= now][-300:], why
+
+
+def _base_candles(network, pool, mint, period, base, now, *, get=None):
     gecko = CH.gecko_network(network)
     if gecko is None:
         return [], 'chart_not_available_on_chain'
     if not (isinstance(pool, str) and CH.valid_address(pool) and isinstance(mint, str) and CH.valid_address(mint)):
         return [], 'bad_pool_or_mint'
-    key = (network, pool, mint, tf)
+    key = (network, pool, mint, base)
     hit = _CACHE.get(key)
     if hit and 0 <= now - hit[2] < CACHE_S:
         return hit[0], hit[1]
-    period, aggregate = PERIODS[tf]
-    get = get or (lambda url: GS.get(url, market.net().get))
+    get = get or _shared_get
     doc, why = get(f'https://api.geckoterminal.com/api/v2/networks/{gecko}/pools/{pool}/ohlcv/{period}'
-                   f'?aggregate={aggregate}&limit={LIMIT}&currency=usd&token={mint}')
+                   f'?aggregate=1&limit={LIMIT}&currency=usd&token={mint}')
+    tf = base
     data = doc.get('data') if isinstance(doc, dict) else None
     attributes = data.get('attributes') if isinstance(data, dict) else None
     rows = attributes.get('ohlcv_list') if isinstance(attributes, dict) else None
