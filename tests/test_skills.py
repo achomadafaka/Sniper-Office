@@ -1,6 +1,5 @@
 """Vetted skill texts: pinned by hash, delivered into a seat's system prompt within a byte cap, and compared with their upstream originals on request."""
 import hashlib
-import shutil
 
 import pytest
 

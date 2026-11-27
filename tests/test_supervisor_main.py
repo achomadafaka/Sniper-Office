@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from sniper_office import store, supervisor as S
+from sniper_office import supervisor as S
 from sniper_office.supervisor_main import RuntimeRefused, main
-from test_supervisor import Clock, make, office   # noqa: F401  (office is a fixture)
+from test_supervisor import make, office   # noqa: F401  (office is a fixture)
 
 
 def test_a_refusing_factory_exits_75_and_a_bad_factory_name_is_refused(capsys):
@@ -19,7 +19,6 @@ def test_a_refusing_factory_exits_75_and_a_bad_factory_name_is_refused(capsys):
 
 
 def test_entrypoint_recovers_expired_running_turns_even_with_no_due_work(office):
-    from sniper_office.supervisor_main import main
     conn,clock,lease,gen=office
     clock.now+=101
     def tasks():
@@ -32,7 +31,6 @@ def test_entrypoint_recovers_expired_running_turns_even_with_no_due_work(office)
 
 
 def test_entrypoint_once_writes_progress_and_releases_lease(office,capsys):
-    from sniper_office.supervisor_main import main
     office[1].now+=101
     supervisor=make(office)
     runtime={'supervisor':supervisor,'deadline_s':1,'max_steps':1,
@@ -47,7 +45,6 @@ def test_entrypoint_once_writes_progress_and_releases_lease(office,capsys):
 
 
 def test_entrypoint_initializes_under_lease_then_pauses_on_unready_host(office,capsys):
-    from sniper_office.supervisor_main import main
     office[1].now+=101
     supervisor=make(office);seen=[]
     def tasks():raise ValueError('caps_unapplied')
@@ -60,7 +57,6 @@ def test_entrypoint_initializes_under_lease_then_pauses_on_unready_host(office,c
 
 
 def test_clock_loss_pauses_without_raising(office):
-    from sniper_office.supervisor_main import main
     office[1].now+=101
     supervisor=make(office)
     def tasks():
@@ -71,7 +67,6 @@ def test_clock_loss_pauses_without_raising(office):
 
 
 def test_entrypoint_flushes_after_turn_and_exposes_health_before_close(office):
-    from sniper_office.supervisor_main import main
     office[1].now+=101
     events=[]
     supervisor=make(office,lambda *a:(events.append('model') or S.Step(done=True)))
@@ -87,7 +82,6 @@ def test_entrypoint_flushes_after_turn_and_exposes_health_before_close(office):
 
 
 def test_entrypoint_clock_loss_during_expiry_recovery_pauses_without_writes(office,capsys):
-    from sniper_office.supervisor_main import main
     conn,clock,lease,gen=office
     clock.now+=101
     S._put(conn,'turn_runs','unknown',dict(state='running',created_at=800.,steps=0))

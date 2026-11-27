@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from sniper_office import plugins as P,seat_events as E,seat_host as H,seat_main as MAIN,seat_retention as R,seat_tools as T,work as W
+from sniper_office import plugins as P,seat_events as E,seat_host as H,seat_main as MAIN,seat_tools as T,work as W
 
 
 def make_tools(tmp_path,monkeypatch,host,**kw):

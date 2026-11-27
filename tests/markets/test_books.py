@@ -3,10 +3,9 @@ import json
 
 import pytest
 
-from conftest import COND, NO, NOW, YES, put_market, put_perp, put_quote, put_stock
-from sniper_office.markets import books as B, common as C
+from conftest import COND, NO, NOW, PLAN, YES, put_market, put_perp, put_quote, put_stock
+from sniper_office.markets import books as B
 
-PLAN = dict(thesis='the data says so', disproof='the data reverses', exit_plan='sell at target or stop')
 POL = B.policy()
 
 
@@ -83,8 +82,7 @@ def test_pm_settles_at_resolution_without_fee(dbs, resolved, side, payout):
     feed, led, _ = dbs
     put_market(feed); put_quote(feed, YES, 0.48, 0.50); put_quote(feed, NO, 0.50, 0.52)
     ask = 0.50 if side == 'YES' else 0.52
-    pid = pm_order(led, feed, side=side, tp_price=0.99 if side == 'YES' else 0.99, sl_price=0.01)['pos_id']
-    p = led.execute('SELECT * FROM bk_positions').fetchone()
+    pid = pm_order(led, feed, side=side, tp_price=0.99, sl_price=0.01)['pos_id']
     put_market(feed, closed=1, resolved=resolved, accepting=0)
     assert B.engine_tick(led, feed, NOW + 100, POL) == {'resolved': 1}
     p = led.execute('SELECT * FROM bk_positions WHERE pos_id=?', (pid,)).fetchone()

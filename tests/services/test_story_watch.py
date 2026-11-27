@@ -1,5 +1,4 @@
 """Story-to-launch watch: the 13:21Z FCC SpaceX story and the BSC SpaceXCoin launch at 13:27Z replay as a match with its latency, and Scout gets one urgent wake."""
-import json
 import sqlite3
 
 from sniper_office.markets import common as C

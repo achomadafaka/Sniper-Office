@@ -44,11 +44,6 @@ def ticket(tid, age_s, top10=12.5):
     return (tid, 'solana', 'mint_' + tid, 'pool_' + tid, ts, json.dumps(dict(evidence=dict(checks=dict(holders=dict(top10_pct=top10), cluster=dict(status='pass', reason='cluster_clear'))))))
 
 
-@pytest.fixture
-def env(tmp_path):
-    return tmp_path
-
-
 def seat(tmp_path, monkeypatch, role='judge', cfg=None, groups=GROUPS, pager=None):
     host = P.load(dict(plugins=['sniper_office.desk']))
     host.pager = pager
@@ -69,6 +64,33 @@ def call(t, name, **args):
         return out['isError'], json.loads(text)
     except ValueError:
         return out['isError'], text
+
+
+EP = 'episode 5392ba90-ec5e-4b72-9915-5f896cb59616 (1 part(s))'
+
+
+def fake_brain(tmp, down=False, **replies):
+    """A brain CLI package that logs argv and answers each op with (rc, stdout) from `replies`; `down` fails every op."""
+    pkg = tmp / 'pkg' / 'brain'
+    pkg.mkdir(parents=True)
+    log = tmp / 'calls.jsonl'
+    (pkg / '__init__.py').write_text('')
+    table = dict(dict(episode=(0, EP), write=(0, 'written 1'), ask=(0, ''), entity=(0, ''), boot=(0, 'b')), **replies)
+    if down:
+        table = {op: (4, '') for op in table}
+    (pkg / '__main__.py').write_text('import json,sys\nopen(%r,"a").write(json.dumps(sys.argv[1:])+"\\n")\nrc,out=json.loads(%r)[sys.argv[1]]\nprint(out)\nsys.exit(rc)\n' % (str(log), json.dumps(table)))
+    return dict(brain_dir=str(tmp), brain_package=str(tmp / 'pkg'), brain_python=sys.executable), log
+
+
+def brain_calls(log):
+    return [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+
+
+def floor_get(tmp_path, route, **cfg):
+    """The floor's GET handler for `route`, over an office db under tmp_path."""
+    from floor import routes
+    cfg = dict(dict(office_db=str(tmp_path / 'office.db'), ledgers=[], host='127.0.0.1'), **cfg)
+    return routes.routes(cfg, routes.databases(cfg))[0][route]
 
 
 def test_registration_names_every_ported_tool_in_its_group_and_a_seat_without_the_group_cannot_name_it(tmp_path, monkeypatch):
@@ -256,37 +278,26 @@ def test_network_read_needs_its_db_and_reads_edges_with_proof_state(tmp_path, mo
 
 
 def test_brain_uses_the_office_brain_with_the_seat_role(tmp_path, monkeypatch):
-    pkg = tmp_path / 'pkg' / 'brain'
-    pkg.mkdir(parents=True)
-    log = tmp_path / 'calls.txt'
-    (pkg / '__init__.py').write_text('')
-    (pkg / '__main__.py').write_text(
-        'import sys\nopen(%r, "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
-        'op = sys.argv[1]\n'
-        'print({"ask": "[unverified] 45718b61 observation: x", "episode": "episode 5392ba90-ec5e-4b72-9915-5f896cb59616 (1 part(s))", "write": "written 1"}[op])\n' % str(log))
-    t = seat(tmp_path, monkeypatch, cfg=dict(brain_dir=str(tmp_path), brain_package=str(tmp_path / 'pkg'), brain_python=sys.executable, role='judge'))
+    cfg, log = fake_brain(tmp_path, ask=(0, '[unverified] 45718b61 observation: x'))
+    t = seat(tmp_path, monkeypatch, cfg=dict(cfg, role='judge'))
     error, _ = call(t, 'brain_read', query='q')
     assert not error and t.plugin_state['brain_fact_ids'] == ['45718b61']
     error, _ = call(t, 'brain_note', text='n')
     assert not error
-    calls = log.read_text().splitlines()
+    calls = [' '.join(c) for c in brain_calls(log)]
     assert calls[1].startswith('episode --role judge --kind note') and '--episode 5392ba90-ec5e-4b72-9915-5f896cb59616' in calls[2] and 'actor:judge' in calls[2]
     assert call(t, 'brain_note', text=' ')[1]['reason'] == 'text_invalid'
     assert call(t, 'brain_note', text='--role head')[1]['reason'] == 'text_invalid'
 
 
 
-def test_scout_trades_the_coin_desk_in_the_slim_office():
+@pytest.mark.parametrize('role', ['scout', 'omo'])
+def test_scout_and_omo_trade_their_coin_books(role):
     from sniper_office.desk import paper as D
-    assert 'scout' in D.ORDER_ROLES and 'scout' in D.RESULTS_ROLES and 'scout' in D.BOOK_ROLES and 'scout' not in D.TPSL_ROLES
+    assert role in D.ORDER_ROLES and role in D.RESULTS_ROLES and role in D.BOOK_ROLES and role not in D.TPSL_ROLES
 
 
 def test_order_tool_descriptions_name_every_order_seat():
     from sniper_office.desk import TOOLS
     text = {t[1]: t[2] for t in TOOLS}
     assert all('Scout' in text[n] and 'Judges only' not in text[n] for n in ('paper_order', 'paper_exit', 'order_review', 'book_view'))
-
-
-def test_omo_trades_its_own_coin_book():
-    from sniper_office.desk import paper as D
-    assert 'omo' in D.ORDER_ROLES and 'omo' in D.RESULTS_ROLES and 'omo' in D.BOOK_ROLES and 'omo' not in D.TPSL_ROLES

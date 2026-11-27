@@ -1,6 +1,5 @@
 """Rendered child sandbox DNS proof; no provider or user-manager calls."""
 import json
-from pathlib import Path
 import subprocess
 import time
 import uuid

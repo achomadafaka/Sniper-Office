@@ -2,19 +2,16 @@
 import json
 import socket
 import sqlite3
-import sys
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent))
-from test_desk_plugin import NOW, call, seat, write_json  # noqa: E402
-from test_filler import ACTOR, POLICY, Rig  # noqa: E402
-from test_wakes import FakeSeat  # noqa: E402
+from test_desk_plugin import NOW, call, seat, write_json
+from test_filler import ACTOR, POLICY, Rig
+from test_wakes import FakeSeat
 
-from sniper_office.desk import chains as CH, copydesk as CD, feed as F, filler as FL, j7 as J, ticks as TK, ws as WS  # noqa: E402
+from sniper_office.desk import chains as CH, copydesk as CD, feed as F, filler as FL, j7 as J, ticks as TK, ws as WS
 
 EVM = '0x' + 'ab' * 20
 EVM2 = '0x' + 'cd' * 20

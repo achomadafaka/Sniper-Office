@@ -51,7 +51,7 @@ def test_later_attempts_spend_less_and_the_family_is_finite(env):
     for n in range(3):
         eid = open_epoch(conn, LIM, clock, root, launcher, k_max=3)
         alphas.append(epoch(conn, eid)['alpha_k'])
-        t[0] += 10;R.fire(conn, LIM, clock=clock, agent_id='a', reason='restaff', by='crew') if False else None
+        t[0] += 10
         e = epoch(conn, eid);e['closed_at'] = t[0];conn.execute('UPDATE epochs SET payload_json=? WHERE id=?', (S.canonical_json(e).decode(), eid));conn.commit()
     assert alphas == sorted(alphas, reverse=True) and sum(alphas) < 0.05 and alphas[2] == pytest.approx(0.05 / 12)
     with pytest.raises(R.OrgRefused, match='family_exhausted'):open_epoch(conn, LIM, clock, root, launcher, k_max=3)

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from sniper_office import plugins as P,quota_measurement as Q,seat_events as E,seat_host as H,work as W
+from sniper_office import quota_measurement as Q,seat_events as E,seat_host as H,work as W
 
 SESSION='11111111-1111-1111-1111-111111111111'
 USAGE=dict(input_tokens=10,output_tokens=2,cache_read_input_tokens=9,cache_creation_input_tokens=3)

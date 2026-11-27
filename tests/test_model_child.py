@@ -1,5 +1,5 @@
 import json
-from pathlib import Path
+from types import SimpleNamespace
 import pytest
 from sniper_office import model_child as C
 
@@ -24,7 +24,6 @@ def test_codex_preserves_only_typed_provider_error_category(monkeypatch,kind):
 
 def test_claude_error_retains_bounded_safe_detail_without_prompt_or_credentials(monkeypatch):
     import claude_agent_sdk as sdk
-    from types import SimpleNamespace
     secret='private prompt do not persist'
     error=('invalid_json_schema: additionalProperties missing; '+secret+
            ' Authorization: Bearer ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 '+
@@ -120,7 +119,6 @@ def test_sdk_tool_event_refuses_without_returning_result(monkeypatch):
 
 def test_claude_receives_schema_and_keeps_structured_only_result(monkeypatch):
     import claude_agent_sdk as sdk
-    from types import SimpleNamespace
     seen={}
     async def query(**kw):
         seen['format']=kw['options'].output_format
@@ -157,7 +155,6 @@ def test_codex_never_claims_pin_without_home_preparation(monkeypatch):
 
 def test_sdk_structured_output_tool_is_data_not_authority(monkeypatch):
     import claude_agent_sdk as sdk
-    from types import SimpleNamespace
     async def query(**kw):
         yield sdk.AssistantMessage(content=[sdk.ToolUseBlock(id='t',name='StructuredOutput',input={'ignored':'tool-input'})],model='claude-opus-5-5')
         yield SimpleNamespace(result='ignored text',structured_output={'validated':'final-object'},is_error=False,session_id='s',usage={},uuid='r')
@@ -170,7 +167,6 @@ def test_sdk_structured_output_tool_is_data_not_authority(monkeypatch):
 
 def test_structured_output_tool_without_validated_final_result_cannot_succeed(monkeypatch):
     import claude_agent_sdk as sdk
-    from types import SimpleNamespace
     async def query(**kw):
         yield sdk.AssistantMessage(content=[sdk.ToolUseBlock(id='t',name='StructuredOutput',input={})],model='claude-opus-5-5')
         yield SimpleNamespace(result='{}',structured_output=None,is_error=False,session_id='s',usage={},uuid='r')
@@ -179,24 +175,15 @@ def test_structured_output_tool_without_validated_final_result_cannot_succeed(mo
     assert result['call_error']=='structured_output_missing' and result['text'] is None
 
 
-@pytest.mark.parametrize('name',['structuredoutput','StructuredOutputBash','Bash',None])
-def test_only_exact_sdk_structured_output_tool_is_allowed(monkeypatch,name):
+@pytest.mark.parametrize('name,tool_id,tool_input,model',[
+    ('structuredoutput','t',{},'claude-opus-5-5'),('StructuredOutputBash','t',{},'claude-opus-5-5'),('Bash','t',{},'claude-opus-5-5'),(None,'t',{},'claude-opus-5-5'),
+    ('intake.read','recorded',{'args':{}},'claude-sonnet-5-5'),      # isolated replay of c20027fc: Sonnet used a host-broker name natively
+],ids=['structuredoutput','StructuredOutputBash','Bash','None','recorded_scout_native_broker_call'])
+def test_only_exact_sdk_structured_output_tool_is_allowed(monkeypatch,name,tool_id,tool_input,model):
     import claude_agent_sdk as sdk
     async def query(**kw):
-        yield sdk.AssistantMessage(content=[sdk.ToolUseBlock(id='t',name=name,input={})],model='claude-opus-5-5')
+        yield sdk.AssistantMessage(content=[sdk.ToolUseBlock(id=tool_id,name=name,input=tool_input)],model=model)
         raise AssertionError('must stop before continuing an arbitrary tool stream')
-    monkeypatch.setattr(sdk,'query',query)
-    assert C.claude(request())=={'call_error':'tool_event'}
-
-
-def test_recorded_scout_native_broker_call_is_never_executed(monkeypatch):
-    import claude_agent_sdk as sdk
-    async def query(**kw):
-        # Isolated replay of c20027fc: Sonnet used a host-broker name natively.
-        yield sdk.AssistantMessage(content=[sdk.ToolUseBlock(
-            id='recorded',name='intake.read',input={'args':{}})],
-            model='claude-sonnet-5-5')
-        raise AssertionError('native broker call must stop the stream')
     monkeypatch.setattr(sdk,'query',query)
     assert C.claude(request())=={'call_error':'tool_event'}
 
@@ -204,7 +191,6 @@ def test_recorded_scout_native_broker_call_is_never_executed(monkeypatch):
 @pytest.mark.parametrize('model',['claude-sonnet-5-5','claude-opus-5-5'])
 def test_all_claude_seats_receive_json_transport_envelope(monkeypatch,model):
     import claude_agent_sdk as sdk
-    from types import SimpleNamespace
     doc=request();doc['model']=model
     line=('Return only a JSON object matching the supplied schema. Do not use tools. '
           'Represent host broker requests only in the JSON requests array; never invoke them as native tools.')

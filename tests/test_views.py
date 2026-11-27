@@ -1,5 +1,4 @@
 """The UI's read models against a store built with the seat runtime's own writers."""
-import importlib.util
 from pathlib import Path
 import sqlite3
 
@@ -7,8 +6,7 @@ import pytest
 
 from sniper_office import views as V
 
-_spec = importlib.util.spec_from_file_location('ui_demo_data', Path(__file__).resolve().parents[1] / 'examples/ui_demo_data.py')
-demo = importlib.util.module_from_spec(_spec);_spec.loader.exec_module(demo)
+from examples import ui_demo_data as demo
 NOW = demo.NOW
 HEAD, RESEARCHER, REVIEWER, ARCHIVIST = (s[0] for s in demo.SEATS)
 

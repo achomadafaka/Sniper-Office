@@ -61,16 +61,6 @@ def test_request_outside_pinned_root_refuses(tmp_path):
         with auth('codex_exec',tmp_path/'elsewhere'/str(uuid4()),deadline_at=1062.):pass
 
 
-def test_private_auth_cannot_be_under_any_model_readonly_mount(tmp_path):
-    cfg,path,pin,events=fixture(tmp_path)
-    cfg['model_roots']=[str(tmp_path/'release')]
-    cfg['private_state']=str(tmp_path/'release'/'auth')
-    path.write_text(json.dumps(cfg))
-    with pytest.raises(ValueError,match='overlap'):
-        H.Auth(path,expected_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),completed=lambda _:True,
-               clock=lambda:1000.,alert=lambda *a:None)
-
-
 def test_child_snapshot_is_prepared_directly_and_unknown_cleanup_pauses(tmp_path):
     cfg,path,pin,events=fixture(tmp_path)
     real=tmp_path/'codex_home';real.mkdir()
@@ -86,31 +76,17 @@ def test_child_snapshot_is_prepared_directly_and_unknown_cleanup_pauses(tmp_path
     assert json.loads((real/'auth.json').read_bytes())==doc
 
 
-@pytest.mark.parametrize('field',['private_state','child_root'])
-def test_supervisor_mounts_cannot_expose_auth_or_children(tmp_path,field):
+@pytest.mark.parametrize('change,match',[
+    (lambda c,t:c.update(model_roots=[str(t/'release')],private_state=str(t/'release'/'auth')),'overlap'),
+    *[(lambda c,t,f=f:c.update({'supervisor_roots':[str(t/'shared')],f:str(t/'shared'/f)}),'overlap') for f in ('private_state','child_root')],
+    *[(lambda c,t,m=m,k=k:c.update({m:[c[k]]}),'overlap') for m in ('model_roots','supervisor_roots') for k in ('codex_home','claude_credentials')],
+    (lambda c,t:c.update(claude_credentials=str(t/'.claude/other.json')),'claude_auth_source'),
+],ids=['private_auth_under_model_readonly_mount','supervisor_mount_exposes_private_state','supervisor_mount_exposes_child_root','model_roots_expose_codex_home',
+       'model_roots_expose_claude_credentials','supervisor_roots_expose_codex_home','supervisor_roots_expose_claude_credentials','claude_reader_refuses_every_other_file'])
+def test_mounts_cannot_expose_auth_children_or_real_credentials_and_claude_reads_one_file(tmp_path,change,match):
     cfg,path,pin,events=fixture(tmp_path)
-    cfg['supervisor_roots']=[str(tmp_path/'shared')]
-    cfg[field]=str(tmp_path/'shared'/field)
-    path.write_text(json.dumps(cfg))
-    with pytest.raises(ValueError,match='overlap'):
-        H.Auth(path,expected_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),completed=lambda _:True,
-               clock=lambda:1000.,alert=lambda *a:None)
-
-
-@pytest.mark.parametrize('mounts',['model_roots','supervisor_roots'])
-@pytest.mark.parametrize('secret',['codex_home','claude_credentials'])
-def test_real_credentials_cannot_be_exposed_through_declared_mounts(tmp_path,mounts,secret):
-    cfg,path,pin,events=fixture(tmp_path)
-    cfg[mounts]=[cfg[secret]];path.write_text(json.dumps(cfg))
-    with pytest.raises(ValueError,match='overlap'):
-        H.Auth(path,expected_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),completed=lambda _:True,
-               clock=lambda:1000.,alert=lambda *a:None)
-
-
-def test_host_claude_reader_refuses_every_other_file(tmp_path):
-    cfg,path,pin,events=fixture(tmp_path)
-    cfg['claude_credentials']=str(tmp_path/'.claude/other.json');path.write_text(json.dumps(cfg))
-    with pytest.raises(ValueError,match='claude_auth_source'):
+    change(cfg,tmp_path);path.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError,match=match):
         H.Auth(path,expected_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),completed=lambda _:True,
                clock=lambda:1000.,alert=lambda *a:None)
 

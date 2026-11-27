@@ -1,16 +1,14 @@
 """Feed staleness (known empty vs unknown), the chart activity rule, fuller sheets, and the market_data tool, all against fake providers."""
 import json
 import sqlite3
-import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-from conftest import MINT, POOL  # noqa: E402
-from test_desk_plugin import NOW, call, desk, seat, ticket  # noqa: E402
-from test_feed import World, rig  # noqa: F401,E402
+from conftest import MINT, POOL
+from test_desk_plugin import NOW, call, desk, seat, ticket
+from test_feed import World, rig  # noqa: F401
 
-from sniper_office.desk import feed as F, market as M  # noqa: E402
+from sniper_office.desk import feed as F, market as M
 
 
 def add(path, tid, verdict, reason, age_s, blob='{}'):
@@ -159,7 +157,6 @@ def test_market_data_is_a_separate_group_and_the_transport_allowlist_holds(tmp_p
     plain = seat(tmp_path, monkeypatch, groups=['paper'])
     assert 'market_data' not in plain._names()
     assert M.net().get('https://evil.example.test/x') == (None, 'host_not_allowed')
-    assert F.http_fetch('http://api.dexscreener.com/x') == (None, None, None)
 
 
 # ---- 5. the Office data-sources example

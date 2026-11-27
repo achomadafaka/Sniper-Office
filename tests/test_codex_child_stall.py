@@ -21,13 +21,7 @@ def test_relay_stall():
 
 
 def test_non_tool_item_does_not_extend_the_limit():
-    import json,time
-    import sniper_office.codex_child as C
-    class Slow:
-        def __iter__(s):
-            yield json.dumps(dict(type='item.started',item=dict(id='r',type='reasoning')))
-            time.sleep(2)
-    assert C.relay({},Slow(),idle_s=0.3,tool_s=5)[3] is True
+    assert C.relay({},Slow([json.dumps(dict(type='item.started',item=dict(id='r',type='reasoning')))],2),idle_s=0.3,tool_s=5)[3] is True
 
 
 def test_config_uses_http_only_provider(tmp_path):

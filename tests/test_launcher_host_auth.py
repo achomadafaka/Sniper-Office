@@ -1,18 +1,13 @@
-from contextlib import contextmanager
-import importlib.util
+from contextlib import contextmanager, nullcontext
 import json
 import os
-from pathlib import Path
 import struct
-import sys
 from uuid import uuid4
 import pytest
+from sniper_office import launcher_main as S
 
 
 def fixture(tmp_path,monkeypatch):
-    pass
-    spec=importlib.util.spec_from_file_location('launcher_auth_server',Path(__file__).resolve().parents[1]/'sniper_office/launcher_main.py')
-    S=importlib.util.module_from_spec(spec);spec.loader.exec_module(S)
     rid=str(uuid4());root=tmp_path/'requests'/rid;root.mkdir(parents=True);(root/'request.json').write_text('{}')
     req=dict(adapter_id='codex_exec',request_id=rid,request_file=rid+'/request.json',deadline_at=110.)
     cfg=dict(supervisor_cgroup='fixed',supervisor_script='fixed',clock_file='fixed',office_cgroup='fixed',guard_file='fixed',
@@ -44,6 +39,14 @@ def test_auth_is_host_side_and_completion_precedes_cleanup_and_reply(tmp_path,mo
     assert events==['auth_enter','execute','stop','auth_exit']
     assert result['model_result']=={'text':'{}'}
     assert S.handle(conn,cfg,execute=execute,auth=auth)==result and len(events)==4
+
+
+def test_handle_consumes_run_child_dict_and_caches_completion(tmp_path,monkeypatch):
+    S,cfg,rid,events,conn,execute=fixture(tmp_path,monkeypatch)
+    auth=lambda *a,**kw:nullcontext()
+    result=S.handle(conn,cfg,execute=execute,auth=auth)
+    assert result['outcome']=='success' and result['output_file']==rid+'/result.json'
+    assert S.handle(conn,cfg,execute=execute,auth=auth)==result and events.count('execute')==1
 
 
 def test_auth_cleanup_failure_cannot_publish_or_replay_success(tmp_path,monkeypatch):

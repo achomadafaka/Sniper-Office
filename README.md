@@ -190,9 +190,8 @@ A project that used the source package must set these in its config to get the o
 
 ## Not included
 
-A watchdog that writes the guard file, service units for the supervisor and launcher, a grader entry point, an
-auditor that pins chain heads outside the database, the optional bootstrap and calibration statistics, and the web
-UI.
+Service units for the supervisor and launcher, a grader entry point, an auditor that pins chain heads outside the
+database, and the optional bootstrap and calibration statistics.
 
 Proven on one host (2026-11-25): a full wake from this package alone, on a separate test bridge: publish, sandbox, a real
 model call, tool calls, mail, usage counted. The walls were tested from inside the sandbox. `docs/DESIGN.md` section 7 has

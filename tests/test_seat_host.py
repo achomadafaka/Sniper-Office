@@ -189,11 +189,6 @@ def test_park_clear_is_logged_and_only_for_operator_or_head(db):
     wake(db,'w2',used=101,ended=NOW+1);assert park(db)=='wake_cap_breach'
 
 
-def _beat(tmp_path,age,auth=True):
-    import json,os,time
-    p=tmp_path/'hb';p.write_text(json.dumps(dict(auth_ok=auth)));t=time.time()-age;os.utime(p,(t,t));return p,time.time()
-
-
 def test_lifecycle_refuses_when_held(tmp_path):
     with H.lifecycle(tmp_path):
         with pytest.raises(ValueError,match='lifecycle_busy'):
@@ -226,23 +221,20 @@ def test_calibration_wake_must_match_its_request_sums():
     assert H.scope_for(H.parse_child([_line('result',sdk_version='v',usage=U)])[1],cfg,calibration=True)=='unknown'
 
 
-def test_unknown_cleanup_refuses_the_next_wake_until_a_stop_succeeds(monkeypatch,tmp_path):
-    s=H.Seat.__new__(H.Seat);s.actor='head';s.state=dict(cleanup_unknown=True);s.parked=None;s.undrained=None
-    s._save=lambda:None;s._event=lambda *a,**k:None
-    monkeypatch.setattr(H.B,'office_uid',lambda:995)
-    monkeypatch.setattr(H.T,'stop_tool_units',lambda a,u:False)
-    s.gate=lambda:pytest.fail('gate reached with cleanup unknown')
-    assert s.tick()=='parked:tool_cleanup_unknown'
-    monkeypatch.setattr(H.T,'stop_tool_units',lambda a,u:True)
-    s.gate=lambda:'test_stop'
-    assert s.tick()=='parked:test_stop' and s.state['cleanup_unknown'] is False
-
-
 def _seat(monkeypatch,stop=True):
     s=H.Seat.__new__(H.Seat);s.actor='head';s.state=dict(cleanup_unknown=True);s.parked=None;s.undrained=None
     s._save=lambda:None;s._event=lambda *a,**k:None
     monkeypatch.setattr(H.B,'office_uid',lambda:995);monkeypatch.setattr(H.T,'stop_tool_units',lambda a,u:stop)
     return s
+
+
+def test_unknown_cleanup_refuses_the_next_wake_until_a_stop_succeeds(monkeypatch,tmp_path):
+    s=_seat(monkeypatch,stop=False)
+    s.gate=lambda:pytest.fail('gate reached with cleanup unknown')
+    assert s.tick()=='parked:tool_cleanup_unknown'
+    monkeypatch.setattr(H.T,'stop_tool_units',lambda a,u:True)
+    s.gate=lambda:'test_stop'
+    assert s.tick()=='parked:test_stop' and s.state['cleanup_unknown'] is False
 
 
 def test_undrained_handler_blocks_clearing_even_when_stop_succeeds(monkeypatch):
@@ -318,6 +310,7 @@ def _swap_seat(tmp_path,roster_inc=2,state_inc=2):
 def test_new_incarnation_moves_the_roster_with_the_host(tmp_path):
     s,conn=_swap_seat(tmp_path);s._new_incarnation()
     assert conn.execute('SELECT incarnation FROM office_v2_roster').fetchone()==(3,) and s.state['incarnation']==3 and s.state['session_id'] is None
+    assert s.state['post_swap'] is True   # a swap labels only the next wake
 
 
 def test_startup_adopts_the_roster_after_a_crash_mid_swap(tmp_path):
@@ -402,11 +395,6 @@ def test_seats_share_the_lifecycle_lock_and_publish_excludes_them(tmp_path):
     with H.lifecycle(tmp_path):
         with pytest.raises(ValueError,match='lifecycle_busy'):
             with H.lifecycle(tmp_path,shared=True):pass
-
-
-def test_a_swap_labels_only_the_next_wake(tmp_path):
-    s,conn=_swap_seat(tmp_path);s._new_incarnation()
-    assert s.state['post_swap'] is True
 
 
 def test_a_failed_desk_read_durably_clears_the_old_hash(monkeypatch):
@@ -501,10 +489,7 @@ def test_three_asks_without_a_note_back_off_an_hour(tmp_path):
     assert s.state['rotate_not_before']==5.+3600 and s.state['swap_asks_without_note']==0
 
 
-import pytest as _pytest
-
-
-@_pytest.mark.parametrize('after',[dict(failures=1),dict(cleanup_unknown=True)])
+@pytest.mark.parametrize('after',[dict(failures=1),dict(cleanup_unknown=True)])
 def test_a_failed_or_cut_off_swap_keeps_the_old_session_even_with_a_fresh_note(tmp_path,after):
     s,conn=_rotating(tmp_path,[None,'partial'])
     s.wake=lambda *a,**k:s.state.update(after)

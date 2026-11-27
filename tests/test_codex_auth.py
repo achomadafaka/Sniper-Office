@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 import pytest
 from sniper_office import codex_auth as A
 from sniper_office.model_auth import AuthRefused

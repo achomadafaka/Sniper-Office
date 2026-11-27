@@ -1,9 +1,7 @@
 """Offline producer contracts: no provider, clock file or service."""
-import importlib
-
 import pytest
 
-from sniper_office import broker as B, capabilities as C, store as S
+from sniper_office import broker as B, capabilities as C, runtime_observations as O, store as S
 
 
 @pytest.fixture
@@ -13,10 +11,6 @@ def db(tmp_path):
         yield conn
     finally:
         conn.close()
-
-
-def observations():
-    return importlib.import_module('sniper_office.runtime_observations')
 
 
 def receipt(conn, *, kind='memo.commit', actor='alice', at=900., refs=None, **extra):
@@ -47,7 +41,6 @@ def test_additive_typed_tables_indexes_and_update_fence(db):
 
 
 def test_typed_reference_validation(db):
-    O = observations()
     first = receipt(db)
     refs = [{'kind':'memo','receipt_id':first}]
     assert O.validate_refs(db,refs,before=1000.)==refs
@@ -55,7 +48,6 @@ def test_typed_reference_validation(db):
 
 @pytest.mark.parametrize('bad',['missing','wrong_kind','future','private','malformed'])
 def test_reference_requires_known_public_kind_and_prior_receipt(db,bad):
-    O = observations()
     key = receipt(db,at=1001. if bad=='future' else 900.,
                   evaluation_derived=bad=='private')
     ref = {'kind':'proposal' if bad=='wrong_kind' else 'memo',

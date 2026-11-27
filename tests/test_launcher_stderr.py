@@ -1,12 +1,7 @@
 """Fake local children only: no systemd/model/auth calls."""
-import importlib.util
 import json
 import os
-from pathlib import Path
-import struct
 import sys
-from contextlib import contextmanager
-from types import SimpleNamespace
 
 import pytest
 from sniper_office.supervisor import run_child

@@ -1,7 +1,6 @@
 """Pinned CLI startup checks: fake executables/version replies, no model or auth calls."""
 import hashlib
 import zipfile
-from pathlib import Path
 from types import SimpleNamespace
 import pytest
 from sniper_office import claude_compat as C,model_child

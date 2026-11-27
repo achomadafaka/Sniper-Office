@@ -1,13 +1,14 @@
 """Router classification, seat tools, wake sources and the floor read API."""
 import json
+import re
 import sqlite3
-import sys
-import types
+from pathlib import Path
 
 import pytest
 
-from conftest import COND, NO, NOW, YES, put_market, put_perp, put_quote, put_stock
-from sniper_office.markets import api, common as C, router as R, tools as T, wakes as WK
+from conftest import COND, NO, NOW, PLAN, YES, put_market, put_perp, put_quote, put_stock
+import sniper_office.markets as M
+from sniper_office.markets import api, books as B, common as C, router as R, tools as T, wakes as WK
 from sniper_office.plugins import Host
 
 
@@ -67,9 +68,6 @@ def call(name, tools, **kw):
     return json.loads(r['content'][0]['text']), r['isError']
 
 
-PLAN = dict(thesis='the data says so', disproof='the data reverses', exit_plan='sell at target or stop')
-
-
 def test_rules_close_review_is_assigned_and_receipts_require_the_owner(dbs):
     _, led, tmp = dbs
     led.execute("INSERT INTO bk_books VALUES('perps-rules','perps',NULL,'rules',100,100,1,0)")
@@ -96,7 +94,6 @@ def test_rules_close_review_is_assigned_and_receipts_require_the_owner(dbs):
 
 def test_tool_groups_and_registration():
     h = Host({})
-    import sniper_office.markets as M
     M.register(h)
     groups = {}
     for name, t in h.tools.items():
@@ -262,7 +259,6 @@ def test_position_closed_alert_and_candle_wakes(dbs):
     assert a['type'] == 'position_alert' and a['urgent'] and pid in a['prompt'] and 'loss' in a['prompt']
     assert WK.source(s, True) is None                                    # once per trigger
     put_perp(feed, mid=96.0, at=NOW + 20); s.now = NOW + 20
-    from sniper_office.markets import books as B
     B.engine_tick(led, feed, NOW + 20, B.policy())                       # 4% adverse x5 = 20% of margin; the engine closes nothing yet (stop 10%)
     put_perp(feed, mid=89.0, at=NOW + 30); s.now = NOW + 30
     assert B.engine_tick(led, feed, NOW + 30, B.policy()) == {'stop_loss': 1}
@@ -279,7 +275,6 @@ def test_api_shapes_for_the_floor_rooms(dbs):
     seed_stories(feed); put_market(feed); put_quote(feed, YES, 0.48, 0.50); put_perp(feed)
     feed.execute("INSERT INTO mk_news VALUES('d','bbc','u','Nvidia earnings beat',NULL,NULL,?,?,'n0')", (NOW, 'nvidia earnings beat'))
     C.status(feed, 'news', True, 'ok', NOW)
-    from sniper_office.markets import books as B
     pol = B.policy()
     assert B.place(led, feed, 'pm-a', 'polymarket', dict(condition_id=COND, side='YES', usd=50, tp_price=.7, sl_price=.3, news_id='n1', strategy='pm-news-scalp', **PLAN), NOW, pol)['state'] == 'filled'
     call('story_debate', FakeTools(tmp, role='pm_critic'), news_id='n1', text='bear case')
@@ -325,8 +320,6 @@ def test_seatgen_copies_runtime_keys_keeps_actors_and_denies_order_tools(tmp_pat
     assert 'pm_order' not in first['pm_trader']['denied_tools'] and 'perp_order' in first['pm_trader']['denied_tools']
     assert set(first['pm_critic']['denied_tools']) == {'pm_order', 'pm_exit', 'perp_order', 'perp_exit', 'stock_order', 'stock_exit'} and set(first['coach']['denied_tools']) == set(first['pm_critic']['denied_tools'])
     assert first['perps_trader']['book_lanes'] == ['perps'] and first['meme_scout']['story_rooms'] == ['memes'] and 'book_lanes' not in first['newsdesk']
-    import sniper_office.markets as M
-    from pathlib import Path
     for r in seatgen.SEATS:
         assert (Path(M.__file__).parent / 'prompts' / ('%s.md' % r)).read_text().startswith('Paper only.')
     h = Host({})
@@ -337,9 +330,6 @@ def test_seatgen_copies_runtime_keys_keeps_actors_and_denies_order_tools(tmp_pat
 
 def test_written_strategies_cover_each_lane_and_the_prompts_name_real_tools():
     from sniper_office.markets import strategies as ST
-    from pathlib import Path
-    import re
-    import sniper_office.markets as M
     for lane, n in (('polymarket', 8), ('perps', 3), ('stocks', 2)):
         assert len(ST.options(lane)) >= n
     h = Host({})

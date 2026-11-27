@@ -1,7 +1,8 @@
+import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from conftest import put_perp, put_stock
+from conftest import put_perp
 from sniper_office.markets import floor_board as FB, rule_signals as S
 
 ET = ZoneInfo('America/New_York')
@@ -31,7 +32,6 @@ def test_stock_session_on_thanksgiving_the_early_close_and_a_normal_open():
 
 def test_rule_board_has_one_row_per_catalog_rule_with_status(dbs):
     feed, led, _ = dbs
-    import json
     sids = list(S.CATALOG)
     led.executescript('CREATE TABLE IF NOT EXISTS bk_rule_state(strategy_id TEXT PRIMARY KEY,at REAL NOT NULL,outcome_json TEXT NOT NULL);')
     led.execute('INSERT INTO bk_rule_state VALUES(?,?,?)', (sids[0], 100., json.dumps({'warming: 3/15 bars': 1})))
@@ -51,7 +51,6 @@ def test_rule_board_has_one_row_per_catalog_rule_with_status(dbs):
 
 
 def test_a_rule_position_receipt_shows_signal_proof_rails_funding_and_close(dbs):
-    import json
     feed, led, _ = dbs
     proof = dict(quote_at=99., source='hl', mid=60.8, rule_signal=dict(bar_end=90., timeframe_s=900, atr=.26))
     led.execute("INSERT INTO bk_positions(pos_id,book_id,lane,instrument,side,qty,entry_price,entry_at,leverage,margin,notional,tp_price,sl_price,strategy_id,status,exit_price,exit_at,exit_reason,realized,exit_fee,funding_paid,meta_json,proof_json) "
@@ -67,7 +66,6 @@ def test_a_rule_position_receipt_shows_signal_proof_rails_funding_and_close(dbs)
 
 
 def test_a_receipt_names_the_exact_stored_trigger_and_entry_quotes_or_says_pruned(dbs):
-    import json
     feed, led, _ = dbs
     feed.execute("INSERT INTO mk_perp_ticks(venue,coin,mark,mid,oracle,funding,funding_h,oi,day_vol,prev_day,max_leverage,source,fetched_at) VALUES('hyperliquid','HYPE',61.143,61.1485,61,0,1,0,0,0,10,'hl',249.5)")
     tick = feed.execute('SELECT id FROM mk_perp_ticks WHERE fetched_at=249.5').fetchone()[0]

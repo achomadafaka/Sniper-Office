@@ -38,28 +38,17 @@ def test_round_trip_matches_paper_book():
         assert trade[name] == pytest.approx(expected[name])
 
 
-def test_intrabar_stop_wins_when_stop_and_target_touch():
+@pytest.mark.parametrize(("side", "leverage", "high", "low", "close", "stop_factor"),
+                         [("long", 3, 135, 90, 105, .95), ("long", 5, 135, 20, 100, .95), ("short", 5, 180, 60, 100, 1.05)])
+def test_intrabar_stop_wins_over_target_and_liquidation(side, leverage, high, low, close, stop_factor):
     bars = [Bar("BTC", 60, 120, 100, 100, 100, 100, 1),
-            Bar("BTC", 120, 180, 100, 135, 90, 105, 1)]
-    entry = dict(side="long", margin_usd=25, leverage=3, sl_pct=5, tp_pct=10)
+            Bar("BTC", 120, 180, 100, high, low, close, 1)]
+    entry = dict(side=side, margin_usd=25, leverage=leverage, sl_pct=5, tp_pct=10)
     result = run(bars, lambda at, completed: {120: {"BTC": entry}}.get(at, {}),
                  terms=lambda symbol, at: (0, 20))
     [trade] = result["trades"]
     assert trade["exit_reason"] == "stop_loss"
     assert trade["exit_at"] == 180
-    assert trade["exit_price"] == pytest.approx(trade["entry_price"] * 0.95)
-
-
-@pytest.mark.parametrize(("side", "high", "low", "stop_factor"),
-                         [("long", 135, 20, .95), ("short", 180, 60, 1.05)])
-def test_intrabar_stop_between_entry_and_liquidation_wins(side, high, low, stop_factor):
-    bars = [Bar("BTC", 60, 120, 100, 100, 100, 100, 1),
-            Bar("BTC", 120, 180, 100, high, low, 100, 1)]
-    entry = dict(side=side, margin_usd=25, leverage=5, sl_pct=5, tp_pct=10)
-    result = run(bars, lambda at, completed: {120: {"BTC": entry}}.get(at, {}),
-                 terms=lambda symbol, at: (0, 20))
-    [trade] = result["trades"]
-    assert trade["exit_reason"] == "stop_loss"
     assert trade["exit_price"] == pytest.approx(trade["entry_price"] * stop_factor)
 
 

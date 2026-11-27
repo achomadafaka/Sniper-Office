@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 import pytest
 from sniper_office import model_auth as A
 
@@ -40,15 +39,6 @@ def test_child_auth_symlink_cannot_delete_host_credentials(tmp_path):
     assert events==[('claude_auth_child_rotated','request')]
 
 
-def test_client_preserves_typed_claude_expiry_refusal(tmp_path):
-    from sniper_office.launcher_client import Client
-    source=tmp_path/'real'/'.credentials.json';creds(source,1000_000)
-    def auth(adapter,parent):
-        return A.claude_snapshot(source,parent,now=1000.,deadline_at=1062.,child_root=tmp_path/'children',alert=lambda *a:None)
-    c=Client(dict(request_root=str(tmp_path/'requests')),clock=lambda:1000.,auth=auth,verify_server=lambda *a:True)
-    assert c.call('claude_sdk',{},deadline_at=1062.)['call_error']=='claude_auth_near_expiry'
-
-
 @pytest.mark.parametrize('component',['home','.claude'])
 def test_request_snapshot_parent_replacement_cannot_touch_external_credentials(tmp_path,component):
     source=tmp_path/'real'/'.credentials.json';creds(source,2000_000)
@@ -74,10 +64,11 @@ def test_request_snapshot_creation_refuses_intermediate_symlink(tmp_path,compone
     assert list(external.iterdir())==[]
 
 
-def test_near_expiry_gate_prevents_even_launcher_connection(tmp_path,monkeypatch):
+@pytest.mark.parametrize('expires',[1000_000,1122_000],ids=['expired','near-expiry'])
+def test_client_preserves_typed_expiry_refusal_and_the_gate_prevents_even_launcher_connection(tmp_path,monkeypatch,expires):
     import socket
     from sniper_office.launcher_client import Client
-    source=tmp_path/'real'/'.credentials.json';creds(source,1122_000)
+    source=tmp_path/'real'/'.credentials.json';creds(source,expires)
     def auth(adapter,parent):
         return A.claude_snapshot(source,parent,now=1000.,deadline_at=1062.,child_root=tmp_path/'children',alert=lambda *a:None)
     def forbidden(*a,**kw):pytest.fail('near-expiry token must not reach a child or provider refresh')

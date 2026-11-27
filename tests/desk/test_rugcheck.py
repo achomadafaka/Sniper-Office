@@ -1,17 +1,14 @@
 """Rug detectors ported into the hard filter: PumpSwap LP custody, wallet-only holder concentration, the funder cluster. Fake rpc callables only."""
 import base64
 import json
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent))
-from test_feed import CREATOR, HOLDER, LP_ACCT, LP_MINT, MINT, POOL, addr, rig, rows  # noqa: E402,F401  (rig is a fixture)
+from test_feed import CREATOR, HOLDER, LP_ACCT, LP_MINT, MINT, POOL, addr, rig, rows  # noqa: F401  (rig is a fixture)
 
-from sniper_office.desk import feed as F  # noqa: E402
-from sniper_office.desk import rugcheck as RC  # noqa: E402
-from sniper_office.desk.onchain import b58  # noqa: E402
+from sniper_office.desk import feed as F
+from sniper_office.desk import rugcheck as RC
+from sniper_office.desk.onchain import b58
 
 
 def pump_address(n):
@@ -354,7 +351,6 @@ def test_the_cluster_rpc_methods_are_read_only_and_the_known_funder_file_ships()
 
 
 def test_hard_filter_kills_unresolved_cluster_and_top_funder_after_cluster_ran():
-    from sniper_office.desk import feed as F
     ok = lambda **kw: dict(status='pass', reason='ok', **kw)
     base = {n: ok() for n in ('market_data', 'token_safety', 'liquidity', 'mcap', 'chart', 'holders')}
     base['sell_probe'] = ok(round_trip_loss_pct=2.5)

@@ -1,4 +1,4 @@
-import os,socket,threading,time
+import socket,threading,time
 from sniper_office import seat_forward as F
 
 

@@ -1,20 +1,17 @@
 """The UI server over real HTTP: what it serves, what it refuses, and that a write needs every check to pass."""
+from contextlib import contextmanager
 import http.client
-import importlib.util
 import json
-from pathlib import Path
 import threading
 
 import pytest
 
 from sniper_office import ui as U, views as V
 
-_spec = importlib.util.spec_from_file_location('ui_demo_data', Path(__file__).resolve().parents[1] / 'examples/ui_demo_data.py')
-demo = importlib.util.module_from_spec(_spec);_spec.loader.exec_module(demo)
+from examples import ui_demo_data as demo
 TOKEN = 't' * 32
 from sniper_office import plugins
-_panels = importlib.util.spec_from_file_location('demo_panels', Path(__file__).resolve().parents[1] / 'examples/demo_panels.py')
-_module = importlib.util.module_from_spec(_panels);_panels.loader.exec_module(_module)
+from examples import demo_panels as _module
 PANELS = plugins.Host({});_module.register(PANELS)
 RESEARCHER = demo.SEATS[1][0]
 
@@ -24,10 +21,15 @@ def server(tmp_path, request, monkeypatch):
     office, quota = demo.build(tmp_path)
     monkeypatch.setattr(U.time, 'time', lambda: demo.NOW)
     cfg = dict(office_db=str(office), quota_db=str(quota), clock_file=None, host='127.0.0.1', port=0, token=request.param, verbose=False, panels=PANELS.panels)
+    with serving(cfg):yield cfg
+
+
+@contextmanager
+def serving(cfg):
     httpd = U.ThreadingHTTPServer(('127.0.0.1', 0), None);cfg['port'] = httpd.server_address[1];httpd.RequestHandlerClass = U.make_handler(cfg)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield cfg
-    httpd.shutdown();httpd.server_close()
+    try:yield cfg
+    finally:httpd.shutdown();httpd.server_close()
 
 
 def call(cfg, method, path, body=None, headers=None):

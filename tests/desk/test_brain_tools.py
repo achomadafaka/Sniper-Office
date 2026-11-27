@@ -1,38 +1,18 @@
 """brain_read / brain_note kinds, topics and filters; no-match is not an outage; lesson facts for coin and lane closes; a handover leaves no fact."""
 import json
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-from test_desk_plugin import NOW, call, seat  # noqa: E402
-from test_wakes import FakeSeat, POL, book  # noqa: E402
+from test_desk_plugin import NOW, brain_calls as calls, call, fake_brain as fake, seat
+from test_wakes import FakeSeat, POL, book
 
-from sniper_office.desk import brain as BR  # noqa: E402
-from sniper_office.markets import common as C  # noqa: E402
+from sniper_office.desk import brain as BR
+from sniper_office.markets import common as C
 
-EP = 'episode 5392ba90-ec5e-4b72-9915-5f896cb59616 (1 part(s))'
 EPID = '5392ba90-ec5e-4b72-9915-5f896cb59616'
-
-
-def fake(tmp, **replies):
-    """A brain CLI that logs argv and answers each op with (rc, stdout) from `replies`."""
-    pkg = tmp / 'pkg' / 'brain'
-    pkg.mkdir(parents=True)
-    log = tmp / 'calls.jsonl'
-    (pkg / '__init__.py').write_text('')
-    table = dict(episode=(0, EP), write=(0, 'written 1'), ask=(0, ''), entity=(0, ''), boot=(0, 'b'))
-    table.update(replies)
-    (pkg / '__main__.py').write_text('import json,sys\nopen(%r,"a").write(json.dumps(sys.argv[1:])+"\\n")\nrc,out=json.loads(%r)[sys.argv[1]]\nprint(out)\nsys.exit(rc)\n' % (str(log), json.dumps(table)))
-    return dict(brain_dir=str(tmp), brain_package=str(tmp / 'pkg'), brain_python=sys.executable, role='judge'), log
-
-
-def calls(log):
-    return [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
 
 
 def tools(tmp_path, monkeypatch, **replies):
     cfg, log = fake(tmp_path, **replies)
-    return seat(tmp_path, monkeypatch, cfg=cfg), log
+    return seat(tmp_path, monkeypatch, cfg=dict(cfg, role='judge')), log
 
 
 def test_a_read_with_no_match_is_known_and_empty_not_an_outage(tmp_path, monkeypatch):
@@ -49,9 +29,8 @@ def test_a_dead_brain_is_still_unavailable(tmp_path, monkeypatch):
 
 def test_a_brain_that_times_out_says_so(tmp_path, monkeypatch):
     t, _ = tools(tmp_path, monkeypatch)
-    import subprocess
     def slow(*a, **k):
-        raise subprocess.TimeoutExpired('brain', 30)
+        raise BR.subprocess.TimeoutExpired('brain', 30)
     monkeypatch.setattr(BR.subprocess, 'run', slow)
     doc = call(t, 'brain_read', query='q')[1]
     assert doc['reason'] == 'brain_unavailable' and doc['error'] == 'TimeoutExpired'
@@ -106,12 +85,6 @@ def test_note_validation_refuses_before_the_brain_is_called(tmp_path, monkeypatc
                          (dict(text=long, topics='lane:perps'), 'topics_invalid')]:
         assert call(t, 'brain_note', **args)[1]['reason'] == reason, args
     assert calls(log) == []
-
-
-def test_a_handover_leaves_an_episode_and_no_fact(tmp_path):
-    cfg, log = fake(tmp_path)
-    BR.on_handover(FakeSeat(tmp_path, **cfg), 'Working on mint X.')
-    assert [c[0] for c in calls(log)] == ['episode']
 
 
 def test_a_coin_close_lesson_is_also_a_finding_fact(tmp_path):

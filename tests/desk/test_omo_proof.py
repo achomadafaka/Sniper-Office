@@ -3,6 +3,9 @@ import hashlib
 import json
 import sqlite3
 
+import pytest
+
+from test_desk_plugin import floor_get
 from sniper_office.desk import filler, paper, proof, seals
 
 
@@ -79,18 +82,13 @@ def test_proof_distinguishes_unavailable_empty_and_tampering(tmp_path):
 
 
 def test_route_checks_paging_and_disables_proof_for_public_bind(tmp_path):
-    from floor import routes
-
-    office = str(tmp_path / 'office.db')
     ledger = str(tmp_path / 'ledger.db')
     store = tmp_path / 'seals.db'
     for rid, book in [('one', 'omo-1'), ('two', 'scout-1'), ('three', 'omo-1'), ('four', 'scout-1')]:
         seals.persist(store, request(rid, book=book), [], {}, verdict='refused', outcome_reason='blocked')
     seals.persist(store, dict(request('untagged'), epoch_id='omo-1'), [], {},
                   verdict='refused', outcome_reason='blocked')
-    cfg = dict(office_db=office, ledgers=[ledger], host='127.0.0.1')
-    gets, _ = routes.routes(cfg, routes.databases(cfg))
-    read = gets['/api/office/proof']
+    read = floor_get(tmp_path, '/api/office/proof', ledgers=[ledger])
     page = read({'limit':['1']}, 100)
     assert page['rows'][0]['decision_id'] == page['next_before'] == 3
     older = read({'before':['3'], 'limit':['1']}, 100)
@@ -98,15 +96,9 @@ def test_route_checks_paging_and_disables_proof_for_public_bind(tmp_path):
     assert read({'book_id':['scout-1'], 'limit':['1']}, 100)['rows'][0]['decision_id'] == 4
     assert len(read({'book_id':['all']}, 100)['rows']) == 5
     assert read({'before':['1']}, 100)['rows'] == []
-    try:
+    with pytest.raises(ValueError):          # an unbounded proof page is refused
         read({'limit':['51']}, 100)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError('unbounded proof page accepted')
-    cfg.update(host='0.0.0.0')
-    gets, _ = routes.routes(cfg, routes.databases(cfg))
-    assert gets['/api/office/proof']({}, 100)['reason'] == 'operator_view_only'
+    assert floor_get(tmp_path, '/api/office/proof', ledgers=[ledger], host='0.0.0.0')({}, 100)['reason'] == 'operator_view_only'
 
 
 def test_proof_reports_orphan_and_real_fill_separately(tmp_path):

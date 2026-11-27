@@ -2,17 +2,14 @@
 import base64
 import json
 import sqlite3
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent))
-from test_desk_plugin import NOW, call, desk, seat  # noqa: E402
+from test_desk_plugin import NOW, call, desk, seat
 
-from sniper_office.desk import feed as F  # noqa: E402
-from sniper_office.desk import rugcheck as RC  # noqa: E402
-from sniper_office.desk.onchain import b58  # noqa: E402
+from sniper_office.desk import feed as F
+from sniper_office.desk import rugcheck as RC
+from sniper_office.desk.onchain import b58
 
 addr = lambda n: b58(bytes([n]) * 32)      # a real 32-byte address per number
 MINT, POOL, HOLDER = addr(7), 'PooBBBB' + '2' * 35, 'HodCCCC' + '3' * 35
@@ -220,12 +217,8 @@ def test_the_net_refuses_other_hosts_plain_http_and_non_read_only_rpc_methods(ri
     assert feed.net.get('https://rpc.example.test.evil.test/x') == (None, 'host_not_allowed')
     with pytest.raises(ValueError):
         feed.net.rpc('sendTransaction', [])
-    assert http_refuses_plain()
+    assert F.http_fetch('http://api.dexscreener.com/x') == (None, None, None)
     assert not world.calls
-
-
-def http_refuses_plain():
-    return F.http_fetch('http://api.dexscreener.com/x') == (None, None, None)
 
 
 def test_retention_drops_tickets_older_than_the_window_and_caps_the_row_count(rig):

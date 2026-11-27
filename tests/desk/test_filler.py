@@ -1,36 +1,36 @@
 """The desk fill engine: fills once at a recorded price, never on an unknown price, rails exit, restarts are idempotent, book_view values open positions."""
 import json
 import sqlite3
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
-from test_desk_plugin import NOW, call, seat, write_json  # noqa: E402
+from test_desk_plugin import NOW, call, seat, write_json
 
-from sniper_office.desk import filler as F, paper as P  # noqa: E402
+from sniper_office.desk import filler as F, paper as P
 
 MINT, POOL, ACTOR = 'MintAAAA1111' * 2, 'PoolBBBB2222' * 2, 'ag_judge'
 POLICY = dict(clip_usd=25., max_concurrent=3, daily_loss_usd=100., sl_pct=30., tp_pct=100., trail_pct=20., catastrophe_pct=60., max_hold_s=3600., entry_timeout_s=60., slippage_bps=50., fee_bps=100.)
+RUG_OFF = dict(POLICY, rug_rails=dict(holders_min=None))
+SEEN = dict(top10_pct=8., holders=None, liquidity_usd=90000., vol24h_mcap=2., pool_age_s=4000., pool_share_pct=60., blacklisted=[], bundled_pct=None, at=NOW)
 
 
 class Market:
-    def __init__(self):
-        self.price, self.liq, self.status, self.calls = 1.0, 100000., 200, 0
+    def __init__(self, chain='solana', mint=MINT, pool=POOL, dex='pumpswap'):
+        self.chain, self.mint, self.pool, self.dex, self.price, self.liq, self.status, self.calls, self.urls = chain, mint, pool, dex, 1.0, 100000., 200, 0, []
 
     def __call__(self, url):
         self.calls += 1
+        self.urls.append(url)
         if self.status != 200:
             return self.status, None
-        return 200, dict(pairs=[dict(chainId='solana', pairAddress=POOL, dexId='pumpswap', baseToken=dict(address=MINT), priceUsd=str(self.price), liquidity=dict(usd=self.liq))])
+        return 200, dict(pairs=[dict(chainId=self.chain, pairAddress=self.pool, dexId=self.dex, baseToken=dict(address=self.mint), priceUsd=str(self.price), liquidity=dict(usd=self.liq))])
 
 
 class Rig:
-    def __init__(self, tmp):
+    def __init__(self, tmp, policy=POLICY):
         self.tmp, self.now, self.market = tmp, NOW, Market()
         conn = sqlite3.connect(tmp / 'o.db')
         conn.executescript(P.SCHEMA + 'CREATE TABLE IF NOT EXISTS x(a);')
         conn.commit(); conn.close()
-        self.cfg = dict(office_db=str(tmp / 'o.db'), ledger_db=str(tmp / 'ledger.db'), book_policy=write_json(tmp / 'pol.json', dict(policy=POLICY)), clock_file=write_json(tmp / 'clock.json', dict(offset_s=0., at=NOW)),
+        self.cfg = dict(office_db=str(tmp / 'o.db'), ledger_db=str(tmp / 'ledger.db'), book_policy=write_json(tmp / 'pol.json', dict(policy=policy)), clock_file=write_json(tmp / 'clock.json', dict(offset_s=0., at=NOW)),
                         books=[dict(book_id='ep', actor_ids=[ACTOR], capital_usd=1000.)], mark_every_s=0.001)
         self.f = self.start()
 
@@ -174,34 +174,29 @@ def test_max_entry_price_defers_then_fills_when_price_comes_back(tmp_path):
 
 
 def test_rug_rails_are_rechecked_at_fill(tmp_path):
-    seen = dict(top10_pct=8., holders=None, liquidity_usd=90000., vol24h_mcap=2., pool_age_s=4000., pool_share_pct=60., blacklisted=[], bundled_pct=None, at=NOW)
     def case(name, liq, **detail):
         (tmp_path / name).mkdir()
-        r = Rig(tmp_path / name)
-        Path(r.cfg['book_policy']).write_text(json.dumps(dict(policy=dict(POLICY, rug_rails=dict(holders_min=None)))))
-        r.f, r.market.liq = r.start(), liq
+        r = Rig(tmp_path / name, RUG_OFF)
+        r.market.liq = liq
         r.request(**detail)
         return r.tick()['results'][0], r.q('SELECT reason FROM request_outcomes')
-    assert case('ok', 100000., rug=seen)[0] == 'filled'
-    assert case('drained', 15000., rug=seen) == ('refused', [('rug_rail:liquidity_usd',)])          # the pool was drained while the order waited
+    assert case('ok', 100000., rug=SEEN)[0] == 'filled'
+    assert case('drained', 15000., rug=SEEN) == ('refused', [('rug_rail:liquidity_usd',)])          # the pool was drained while the order waited
     assert case('none', 100000.) == ('refused', [('rug_check_unknown:order_time_numbers',)])        # queued without order-time numbers
 
 
 def test_a_blacklist_hit_stored_after_the_order_refuses_the_fill(tmp_path, monkeypatch):
-    seen = dict(top10_pct=8., holders=None, liquidity_usd=90000., vol24h_mcap=2., pool_age_s=4000., pool_share_pct=60., blacklisted=[], bundled_pct=None, at=NOW)
-    r = Rig(tmp_path)
-    Path(r.cfg['book_policy']).write_text(json.dumps(dict(policy=dict(POLICY, rug_rails=dict(holders_min=None)))))
+    r = Rig(tmp_path, RUG_OFF)
     r.cfg['cluster_watch_db'] = str(tmp_path / 'cw.db')
     calls = []
     monkeypatch.setattr(F.CW, 'entry_checks', lambda path, net, mint, pool, now: calls.append((path, mint, pool)) or dict(blacklist=dict(hits=[dict(kind='funder', address='F')]), bundle=dict(bundled_pct=None)))
     r.f = r.start()
-    r.request(rug=seen)
+    r.request(rug=SEEN)
     assert r.tick()['results'][0] == 'refused' and r.q('SELECT reason FROM request_outcomes') == [('blacklisted:funder',)]
     assert calls == [(tmp_path / 'cw.db', MINT, POOL)]
     (tmp_path / 'd').mkdir()
-    r = Rig(tmp_path / 'd')                                      # no cluster_watch_db: the store beside the ledger
-    Path(r.cfg['book_policy']).write_text(json.dumps(dict(policy=dict(POLICY, rug_rails=dict(holders_min=None)))))
+    r = Rig(tmp_path / 'd', RUG_OFF)                             # no cluster_watch_db: the store beside the ledger
     r.f, calls[:] = r.start(), []
-    r.request(rug=seen)
+    r.request(rug=SEEN)
     r.tick()
     assert calls == [(tmp_path / 'd' / 'cluster_watch.db', MINT, POOL)]

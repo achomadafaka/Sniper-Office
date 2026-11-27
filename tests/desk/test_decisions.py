@@ -3,6 +3,7 @@ import json
 import sqlite3
 
 from sniper_office.desk import decisions as DC, filler, j7 as J, paper, seals
+from test_desk_plugin import floor_get
 from test_omo_proof import request
 
 
@@ -44,10 +45,7 @@ def test_each_missing_source_is_unknown_not_an_error(tmp_path):
 
 
 def test_the_floor_route_reads_decisions_without_a_store(tmp_path):
-    from floor import routes
-    cfg = dict(office_db=str(tmp_path / 'office.db'), ledgers=[str(tmp_path / 'ledger.db')], host='127.0.0.1')
-    gets, _ = routes.routes(cfg, routes.databases(cfg))
-    doc = gets['/api/office/decisions']({}, 5)
+    doc = floor_get(tmp_path, '/api/office/decisions', ledgers=[str(tmp_path / 'ledger.db')])({}, 5)
     assert doc['as_of'] == 5 and doc['copy']['state'] == 'unknown' and doc['decisions']['sources']['requests'] == 'unknown'
     assert doc['tickets']['state'] == doc['stories']['state'] == 'unknown'
 
@@ -73,10 +71,7 @@ def test_scanner_tickets_carry_the_rail_numbers_link_and_decision_and_j7_rows_th
 
 
 def test_the_route_answers_a_position_receipt_or_says_unknown(tmp_path):
-    from floor import routes
-    cfg = dict(office_db=str(tmp_path / 'office.db'), ledgers=[], host='127.0.0.1')
-    gets, _ = routes.routes(cfg, routes.databases(cfg))
-    assert gets['/api/office/decisions']({'pos_id': ['abc']}, 5) == dict(state='unknown', reason='markets_ledger_missing')
+    assert floor_get(tmp_path, '/api/office/decisions')({'pos_id': ['abc']}, 5) == dict(state='unknown', reason='markets_ledger_missing')
 
 
 def test_decision_record_joins_long_scanner_skip_ticket(tmp_path, monkeypatch):
@@ -105,8 +100,6 @@ def test_decision_record_joins_long_scanner_skip_ticket(tmp_path, monkeypatch):
 
 def test_a_recorded_skip_shows_beside_its_ticket_and_signal_but_never_over_an_order(tmp_path, monkeypatch):
     # omo wrote its copy/skip choices only in its notebook, so the floor said "No omo decision recorded".
-    import sys
-    sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
     from test_desk_plugin import call, seat
     t = seat(tmp_path, monkeypatch, role='omo')
     office, j7 = t.db_path, str(tmp_path / 'j7.db')

@@ -10,7 +10,7 @@ import urllib.request
 import pytest
 
 from sniper_office import host_guard, plugins as P, seat_events as E, seat_tools as T, work as W
-from sniper_office.services import common, narrative as NR, wallet_analyzer as WA, xcap as XC, host_watchdog as HW
+from sniper_office.services import narrative as NR, wallet_analyzer as WA, xcap as XC, host_watchdog as HW
 from sniper_office.services.creator import _abi as A
 
 NOW = 1_800_000_000.
@@ -61,6 +61,10 @@ def test_abi_refuses_short_and_dirty_input():
 
 
 # ---- host watchdog -----------------------------------------------------------------------------------------------------------------------------------------------------------------
+def no_psi(kind):
+    raise OSError('no psi')
+
+
 def tick(cfg, guard, now, cpu=0.01, io=0.0, mem=8 * 1024 ** 3, **kw):
     return HW.step(cfg, guard, now, psi=lambda k: cpu if k == 'cpu' else io, mem=lambda: mem, **kw)
 
@@ -82,10 +86,7 @@ def test_watchdog_telemetry_loss_and_low_memory_pause_and_telemetry_pause_never_
     g = HW.Guard(cfg)
     assert tick(cfg, g, NOW, mem=1024)['reason'] == 'memory_available'
     g2, cfg2 = HW.Guard(cfg), dict(cfg, guard_file=str(tmp_path / 'g2.json'))
-
-    def bad(kind):
-        raise OSError('no psi')
-    assert HW.step(cfg2, g2, NOW, psi=bad, mem=lambda: 1)['reason'] == 'telemetry_unknown'
+    assert HW.step(cfg2, g2, NOW, psi=no_psi, mem=lambda: 1)['reason'] == 'telemetry_unknown'
     for t in range(1, 3000, 100):
         doc = tick(cfg2, g2, NOW + t)
     assert doc['state'] == 'paused' and doc['reason'] == 'telemetry_unknown' and doc['latched'] is True
@@ -481,10 +482,7 @@ def test_creator_tools_read_the_checkpoint_and_flag_a_stale_one(tmp_path, monkey
 def test_a_latched_pause_is_not_downgraded_by_a_later_pressure_reading(tmp_path):
     cfg = dict(guard_file=str(tmp_path / 'g.json'))
     g = HW.Guard(cfg)
-
-    def bad(kind):
-        raise OSError('no psi')
-    assert HW.step(cfg, g, NOW, psi=bad, mem=lambda: 1)['reason'] == 'telemetry_unknown'
+    assert HW.step(cfg, g, NOW, psi=no_psi, mem=lambda: 1)['reason'] == 'telemetry_unknown'
     doc = tick(cfg, g, NOW + 1, cpu=0.5)                 # a reason that could lift by itself must not replace the latched one
     assert doc['state'] == 'paused' and doc['reason'] == 'telemetry_unknown' and doc['latched'] is True and doc['last_reason'] == 'cpu_pressure'
     for t in range(2, 3000, 100):

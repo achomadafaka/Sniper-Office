@@ -1,7 +1,7 @@
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import re
 import socket
 import ssl
 import threading
@@ -12,14 +12,13 @@ import pytest
 from sniper_office import egress_proxy as E,netguard
 
 DENY=Path(__file__).resolve().parents[1]/'config/egress_denylist.example.json'
-# Docs and explorers that appear in comments, and research-only hosts no funded lane calls.
-NOT_LANES={'developers.uniswap.org','github.com','solscan.io','etherscan.io','bscscan.com','basescan.org','explorer.inkonchain.com','financialmodelingprep.com','api.x.com',
-           'api.openai.com','api.x.ai'}   # model providers: the Codex harness needs OpenAI, and neither is a funded read lane
 
-
+@contextmanager
 def _proxy(tmp_path,**kw):
     p=E.Proxy(str(tmp_path/'p.sock'),peer_uid=kw.pop('peer_uid',os.getuid()),deny=kw.pop('deny',frozenset({'jup.ag'})),allow=kw.pop('allow',frozenset({'test','com','org','127.0.0.1','169.254.169.254','10.0.0.1','::1','jup.ag'})) if 'ca' not in kw else None,log=str(tmp_path/'log'),**kw)
-    p.start();return p
+    p.start()
+    try:yield p
+    finally:p.stop()
 
 
 def _connect(p,host):
@@ -31,11 +30,9 @@ def _connect(p,host):
 @pytest.mark.parametrize('host,why',[('api.jup.ag','denied_funded_lane'),('JUP.AG','denied_funded_lane'),('lite-api.jup.ag.','denied_funded_lane'),
                                      ('127.0.0.1','address_denied'),('169.254.169.254','address_denied'),('10.0.0.1','address_denied'),('[::1]','address_denied')])
 def test_refused(tmp_path,host,why):
-    p=_proxy(tmp_path)
-    try:
+    with _proxy(tmp_path) as p:
         c,reply=_connect(p,host);c.close()
         assert '403' in reply and why in reply
-    finally:p.stop()
 
 
 def test_suffix_is_not_substring():
@@ -64,12 +61,10 @@ def test_equivalent_host_spellings_share_rate_budget(tmp_path):
 
 
 def test_wrong_peer_refused_before_any_read(tmp_path):
-    p=_proxy(tmp_path,peer_uid=os.getuid()+1)
-    try:
+    with _proxy(tmp_path,peer_uid=os.getuid()+1) as p:
         try:reply=_connect(p,'example.com')[1]
         except ConnectionError:reply=''   # closed with our request unread: a reset is the same refusal
         assert reply==''
-    finally:p.stop()
 
 
 def test_rate_cap_and_harness_allowlist(tmp_path):
@@ -88,13 +83,10 @@ def test_tunnel_pins_the_resolved_address_and_logs_host_only(tmp_path,monkeypatc
     target=netguard.Target('x.test',443,True,'/',socket.AF_INET,srv.getsockname())
     calls=[]
     monkeypatch.setattr(netguard,'resolve',lambda url:(calls.append(url),target)[1])
-    p=_proxy(tmp_path)
-    try:
+    with _proxy(tmp_path) as p:
         c,reply=_connect(p,'x.test')
         assert '200' in reply
         c.sendall(_hello('x.test'));assert c.recv(4096)[:1]==b'\x16';c.close()
-    finally:p.stop()
-    import time
     for _ in range(50):
         if (tmp_path/'log').exists() and (tmp_path/'log').read_text().endswith('\n'):break   # the file exists before its line lands
         time.sleep(.05)
@@ -146,12 +138,10 @@ def _read(t):
 
 def test_mediated_request_forwarded_and_path_not_logged(tmp_path,monkeypatch):
     seen=_fake_upstream(monkeypatch,b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi')
-    p=_proxy(tmp_path,ca=_ca(tmp_path))
-    try:
+    with _proxy(tmp_path,ca=_ca(tmp_path)) as p:
         t=_tls(p,tmp_path,'site.test','site.test')
         t.sendall(b'GET /secret HTTP/1.1\r\nHost: site.test\r\nConnection: keep-alive\r\n\r\n')
         assert _read(t).endswith(b'hi');t.close()
-    finally:p.stop()
     assert seen[0].startswith(b'GET /secret HTTP/1.1') and b'Connection: close' in seen[0] and b'keep-alive' not in seen[0]
     for _ in range(50):
         if (tmp_path/'log').exists():break
@@ -162,12 +152,10 @@ def test_mediated_request_forwarded_and_path_not_logged(tmp_path,monkeypatch):
 def test_origin_response_has_a_byte_bound(tmp_path,monkeypatch):
     monkeypatch.setattr(E,'MAX_BODY',128)
     _fake_upstream(monkeypatch,b'HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n'+b'x'*1024)
-    p=_proxy(tmp_path,ca=_ca(tmp_path))
-    try:
+    with _proxy(tmp_path,ca=_ca(tmp_path)) as p:
         t=_tls(p,tmp_path,'site.test','site.test')
         t.sendall(b'GET / HTTP/1.1\r\nHost: site.test\r\n\r\n')
         out=_read(t);t.close()
-    finally:p.stop()
     assert len(out)<=128
     assert 'response_too_large' in (tmp_path/'log').read_text()
 
@@ -177,15 +165,13 @@ def test_funded_sni_on_an_allowed_connect_is_refused(tmp_path,monkeypatch):
     dials=[]
     monkeypatch.setattr(netguard,'resolve',lambda url:netguard.Target('site.test',443,True,'/',socket.AF_INET,('127.0.0.1',1)))
     monkeypatch.setattr(netguard,'connect',lambda t,d:dials.append(t))
-    p=_proxy(tmp_path,ca=_ca(tmp_path))
-    try:
+    with _proxy(tmp_path,ca=_ca(tmp_path)) as p:
         c,reply=_connect(p,'site.test');assert '200' in reply
         ctx=ssl.create_default_context(cafile=str(tmp_path/'ca/ca.pem'));ctx.check_hostname=False
         try:
             t=ctx.wrap_socket(c,server_hostname='api.jup.ag')
             t.sendall(b'GET / HTTP/1.1\r\nHost: site.test\r\n\r\n');_read(t)
         except (ssl.SSLError,OSError):pass
-    finally:p.stop()
     assert not dials
 
 
@@ -203,19 +189,15 @@ def test_request_refused_before_any_dial(tmp_path,monkeypatch,request_bytes):
     target=netguard.Target('site.test',443,True,'/',socket.AF_INET,('127.0.0.1',1))
     monkeypatch.setattr(netguard,'resolve',lambda url:target)
     dials=[];monkeypatch.setattr(netguard,'connect',lambda t,d:dials.append(t))
-    p=_proxy(tmp_path,ca=_ca(tmp_path))
-    try:
+    with _proxy(tmp_path,ca=_ca(tmp_path)) as p:
         t=_tls(p,tmp_path,'site.test','site.test')
         t.sendall(request_bytes);assert b'403' in _read(t);t.close()
-    finally:p.stop()
     assert not dials
 
 
 def test_ip_literal_refused_in_tool_mode(tmp_path):
-    p=_proxy(tmp_path,ca=_ca(tmp_path))
-    try:
+    with _proxy(tmp_path,ca=_ca(tmp_path)) as p:
         c,reply=_connect(p,'8.8.8.8');c.close();assert 'denied_ip_literal' in reply
-    finally:p.stop()
 
 
 def test_each_request_counts_against_the_cap():
@@ -243,11 +225,9 @@ def test_harness_sni_parser_on_a_real_client_hello():
 
 def test_harness_refuses_wrong_sni(tmp_path,monkeypatch):
     seen=_fake_upstream(monkeypatch,b'x')
-    p=_proxy(tmp_path,allow=frozenset({'test'}))
-    try:
+    with _proxy(tmp_path,allow=frozenset({'test'})) as p:
         c,reply=_connect(p,'site.test');assert '200' in reply
         c.sendall(_hello('api.jup.ag'));assert b'denied_sni_mismatch' in c.recv(4096);c.close()
-    finally:p.stop()
     assert seen==[]
 
 
@@ -271,23 +251,21 @@ def test_a_wide_exception_refuses_to_load(tmp_path,bad):
 
 @pytest.mark.parametrize('method',[b'GET',b'HEAD'])
 def test_docs_get_and_head_pass(tmp_path,monkeypatch,method):
-    _,seen,p=_docs_proxy(tmp_path,monkeypatch)
-    try:
+    _,seen,proxy=_docs_proxy(tmp_path,monkeypatch)
+    with proxy as p:
         t=_tls(p,tmp_path,'docs.vendor.test','docs.vendor.test')
         t.sendall(method+b' /guide HTTP/1.1\r\nHost: docs.vendor.test\r\n\r\n')
         assert b'200 OK' in _read(t);t.close()
-    finally:p.stop()
     assert seen[0].startswith(method+b' /guide')
 
 
 def test_docs_request_forwards_only_plain_read_headers(tmp_path,monkeypatch):
     """A credential can ride in any header, so the read-only exception forwards a fixed list and drops the rest."""
-    _,seen,p=_docs_proxy(tmp_path,monkeypatch)
-    try:
+    _,seen,proxy=_docs_proxy(tmp_path,monkeypatch)
+    with proxy as p:
         t=_tls(p,tmp_path,'docs.vendor.test','docs.vendor.test')
         t.sendall(b'GET /guide?page=2 HTTP/1.1\r\nHost: docs.vendor.test\r\nAccept: text/html\r\nX-Api-Key: k-123\r\nProxy-Authorization: Basic abc\r\nX-Session-Token: s-456\r\nReferer: https://elsewhere.test/secret\r\nUser-Agent: seat\r\n\r\n')
         assert b'200 OK' in _read(t);t.close()
-    finally:p.stop()
     sent=seen[0].lower()
     assert sent.startswith(b'get /guide?page=2') and b'accept: text/html' in sent and b'user-agent: seat' in sent and b'host: docs.vendor.test' in sent
     for leaked in (b'x-api-key',b'k-123',b'proxy-authorization',b'x-session-token',b's-456',b'referer',b'elsewhere'):
@@ -304,25 +282,20 @@ def test_docs_writes_and_credentials_never_dial(tmp_path,monkeypatch,request_byt
     target=netguard.Target('docs.vendor.test',443,True,'/',socket.AF_INET,('127.0.0.1',1))
     monkeypatch.setattr(netguard,'resolve',lambda url:target)
     dials=[];monkeypatch.setattr(netguard,'connect',lambda t,d:dials.append(t))
-    p=_proxy(tmp_path,ca=_ca(tmp_path),deny=frozenset({'vendor.test'}),read_only_hosts=DOCS)
-    try:
+    with _proxy(tmp_path,ca=_ca(tmp_path),deny=frozenset({'vendor.test'}),read_only_hosts=DOCS) as p:
         t=_tls(p,tmp_path,'docs.vendor.test','docs.vendor.test')
         t.sendall(request_bytes);assert b'403' in _read(t);t.close()
-    finally:p.stop()
     assert not dials
 
 
 @pytest.mark.parametrize('host',['vendor.test','api.vendor.test','a.docs.vendor.test','docs.vendor.test.evil.vendor.test','frontend-api.vendor.test','billing.example','api.billing.example','pay.api.billing.example'])
 def test_every_other_host_stays_denied(tmp_path,host):
-    p=_proxy(tmp_path,ca=_ca(tmp_path),deny=E.load_denylist(DENY)[0],read_only_hosts=E.load_read_only_hosts(DENY))
-    try:assert p.decide(host)=='denied_funded_lane'   # a redirect is a new CONNECT, so it lands here too
-    finally:p.stop()
+    with _proxy(tmp_path,ca=_ca(tmp_path),deny=E.load_denylist(DENY)[0],read_only_hosts=E.load_read_only_hosts(DENY)) as p:
+        assert p.decide(host)=='denied_funded_lane'   # a redirect is a new CONNECT, so it lands here too
 
 
 def test_a_funded_docs_host_and_the_harness_proxy_get_no_exception(tmp_path):
-    p=_proxy(tmp_path,ca=_ca(tmp_path),deny=frozenset({'vendor.test','docs.vendor.test'}),read_only_hosts=DOCS)
-    try:assert p.decide('docs.vendor.test')=='denied_funded_lane'
-    finally:p.stop()
-    m=_proxy(tmp_path,deny=frozenset({'vendor.test'}),allow=frozenset({'docs.vendor.test'}),read_only_hosts=DOCS)
-    try:assert m.decide('docs.vendor.test')=='denied_funded_lane'
-    finally:m.stop()
+    with _proxy(tmp_path,ca=_ca(tmp_path),deny=frozenset({'vendor.test','docs.vendor.test'}),read_only_hosts=DOCS) as p:
+        assert p.decide('docs.vendor.test')=='denied_funded_lane'
+    with _proxy(tmp_path,deny=frozenset({'vendor.test'}),allow=frozenset({'docs.vendor.test'}),read_only_hosts=DOCS) as m:
+        assert m.decide('docs.vendor.test')=='denied_funded_lane'

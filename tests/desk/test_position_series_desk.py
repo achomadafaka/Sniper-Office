@@ -1,7 +1,7 @@
 import json
-import sqlite3
 from contextlib import closing
 
+from test_desk_plugin import floor_get
 from sniper_office.desk import filler as FL, position_series as DPS
 
 POL = dict(sl_pct=30., tp_pct=100., trail_pct=20., catastrophe_pct=50., max_hold_s=3600)
@@ -33,10 +33,7 @@ def test_unknown_ids_and_missing_ledgers_read_unknown(tmp_path):
 
 
 def test_the_route_validates_ids_and_picks_the_ledger_by_namespace(tmp_path):
-    from floor import routes
-    cfg = dict(office_db=str(tmp_path / 'office.db'), ledgers=[ledger(tmp_path / 'l.db')], host='127.0.0.1')
-    gets, _ = routes.routes(cfg, routes.databases(cfg))
-    read = gets['/api/office/position_series']
+    read = floor_get(tmp_path, '/api/office/position_series', ledgers=[ledger(tmp_path / 'l.db')])
     assert read({'pos_id': ['a']}, 170)['kind'] == 'paper'
     assert read({'pos_id': ['pos_abc']}, 170) == dict(state='unknown', reason='markets_ledger_missing')
     for bad in ([], ['x' * 200], ["a' OR 1=1"], ['a', 'b']):
@@ -47,7 +44,5 @@ def test_coin_candles_start_at_the_fill_and_say_why_and_a_bad_timeframe_is_refus
     s = DPS.coin([ledger(tmp_path / 'l.db')], 'a', now=170, tf=60)
     assert s['tf_s'] == 60 and s['candles'][0]['t'] == 60 and s['pre_entry'] == dict(state='unavailable', reason='no_stored_price_before_the_fill')
     assert DPS.coin([ledger(tmp_path / 'm.db')], 'a', now=170, tf=7)['reason'] == 'tf_invalid'
-    from floor import routes
-    cfg = dict(office_db=str(tmp_path / 'office.db'), ledgers=[str(tmp_path / 'l.db')], host='127.0.0.1')
-    read = routes.routes(cfg, routes.databases(cfg))[0]['/api/office/position_series']
+    read = floor_get(tmp_path, '/api/office/position_series', ledgers=[str(tmp_path / 'l.db')])
     assert read({'pos_id': ['a'], 'tf': ['60']}, 170)['tf_s'] == 60 and read({'pos_id': ['a'], 'tf': ['x']}, 170)['reason'] == 'tf_invalid'

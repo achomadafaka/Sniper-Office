@@ -7,6 +7,7 @@ from sniper_office.markets import common as C
 
 NOW = 1_800_000_000.0
 COND, YES, NO = '0xcond1', 'tokyes', 'tokno'
+PLAN = dict(thesis='the data says so', disproof='the data reverses', exit_plan='sell at target or stop')
 
 
 class Fake:

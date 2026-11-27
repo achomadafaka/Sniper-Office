@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from sniper_office import egress_proxy as P,model_proxy as M,netguard,quota_measurement as Q
+from sniper_office import model_proxy as M,netguard,quota_measurement as Q
 
 SECRET='real.SECRET.token'
 
@@ -138,14 +138,7 @@ def test_direct_request_is_what_host_accounting_and_guard_read(seat):
 
 def test_body_after_a_head_that_arrived_alone(seat):
     make,_db,_=seat;proxy,up=make(b'HTTP/1.1 200 OK\r\n\r\n')
-    class Split:
-        def __init__(self,sock):self.sock=sock;self.n=0
-        def __getattr__(self,name):return getattr(self.sock,name)
-        def recv(self,size):
-            self.n+=1
-            return b'HTTP/1.1 200 OK\r\n\r\n' if self.n==1 else b'data: late\n\n' if self.n==2 else b''
-    inner=proxy.connect
-    proxy.connect=lambda t,d:Split(inner(t,d))
+    scripted(proxy,[b'HTTP/1.1 200 OK\r\n\r\n',b'data: late\n\n'])
     error,out=run(proxy,post());up.thread.join()
     assert error is None and b'data: late' in out
 

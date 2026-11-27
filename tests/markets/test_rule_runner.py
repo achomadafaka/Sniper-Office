@@ -1,9 +1,24 @@
+import json
 from dataclasses import replace
 
 import pytest
 
+from conftest import put_perp, put_stock
+from sniper_office.markets import books as B
 from sniper_office.markets import rule_runner as R
 from sniper_office.markets import rule_signals as S
+
+SID = 'catalog-v1-perps-funding-3600-long'
+
+
+def rules_cfg(tmp, base=(), coins=('BTC',), symbols=()):
+    return dict(base, enabled=True, coins=list(coins), symbols=list(symbols), markets_db=str(tmp / 'feed.db'), ledger_db=str(tmp / 'ledger.db'))
+
+
+def seed_hours(feed, end, funding=-.00005):
+    for hour in range(15):
+        for minute in (0, 20, 59):
+            put_perp(feed, mid=100 + hour * .2 + minute / 60, funding=funding, at=end - (15-hour)*3600 + minute*60)
 
 
 @pytest.mark.parametrize('family,positive,negative', [
@@ -37,20 +52,10 @@ def test_sampled_bars_exclude_future_and_forming_samples():
 
 
 def test_service_fills_current_quote_and_respects_rails(dbs):
-    import json
-    from conftest import put_perp
-    from sniper_office.markets import books as B
-
     feed, led, tmp = dbs
     end = 1800000000 // 3600 * 3600
-    sid = 'catalog-v1-perps-funding-3600-long'
-    cfg = dict(R.DEFAULTS, enabled=True, coins=['BTC'], symbols=[],
-               markets_db=str(tmp / 'feed.db'), ledger_db=str(tmp / 'ledger.db'))
-    funding = -.00005
-    for hour in range(15):
-        for minute in (0, 20, 59):
-            put_perp(feed, mid=100 + hour * .2 + minute / 60, funding=funding,
-                     at=end - (15-hour)*3600 + minute*60)
+    sid, cfg, funding = SID, rules_cfg(tmp, R.DEFAULTS), -.00005
+    seed_hours(feed, end)
     put_perp(feed, mid=104, funding=funding, at=end+1)
     assert json.loads(R.tick(cfg, end+1))['strategies'][sid] == {'filled': 1}
     pos = led.execute("SELECT * FROM bk_positions WHERE strategy_id=? AND book_id='perps-rules'", (sid,)).fetchone()
@@ -106,13 +111,10 @@ def test_target_must_exceed_three_round_trips():
 
 
 def test_stock_opening_range_fills_only_after_closed_trigger(dbs):
-    import json
-    from conftest import put_stock
-
     feed, led, tmp = dbs
     sid = 'catalog-v1-stocks-opening_range-300-long'
     start = 1800000000
-    cfg = dict(enabled=True, coins=[], symbols=['SPY'], markets_db=str(tmp / 'feed.db'), ledger_db=str(tmp / 'ledger.db'))
+    cfg = rules_cfg(tmp, coins=(), symbols=('SPY',))
     def sample(at, price):
         put_stock(feed, sym='SPY', price=price, at=at, start=start, end=start+23400)
     for bar in range(16):
@@ -128,7 +130,6 @@ def test_stock_opening_range_fills_only_after_closed_trigger(dbs):
 
 
 def test_formation_excludes_future_and_funding_after_the_signal(dbs):
-    from conftest import put_perp
     feed, _, _ = dbs
     for at, funding in ((3540, -.00005), (3601, .00007)):
         put_perp(feed, at=at, funding=funding)
@@ -143,7 +144,6 @@ def test_rules_capacity_override_is_book_and_owner_scoped(dbs):
     led.execute("UPDATE bk_strategies SET status='retired', kill_criterion='old' WHERE strategy_id=?", (sid,))
     R.seed(led, 1001)
     assert tuple(led.execute('SELECT status,kill_criterion FROM bk_strategies WHERE strategy_id=?', (sid,)).fetchone()) == ('retired', S.KILL)
-    B = R.B
     base = B.policy()
     for lane, book_id in S.BOOKS.items():
         rules_book = B.book(led, book_id, lane)
@@ -154,17 +154,10 @@ def test_rules_capacity_override_is_book_and_owner_scoped(dbs):
 
 
 def test_perps_current_closed_bar_outlives_fill_quote_window(dbs):
-    import json
-    from conftest import put_perp
-
     feed, _, tmp = dbs
     end = 1800000000
-    sid = 'catalog-v1-perps-funding-3600-long'
-    cfg = dict(enabled=True, coins=['BTC'], symbols=[], markets_db=str(tmp / 'feed.db'), ledger_db=str(tmp / 'ledger.db'))
-    for hour in range(15):
-        for minute in (0, 20, 59):
-            put_perp(feed, mid=100 + hour * .2 + minute / 60, funding=-.00005,
-                     at=end - (15-hour)*3600 + minute*60)
+    sid, cfg = SID, rules_cfg(tmp)
+    seed_hours(feed, end)
     put_perp(feed, mid=104, funding=-.00005, at=end+140)
     row = json.loads(R.tick(cfg, end+150))['strategies'][sid]
     assert row == {'filled': 1}
@@ -174,26 +167,18 @@ def test_perps_current_closed_bar_outlives_fill_quote_window(dbs):
 
 
 def test_each_tick_persists_every_rules_outcome_for_the_floor(dbs):
-    import json
     feed, led, tmp = dbs
-    cfg = dict(R.DEFAULTS, enabled=True, coins=['BTC'], symbols=[], markets_db=str(tmp / 'feed.db'), ledger_db=str(tmp / 'ledger.db'))
+    cfg = rules_cfg(tmp, R.DEFAULTS)
     out = json.loads(R.tick(cfg, 1800000000))
     rows = dict((sid, (at, json.loads(o))) for sid, at, o in led.execute('SELECT strategy_id,at,outcome_json FROM bk_rule_state'))
     assert set(rows) == set(out['strategies']) == set(S.CATALOG) and all(at == 1800000000 and o == out['strategies'][sid] for sid, (at, o) in rows.items())
 
 
 def test_no_entry_against_an_open_opposite_position(dbs):
-    import json
-    from conftest import put_perp
-
     feed, led, tmp = dbs
     end = 1800000000 // 3600 * 3600
-    sid = 'catalog-v1-perps-funding-3600-long'
-    cfg = dict(R.DEFAULTS, enabled=True, coins=['BTC'], symbols=[],
-               markets_db=str(tmp / 'feed.db'), ledger_db=str(tmp / 'ledger.db'))
-    for hour in range(15):
-        for minute in (0, 20, 59):
-            put_perp(feed, mid=100 + hour * .2 + minute / 60, funding=-.00005, at=end - (15-hour)*3600 + minute*60)
+    sid, cfg = SID, rules_cfg(tmp, R.DEFAULTS)
+    seed_hours(feed, end)
     put_perp(feed, mid=104, funding=-.00005, at=end+1)
     assert json.loads(R.tick(cfg, end+1))['strategies'][sid] == {'filled': 1}
     # Same coin now held short by another strategy: the long must not open beside it.

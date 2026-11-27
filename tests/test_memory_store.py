@@ -1,5 +1,4 @@
 """Task 11 adapter: the memory core over the Office store (memory_entries + memory_snapshots + FTS5). entry_id = row_hash; known_at is the trusted writer clock; filters run BEFORE ranking in SQL."""
-import json
 import re
 
 import pytest
@@ -7,16 +6,9 @@ import pytest
 from sniper_office import memory as M
 from sniper_office import memory_store as MS
 from sniper_office import store as S
+from test_memory import Clock
 
 CAND = {"subject": "C9", "creator": "W9", "minute": 500}
-
-
-class Clock:
-    def __init__(self, t):
-        self.t = t
-
-    def __call__(self):
-        return self.t
 
 
 @pytest.fixture

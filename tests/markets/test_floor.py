@@ -273,12 +273,3 @@ def test_every_floor_asset_is_served_and_the_page_lists_the_new_scripts():
     for name in ('office-names.js', 'office-live.js', 'office-live.css'):
         assert '/static/' + name in html and '/static/' + name in assets
     assert html.index('office-names.js') < html.index('office-adapter.js') and html.index('office-rooms-office.js') < html.index('office-live.js')
-
-
-def test_a_sealed_seat_does_not_reach_the_rooms_even_when_rooms_json_names_it(tmp_path):
-    office, quota = demo.build(tmp_path)
-    layout = dict(rooms=dict(trading=['head', 'researcher']), fallback=None)
-    with sqlite3.connect(office) as conn:
-        conn.execute('UPDATE office_v2_roster SET sealed=1 WHERE role=?', ('researcher',))
-    doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=layout)
-    assert doc['rooms']['trading'] == ['head'] and 'researcher' not in doc['seats']

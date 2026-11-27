@@ -1,9 +1,5 @@
 """The seat floor's routes: a project's floor directory served by exact allowlist, and the one read the page makes."""
-import http.client
-import importlib.util
 import json
-from pathlib import Path
-import threading
 
 import pytest
 
@@ -11,8 +7,8 @@ import sqlite3
 
 from sniper_office import ui as U, views as V
 
-_spec = importlib.util.spec_from_file_location('ui_demo_data', Path(__file__).resolve().parents[1] / 'examples/ui_demo_data.py')
-demo = importlib.util.module_from_spec(_spec);_spec.loader.exec_module(demo)
+from examples import ui_demo_data as demo
+from test_ui_server import call, serving
 TOKEN = 't' * 32
 
 
@@ -25,17 +21,7 @@ def server(tmp_path, monkeypatch):
     (floor / 'static' / 'link.js').symlink_to(tmp_path / 'secret.js')
     monkeypatch.setattr(U.time, 'time', lambda: demo.NOW)
     cfg = dict(office_db=str(office), quota_db=str(quota), clock_file=None, floor_dir=str(floor), host='127.0.0.1', port=0, token=TOKEN, verbose=False, panels={})
-    httpd = U.ThreadingHTTPServer(('127.0.0.1', 0), None);cfg['port'] = httpd.server_address[1];httpd.RequestHandlerClass = U.make_handler(cfg)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield cfg
-    httpd.shutdown();httpd.server_close()
-
-
-def call(cfg, method, path, body=None, headers=None):
-    conn = http.client.HTTPConnection('127.0.0.1', cfg['port'], timeout=5)
-    conn.request(method, path, body=body, headers=dict(headers or {}))
-    r = conn.getresponse();raw = r.read();conn.close()
-    return r.status, dict(r.getheaders()), raw
+    with serving(cfg):yield cfg
 
 
 def test_the_floor_is_at_root_the_operator_page_at_operator_and_only_listed_files_are_served(server):
@@ -113,14 +99,11 @@ def _sourced_server(tmp_path, monkeypatch):
         conn.execute('CREATE TABLE t(a)');conn.execute('INSERT INTO t VALUES(1)')
     monkeypatch.setattr(U.time, 'time', lambda: demo.NOW)
     cfg = dict(office_db=str(office), quota_db=str(quota), clock_file=None, floor_dir=str(floor), host='127.0.0.1', port=0, token=None, verbose=False, panels={}, ledgers=[str(ledger)])
-    httpd = U.ThreadingHTTPServer(('127.0.0.1', 0), None);cfg['port'] = httpd.server_address[1];httpd.RequestHandlerClass = U.make_handler(cfg)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    return cfg, httpd
+    return serving(cfg)
 
 
 def test_the_floors_own_queries_ride_with_the_page_read_and_run_by_name_with_bound_values(tmp_path, monkeypatch):
-    cfg, httpd = _sourced_server(tmp_path, monkeypatch)
-    try:
+    with _sourced_server(tmp_path, monkeypatch) as cfg:
         doc = json.loads(call(cfg, 'GET', '/api/office/newsroom')[2])['sources']
         assert [r['price'] for r in doc['every_mark']['rows']] == [2., 9., 3.] and doc['every_mark']['rows'][0]['_source'] == 'ledger'
         assert doc['roster']['rows'][0]['n'] == len(demo.SEATS)
@@ -130,8 +113,6 @@ def test_the_floors_own_queries_ride_with_the_page_read_and_run_by_name_with_bou
         assert status == 200 and [r['price'] for r in json.loads(raw)['rows']] == [3.]      # the variant the database accepts is the one that runs
         for bad in ('name=nope', 'name=every_mark', 'name=newer&order=a', 'name=newer&order=a&after=x', 'name=newer&order=a&after=nan', 'name=newer&order=&after=1'):
             assert call(cfg, 'GET', '/api/office/query?' + bad)[0] == 400, bad
-    finally:
-        httpd.shutdown();httpd.server_close()
 
 
 def test_a_query_file_that_could_write_or_is_malformed_is_refused(tmp_path):
@@ -182,35 +163,26 @@ def routes_server(tmp_path, monkeypatch, with_routes=True, token=TOKEN, archive=
         (floor / 'sources.json').write_text(json.dumps(dict(queries=dict(archived=dict(db='archive', sql='SELECT 1 AS one'), missing=dict(db='spare', sql='SELECT 1 AS one')))))
     monkeypatch.setattr(U.time, 'time', lambda: demo.NOW)
     cfg = dict(office_db=str(office), quota_db=str(quota), clock_file=None, floor_dir=str(floor), host='127.0.0.1', port=0, token=token, verbose=False, panels={}, databases=dict(archive=archive) if archive else {})
-    httpd = U.ThreadingHTTPServer(('127.0.0.1', 0), None);cfg['port'] = httpd.server_address[1];httpd.RequestHandlerClass = U.make_handler(cfg)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    return cfg, httpd
+    return serving(cfg)
 
 
 def test_the_floor_folder_may_add_read_routes_and_named_databases(tmp_path, monkeypatch):
     archive = tmp_path / 'archive.db'
     with sqlite3.connect(archive) as conn:
         conn.execute('CREATE TABLE t(x)')
-    cfg, httpd = routes_server(tmp_path, monkeypatch, archive=str(archive))
-    try:
+    with routes_server(tmp_path, monkeypatch, archive=str(archive)) as cfg:
         status, _, raw = call(cfg, 'GET', '/api/office/hello?who=you')
         assert status == 200 and json.loads(raw) == dict(hello='you', now=demo.NOW, archive=str(archive))
         sources = json.loads(call(cfg, 'GET', '/api/office/newsroom')[2])['sources']
         assert sources['archived'] == dict(state='known', rows=[dict(one=1, _source='archive')])       # a named database is read at the path it was given
         assert sources['missing'] == dict(state='unknown', rows=[], reason='no_database')                # a name with no path is unknown, never an empty success
-    finally:
-        httpd.shutdown();httpd.server_close()
 
 
 def test_a_floor_without_routes_has_none_and_a_write_route_needs_the_token_the_keys_and_sane_values(tmp_path, monkeypatch):
-    cfg, httpd = routes_server(tmp_path, monkeypatch, with_routes=False)
-    try:
+    with routes_server(tmp_path, monkeypatch, with_routes=False) as cfg:
         assert call(cfg, 'GET', '/api/office/hello')[0] == 404 and call(cfg, 'POST', '/api/office/act', '{"n":1}', {'Content-Type': 'application/json', 'Origin': 'http://127.0.0.1:%d' % cfg['port'], 'X-Office-Token': TOKEN})[0] == 400
-    finally:
-        httpd.shutdown();httpd.server_close()
     tmp = tmp_path / 'two';tmp.mkdir()
-    cfg, httpd = routes_server(tmp, monkeypatch)
-    try:
+    with routes_server(tmp, monkeypatch) as cfg:
         def act(body, token=TOKEN):
             raw = json.dumps(body)
             return call(cfg, 'POST', '/api/office/act', raw, {'Content-Type': 'application/json', 'Origin': 'http://127.0.0.1:%d' % cfg['port'], 'X-Office-Token': token, 'Content-Length': str(len(raw))})
@@ -218,14 +190,9 @@ def test_a_floor_without_routes_has_none_and_a_write_route_needs_the_token_the_k
         assert act(dict(n=1, extra=2))[0] == 400 and act(dict())[0] == 400 and act(dict(n='one'))[0] == 400
         status, _, raw = act(dict(n=1))
         assert status == 200 and json.loads(raw) == dict(state='done', n=2)
-    finally:
-        httpd.shutdown();httpd.server_close()
     tmp = tmp_path / 'three';tmp.mkdir()
-    cfg, httpd = routes_server(tmp, monkeypatch, token=None)
-    try:
+    with routes_server(tmp, monkeypatch, token=None) as cfg:
         assert call(cfg, 'POST', '/api/office/act', '{"n":1}', {'Content-Type': 'application/json'})[0] == 403       # read-only page: no write route works
-    finally:
-        httpd.shutdown();httpd.server_close()
 
 
 def test_only_registered_database_names_are_queryable_and_a_bad_flag_is_refused():

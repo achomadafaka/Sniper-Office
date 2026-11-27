@@ -1,19 +1,24 @@
 """A quiet seat's mail and activity reach the floor even when a chatty seat floods the newest window; Hermes token fragments don't become the seat's thought."""
-import importlib.util
 from pathlib import Path
+import sqlite3
+
+import pytest
 
 from sniper_office import seat_events as E, views as V
 
-_spec = importlib.util.spec_from_file_location('ui_demo_data', Path(__file__).resolve().parents[1] / 'examples/ui_demo_data.py')
-demo = importlib.util.module_from_spec(_spec);_spec.loader.exec_module(demo)
+from examples import ui_demo_data as demo
 HEAD, RESEARCHER, REVIEWER = (s[0] for s in demo.SEATS[:3])
 LAYOUT = dict(rooms=dict(decision=['head'], research=['researcher', 'reviewer']), fallback=None)
 
 
-def test_head_mail_survives_a_flood_of_newer_mail_and_events(tmp_path):
+@pytest.fixture
+def floor(tmp_path):
     office, quota = demo.build(tmp_path)
-    import sqlite3
-    conn = sqlite3.connect(office, isolation_level=None)
+    return office, quota, sqlite3.connect(office, isolation_level=None)
+
+
+def test_head_mail_survives_a_flood_of_newer_mail_and_events(floor):
+    office, quota, conn = floor
     for i in range(400):        # reviewer floods researcher after Head's direction
         E.seat_dm(conn, from_actor=REVIEWER, from_generation=1, from_incarnation=2, to_actor_id=RESEARCHER, text='flood %d' % i, now=demo.NOW - 100 + i * 0.1)
         E.record_event(conn, epoch_id='first-run', actor_id=REVIEWER, generation=1, incarnation=2, at=demo.NOW - 100 + i * 0.1, kind='tool_call', text='web_search', refs=dict(tool='web_search'))
@@ -23,10 +28,8 @@ def test_head_mail_survives_a_flood_of_newer_mail_and_events(tmp_path):
     assert len(doc['mail']) <= V.MAIL
 
 
-def test_streamed_thought_fragments_are_joined_into_one_line(tmp_path):
-    office, quota = demo.build(tmp_path)
-    import sqlite3
-    conn = sqlite3.connect(office, isolation_level=None)
+def test_streamed_thought_fragments_are_joined_into_one_line(floor):
+    office, quota, conn = floor
     for i, t in enumerate(('.', ' arrives', ' mail')):
         E.record_event(conn, epoch_id='first-run', actor_id=HEAD, generation=1, incarnation=2, at=demo.NOW - 50 + i, kind='thought', text=t)
     doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=LAYOUT)
@@ -39,10 +42,8 @@ def test_per_seat_keeps_each_seats_newest_then_fills_to_the_cap():
     assert len(out) == 10 and out[-1]['seat'] == 'quiet' and [e['seat'] for e in out].count('loud') == 9
 
 
-def test_one_text_sent_to_several_seats_is_one_mail_row_naming_every_recipient(tmp_path):
-    office, quota = demo.build(tmp_path)
-    import sqlite3
-    conn = sqlite3.connect(office, isolation_level=None)
+def test_one_text_sent_to_several_seats_is_one_mail_row_naming_every_recipient(floor):
+    office, quota, conn = floor
     for to, at in ((RESEARCHER, demo.NOW - 40), (REVIEWER, demo.NOW - 39)):
         E.seat_dm(conn, from_actor=HEAD, from_generation=1, from_incarnation=2, to_actor_id=to, text='Check the filing. Then report back.', now=at)
     doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=LAYOUT)
@@ -70,10 +71,8 @@ def _markets_ledger(path):
     return str(path)
 
 
-def test_desk_now_gives_each_active_seat_its_target_last_product_evidence_and_today(tmp_path):
-    office, quota = demo.build(tmp_path)
-    import sqlite3
-    conn = sqlite3.connect(office, isolation_level=None)
+def test_desk_now_gives_each_active_seat_its_target_last_product_evidence_and_today(floor, tmp_path):
+    office, quota, conn = floor
     E.seat_dm(conn, from_actor=HEAD, from_generation=1, from_incarnation=2, to_actor_id=RESEARCHER, text='TARGET researcher: 1 perps strategy by 18:00 UTC\nWhy: perps has none.', now=demo.NOW - 90)
     E.seat_dm(conn, from_actor=HEAD, from_generation=1, from_incarnation=2, to_actor_id=RESEARCHER, text='Also check the filing.', now=demo.NOW - 30)
     layout = dict(rooms=dict(decision=['head'], research=['researcher'], control=['reviewer']), fallback=None)
@@ -96,10 +95,8 @@ def test_desk_now_says_unknown_not_zero_when_the_markets_ledger_is_missing(tmp_p
     assert r['last_output'] is None and r['today']['outputs'] is None and r['today']['by_kind'] is None and doc['desk_now']['coverage']['markets_ledger'] == 'unavailable'
 
 
-def test_a_target_from_an_earlier_utc_day_is_not_carried(tmp_path):
-    office, quota = demo.build(tmp_path)
-    import sqlite3
-    conn = sqlite3.connect(office, isolation_level=None)
+def test_a_target_from_an_earlier_utc_day_is_not_carried(floor):
+    office, quota, conn = floor
     day = demo.NOW - demo.NOW % 86400
     E.seat_dm(conn, from_actor=HEAD, from_generation=1, from_incarnation=2, to_actor_id=RESEARCHER, text='TARGET researcher: 3 briefs by 09:00 UTC', now=day - 60)
     doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=LAYOUT)
@@ -107,10 +104,8 @@ def test_a_target_from_an_earlier_utc_day_is_not_carried(tmp_path):
     assert r['assignment'] is not None and r['assignment']['target'] is None      # yesterday's TARGET mail is not today's target
 
 
-def test_a_prose_target_to_one_seat_counts_and_an_idle_seat_says_idle(tmp_path):
-    office, quota = demo.build(tmp_path)
-    import sqlite3
-    conn = sqlite3.connect(office, isolation_level=None)
+def test_a_prose_target_to_one_seat_counts_and_an_idle_seat_says_idle(floor):
+    office, quota, conn = floor
     E.seat_dm(conn, from_actor=HEAD, from_generation=1, from_incarnation=2, to_actor_id=RESEARCHER,
               text="Today's target is 1 registration-ready strategy for rates by 23:59 UTC, November 26. Mail it to its owner.", now=demo.NOW - 20)
     doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=LAYOUT)
@@ -119,10 +114,8 @@ def test_a_prose_target_to_one_seat_counts_and_an_idle_seat_says_idle(tmp_path):
     assert all(r['status'] in ('working', 'sleeping', 'parked', 'idle') for r in rows.values())
 
 
-def test_desk_now_reads_activity_evidence_and_thought_across_sessions(tmp_path):
-    office, quota = demo.build(tmp_path)
-    import sqlite3
-    conn = sqlite3.connect(office, isolation_level=None)
+def test_desk_now_reads_activity_evidence_and_thought_across_sessions(floor):
+    office, quota, conn = floor
     # the researcher's newest work happened in an older session (incarnation 1); the roster says incarnation 2
     E.record_event(conn, epoch_id='first-run', actor_id=RESEARCHER, generation=1, incarnation=1, at=demo.NOW - 45, kind='lifecycle', text='wake_start', refs=dict(type='mail', wake_id='w-old'))
     for i, t in enumerate((', saved the notes and ended', ' the wake. Next I check the filing.', ' Then I', ' mail')):
@@ -141,10 +134,8 @@ def test_complete_sentences_drops_a_leading_and_a_trailing_fragment():
     assert V._sentences('All done.') == 'All done.' and V._sentences('no stop at all') == 'no stop at all' and V._sentences('') is None
 
 
-def test_desk_now_carries_the_newest_workspace_notebook_and_pins(tmp_path):
-    office, quota = demo.build(tmp_path)
-    import sqlite3
-    conn = sqlite3.connect(office, isolation_level=None)
+def test_desk_now_carries_the_newest_workspace_notebook_and_pins(floor):
+    office, quota, conn = floor
     E.record_event(conn, epoch_id='first-run', actor_id=RESEARCHER, generation=1, incarnation=1, at=demo.NOW - 10, kind='workspace', text=None,
                    refs=dict(files=[], notebook_text='LOG heat=40', state='known', truncated=False, pins={'LIST.md': '1. A'}, marks={'OMO': 'OMO t fomo=60', 'BAD': 9}))
     doc = V.newsroom(str(office), str(quota), now=demo.NOW, layout=LAYOUT)

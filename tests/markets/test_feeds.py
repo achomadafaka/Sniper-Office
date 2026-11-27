@@ -119,7 +119,6 @@ def test_candle_recorder_ok_pending_missed_and_validation(fake, dbs):
     assert IH.valid_bar(candle('ETH', start), 'BTC', start) is None and IH.valid_bar(candle('BTC', start + 3600), 'BTC', start) is None and IH.valid_bar(candle('BTC', start, close='x'), 'BTC', start) is None
     assert IH.valid_bar(candle('BTC', start) * 2, 'BTC', start) is None
     assert 'nothing_due' in IH.tick(cfg, start + 3600 + 5)                                                  # before the 15 s delay
-    fake.routes = {'https://api.hyperliquid.xyz/info': [[]]}
     fake.routes = {'https://api.hyperliquid.xyz/info': []}                                                  # venue answers no bar yet
     assert 'pending' in IH.tick(cfg, t_ok)
     fake.routes = {'https://api.hyperliquid.xyz/info': candle('BTC', start)}

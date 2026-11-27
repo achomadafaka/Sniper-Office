@@ -1,22 +1,17 @@
 """Coin desk: a closed order with a net loss blocks the seat's next paper_order (review_pending) until order_review records a cause and a change."""
-import json
 import sqlite3
 
 from sniper_office.desk import paper as P
 from test_desk_plugin import NOW, desk, ledger, seat, ticket
+from test_rug_rails import PLAN, j
 
 LOSS = ('lose', 'ep', 'ep', 'm9', 'p9', 'closed', None, NOW - 900, NOW - 880, NOW - 100, 25., 24., 1., 'sl', 'modelled', None)      # 24 - 25 - 1 = -2
 WIN = ('win', 'ep', 'ep', 'm8', 'p8', 'closed', None, NOW - 900, NOW - 880, NOW - 100, 25., 30., 1., 'tp', 'modelled', None)
-PLAN = dict(reason='why', thesis='t', disproof='d', exit_plan='e')
 
 
 def env(tmp_path, monkeypatch, orders, role='judge', **cfg):
     c = dict(desk_db=desk(tmp_path / 'd.db', [ticket('a', 5)]), ledger_db=ledger(tmp_path / 'l.db', orders), **cfg)
     return seat(tmp_path, monkeypatch, role=role, cfg=c), c
-
-
-def j(out):
-    return json.loads(out['content'][0]['text'])
 
 
 def test_loss_blocks_then_order_review_lifts(tmp_path, monkeypatch):

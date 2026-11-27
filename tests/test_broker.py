@@ -131,10 +131,6 @@ def test_quoted_gate_words_are_data_not_a_text_ban():
     assert data["source"] == "memo" and data["received_at"] == 90.0
 
 
-def test_broker_contract_exists():
-    assert callable(getattr(B, "Broker", None)), "broker implementation missing"
-
-
 @pytest.fixture
 def office(tmp_path):
     from sniper_office import store

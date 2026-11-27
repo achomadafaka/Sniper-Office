@@ -2,13 +2,11 @@ import sqlite3
 import types
 
 import sniper_office.services as services
+from test_desk_plugin import floor_get
 
 
 def _read(tmp_path, **cfg):
-    from floor import routes
-
-    cfg = dict(office_db=str(tmp_path / 'office.db'), ledgers=[], host='127.0.0.1', **cfg)
-    return routes.routes(cfg, routes.databases(cfg))[0]['/api/office/omo-misses']
+    return floor_get(tmp_path, '/api/office/omo-misses', **cfg)
 
 
 def test_misses_passes_pipeline_path_and_bounded_cursor(tmp_path, monkeypatch):

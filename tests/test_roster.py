@@ -117,25 +117,6 @@ def test_an_unknown_clock_or_change_kind_refuses_and_writes_nothing(env):
     assert conn.execute("SELECT COUNT(*) FROM org_changes").fetchone()[0] == 0
 
 
-def registry(conn):
-    return [json.loads(r[0]) for r in conn.execute("SELECT payload_json FROM trial_registry ORDER BY seq")]
-
-
-def epochs(conn):
-    return [json.loads(r[0]) for r in conn.execute("SELECT payload_json FROM epochs ORDER BY CAST(substr(id,2) AS INTEGER)")]
-
-
-def open_eval(env, k=1):
-    conn, lim, clock, _ = env
-    from .epoch_fixture import open_epoch
-    root = Path(conn.execute('PRAGMA database_list').fetchone()[2]).parent/'nominee'
-    return open_epoch(conn, lim, clock, root, k=k)
-
-
-def untouched(conn):
-    return all(conn.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0] == 0 for t in ("trial_registry", "epochs", "org_changes"))
-
-
 def test_hire_stamps_created_at_and_epoch_AFTER_the_persona_callback_returns(env):
     conn, lim, clock, t = env
 

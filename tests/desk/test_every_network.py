@@ -1,27 +1,17 @@
 """A coin desk order on every scanner network is accepted, priced on that network's DexScreener chain, filled, marked and exited end to end."""
 import json
 import sqlite3
-from pathlib import Path
 
 import pytest
 
 from sniper_office.desk import filler as F, paper as P
 from test_desk_plugin import NOW, desk, ledger, seat, write_json
-from test_filler import ACTOR, POLICY, Rig
+from test_filler import ACTOR, RUG_OFF, Market, Rig
 
 NETWORKS = {   # network_id as the scanner writes it -> (mint, pool)
     'base': ('0x' + 'a1' * 20, '0x' + 'b2' * 20), 'ethereum': ('0x' + 'a3' * 20, '0x' + 'b4' * 20), 'bsc': ('0x' + 'a5' * 20, '0x' + 'b6' * 20),
     'monad': ('0x' + 'a7' * 20, '0x' + 'b8' * 20), 'hyperevm': ('0x' + 'a9' * 20, '0x' + 'ba' * 20), 'elysium': ('0x' + 'ac' * 20, '0x' + 'bd' * 20),
     'sui': ('0x' + '1f' * 32 + '::coin::COIN', '0x' + '2e' * 32), 'solana': ('So1ana' + 'A' * 32, 'Poo1' + 'B' * 36)}
-
-
-class Market:
-    def __init__(self, chain, mint, pool):
-        self.chain, self.mint, self.pool, self.price, self.urls = chain, mint, pool, 1.0, []
-
-    def __call__(self, url):
-        self.urls.append(url)
-        return 200, dict(pairs=[dict(chainId=self.chain, pairAddress=self.pool, dexId='dex', baseToken=dict(address=self.mint), priceUsd=str(self.price), liquidity=dict(usd=100000.))])
 
 
 @pytest.mark.parametrize('network', sorted(NETWORKS))
@@ -36,9 +26,8 @@ def test_order_fill_mark_and_exit_on_every_network(tmp_path, monkeypatch, networ
     assert d['state'] == 'queued', d
     req = sqlite3.connect(t.db_path).execute("SELECT request_id,detail_json FROM desk_paper_requests").fetchone()
     (tmp_path / 'f').mkdir()
-    r = Rig(tmp_path / 'f')
-    r.market = Market(network, mint, pool)
-    Path(r.cfg['book_policy']).write_text(json.dumps(dict(policy=dict(POLICY, rug_rails=dict(holders_min=None)))))
+    r = Rig(tmp_path / 'f', RUG_OFF)
+    r.market = Market(network, mint, pool, 'dex')
     r.f = r.start()
     conn = sqlite3.connect(r.tmp / 'o.db')
     conn.execute('INSERT INTO desk_paper_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', (req[0], 'order', 'ep', ACTOR, 1, r.now, 't1', network, mint, pool, None, 'why', req[1]))

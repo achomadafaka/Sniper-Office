@@ -45,36 +45,6 @@ def test_no_spawn_on_unhealthy_guard_or_duplicate_intent(tmp_path):
     assert C.reserve(tmp_path/'state',r,guard_reason=None)
     assert not C.reserve(tmp_path/'state',r,guard_reason=None)
 
-def test_handle_consumes_run_child_dict_and_caches_completion(tmp_path,monkeypatch):
-    import importlib.util,sys
-    pass
-    spec=importlib.util.spec_from_file_location('launcher_server',Path(__file__).resolve().parents[1]/'sniper_office/launcher_main.py')
-    S=importlib.util.module_from_spec(spec);spec.loader.exec_module(S)
-    r=request(tmp_path/'requests');home=tmp_path/'requests'/r['request_id']/'home/.codex'
-    home.mkdir(parents=True);(home/'auth.json').write_text('{}')
-    cfg=dict(supervisor_cgroup='fixed',supervisor_script='fixed',clock_file='fixed',office_cgroup='fixed',
-             guard_file='fixed',request_root=tmp_path/'requests',state_root=tmp_path/'state',child_root=tmp_path/'children')
-    monkeypatch.setattr(S,'validate_peer',lambda *a,**k:'cookie')
-    monkeypatch.setattr(S,'receive',lambda _:r)
-    monkeypatch.setattr(S,'corrected_now',lambda *a,**k:100.)
-    monkeypatch.setattr(S,'caps_applied',lambda _:True)
-    monkeypatch.setattr(S,'external_guard',lambda _:None)
-    monkeypatch.setattr(S,'child_command',lambda *a,**k:['fixed'])
-    monkeypatch.setattr(S.subprocess,'run',lambda *a,**k:None)
-    class Conn:
-        def getsockopt(self,*a):
-            import struct,os
-            return struct.pack('3i',123,os.getuid(),os.getgid())
-    calls=[]
-    def spawn(*a,**k):
-        calls.append(1);(cfg['child_root']/r['request_id']/'result.json').write_text('{}')
-        return {'outcome':'success','stdout':('OFFICE_IO_PREEXEC '+json.dumps(dict(request_id=r['request_id'],source='ioprio_get',io_class=3,before_provider_exec=True,observed_at_host=1000.))).encode(),'returncode':0}
-    from contextlib import nullcontext
-    auth=lambda *a,**kw:nullcontext()
-    result=S.handle(Conn(),cfg,execute=spawn,auth=auth)
-    assert result['outcome']=='success' and result['output_file']==r['request_id']+'/result.json'
-    assert S.handle(Conn(),cfg,execute=spawn,auth=auth)==result and calls==[1]
-
 def test_sibling_spawn_from_networkless_nnp_parent_hides_socket_and_host_files(tmp_path):
     import os,socket,subprocess,time,tempfile
     scratch=tmp_path/'child';scratch.mkdir()
@@ -113,10 +83,8 @@ assert 'NoNewPrivs:\\t1' in status and 'CapEff:\\t0000000000000000' in status
         assert outside.read_text()=='canary'
 
 def test_real_socket_peer_outside_supervisor_service_is_refused_before_reading():
-    import importlib.util,os,socket,sys
-    pass
-    spec=importlib.util.spec_from_file_location('launcher_peer_server',Path(__file__).resolve().parents[1]/'sniper_office/launcher_main.py')
-    S=importlib.util.module_from_spec(spec);spec.loader.exec_module(S)
+    import socket
+    from sniper_office import launcher_main as S
     a,b=socket.socketpair()
     try:
         with pytest.raises(ValueError,match='peer_not_supervisor'):

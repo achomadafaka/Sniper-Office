@@ -4,15 +4,13 @@ import base64
 import json
 import sqlite3
 import struct
-import sys
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent))
-from test_j7_copy import EVM, EVM2, NOW, Dex, TRADERS, listener, recorder, trade  # noqa: E402, F401
+from test_j7_copy import EVM, NOW, Dex, listener, recorder, trade  # noqa: F401
 
-from sniper_office.desk import onchain as O, ticks as TK  # noqa: E402
+from sniper_office.desk import onchain as O, ticks as TK
 
 FIX = json.loads((Path(__file__).parent / 'fixtures' / 'onchain_sol.json').read_text())
 RAW = {k: {a: base64.b64decode(b) for a, b in v['accts'].items()} for k, v in FIX.items()}
@@ -105,7 +103,7 @@ def test_v2_and_v3_pair_math():
 # ---- OnChain against fakes ---------------------------------------------------------------------------------------------------------------------------------------------------------
 
 class FakeSolRpc:
-    def __init__(self, key, price_scale=1.):
+    def __init__(self, key):
         self.key, self.calls = key, []
         self.raw = {a: v for a, v in RAW[key].items()}
 
@@ -279,7 +277,7 @@ class StubOC:
 def watched_rec(tmp_path, oc, clock, dex):
     lis = listener(tmp_path, now=NOW, watch_after_signal_s=600.)
     lis.handle(0, 'fomo_event', trade())
-    return recorder(tmp_path, dex, clock, onchain=False, heartbeat_s=1.) if False else TK.Recorder(dict(j7_db=str(tmp_path / 'j7.db'), min_interval_s=0, onchain=True), fetch=dex, clock=lambda: clock[0], sleep=lambda s: None, onchain=oc)
+    return TK.Recorder(dict(j7_db=str(tmp_path / 'j7.db'), min_interval_s=0, onchain=True), fetch=dex, clock=lambda: clock[0], sleep=lambda s: None, onchain=oc)
 
 
 def test_a_healthy_onchain_coin_is_ticked_from_the_pool_with_slot_and_the_provider_is_only_the_reference(tmp_path):

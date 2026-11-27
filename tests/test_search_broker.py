@@ -1,6 +1,5 @@
 import sqlite3
 """Offline witnesses for shared search state; never contact an upstream."""
-import json
 import multiprocessing as mp
 import time
 

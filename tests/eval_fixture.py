@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import uuid
 
-from sniper_office import launcher_policy as LP, memory_store as MS, roster as R, store as S
+from sniper_office import memory_store as MS, roster as R, store as S
 
 DESIGN = dict(estimand='mean score per case', unit='points', delta0=0.5, delta1=1.5, cluster_key='day', min_clusters=5, min_cases=20,
               max_censored_share=0.2, min_positive_clusters=3, top3_share_limit=0.5, family_alpha=0.05, k_max=10,

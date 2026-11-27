@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from sniper_office import seat_events as E,seat_tools as T,work as W
+from sniper_office import seat_events as E,seat_search as S,seat_tools as T,work as W
 
 
 @pytest.fixture
@@ -173,7 +173,6 @@ def test_web_search_quotes_and_bounds_the_query(tools,monkeypatch):
 
 
 def test_search_page_shapes():
-    from sniper_office import seat_search as S
     page='<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fa.test%2Fp&rut=x">Ti<b>tle</b></a><a class="result__snippet" href="x">Sni  ppet</a>'
     assert S.parse(page)==dict(state='known',results=[dict(title='Title',url='https://a.test/p',snippet='Sni ppet')])
     assert S.parse('<div class="no-results">No results.</div>')==dict(state='known',results=[])
@@ -182,7 +181,6 @@ def test_search_page_shapes():
 
 def test_bing_page_shape_and_link_unwrap():
     import base64
-    from sniper_office import seat_search as S
     wrapped=base64.urlsafe_b64encode(b'https://a.test/p').decode().rstrip('=')
     page='<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&&p=x&u=a1%s&ntb=1">Ti<b>tle</b></a></h2><p>Sni  ppet</p></li>'%wrapped
     assert S.parse_bing(page)==dict(state='known',results=[dict(title='Title',url='https://a.test/p',snippet='Sni ppet')])
@@ -190,7 +188,6 @@ def test_bing_page_shape_and_link_unwrap():
 
 
 def test_search_falls_through_a_challenged_engine_and_says_so(monkeypatch):
-    from sniper_office import seat_search as S
     pages={S.TAVILY:'not json',S.URL:'<html>Select all squares containing a duck</html>','https://www.bing.com/search?q=':'<li class="b_algo"><h2><a href="https://a.test/">T</a></h2></li>'}
     monkeypatch.setattr(S,'_fetch',lambda prefix,q:pages[prefix])
     out=S.search('q')
@@ -200,7 +197,6 @@ def test_search_falls_through_a_challenged_engine_and_says_so(monkeypatch):
 
 
 def test_tavily_shape_and_empty_is_known():
-    from sniper_office import seat_search as S
     assert S.parse_tavily('{"results":[{"title":"T","url":"https://a.test/","content":"C  D"},{"url":"ftp://x"}]}')==dict(state='known',results=[dict(title='T',url='https://a.test/',snippet='C D')],dropped_malformed=1)
     assert S.parse_tavily('{"results":[]}')==dict(state='known',results=[])
     assert S.parse_tavily('{"error":"limit"}')['state']=='unknown'
@@ -208,12 +204,10 @@ def test_tavily_shape_and_empty_is_known():
 
 @pytest.mark.parametrize('body',['{"results":[{}]}','{"results":[null,{},{"url":null}]}','{"results":[{"url":"http-not-a-url"}]}','{"results":[{"url":"https://"}]}'])
 def test_tavily_unusable_rows_are_not_no_hits(body):
-    from sniper_office import seat_search as S
     assert S.parse_tavily(body)['state']=='unknown'
 
 
 def test_tavily_mixed_rows_keep_the_good_and_count_the_bad():
-    from sniper_office import seat_search as S
     out=S.parse_tavily('{"results":[{"url":"https://a.test/"},{}]}')
     assert out['state']=='known' and len(out['results'])==1 and out['dropped_malformed']==1
 
