@@ -235,7 +235,8 @@ def test_opus_prompt_bounds_large_evidence_and_preserves_candidate_ids_and_miss_
 
     note = dict(topic='miss:base:known', note='Cycle 15: DEMI refusal (ceiling). Observed +80%.')
     candidates = [dict(symbol='X', network='base', mint=f'0x{i:040x}', pool=f'0x{i+99:040x}', model_symbol=f'X{i}',
-                       source='j7', market=dict(liquidity_usd=15000, price_usd=.12,
+                       source='j7', real=False, market=dict(liquidity_usd=15000, price_usd=.12,
+                                               run_up_pct=dict(m5=0, h1=-10, h6=16, h24=90), listed_links=[],
                                                fomo_theses=dict(theses=[dict(text='かな' * 3000)] * 8)),
                        web=dict(results=[dict(text='鮮' * 4000)] * 15))
                   for i in range(22)]
@@ -246,6 +247,8 @@ def test_opus_prompt_bounds_large_evidence_and_preserves_candidate_ids_and_miss_
     document = json.loads(text)
     assert [c['mint'] for c in document['candidates']] == [c['mint'] for c in candidates]
     assert all(c['market']['price_usd'] == .12 for c in document['candidates'])
+    assert all((c['real'], c['has_site'], c['chg5m'], c['chg24h']) == (False, False, 0, 90)
+               for c in document['candidates'])
     assert document['remember'][0] == note
 
 
@@ -420,9 +423,10 @@ def test_gather_puts_followed_trader_buys_before_keyword_filler(tmp_path, monkey
         conn.executescript(j7.SCHEMA)
         for signal_id, coin, tier, seen, until, side, thesis in signals:
             conn.execute('''INSERT INTO j7_signals(signal_id,kind,trader_id,handle,chain,token,symbol,side,
-                                usd,text,recv_at,ticket_id,watch_until) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                                usd,text,recv_at,ticket_id,watch_until,outcome_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                          (signal_id, 'fomo', signal_id, f'h{coin}', 'base', mint(coin), f'J{coin}', side,
-                          50, thesis, seen, signal_id, until))
+                          50, thesis, seen, signal_id, until,
+                          json.dumps(dict(n_ticks=90, ret_pct=20)) if signal_id == 's1' else None))
             conn.execute('''INSERT INTO desk_tickets(ticket_id,network_id,mint,stage,verdict,reason,ts,inputs_json)
                                 VALUES(?,?,?,'hard_filter',?,'j7_signal','fixture',?)''',
                          (signal_id, 'base', mint(coin), 'SKIP' if signal_id == 'skipped' else 'PASS',
@@ -454,7 +458,10 @@ def test_gather_puts_followed_trader_buys_before_keyword_filler(tmp_path, monkey
     assert first['traders'][0]['handle'] == 'h1' and first['traders'][0]['stats'] == dict(hits=1)
     assert 'items' not in package['copy_signals']
     model_input = json.loads(R.bounded_prompt(package))
-    assert model_input['candidates'][0]['traders'][2]['thesis'] == 'early holders still loading'
+    traders = model_input['candidates'][0]['traders']
+    assert traders[2]['thesis'] == 'early holders still loading'
+    assert traders[1]['tested_history'] == dict(past_signals=1, windows_closed=1, scored=1, unpriced_windows=0,
+                                               hit_rate=1.0, mean_ret_pct=20, median_ret_pct=20)
 
 
 def test_due_heartbeat_runs_a_full_look_even_with_an_overdue_stalk():
@@ -498,13 +505,73 @@ def test_evidence_receipt_keeps_followed_trader_flow_separate_from_theses(tmp_pa
         conn.executemany('INSERT INTO j7_signals VALUES(?,?,?,?,?)', [
             ('base', '0x' + 'aa' * 20, 'buy', 50.0, now - 100), ('base', '0x' + 'aa' * 20, 'buy', None, now - 200),
             ('base', '0x' + 'aa' * 20, 'sell', 30.0, now - 300), ('base', '0x' + 'aa' * 20, 'buy', 99.0, now - 4000),
-            ('base', '0x' + 'aa' * 20, 'thesis', 1.0, now - 10), ('base', '0x' + 'aa' * 20, 'buy', 7.0, now + 5)])
+            ('base', '0x' + 'aa' * 20, 'thesis', 1.0, now - 10), ('base', '0x' + 'aa' * 20, 'buy', 7.0, now + 5),
+            ('bsc', '0x' + 'aa' * 20, 'sell', 90.0, now - 150), ('base', '0x' + 'aa' * 20, 'sell', 1.0, now - 3600),
+            ('solana', cold['mint'].lower(), 'sell', 120.0, now - 50)])
     h, c = evidence_receipts([hot, cold], [], now, trader_flow(str(j7), [hot, cold], now))
-    assert h['flow_60m'] == dict(buys=2, buy_usd=50.0, sells=1, sell_usd=30.0, reason=None)
-    assert c['flow_60m'] == dict(buys=0, buy_usd=0.0, sells=0, sell_usd=0.0, reason=None)
+    assert h['flow_60m'] == dict(state='known', basis='stored_j7_signals', buys=2, buy_usd=50.0, buy_usd_n=1,
+                                sells=1, sell_usd=30.0, sell_usd_n=1, reason=None)
+    assert c['flow_60m'] == dict(state='known', basis='stored_j7_signals', buys=0, buy_usd=0.0, buy_usd_n=0,
+                                sells=0, sell_usd=0.0, sell_usd_n=0, reason=None)
     assert c['thesis_facts'] == dict(state='unknown', fetched_at=None, reason='rate_limited')
     missing = evidence_receipts([hot], [], now, trader_flow(str(tmp_path / 'none.db'), [hot], now))[0]['flow_60m']
-    assert missing == dict(buys=None, buy_usd=None, sells=None, sell_usd=None, reason='j7_unavailable')
+    assert missing == dict(state='unknown', basis='stored_j7_signals', buys=None, buy_usd=None, buy_usd_n=None,
+                           sells=None, sell_usd=None, sell_usd_n=None, reason='j7_unavailable')
+
+
+def test_copy_flow_handles_lossy_move_type_keys_and_unrepresentable_totals(tmp_path):
+    now = 10_000
+    evm = dict(network='base', mint='0x' + 'ab' * 20)
+    move = dict(network='sui', mint='0x42::Coin::Asset')
+    j7 = tmp_path / 'j7.db'
+    with closing(sqlite3.connect(j7)) as conn, conn:
+        conn.execute('CREATE TABLE j7_signals(chain TEXT, token TEXT, side TEXT, usd REAL, recv_at REAL)')
+        conn.executemany('INSERT INTO j7_signals VALUES(?,?,?,?,?)', [
+            ('base', evm['mint'], 'buy', 1e308, now - 10), ('base', evm['mint'], 'buy', 1e308, now - 20),
+            ('sui', move['mint'].lower(), 'sell', 300, now - 20)])
+    rows = [evm, move]
+    extreme, ambiguous = [doc['flow_60m'] for doc in P.evidence_receipts(rows, [], now, P.trader_flow(j7, rows, now))]
+    assert (extreme['buys'], extreme['buy_usd_n'], extreme['buy_usd']) == (2, 2, None)
+    assert extreme['reason'] == 'j7_usd_total_unavailable'
+    assert ambiguous['state'] == 'unknown' and ambiguous['reason'] == 'j7_token_identity_case_unavailable'
+    assert ambiguous['sells'] is None
+
+
+@pytest.mark.parametrize('stalk', [False, True])
+def test_model_gets_exact_market_facts_and_receipted_copy_flow(tmp_path, stalk):
+    from sniper_office.services.omo_runtime import bounded_prompt
+
+    now = 10_000
+    mint = '0x' + 'aa' * 20
+    row = dict(symbol='A', model_symbol='A', network='base', mint=mint, pool='p',
+               market=dict(state='observed', listed_links=[dict(kind='social', url='https://example.com/a')],
+                           run_up_pct=dict(m5=None, h1=0, h6=-10.5, h24=float('inf'))),
+               real=False, chg5m=0, chg24h=0)
+    j7 = tmp_path / 'j7.db'
+    with closing(sqlite3.connect(j7)) as conn, conn:
+        conn.execute('CREATE TABLE j7_signals(chain TEXT, token TEXT, side TEXT, usd REAL, recv_at REAL)')
+        conn.executemany('INSERT INTO j7_signals VALUES(?,?,?,?,?)', [
+            ('base', mint, 'buy', 200, now - 10), ('base', mint, 'sell', None, now - 20)])
+    package = dict(candidates=[row], **(dict(follow_up={}) if stalk else {}))
+    inputs = []
+
+    def reason(_, supplied):
+        inputs.append(json.loads(bounded_prompt(supplied)))
+        return dict(text='{"verdict":{"status":"pass","reason":"late"}}' if stalk else '{"verdicts":[]}')
+
+    with closing(sqlite3.connect(':memory:')) as conn:
+        doc = P.cycle(conn, gather=lambda _: package, reason=reason, place=None, charts=False, clock=lambda: now,
+                      stalk=stalk, j7_db=str(j7))
+    candidate, = inputs[0]['candidates']
+    assert (candidate['chg5m'], candidate['chg1h'], candidate['chg6h'], candidate['chg24h']) == (None, 0, -10.5, None)
+    assert (candidate['real'], candidate['has_site'], candidate['socials']) == (False, False, ['https://example.com/a'])
+    assert candidate['flow_60m'] == doc['evidence_receipts'][0]['flow_60m']
+    assert candidate['flow_60m']['sells'] == 1 and candidate['flow_60m']['sell_usd'] is None
+
+    row['market'] = dict(state='unknown', presence_state='unknown', listed_links=[])
+    candidate, = json.loads(bounded_prompt(package))['candidates']
+    assert candidate['socials'] is None and candidate['has_site'] is None
+    assert all(candidate[key] is None for key in ('chg5m', 'chg1h', 'chg6h', 'chg24h'))
 
 
 def test_ten_theses_reach_model_and_receipt_as_facts_instead_of_a_saturated_score():

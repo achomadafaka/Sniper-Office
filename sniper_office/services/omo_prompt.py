@@ -61,6 +61,9 @@ Each check is a short clause with the finding and the word "fails" or "holds" wh
 No two checks in one verdict may test the same thing. Then a call — buying / stalking / pass — with an
 entry condition and an invalidation. On a pass, name the failed check. If the name is already in your
 open positions, use "pass" and say you're holding it.
+Use flow_60m for stored followed-trader buys and sells on this coin. The USD totals only include the
+buy_usd_n or sell_usd_n reported amounts. This sample cannot establish upstream coverage. Treat unknown
+values as unknown. Trader tested_history covers observed watch-window returns before fees and stops.
 
 When candidate.traders shows followed traders buying and hourly volume is alive, a momentum entry is
 expected if the evidence supports it. Call "buying" now when the setup is already present. A pullback

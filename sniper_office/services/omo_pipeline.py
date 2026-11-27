@@ -234,11 +234,11 @@ FLOW_WINDOW_S = 3600
 
 
 def trader_flow(j7_db, candidates, now):
-    """Followed-trader buys and sells per (network, mint) in the FLOW_WINDOW_S before now; None when unreadable."""
+    """Stored followed-trader buys/sells and observed amount coverage; None when unreadable."""
     if not j7_db:
         return None
-    keys = {(row['network'], _flow_key(row['mint'])) for row in candidates}
-    flow = {key: dict(buys=0, buy_usd=0.0, sells=0, sell_usd=0.0) for key in keys}
+    keys = {(row['network'], mint) for row in candidates if (mint := _flow_key(row['mint'])) is not None}
+    flow = {key: dict(buys=0, buy_usd=0.0, buy_usd_n=0, sells=0, sell_usd=0.0, sell_usd_n=0) for key in keys}
     try:
         with closing(sqlite3.connect(f'file:{j7_db}?mode=ro', uri=True, timeout=5)) as conn:
             for chain, token, side, usd in conn.execute(
@@ -246,16 +246,19 @@ def trader_flow(j7_db, candidates, now):
                        WHERE recv_at>? AND recv_at<=? AND side IN ('buy','sell')""", (now - FLOW_WINDOW_S, now)):
                 block = flow.get((chain, _flow_key(token)))
                 if block is not None:
-                    side = 'buy' if side == 'buy' else 'sell'
                     block[side + 's'] += 1
-                    block[side + '_usd'] += usd if isinstance(usd, (int, float)) and math.isfinite(usd) else 0.0
+                    if type(usd) in (int, float) and math.isfinite(usd) and usd >= 0:
+                        block[side + '_usd'] += usd
+                        block[side + '_usd_n'] += 1
     except (OSError, sqlite3.Error):
         return None
     return flow
 
 
 def _flow_key(mint):
-    return mint.lower() if isinstance(mint, str) and mint.startswith('0x') else mint
+    # Listener storage lowercases 0x-prefixed keys. The original case of Move types is unrecoverable.
+    if isinstance(mint, str) and '::' not in mint:
+        return mint.lower() if mint[:2].lower() == '0x' else mint
 
 
 def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
@@ -267,9 +270,20 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
         theses = theses if isinstance(theses, dict) else {}
         facts = omo_theses.facts(theses, now)
         traders = row.get('traders')
-        block = None if flow is None else flow.get((row['network'], _flow_key(row['mint'])))
-        flow_60m = (dict(block, reason=None) if block is not None else
-                    dict(buys=None, buy_usd=None, sells=None, sell_usd=None, reason='j7_unavailable'))
+        mint = _flow_key(row['mint'])
+        block = None if flow is None else flow.get((row['network'], mint))
+        flow_60m = dict(basis='stored_j7_signals', state='known', reason=None, **block) if block is not None else dict(
+            basis='stored_j7_signals', state='unknown',
+            reason='j7_token_identity_case_unavailable' if flow is not None and mint is None else 'j7_unavailable',
+            buys=None, buy_usd=None,
+            buy_usd_n=None, sells=None, sell_usd=None, sell_usd_n=None)
+        if block is not None:
+            for side in ('buy', 'sell'):
+                usd_key = side + '_usd'
+                if not math.isfinite(block[usd_key]):
+                    flow_60m.update({usd_key: None, 'reason': 'j7_usd_total_unavailable'})
+                elif block[side + 's'] and not block[usd_key + '_n']:
+                    flow_60m[usd_key] = None
         receipts.append(dict(
             symbol=row.get('symbol'), network=row['network'], mint=row['mint'],
             fomo_theses=dict(state=facts['state'], count=facts.get('sample_size'), reason=facts['reason']),
@@ -336,6 +350,7 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
                                                      trader_flow(j7_db, candidates, doc['thinking_at']), chart_receipts)
         for row, receipt in zip(candidates, doc['evidence_receipts']):
             row.setdefault('market', {})['thesis_facts'] = receipt['thesis_facts']
+            row['flow_60m'] = receipt['flow_60m']
         if any(trigger.get('kind') == 'j7' for trigger in triggers):
             triggers, expired_now = omo_events.reviewable(conn, triggers, clock())
             expired += expired_now

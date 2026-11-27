@@ -27,6 +27,8 @@ SCREEN_MAX = 16
 J7_MAX = 8  # followed-trader buys per cycle, taken before the keyword screen
 TRADERS_MAX = 5  # newest followed-trader rows per candidate
 TRADER_TEXT = 400
+TESTED_HISTORY_FIELDS = ('past_signals', 'windows_closed', 'scored', 'unpriced_windows',
+                         'hit_rate', 'mean_ret_pct', 'median_ret_pct')
 SCREEN_FILLER = 4  # keyword-screen rows only fill what J7 leaves
 PROMPT_BYTES = 80 * 1024
 STALK_PROMPT_BYTES = 8 * 1024
@@ -148,6 +150,27 @@ def _market_projection(market, keys):
     return evidence
 
 
+def _candidate_facts(row, market):
+    """Use observed inputs, preserving false, zero, and unknown values separately."""
+    changes = market.get('run_up_pct')
+    changes = changes if isinstance(changes, dict) else {}
+    facts = dict(real=row['real'] if type(row.get('real')) is bool else None)
+    for field, window in (('chg5m', 'm5'), ('chg1h', 'h1'), ('chg6h', 'h6'), ('chg24h', 'h24')):
+        value = changes.get(window)
+        facts[field] = value if type(value) in (int, float) and math.isfinite(value) else None
+    links = market.get('listed_links')
+    if market.get('presence_state') != 'unknown' and isinstance(links, list):
+        links = [link for link in links[:10] if isinstance(link, dict) and isinstance(link.get('url'), str)
+                 and link['url'].startswith(('https://', 'http://')) and len(link['url'].encode()) <= 300]
+        socials = [link['url'] for link in links if link.get('kind') == 'social']
+        facts.update(socials=socials[:4], has_site=any(link.get('kind') == 'website' for link in links))
+    else:
+        facts.update(socials=None, has_site=None)
+    if 'flow_60m' in row:
+        facts['flow_60m'] = row['flow_60m']
+    return facts
+
+
 def bounded_prompt(package, *, dropped=None):
     """Keep every verdict identity and admit optional evidence under a UTF-8 budget."""
     encode = lambda doc: json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
@@ -158,8 +181,9 @@ def bounded_prompt(package, *, dropped=None):
         row, = raw
         if 'market' in row:
             market = row['market']
-            row = dict(row, market=_market_projection(market, (key for key in market
-                       if key not in ('fomo_theses', 'crowd_heat'))))
+            row = dict(row, **_candidate_facts(row, market))
+            row['market'] = _market_projection(market, (key for key in market
+                       if key not in ('fomo_theses', 'crowd_heat', 'listed_links')))
         payload = dict(candidates=[_compact(row)], follow_up=_compact(package['follow_up']),
                        required_verdict_symbols=[row['model_symbol']])
         text = encode(payload)
@@ -167,13 +191,14 @@ def bounded_prompt(package, *, dropped=None):
             raise ValueError('stalk_package_too_large')
         return _attach_dossiers(_attach_summary(payload, package.get('self_summary')), package.get('coin_dossiers'), encode, dropped)
     keys = ('symbol', 'model_symbol', 'network', 'mint', 'pool', 'source', 'ticket_id', 'signal_id', 'required_verdict',
-            'boosted', 'age_h', 'vol1h', 'vol24h', 'buys1h', 'sells1h', 'chg1h', 'chg6h')
+            'boosted', 'age_h', 'vol1h', 'vol24h', 'buys1h', 'sells1h')
     price_keys = ('state', 'reason', 'market_fetched_at', 'price_usd', 'liquidity_usd', 'market_cap_usd', 'fdv_usd', 'thesis_facts')
     book = package.get('book') or {}
     out = {key: package[key] for key in ('at', 'book_id', 'on_break', 'notes') if key in package}
     out['candidates'] = [_compact({key: row[key] for key in keys if key in row}) for row in raw]
     for target, row in zip(out['candidates'], raw):
         market = row.get('market') or {}
+        target.update(_compact(_candidate_facts(row, market)))
         target['market'] = _compact(_market_projection(market, price_keys))
     out['book'] = _compact({key: value for key, value in book.items() if key != 'positions'})
     out['required_verdict_symbols'] = [row['model_symbol'] for row in raw if row.get('required_verdict')]
@@ -336,7 +361,8 @@ def _copy_signals(cfg, now):
                     continue
                 key = row['trader_id']
                 if key not in history:
-                    history[key] = copydesk._history(conn, key, now, now)
+                    observed = copydesk._history(conn, key, now, now)
+                    history[key] = {field: observed[field] for field in TESTED_HISTORY_FIELDS}
                 items.append(dict(row, tier=trader['tier'], trader_stats=trader.get('stats'),
                                   tested_history=history[key], ticket_passed=raw['verdict'] == 'PASS'))
         return dict(state='known', items=items)
@@ -526,6 +552,7 @@ class Runtime:
                 handle=signal['handle'], tier=signal['tier'], side=signal['side'], usd=signal['usd'],
                 pnl_pct=signal['pnl_pct'], holding_usd=signal['holding_usd'], at=signal['recv_at'],
                 watch_until=signal.get('watch_until'),
+                tested_history=signal.get('tested_history'),
                 thesis=(signal['text'] or None) and str(signal['text'])[:TRADER_TEXT], stats=signal['trader_stats']))
         for candidate in candidates:
             traders = by_coin.get(omo_screen._identity(candidate['network'], candidate['mint']))
@@ -548,7 +575,8 @@ class Runtime:
                 candidate['market'] = dict(state='observed', pool=pool, market_fetched_at=snapshot['fetched_at'],
                                            price_usd=snapshot.get('price_usd'), liquidity_usd=snapshot.get('liquidity_usd'),
                                            flow=dict(txns=snapshot.get('txns'), volume_usd=snapshot.get('volume_usd')),
-                                           run_up_pct=snapshot.get('run_up_pct'), listed_links=snapshot.get('listed_links'))
+                                           run_up_pct=snapshot.get('run_up_pct'), listed_links=snapshot.get('listed_links'),
+                                           presence_state=snapshot.get('presence_state'))
             try:
                 if seat and pool and (index < 4 or snapshot is None):
                     fresh = watch.sheet(seat, network, mint, now, pool=pool, fomo=None)
@@ -600,7 +628,8 @@ class Runtime:
         evidence = (watch.sheet(seat, stalk['network'], stalk['mint'], now, pool=stalk['pool'], fomo='theses')
                     if seat else dict(state='unknown', reason='paper_identity_unavailable'))
         market_fields = ('state', 'reason', 'pool', 'market_fetched_at', 'price_usd', 'liquidity_usd',
-                         'flow', 'run_up_pct', 'omo_inputs', 'fomo_theses', 'holders', 'top10_pct', 'pool_share_pct')
+                         'flow', 'run_up_pct', 'listed_links', 'presence_state', 'omo_inputs', 'fomo_theses',
+                         'holders', 'top10_pct', 'pool_share_pct')
         market_fields = {key: evidence[key] for key in market_fields if key in evidence}
         market_fields.setdefault('fomo_theses', dict(state='unknown', reason=evidence.get('reason') or 'thesis_board_unavailable'))
         candidate.update(market=market_fields, source='omo_screen', required_verdict=True,
