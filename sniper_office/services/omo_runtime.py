@@ -322,20 +322,23 @@ def _copy_signals(cfg, now):
         return dict(state='unknown', reason='copy_signals_unavailable')
     try:
         with closing(C.ro(path)) as conn:
-            rows = conn.execute('''SELECT signal_id,chain,token,symbol,handle,side,usd,holding_usd,pnl_pct,text,recv_at,trader_id,ticket_id
+            rows = conn.execute('''SELECT signal_id,chain,token,symbol,handle,side,usd,holding_usd,pnl_pct,text,
+                                         recv_at,trader_id,ticket_id,watch_until
                                   FROM j7_signals WHERE recv_at BETWEEN ? AND ? AND side IN ('buy','thesis')
                                   ORDER BY recv_at DESC LIMIT 30''', (now - 3600, now)).fetchall()
             items = []
             history = {}
             for row in rows:
-                raw = conn.execute("SELECT inputs_json FROM desk_tickets WHERE ticket_id=? LIMIT 1", (row['ticket_id'],)).fetchone()
+                raw = conn.execute("SELECT inputs_json,verdict FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter'",
+                                   (row['ticket_id'],)).fetchone()
                 trader = (json.loads(raw[0]).get('evidence') or {}).get('trader') if raw else None
                 if not isinstance(trader, dict) or trader.get('tier') not in ('armed', 'watch', 'tracked'):
                     continue
                 key = row['trader_id']
                 if key not in history:
                     history[key] = copydesk._history(conn, key, now, now)
-                items.append(dict(row, tier=trader['tier'], trader_stats=trader.get('stats'), tested_history=history[key]))
+                items.append(dict(row, tier=trader['tier'], trader_stats=trader.get('stats'),
+                                  tested_history=history[key], ticket_passed=raw['verdict'] == 'PASS'))
         return dict(state='known', items=items)
     except (OSError, sqlite3.Error, ValueError, AttributeError):
         return dict(state='unknown', reason='copy_signals_unavailable')
@@ -477,6 +480,11 @@ class Runtime:
             network, mint = signal['chain'], signal['token']
             if signal['side'] != 'buy' or network not in self.networks or not CH.valid_address(mint):
                 continue
+            until = signal.get('watch_until')
+            # Match the order binder's inclusive window. Older signals still supply research below.
+            if (signal['tier'] not in ('armed', 'watch') or not signal.get('ticket_passed')
+                    or type(until) not in (int, float) or not math.isfinite(until) or until < now):
+                continue
             key = omo_screen._identity(network, mint)
             if key in seen or (network == 'solana' and solana_slots <= 0):
                 continue
@@ -517,6 +525,7 @@ class Runtime:
             by_coin.setdefault(omo_screen._identity(signal['chain'], signal['token']), []).append(dict(
                 handle=signal['handle'], tier=signal['tier'], side=signal['side'], usd=signal['usd'],
                 pnl_pct=signal['pnl_pct'], holding_usd=signal['holding_usd'], at=signal['recv_at'],
+                watch_until=signal.get('watch_until'),
                 thesis=(signal['text'] or None) and str(signal['text'])[:TRADER_TEXT], stats=signal['trader_stats']))
         for candidate in candidates:
             traders = by_coin.get(omo_screen._identity(candidate['network'], candidate['mint']))

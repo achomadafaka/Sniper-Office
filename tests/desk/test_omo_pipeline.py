@@ -396,36 +396,65 @@ def test_prompt_budgets_feed_before_memory_and_reports_drops(monkeypatch):
 
 
 def test_gather_puts_followed_trader_buys_before_keyword_filler(tmp_path, monkeypatch):
+    from sniper_office.desk import j7
     from sniper_office.services import omo_runtime as R
 
+    j7_db = tmp_path / 'j7.db'
     paper = tmp_path / 'paper.json'
     paper.write_text(json.dumps(dict(actor='old-omo', role='omo', ledger_epoch='omo-1',
-                                    desk_db=str(tmp_path / 'desk.db'), ledger_db=str(tmp_path / 'ledger.db'))))
+                                    desk_db=str(tmp_path / 'desk.db'), ledger_db=str(tmp_path / 'ledger.db'),
+                                    j7_db=str(j7_db))))
     runtime = R.Runtime(dict(paper_seat_config=paper, model_seat=dict(actor='p'), networks=['base'], search_max=0))
     monkeypatch.setattr(runtime, '_seat', lambda: None)
     mint = lambda i: '0x' + format(i, '040x')
-    signals = [dict(signal_id=f's{i}', chain='base', token=mint(i), symbol=f'J{i}', side='buy',
-                    tier=('tracked', 'armed', 'watch')[i % 3], handle=f'h{i}', usd=50., pnl_pct=None,
-                    holding_usd=None, text=None, recv_at=990., trader_stats=dict(hits=1)) for i in range(10)]
-    signals.append(dict(signals[0], signal_id='t0', side='thesis', text='early holders still loading'))
-    monkeypatch.setattr(R, '_copy_signals', lambda *a: dict(state='known', items=signals))
+    signals = [(f's{i}', i, 'armed' if i % 2 else 'watch', 990 - i, 1000 if i == 8 else 1100, 'buy', None)
+               for i in range(1, 9)]
+    signals += [('expired', 0, 'armed', 999, 999.9, 'buy', None),
+                ('tracked', 9, 'tracked', 998, 1100, 'buy', None),
+                ('unknown-window', 10, 'watch', 998, None, 'buy', None),
+                ('skipped', 11, 'watch', 998, 1100, 'buy', None),
+                ('newer-tracked', 1, 'tracked', 997, 1100, 'buy', None),
+                ('newer-expired', 2, 'armed', 996, 999, 'buy', None),
+                ('thesis', 1, 'tracked', 980, None, 'thesis', 'early holders still loading')]
+    with closing(sqlite3.connect(j7_db)) as conn, conn:
+        conn.executescript(j7.SCHEMA)
+        for signal_id, coin, tier, seen, until, side, thesis in signals:
+            conn.execute('''INSERT INTO j7_signals(signal_id,kind,trader_id,handle,chain,token,symbol,side,
+                                usd,text,recv_at,ticket_id,watch_until) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                         (signal_id, 'fomo', signal_id, f'h{coin}', 'base', mint(coin), f'J{coin}', side,
+                          50, thesis, seen, signal_id, until))
+            conn.execute('''INSERT INTO desk_tickets(ticket_id,network_id,mint,stage,verdict,reason,ts,inputs_json)
+                                VALUES(?,?,?,'hard_filter',?,'j7_signal','fixture',?)''',
+                         (signal_id, 'base', mint(coin), 'SKIP' if signal_id == 'skipped' else 'PASS',
+                          json.dumps(dict(evidence=dict(trader=dict(tier=tier, stats=dict(hits=1)))))))
     monkeypatch.setattr(R, '_screen', lambda *a: [])
-    monkeypatch.setattr(R.market, 'read_pair', lambda mint, chain, pool=None: (dict(pair=mint), 1000, None))
-    screened = [dict(source='omo_screen', network='base', mint=mint(100 + i), pool=mint(100 + i), symbol=f'K{i}')
-                for i in range(10)]
+    reads = []
+
+    def read_pair(mint, chain, pool=None):
+        reads.append(mint)
+        return dict(pair=mint), 1000, None
+
+    monkeypatch.setattr(R.market, 'read_pair', read_pair)
+    screened = [dict(source='omo_screen', network='base', mint=mint(i), pool=mint(i), symbol=f'K{i}')
+                for i in (0, 9, 10, 11, *range(100, 110))]
     monkeypatch.setattr(R.omo_screen, 'scan', lambda *a: screened)
     package = runtime.gather(1000)
     candidates = package['candidates']
     sources = [c['source'] for c in candidates]
     assert sources == ['j7'] * R.J7_MAX + ['omo_screen'] * R.SCREEN_FILLER
     assert R.J7_MAX == 8 and R.SCREEN_FILLER <= 4
-    assert {c['tier'] for c in candidates[:8]} == {'tracked', 'armed', 'watch'}
+    assert [c['signal_id'] for c in candidates[:8]] == [f's{i}' for i in range(1, 9)]
+    assert {c['tier'] for c in candidates[:8]} == {'armed', 'watch'}
+    assert reads == [mint(i) for i in range(1, 9)]
+    assert [c['mint'] for c in candidates[8:]] == [mint(i) for i in (0, 9, 10, 11)]
+    assert [(c['traders'][0]['tier'], c['traders'][0]['watch_until']) for c in candidates[8:]] == [
+        ('armed', 999.9), ('tracked', 1100), ('watch', None), ('watch', 1100)]
     first = candidates[0]
-    assert [t['thesis'] for t in first['traders']] == [None, 'early holders still loading']
-    assert first['traders'][0]['handle'] == 'h0' and first['traders'][0]['stats'] == dict(hits=1)
+    assert [t['thesis'] for t in first['traders']] == [None, None, 'early holders still loading']
+    assert first['traders'][0]['handle'] == 'h1' and first['traders'][0]['stats'] == dict(hits=1)
     assert 'items' not in package['copy_signals']
     model_input = json.loads(R.bounded_prompt(package))
-    assert model_input['candidates'][0]['traders'][1]['thesis'] == 'early holders still loading'
+    assert model_input['candidates'][0]['traders'][2]['thesis'] == 'early holders still loading'
 
 
 def test_due_heartbeat_runs_a_full_look_even_with_an_overdue_stalk():

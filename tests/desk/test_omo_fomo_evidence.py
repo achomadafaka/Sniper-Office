@@ -16,7 +16,8 @@ def test_gather_reads_fomo_for_every_candidate_even_with_missing_market(tmp_path
 
     monkeypatch.setattr(R.watch, 'sheet', sheet)
     mints = ['0x' + format(i + 1, '040x') for i in range(6)]
-    signals = [dict(signal_id=f's{i}', chain='base', token=mint, symbol=f'J{i}', side='buy', tier='tracked',
+    signals = [dict(signal_id=f's{i}', chain='base', token=mint, symbol=f'J{i}', side='buy', tier='watch',
+                    watch_until=1100, ticket_passed=True,
                     handle=None, usd=None, pnl_pct=None, holding_usd=None, recv_at=1000, text=None, trader_stats=None)
                for i, mint in enumerate(mints)]
     monkeypatch.setattr(R, '_copy_signals', lambda *a: dict(state='known', items=signals))
