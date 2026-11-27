@@ -424,18 +424,38 @@ class Filler:
         if self.done(req['request_id']) or req['actor_id'] not in self.books:
             return
         book = self.books[req['actor_id']]
-        order = self.ledger.execute('SELECT state FROM orders WHERE order_id=? AND book_id=?', (req['order_id'], book)).fetchone()
-        if order is None:
-            if self.done(req['order_id']):   # its entry was censored: there is nothing to exit
-                self.outcome(req, 'refused', 'order_not_open', now)
-            return   # entry not decided yet
-        if order[0] != 'open':
-            self.outcome(req, 'refused', 'order_not_open', now)
+        try:
+            detail = json.loads(req.get('detail_json', '{}'))
+        except (TypeError, ValueError, RecursionError):
+            detail = None
+        if not isinstance(detail, dict):
+            self.outcome(req, 'refused', 'exit_request_invalid', now)
             return
-        self.ledger.execute('BEGIN IMMEDIATE')
-        self.ledger.execute('UPDATE orders SET exit_requested_at=COALESCE(exit_requested_at,?),exit_reason=COALESCE(exit_reason,?) WHERE order_id=?', (now, 'requested:' + req['reason'][:100], req['order_id']))
-        self.outcome(req, 'accepted', None, now)
-        self.ledger.execute('COMMIT')
+        bound = 'expected_position' in detail
+        if not bound:
+            order = self.ledger.execute('SELECT state FROM orders WHERE order_id=? AND book_id=?', (req['order_id'], book)).fetchone()
+            if order is None:
+                if self.done(req['order_id']):   # its entry was censored: there is nothing to exit
+                    self.outcome(req, 'refused', 'order_not_open', now)
+                return   # entry not decided yet
+            if order[0] != 'open':
+                self.outcome(req, 'refused', 'order_not_open', now)
+                return
+        with self.ledger:
+            self.ledger.execute('BEGIN IMMEDIATE')
+            if bound:
+                if self.done(req['request_id']):
+                    return
+                order = self.ledger.execute(f"""SELECT network_id,mint,pool,filled_at FROM orders o
+                    WHERE o.order_id=? AND o.book_id=? AND o.state='open' AND {active_orders(self.ledger)}""",
+                                            (req['order_id'], book)).fetchone()
+                expected = detail['expected_position']
+                if (book != OC.BOOK or order is None or not finite(order[3]) or order[3] <= 0
+                        or expected != dict(zip(('network', 'mint', 'pool', 'filled_at'), order))):
+                    self.outcome(req, 'refused', 'position_changed', now)
+                    return
+            self.ledger.execute('UPDATE orders SET exit_requested_at=COALESCE(exit_requested_at,?),exit_reason=COALESCE(exit_reason,?) WHERE order_id=?', (now, 'requested:' + req['reason'][:100], req['order_id']))
+            self.outcome(req, 'accepted', None, now)
 
     def manage(self, row, now, now_host):
         pol = json.loads(row['policy_json'])

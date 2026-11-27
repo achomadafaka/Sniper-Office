@@ -388,6 +388,21 @@ def test_exit_request_closes_at_the_next_priced_tick_once(tmp_path):
     assert r.q("SELECT outcome FROM request_outcomes WHERE request_id='x1'") == [('accepted',)] and r.q("SELECT COUNT(*) FROM cashflows WHERE kind='exit'")[0][0] == 1
 
 
+def test_bound_omo_exit_closes_normally_at_the_next_priced_tick(tmp_path):
+    r = Rig(tmp_path, book_id='omo-1')
+    r.request()
+    assert r.tick()['results'][0] == 'filled'
+    [(filled_at,)] = r.q('SELECT filled_at FROM orders')
+    r.request('exit', rid='x1', order_id='req1', expected_position=dict(
+        filled_at=filled_at, mint=MINT, pool=POOL, network='solana'))
+    r.tick()
+    r.tick()
+    [(state, reason, proceeds)] = r.q('SELECT state,exit_reason,exit_usd FROM orders')
+    assert (state, reason) == ('closed', 'requested:because') and proceeds > 0
+    assert r.q("SELECT outcome FROM request_outcomes WHERE request_id='x1'") == [('accepted',)]
+    assert r.q("SELECT COUNT(*) FROM cashflows WHERE kind='exit'") == [(1,)]
+
+
 def test_legacy_position_writes_off_after_max_hold_and_retains_the_last_mark(tmp_path, monkeypatch):
     r = Rig(tmp_path)
     r.request()

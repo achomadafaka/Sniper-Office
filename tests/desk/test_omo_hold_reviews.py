@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from sniper_office.desk import paper
+from sniper_office.desk import filler, paper
 from sniper_office.services import omo_pipeline
 from sniper_office.services.omo_runtime import bounded_prompt
 from test_desk_plugin import NOW
@@ -128,6 +128,106 @@ def test_only_unique_well_formed_exact_id_can_exit(tmp_path, monkeypatch, sideca
         report = run_cycle(journal, runtime, model, candidates=(HELD,))
     assert report['state'] == 'completed' and exit_rows(runtime) == []
     assert [(row['order_id'], row['status']) for row in report['verdicts']] == [('held', 'ungraded')]
+
+
+@pytest.mark.parametrize('duplicate', ['call', 'order_id', 'sidecar', 'fenced_nonfinite', 'repeated_row'])
+def test_duplicate_held_output_cannot_sell_or_interrupt_other_verdicts(tmp_path, monkeypatch, duplicate):
+    runtime, ledger = make_runtime(tmp_path, monkeypatch)
+    seed_order(ledger)
+    seed_order(ledger, 'other')
+    sell = json.dumps(position_answer('held', 'sell', 'unknown'))
+    hold = json.dumps(position_answer('other', 'hold', 'unknown'))
+    field = '"position_reviews":'
+    if duplicate in ('call', 'fenced_nonfinite', 'repeated_row'):
+        sell = sell.replace('"call": "sell"', '"call": "hold", "call": "sell"')
+    if duplicate == 'order_id':
+        sell = sell.replace('"order_id": "held"', '"order_id": "other", "order_id": "held"')
+    prefix = field + '[],' if duplicate == 'sidecar' else ''
+    if duplicate == 'fenced_nonfinite':
+        sell = sell[:-1] + ', "forecast": {"horizon_min": NaN}}'
+    if duplicate == 'repeated_row':
+        sell += ',' + json.dumps(position_answer('held', 'sell', 'unknown'))
+    raw = '{"verdicts": [' + json.dumps(VERDICT) + '],' + prefix + field + '[' + sell + ',' + hold + ']}'
+    if duplicate == 'fenced_nonfinite':
+        raw = '```json\n' + raw + '\n```'
+    calls, buys = [], []
+
+    def model(*_):
+        calls.append(True)
+        return dict(text=raw)
+
+    with closing(sqlite3.connect(':memory:')) as journal:
+        report = run_cycle(journal, runtime, model, place=lambda c, *_: buys.append(c['symbol']) or dict(state='queued'))
+    assert report['state'] == 'completed' and calls == [True] and buys == ['X']
+    assert exit_rows(runtime) == []
+    states = {row.get('order_id'): row['status'] for row in report['verdicts']}
+    assert states == {None: 'buying', 'held': 'ungraded',
+                      'other': 'ungraded' if duplicate in ('order_id', 'sidecar') else 'hold'}
+
+
+@pytest.mark.parametrize('change', [None, 'filled_at', 'pool', 'mint', 'network_id', 'voided_at', 'state', 'book_id'])
+def test_queued_held_sell_matches_exact_open_position_before_accepting(tmp_path, monkeypatch, change):
+    runtime, ledger = make_runtime(tmp_path, monkeypatch)
+    seed_order(ledger)
+
+    def model(*_):
+        return dict(text=json.dumps(dict(verdicts=[], position_reviews=[position_answer('held', 'sell', 'unknown')])))
+
+    with closing(sqlite3.connect(':memory:')) as journal:
+        report = run_cycle(journal, runtime, model, candidates=(HELD,))
+    assert report['held_reviews']['results'][0]['exit']['state'] == 'queued'
+    with closing(paper.ro(runtime.paper['office_db'])) as office:
+        office.row_factory = sqlite3.Row
+        request = dict(office.execute("SELECT * FROM desk_paper_requests WHERE kind='exit'").fetchone())
+    with closing(filler.open_ledger(ledger)) as conn:
+        if change:
+            value = {'filled_at': NOW - 1, 'pool': 'replacement-pool', 'mint': 'replacement-mint', 'network_id': 'bsc',
+                     'voided_at': NOW, 'state': 'closed', 'book_id': 'other-book'}[change]
+            changed = []
+
+            def writer_wins_before_filler_lock(statement):
+                if statement == 'BEGIN IMMEDIATE':
+                    with closing(sqlite3.connect(ledger)) as writer, writer:
+                        writer.execute(f'UPDATE orders SET {change}=? WHERE order_id=\'held\'', (value,))
+                    changed.append(True)
+
+            conn.set_trace_callback(writer_wins_before_filler_lock)
+        host = object.__new__(filler.Filler)
+        host.ledger, host.books = conn, {runtime.paper_actor: 'omo-1'}
+        host.take_exit_request(request, NOW + 2)
+        if change:
+            assert changed == [True]
+        (at,) = conn.execute("SELECT exit_requested_at FROM orders WHERE order_id='held'").fetchone()
+        outcome = conn.execute('SELECT outcome,reason FROM request_outcomes WHERE request_id=?', (request['request_id'],)).fetchone()
+    if change:
+        assert at is None and outcome is not None and tuple(outcome) == ('refused', 'position_changed')
+    else:
+        assert at == NOW + 2 and tuple(outcome) == ('accepted', None)
+        assert json.loads(request['detail_json'])['expected_position'] == dict(
+            network='solana', mint='mint-held', pool='pool-held', filled_at=NOW - 350)
+
+
+@pytest.mark.parametrize('change, value', [('sealed', 1), ('role', 'judge'), ('epoch_id', 'new-epoch'), ('incarnation', 2)])
+def test_held_exit_checks_current_roster_at_queue_insert(tmp_path, monkeypatch, change, value):
+    runtime, ledger = make_runtime(tmp_path, monkeypatch)
+    seed_order(ledger)
+    original = paper._queued
+
+    def queue_after_roster_change(tools, kind, **fields):
+        if kind == 'exit':
+            with closing(sqlite3.connect(runtime.paper['office_db'])) as roster, roster:
+                roster.execute(f'UPDATE office_v2_roster SET {change}=? WHERE actor_id=?', (value, runtime.paper_actor))
+        return original(tools, kind, **fields)
+
+    monkeypatch.setattr(paper, '_queued', queue_after_roster_change)
+
+    def model(*_):
+        return dict(text=json.dumps(dict(verdicts=[], position_reviews=[position_answer('held', 'sell', 'unknown')])))
+
+    with closing(sqlite3.connect(':memory:')) as journal:
+        report = run_cycle(journal, runtime, model, candidates=(HELD,))
+    assert report['state'] == 'completed' and exit_rows(runtime) == []
+    assert report['held_reviews']['results'][0]['exit'] == dict(state='refused', reason='role_cannot_exit')
 
 
 @pytest.mark.parametrize('change', ['void', 'pending', 'identity', 'reactivation', 'seal'])

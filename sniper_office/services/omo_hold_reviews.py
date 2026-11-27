@@ -357,8 +357,9 @@ def record(journal, seat, facts, answers, candidates, *, validate, clock, cycle_
                 result['forecast'] = dict(state='unavailable', reason='forecast_write_unavailable')
         if answer['call'] == 'sell':
             try:
+                expected = {key: row[key] for key in ('network', 'mint', 'pool', 'filled_at')}
                 response = (dict(state='refused', reason=denial) if denial else
-                            _object(paper.paper_exit(seat, order_id, answer['reason'])['content'][0]['text']))
+                            _object(paper.paper_exit(seat, order_id, answer['reason'], expected_position=expected)['content'][0]['text']))
                 result['exit'] = {key: response[key] for key in ('state', 'reason', 'request_id') if key in response}
             except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError):
                 result['exit'] = dict(state='unknown', reason='paper_exit_unavailable')

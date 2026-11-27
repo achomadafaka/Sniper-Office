@@ -73,7 +73,11 @@ def own(tools):
 def role_of(tools):
     """The seat's role in this epoch now, or None for a missing, sealed, foreign-epoch or stale-incarnation seat."""
     with closing(sqlite3.connect(tools.db_path, timeout=5)) as conn:
-        row = conn.execute('SELECT role,epoch_id,sealed,incarnation FROM office_v2_roster WHERE actor_id=?', (tools.actor,)).fetchone()
+        return _role_on(conn, tools)
+
+
+def _role_on(conn, tools):
+    row = conn.execute('SELECT role,epoch_id,sealed,incarnation FROM office_v2_roster WHERE actor_id=?', (tools.actor,)).fetchone()
     return None if row is None or row[1] != tools.epoch or row[2] or row[3] != tools.incarnation else row[0]
 
 
@@ -550,6 +554,10 @@ class RetryLedgerUnavailable(Exception):
     pass
 
 
+class ExitSeatChanged(Exception):
+    pass
+
+
 def omo_active(policy, now):
     """The omo protocol is a property of the BOOK (book_policy omo: {since, seal}), never of a request: from `since` on, every order of the book is sealed before it is queued."""
     o = (policy or {}).get('omo')
@@ -615,8 +623,12 @@ def _queued(tools, kind, seal=None, retry_ticket_at=None, **fields):
         if isinstance(getattr(tools, 'host_detail', None), dict):   # set only by host_order (the omo pipeline), never by a seat's tool call
             detail['pipeline'] = tools.host_detail
     with closing(own(tools)) as conn, conn:
-        if seal is not None:
+        bound_exit = kind == 'exit' and 'expected_position' in detail
+        if seal is not None or bound_exit:
             conn.execute('BEGIN IMMEDIATE')
+        if bound_exit and _role_on(conn, tools) != 'omo':
+            raise ExitSeatChanged
+        if seal is not None:
             corrected = K.corrected_now(tools.cfg.get('clock_file') or '', host_now=at) if retry_ticket_at is not None else None
             if old_id := _retry_request(conn, tools, fields, retry_ticket_at, request_id, corrected):
                 detail['retry_of'] = old_id
@@ -915,10 +927,13 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
                     **({'operator_override': override} if override is not None else {})))
 
 
-def paper_exit(tools, order_id, reason):
+def paper_exit(tools, order_id, reason, *, expected_position=None):
     if type(order_id) is not str or not order_id or len(order_id) > 128 or type(reason) is not str or not reason.strip() or len(reason) > 160:
         return refused('exit_request_invalid')
-    if role_of(tools) not in ORDER_ROLES:
+    role = role_of(tools)
+    if role not in ORDER_ROLES:
+        return refused('role_cannot_exit')
+    if expected_position is not None and (not isinstance(tools, _HostSeat) or role != 'omo' or book_id(tools) != 'omo-1'):
         return refused('role_cannot_exit')
     ledger = path_of(tools, 'ledger_db')
     known = None
@@ -937,7 +952,10 @@ def paper_exit(tools, order_id, reason):
     if known is not None and known[1] is not None:
         return refused('exit_already_requested')
     try:
-        request_id = _queued(tools, 'exit', order_id=order_id, reason=reason)
+        detail = {'expected_position': expected_position} if expected_position is not None else {}
+        request_id = _queued(tools, 'exit', order_id=order_id, reason=reason, detail=detail)
+    except ExitSeatChanged:
+        return refused('role_cannot_exit')
     except sqlite3.IntegrityError:
         return refused('exit_already_requested')
     return out(dict(state='queued', request_id=request_id, order_id=order_id, filled=False, note=NOT_FILLED))

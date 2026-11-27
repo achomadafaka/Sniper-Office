@@ -87,19 +87,43 @@ def _reject_constant(_):
 
 def _model_json(text, *, stalk=False):
     """Keep malformed optional fields local and let thesis validation reject bad numbers."""
+    original_pairs = {}
+
+    def keep_pairs(pairs):
+        obj = dict(pairs)
+        original_pairs[id(obj)] = pairs
+        return obj
+
+    def clean_held_reviews(doc, invalid_rows=(), invalid_forecasts=()):
+        field = omo_hold_reviews.OUTPUT_FIELD
+        if not isinstance(doc, dict):
+            return doc
+        if sum(key == field for key, _ in original_pairs[id(doc)]) > 1:
+            doc[field] = False
+        positions = doc.get(field)
+        if not isinstance(positions, list):
+            return doc
+        clean = []
+        for index, row in enumerate(positions):
+            if isinstance(row, dict) and len(pairs := original_pairs[id(row)]) != len(row):
+                # Keep each claimed ID non-actionable, including if a separate row repeats it.
+                clean.extend({'order_id': value} for key, value in pairs if key == 'order_id')
+            elif index in invalid_rows:
+                clean.append(False)
+            else:
+                if index in invalid_forecasts and isinstance(row, dict):
+                    row['forecast'] = False
+                clean.append(row)
+        doc[field] = clean
+        return doc
+
     try:
-        return json.loads(text, parse_constant=_reject_constant)
+        return clean_held_reviews(json.loads(text, parse_constant=_reject_constant, object_pairs_hook=keep_pairs))
     except ValueError as exc:
         if str(exc) != 'non_finite_json':
             raise
         marker = object()
-        original_pairs = {}
-
-        def keep_pairs(pairs):
-            obj = dict(pairs)
-            original_pairs[id(obj)] = pairs
-            return obj
-
+        original_pairs.clear()
         try:
             doc = json.loads(text, parse_constant=lambda _: marker, object_pairs_hook=keep_pairs)
         except (ValueError, RecursionError):
@@ -136,15 +160,7 @@ def _model_json(text, *, stalk=False):
                 pending.extend((path + (index,), value, index, child) for index, child in enumerate(value))
         for field in invalid:
             doc[field] = False  # Existing field validators report it as invalid, not absent.
-        positions = doc.get(omo_hold_reviews.OUTPUT_FIELD)
-        if isinstance(positions, list):
-            for index in invalid_positions:
-                if index < len(positions):
-                    positions[index] = False
-            for index in invalid_position_forecasts:
-                if index < len(positions) and isinstance(positions[index], dict):
-                    positions[index]['forecast'] = False
-        return doc
+        return clean_held_reviews(doc, invalid_positions, invalid_position_forecasts)
 
 
 def validate_prediction(thesis, *, entry_price=None, entry_mcap=None):
