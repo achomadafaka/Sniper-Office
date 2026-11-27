@@ -282,3 +282,10 @@ def test_a_blacklist_hit_stored_after_the_order_refuses_the_fill(tmp_path, monke
     r.request(rug=SEEN)
     r.tick()
     assert calls == [(tmp_path / 'd' / 'cluster_watch.db', MINT, POOL)]
+
+
+def test_zero_max_hold_means_no_time_exit():
+    from sniper_office.desk import filler as FL
+    pol = dict(FL.DEFAULTS, max_hold_s=0., sl_pct=0., tp_pct=0., trail_pct=0., catastrophe_pct=50.)
+    assert FL.rail(pol, filled_at=0., spend=25., peak=25., value=25., now=10 * 86400.) is None
+    assert FL.rail(dict(pol, max_hold_s=3600.), filled_at=0., spend=25., peak=25., value=25., now=3600.) == 'max_hold'

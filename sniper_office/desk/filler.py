@@ -146,7 +146,7 @@ def pol_of(policy, rails):
 
 def rail(pol, filled_at, spend, peak, value, now):
     """The first rail hit, or None. value is the net exit value (after modelled exit slippage and fee)."""
-    if now - filled_at >= pol['max_hold_s']:
+    if pol['max_hold_s'] > 0 and now - filled_at >= pol['max_hold_s']:   # 0 means no time limit (omo-1: its own exits and the catastrophe stop only)
         return 'max_hold'
     if value is None or spend <= 0:
         return None
@@ -422,7 +422,7 @@ class Filler:
         return self.close_order(row, now, reason, proof, ev, peak)
 
     def write_off_if_due(self, row, pol, now, now_host, unpriced_reason):
-        if now - row['filled_at'] < pol['max_hold_s']:
+        if pol['max_hold_s'] > 0 and now - row['filled_at'] < pol['max_hold_s']:   # with no time limit, the unpriced window alone decides
             return 'unpriced'
         mark = self.ledger.execute("""SELECT at,price_usd,value_usd,source FROM marks
                                        WHERE order_id=? AND price_usd IS NOT NULL AND value_usd IS NOT NULL
