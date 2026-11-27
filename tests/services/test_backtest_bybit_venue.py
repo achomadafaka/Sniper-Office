@@ -40,3 +40,12 @@ def test_backtest_run_refuses_an_unknown_venue_or_symbol(venue, symbols, monkeyp
     monkeypatch.setattr(RT.T, "role_of", lambda tools: "researcher")
     out = RT._backtest_run(object(), "s.py", symbols, "1h", 0, 3600, venue=venue)
     assert '"backtest_input"' in out["content"][0]["text"] and "venue is hyperliquid" in out["content"][0]["text"]
+
+
+@pytest.mark.parametrize("bad", [59, 30 * 86400 + 1, 3600.0, "3600"])
+def test_backtest_run_refuses_an_out_of_range_max_hold(bad, monkeypatch):
+    monkeypatch.setattr(RT.T, "now_of", lambda tools: 10 ** 10)
+    monkeypatch.setattr(RT.T, "role_of", lambda tools: "researcher")
+    out = RT._backtest_run(object(), "s.py", ["BTC"], "1h", 0, 3600, max_hold_s=bad)
+    assert "max_hold_s is whole seconds" in out["content"][0]["text"]
+

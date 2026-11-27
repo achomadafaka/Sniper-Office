@@ -22,6 +22,8 @@ LINK_SCHEMA = """CREATE TABLE IF NOT EXISTS bk_strategy_backtests (
 )"""
 
 
+RUN_LIMIT_S = 120      # whole report: every fold and parameter set
+REPLAY_LIMIT_S = 45    # one replay; long-hold runs keep positions open and take longer per bar
 FUNDING_WINDOW_S = {"hyperliquid": 7200, "bybit": 9 * 3600}   # hourly settlements vs Bybit's 8-hourly, plus slack
 
 
@@ -64,7 +66,7 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyp
     schedule = list(windows(boundaries, train, test))
     if not 1 <= len(schedule) <= 8 or len(schedule) * (len(configs) + 1) > 24:
         raise ValueError("expected 1–8 windows and at most 24 total replays")
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + RUN_LIMIT_S
     folds = []
     for in_sample, holdout in schedule:
         candidates = [
@@ -116,7 +118,7 @@ def one(db, bars, symbols, code, params, span, pol, deadline, venue="hyperliquid
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise ReplayFailed("run time limit")
-    with Jail(code, params, timeout=min(15, remaining)) as worker:
+    with Jail(code, params, timeout=min(REPLAY_LIMIT_S, remaining)) as worker:
         result = bar_book.run(subset, on_bar, terms=lookup, policy=pol)
     result["stats"] = metrics(result["trades"], result["equity_curve"], result["starting_cash"])
     # An open terminal position or gap prevents a tested receipt.

@@ -106,11 +106,12 @@ def history_read(tools, _feed, _ledger, _pol, _role, now, symbols, timeframe, st
 
 
 def backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                 params=None, sweep=None, train=None, test=None, min_n=10, rule_id=None, venue="hyperliquid"):
+                 params=None, sweep=None, train=None, test=None, min_n=10, rule_id=None, venue="hyperliquid", max_hold_s=None):
     return _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                         params, sweep, train, test, min_n, rule_id=rule_id, venue=venue)
+                         params, sweep, train, test, min_n, rule_id=rule_id, venue=venue, max_hold_s=max_hold_s)
 
 
+MAX_HOLD_CAP_S = 30 * 86400
 BYBIT_PAGES = 12   # 1m pages of 100k bars: about 2.3 years, enough for the archive
 
 
@@ -164,7 +165,7 @@ def automatic_backtest(tools, previous):
             return None
         job = json.loads(raw)
         required = {"path_to_strategy_file", *REQUIRED}
-        if not isinstance(job, dict) or not required <= job.keys() or job.keys() - required - {"params", "train", "test", "min_n", "rule_id", "venue"}:
+        if not isinstance(job, dict) or not required <= job.keys() or job.keys() - required - {"params", "train", "test", "min_n", "rule_id", "venue", "max_hold_s"}:
             return None
         path = job["path_to_strategy_file"]
         if not isinstance(path, str) or not path.endswith(".py"):
@@ -181,7 +182,7 @@ def automatic_backtest(tools, previous):
 
 
 def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                  params=None, sweep=None, train=None, test=None, min_n=10, *, rule_id=None, snapshot=None, venue="hyperliquid"):
+                  params=None, sweep=None, train=None, test=None, min_n=10, *, rule_id=None, snapshot=None, venue="hyperliquid", max_hold_s=None):
     now = T.now_of(tools)
     try:
         role = T.role_of(tools)
@@ -202,6 +203,8 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
             raise ValueError("invalid Video Lab rule id")
         if venue not in ("hyperliquid", BH.VENUE) or (venue == BH.VENUE and symbols != [BH.SYMBOL]):
             raise ValueError(f'venue is hyperliquid, or bybit with symbols ["{BH.SYMBOL}"]')
+        if max_hold_s is not None and (type(max_hold_s) is not int or not 60 <= max_hold_s <= MAX_HOLD_CAP_S):
+            raise ValueError(f"max_hold_s is whole seconds from 60 to {MAX_HOLD_CAP_S}")
     except (TypeError, ValueError) as exc:
         return T.refused("backtest_input", stage="parameters", detail=str(exc)[:240])
 
@@ -238,7 +241,10 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
                             missing_symbols=[symbol for symbol, n in counts.items() if not n])
             if coverage["missing_symbols"] or sum(counts.values()) != len(bars):
                 return T.unknown("bar_coverage_unavailable", stage="bar_coverage", coverage=coverage)
-            doc = R.report(db, bars, symbols, code, configs, train, test, B.policy(tools.cfg), min_n, venue=venue)
+            pol = B.policy(tools.cfg)
+            if max_hold_s is not None:   # the source rule's own holding limit instead of the live book's
+                pol["perp_max_hold_s"] = float(max_hold_s)
+            doc = R.report(db, bars, symbols, code, configs, train, test, pol, min_n, venue=venue)
     except (OSError, KeyError, sqlite3.Error):
         return T.unknown("history_unavailable", stage="bar_coverage")
     except (ValueError, ReplayFailed) as exc:
@@ -249,7 +255,7 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
             return T.refused("seat_not_in_epoch")
     except (OSError, sqlite3.Error):
         return T.unknown("seat_identity_unavailable", stage="identity")
-    doc.update(timeframe=timeframe, start=start, end=end, venue=venue)
+    doc.update(timeframe=timeframe, start=start, end=end, venue=venue, max_hold_s=pol["perp_max_hold_s"])
     if venue != "hyperliquid":   # the paper perps book simulates under one internal venue name; label trades with the data's venue
         _relabel(doc, "hyperliquid:", venue + ":")
     if rule_id is not None:
@@ -310,8 +316,9 @@ TOOLS = (
     ("backtest_run", "Replay a workspace Python Strategy(params). on_bar(ctx) receives only completed bars. "
      "Execution is perps only, using native perpetual candles. Files and verdict are host-scored. "
      "venue 'hyperliquid' (default) or 'bybit' (symbols ['BTCUSDT'], about a year of 1m candles built into 5m/1h/4h/1d; "
-     "use 1h or coarser for long ranges, 1m allows about 69 days).",
+     "use 1h or coarser for long ranges, 1m allows about 69 days). "
+     "max_hold_s (60 to 2592000) replaces the live 4 h perps hold limit for this run when the source rule holds longer.",
      dict(PROPERTIES, path_to_strategy_file=S, params=O, sweep={"type": "array", "items": O},
-          train=I, test=I, min_n=I, rule_id=S, venue=dict(S, enum=["hyperliquid", "bybit"])),
+          train=I, test=I, min_n=I, rule_id=S, venue=dict(S, enum=["hyperliquid", "bybit"]), max_hold_s=I),
      ["path_to_strategy_file", *REQUIRED], backtest_run),
 )
