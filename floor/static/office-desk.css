@@ -775,6 +775,9 @@ circle.od-series-price { fill: #8de1f5; }
 .od-rail-entry { color: #e2d7b5; }
 .od-rail-stop { color: #ffae9d; }
 .od-rail-target { color: #b5eea4; }
+.od-rail-forecast-target { color: #80e3d4; }
+.od-rail-forecast-stop { color: #f3a4cd; }
+.od-rail.od-rail-forecast-target, .od-rail.od-rail-forecast-stop { stroke-dasharray: 2 2; }
 .od-rail-catastrophe { color: #f7c37c; }
 .od-rail-liquidation { color: #e1c4fc; }
 .od-position-legend { display: flex; flex-wrap: wrap; gap: 3px 9px; font-size: 13px; }
@@ -851,6 +854,7 @@ circle.od-series-price { fill: #8de1f5; }
 .od-candle-gridline { stroke: #32505a; stroke-width: .6; }
 .od-candle-label { fill: #d0e0dd; font-size: 9px; font-variant-numeric: tabular-nums; }
 .od-candle-label.od-rail-catastrophe, .od-candle-label.od-rail-liquidation { fill: currentColor; }
+.od-candle-label.od-rail-forecast-target, .od-candle-label.od-rail-forecast-stop { fill: currentColor; }
 .od-candle-entry { stroke: #f8ead0; stroke-width: 1; stroke-dasharray: 2 2; }
 .od-candle-up { fill: #91deb2; stroke: #91deb2; stroke-width: .7; }
 .od-candle-down { fill: #ff9c94; stroke: #ff9c94; stroke-width: .7; }

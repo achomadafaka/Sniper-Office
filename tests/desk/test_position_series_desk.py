@@ -1,8 +1,12 @@
 import json
+import sqlite3
 from contextlib import closing
+
+import pytest
 
 from test_desk_plugin import floor_get
 from sniper_office.desk import filler as FL, position_series as DPS
+from sniper_office.services import omo_hold_reviews as HR, omo_pipeline as OP
 
 POL = dict(sl_pct=30., tp_pct=100., trail_pct=20., catastrophe_pct=50., max_hold_s=3600)
 
@@ -46,3 +50,33 @@ def test_coin_candles_start_at_the_fill_and_say_why_and_a_bad_timeframe_is_refus
     assert DPS.coin([ledger(tmp_path / 'm.db')], 'a', now=170, tf=7)['reason'] == 'tf_invalid'
     read = floor_get(tmp_path, '/api/office/position_series', ledgers=[str(tmp_path / 'l.db')])
     assert read({'pos_id': ['a'], 'tf': ['60']}, 170)['tf_s'] == 60 and read({'pos_id': ['a'], 'tf': ['x']}, 170)['reason'] == 'tf_invalid'
+
+
+def test_position_series_shows_exact_stored_market_cap_target_and_revision(tmp_path):
+    path = tmp_path / 'forecast.db'
+    read = floor_get(tmp_path, '/api/office/position_series', ledgers=[ledger(tmp_path / 'l.db')],
+                     omo_pipeline_db=str(path))
+    assert read({'pos_id': ['a']}, 170)['forecast']['state'] == 'unavailable'
+    coin = dict(network='solana', mint='MINT', pool='POOL')
+    thesis = dict(state='valid', target_mcap_usd=5000, stop_price_usd=.02, horizon_min=15)
+    entry = dict(coin, status='buying', my_thesis=thesis)
+    cycle = dict(id=1, state='completed', at=98, thinking_at=99, completed_at=100.5,
+                 orders=[dict(coin, request_id='a', state='queued')], verdicts=[entry],
+                 candidate_observations=[dict(coin, held_entry_context=dict(at=99, price_usd=.024, market_cap_usd=2500))])
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(OP.SCHEMA + HR.SCHEMA)
+        db.execute('INSERT INTO cycles VALUES(1,98,?)', (json.dumps(cycle),))
+        db.execute('INSERT INTO omo_held_forecasts VALUES(?,?,?,?,?,?,?,?)',
+                   ('a', 101, 'solana', 'MINT', 'POOL', 2, 150,
+                    json.dumps(dict(forecast=dict(thesis, target_mcap_usd=None, target_price_usd=.057, horizon_min=60)))))
+        db.execute('INSERT INTO omo_held_forecasts VALUES(?,?,?,?,?,?,?,?)',
+                   ('a', 102, 'solana', 'MINT', 'POOL', 3, 151,
+                    json.dumps(dict(forecast=dict(thesis, target_price_usd=.9)))))
+    entry_series = read({'pos_id': ['a']}, 149)
+    assert entry_series['forecast']['target_price_usd'] == pytest.approx(.048)
+    assert entry_series['forecast']['target_mcap_usd'] == 5000
+    assert entry_series['forecast']['stop_price_usd'] == .02
+    assert entry_series['forecast']['horizon_ends_at'] == 999
+    assert entry_series['levels']['stop'] == pytest.approx(.0175)
+    latest = read({'pos_id': ['a']}, 170)['forecast']
+    assert latest['target_price_usd'] == .057 and latest['horizon_ends_at'] == 3750

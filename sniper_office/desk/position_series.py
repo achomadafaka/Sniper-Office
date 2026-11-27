@@ -8,13 +8,14 @@ import sqlite3
 
 from sniper_office.markets.position_series import TIMEFRAMES, candles, downsample
 from ..ledger_voids import void_fields
+from ..services import omo_hold_reviews as HR
 from . import provider_candles as PC
 from .seals import readonly as _ro
 
 MAX_SOURCE_ROWS = 50000
 
 
-def coin(ledgers, order_id, *, now, points=300, tf=300, provider=None):
+def coin(ledgers, order_id, *, now, points=300, tf=300, provider=None, omo_journal=None, office_db=None):
     """provider(network, pool, mint, tf, now) -> (candles, reason) adds the exact pool's candles before and after the fill."""
     if tf not in TIMEFRAMES:
         return dict(state='unknown', reason='tf_invalid', timeframes=list(TIMEFRAMES))
@@ -25,7 +26,7 @@ def coin(ledgers, order_id, *, now, points=300, tf=300, provider=None):
             with closing(_ro(path)) as c:
                 c.row_factory = sqlite3.Row
                 fields = void_fields(c, alias='o')
-                row = c.execute(f'''SELECT o.book_id,o.network_id,o.mint,o.pool,o.state,o.closed_at,o.policy_json,
+                row = c.execute(f'''SELECT o.book_id,o.network_id,o.mint,o.pool,o.state,o.closed_at,o.policy_json,o.requested_at,
                                  o.entry_price_usd,o.filled_at,o.exit_reason,o.spend_usd,o.exit_usd,o.costs_usd,{fields}
                                  FROM orders o WHERE order_id=?''', (order_id,)).fetchone()
                 if row is None:
@@ -47,6 +48,11 @@ def coin(ledgers, order_id, *, now, points=300, tf=300, provider=None):
             fills.append(dict(at=float(o['closed_at']), price=priced[-1]['price_usd'] if priced else None, kind='exit', reason=o['exit_reason']))
         spend = o['spend_usd'] or 0
         void = {key: o[key] for key in ('voided_at', 'void_reason', 'voided_by')} if o['voided_at'] is not None else {}
+        forecast = {}
+        if omo_journal and o['book_id'] == HR.BOOK and not void:
+            position = dict(order_id=order_id, network=o['network_id'], mint=o['mint'], pool=o['pool'],
+                            requested_at=o['requested_at'], filled_at=o['filled_at'])
+            forecast['forecast'] = HR.chart_forecast(omo_journal, position, office_db=office_db, now=min(now, until))
         if o['state'] == 'closed' and o['exit_usd'] is not None and spend:
             net = o['exit_usd'] - spend - (o['costs_usd'] or 0)
             pnl = dict(usd=round(net, 4), pct=round(100 * net / spend, 2), basis='ledger_closed_voided' if void else 'ledger_closed')
@@ -82,5 +88,5 @@ def coin(ledgers, order_id, *, now, points=300, tf=300, provider=None):
                     tf_s=tf, timeframes=list(TIMEFRAMES), candles=series, candles_source=source,
                     pre_entry=pre_entry,
                     window=dict(start=start, end=float(until), entry=float(o['filled_at']) if o['filled_at'] else None),
-                    **void)
+                    **forecast, **void)
     return dict(state='unknown', reason='order_not_found' if ledgers else 'no_paper_ledger')

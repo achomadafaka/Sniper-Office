@@ -595,6 +595,7 @@ def routes(cfg, dbs):
     from sniper_office.desk import proof, seals
 
     seal_store = dbs.get('seals') or seals.config_path(cfg, ledgers[0] if ledgers else cfg['office_db'])
+    omo_journal = dbs.get('omo_pipeline') or cfg.get('omo_pipeline_db') or str(Path(cfg['office_db']).with_name('omo_pipeline.db'))
 
     def omo_book_read(query, now):
         from sniper_office.services import omo_book
@@ -619,7 +620,7 @@ def routes(cfg, dbs):
                 raise ValueError
         except (ValueError, TypeError, IndexError):
             return dict(state='unknown', reason='paging_invalid', **empty)
-        path = dbs.get('omo_pipeline') or cfg.get('omo_pipeline_db') or str(Path(cfg['office_db']).with_name('omo_pipeline.db'))
+        path = omo_journal
         try:
             return omo_misses.recent(path, limit=limit, before_id=before)
         except (OSError, sqlite3.Error, ValueError) as exc:
@@ -654,7 +655,7 @@ def routes(cfg, dbs):
         except ImportError:
             return dict(state='unknown', reason='pipeline_not_installed', **empty,
                         pipeline=_omo_pipeline_view(unit, None, now, idle_limit, runtime_limit))
-        path = dbs.get('omo_pipeline') or cfg.get('omo_pipeline_db') or str(Path(cfg['office_db']).with_name('omo_pipeline.db'))
+        path = omo_journal
         try:
             doc = OP.recent(path, limit=limit, before_id=before)
             cycles = doc['cycles']
@@ -739,7 +740,8 @@ def routes(cfg, dbs):
             return dict(state='unknown', reason='tf_invalid')
         if not pid.startswith('pos_'):
             from sniper_office.desk import position_series as DPS, provider_candles as DPC
-            return DPS.coin(ledgers, pid, now=now, tf=tf, provider=DPC.pool_candles)
+            return DPS.coin(ledgers, pid, now=now, tf=tf, provider=DPC.pool_candles,
+                            omo_journal=omo_journal if internal else None, office_db=cfg['office_db'])
         from sniper_office.markets import books as MB, common as MC, position_series as PS
         led_path, feed_path = dbs.get('markets_ledger'), dbs.get('markets')
         if not (led_path and Path(led_path).is_file()):

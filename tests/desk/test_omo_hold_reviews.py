@@ -140,6 +140,39 @@ def test_held_review_rejections_are_receipted_and_raw_preview_stays_in_journal(t
     assert report['held_reviews']['due_missing'] == 2 and exit_rows(runtime) == []
 
 
+def test_missing_forecast_is_receipted_without_blocking_an_exact_sell(tmp_path, monkeypatch):
+    runtime, ledger = make_runtime(tmp_path, monkeypatch)
+    seed_order(ledger)
+    reply = dict(verdicts=[], position_reviews=[position_answer('held', 'sell', 'unknown')])
+    with closing(sqlite3.connect(':memory:')) as journal:
+        report = run_cycle(journal, runtime, lambda *_: dict(text=json.dumps(reply)), candidates=())
+    result, = report['held_reviews']['results']
+    assert result['forecast'] == dict(state='missing', reason='forecast_missing')
+    assert result['exit']['state'] == 'queued' and exit_rows(runtime) == [('held',)]
+
+
+def test_due_review_can_establish_a_cap_forecast_without_an_entry_thesis(tmp_path, monkeypatch):
+    runtime, ledger = make_runtime(tmp_path, monkeypatch)
+    seed_order(ledger)
+    proposal = dict(claim='liquidity supports a higher range', target_mcap_usd=30000,
+                    target_basis='a comparable reached that cap', stop_price_usd=.008, horizon_min=60)
+
+    def model(_, package):
+        position, = package['held_positions']
+        assert position['review_due'] and not position['has_forecast'] and position['entry_mcap_usd'] == 20000
+        return dict(text=json.dumps(dict(verdicts=[], position_reviews=[position_answer(forecast=proposal)])))
+
+    with closing(sqlite3.connect(':memory:')) as journal:
+        seed_history(journal, runtime)
+        doc = json.loads(journal.execute('SELECT payload FROM cycles WHERE id=1').fetchone()[0])
+        doc['verdicts'][0].pop('my_thesis')
+        doc['candidate_observations'] = [dict(HELD, held_entry_context=dict(at=doc['at'], price_usd=.01, market_cap_usd=20000))]
+        journal.execute('UPDATE cycles SET payload=? WHERE id=1', (json.dumps(doc),))
+        report = run_cycle(journal, runtime, model, candidates=())
+    stored = report['held_reviews']['results'][0]['forecast']
+    assert stored['state'] == 'recorded' and stored['value']['target_mcap_usd'] == 30000
+
+
 @pytest.mark.parametrize('sidecar', [None, 'bad', [position_answer('other', 'sell')],
                                     [position_answer('held', 'sell'), position_answer('held', 'hold')],
                                     [position_answer('held', 'sell', extra=float('inf'))]])

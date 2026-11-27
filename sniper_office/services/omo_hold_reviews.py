@@ -74,16 +74,18 @@ def _open_rows(conn, now):
             ORDER BY o.filled_at,o.order_id""", (now, BOOK)).fetchall()
 
 
-def _plans(seat, positions):
+def _plans(path, positions, *, actor=None):
     by_id = {row['order_id']: row for row in positions}
-    if not by_id:
+    if not path or not by_id:
         return {}
+    actor_filter = 'AND actor_id=?' if actor is not None else ''
+    actor_args = (actor,) if actor is not None else ()
     try:
-        with closing(paper.ro(seat.db_path)) as conn:
+        with closing(paper.ro(path)) as conn:
             rows = conn.execute(
                 f"""SELECT request_id,network_id,mint,pool,substr(detail_json,1,8192) FROM desk_paper_requests
-                    WHERE kind='order' AND actor_id=? AND request_id IN ({','.join('?' for _ in by_id)})""",
-                (seat.actor, *by_id)).fetchall()
+                    WHERE kind='order' {actor_filter} AND request_id IN ({','.join('?' for _ in by_id)})""",
+                (*actor_args, *by_id)).fetchall()
     except (OSError, sqlite3.Error):
         return {}
     plans = {}
@@ -122,13 +124,72 @@ def _entry_verdict(journal, position, plan):
     return {}
 
 
-def _stored_forecast(journal, position):
-    row = journal.execute('''SELECT network,mint,pool,proposed_at,payload FROM omo_held_forecasts
-                             WHERE order_id=? AND filled_at=? ORDER BY cycle_id DESC LIMIT 1''',
-                          (position['order_id'], position['filled_at'])).fetchone()
+def _current_forecast(journal, position, verdict, now):
+    try:
+        row = journal.execute('''SELECT network,mint,pool,proposed_at,payload FROM omo_held_forecasts
+                                 WHERE order_id=? AND filled_at=? AND proposed_at<=? ORDER BY cycle_id DESC LIMIT 1''',
+                              (position['order_id'], position['filled_at'], now)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if 'no such table' not in str(exc):
+            raise
+        row = None
     if row is not None and _identity(position, dict(network=row[0], mint=row[1], pool=row[2])):
-        return dict(_object(row[4]).get('forecast') or {}, proposed_at=row[3])
+        forecast = _mapping(_object(row[4]).get('forecast'))
+        if forecast.get('state') == 'valid':
+            return dict(forecast, authored_at=_positive(row[3]), source='held_review')
+    thesis = _mapping(verdict.get('my_thesis'))
+    if thesis.get('state') == 'valid':
+        inherited = verdict.get('thesis_inherited') is True
+        at = _positive(thesis.get('authored_at')) or (None if inherited else _positive(verdict.get('authored_at')))
+        if at is None or at <= now:
+            return dict(thesis, authored_at=at, source='inherited' if inherited else 'entry')
     return {}
+
+
+def _entry_market(verdict):
+    """Use price and cap from one exact entry observation, never FDV or the current quote."""
+    entry = _mapping(_mapping(verdict.get('entry_observation')).get('held_entry_context'))
+    at, seen = _positive(verdict.get('authored_at')), _positive(entry.get('at'))
+    if at is not None and seen is not None and 0 <= at - seen <= 120:
+        if cap := _positive(entry.get('market_cap_usd')):
+            return _positive(entry.get('price_usd')), cap
+    if verdict.get('thesis_inherited') is not True:
+        thesis = _mapping(verdict.get('my_thesis'))
+        return _positive(thesis.get('entry_price_usd')), _positive(thesis.get('entry_mcap_usd'))
+    return None, None
+
+
+def chart_forecast(path, position, *, office_db, now):
+    """Read advisory levels for this exact fill, without changing its policy or consulting a provider."""
+    if not _positive(position.get('filled_at')):
+        return dict(state='missing')
+    try:
+        with closing(paper.ro(path)) as journal:
+            plan = _plans(office_db, [position]).get(position['order_id'], {})
+            try:
+                verdict = _entry_verdict(journal, position, plan)
+            except sqlite3.OperationalError as exc:
+                if 'no such table' not in str(exc):
+                    raise
+                verdict = {}
+            forecast = _current_forecast(journal, position, verdict, now)
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return dict(state='unavailable')
+    target, cap, stop = (_positive(forecast.get(key)) for key in ('target_price_usd', 'target_mcap_usd', 'stop_price_usd'))
+    horizon = forecast.get('horizon_min')
+    if (target is None and cap is None) or stop is None or type(horizon) is not int or not 0 < horizon <= 1440:
+        return dict(state='missing')
+    basis = 'price' if target is not None else None
+    if target is None and cap is not None:
+        entry_price, entry_cap = _entry_market(verdict)
+        if entry_price is not None and entry_cap is not None:
+            target = _positive(cap / entry_cap * entry_price)
+            if target is not None:
+                basis = 'entry_market_cap_ratio'
+    at = forecast['authored_at']
+    return dict(state='known', source=forecast['source'], target_price_usd=target, target_mcap_usd=cap,
+                target_price_basis=basis, stop_price_usd=stop, horizon_min=horizon,
+                authored_at=at, horizon_ends_at=at + horizon * 60 if at is not None else None)
 
 
 def _distance(mark, level):
@@ -214,7 +275,7 @@ def _fact(journal, row, plan, candidates, now):
     verdict = _entry_verdict(journal, row, plan)
     thesis = verdict.get('my_thesis')
     thesis = thesis if isinstance(thesis, dict) else {}
-    forecast = _stored_forecast(journal, row) or (thesis if thesis.get('state') == 'valid' else {})
+    forecast = _current_forecast(journal, row, verdict, now)
     has_targets = forecast.get('state') == 'valid'
     stop = _positive(forecast.get('stop_price_usd')) if has_targets else None
     target_price = _positive(forecast.get('target_price_usd')) if has_targets else None
@@ -226,7 +287,9 @@ def _fact(journal, row, plan, candidates, now):
     original = _original_thesis(verdict, thesis, disproof)
     if 'claim' not in original and isinstance(details, dict):
         original['claim'] = _text(details.get('thesis'), 160)
-    authored = _positive(forecast.get('proposed_at')) or _positive(verdict.get('authored_at'))
+    authored = forecast.get('authored_at')
+    if not forecast and verdict.get('thesis_inherited') is not True:
+        authored = _positive(verdict.get('authored_at'))
     entry_observation = verdict.get('entry_observation') or {}
     entry_metrics = entry_observation.get('held_entry_context') or entry_observation.get('flow') or {}
     history = edge_history(journal, row['order_id'], row['filled_at'], include_latest=True)
@@ -234,7 +297,7 @@ def _fact(journal, row, plan, candidates, now):
     mark = _positive(row['mark_price_usd'])
     fact = dict(order_id=row['order_id'], network=row['network'], mint=row['mint'], pool=row['pool'],
                 symbol=_text(verdict.get('symbol'), 48) or row['mint'], filled_at=_positive(row['filled_at']),
-                entry_price_usd=_positive(row['entry_price_usd']), entry_mcap_usd=_positive(thesis.get('entry_mcap_usd')),
+                entry_price_usd=_positive(row['entry_price_usd']), entry_mcap_usd=_entry_market(verdict)[1],
                 mark_price_usd=mark, mark_at=_positive(row['mark_at']), original_thesis=original,
                 invalidation=disproof or _text(verdict.get('invalidation'), 160) or _text(thesis.get('proves_wrong'), 160),
                 target_price_usd=target_price, target_mcap_usd=target_mcap, stop_price_usd=stop,
@@ -265,7 +328,7 @@ def prepare(journal, seat_factory, now, *, candidates=()):
         return None, [], dict(receipt, reason='ledger_unreadable')
     try:
         journal.executescript(SCHEMA)
-        plans = _plans(seat, rows)
+        plans = _plans(seat.db_path, rows, actor=seat.actor)
         facts = [_fact(journal, row, plans.get(row['order_id'], {}), candidates, now) for row in rows]
     except sqlite3.Error:
         return None, [], dict(receipt, held=len(rows), reason='position_entry_unreadable')
@@ -388,6 +451,8 @@ def record(journal, seat, facts, answers, candidates, *, validate, clock, cycle_
                                       _forecast(journal, row, answer['forecast'], validate, reviewed_at, cycle_id))
             except (OSError, sqlite3.Error, TypeError, ValueError):
                 result['forecast'] = dict(state='unavailable', reason='forecast_write_unavailable')
+        elif not row['has_forecast']:
+            result['forecast'] = dict(state='missing', reason='forecast_missing')
         if answer['call'] == 'sell':
             try:
                 expected = {key: row[key] for key in ('network', 'mint', 'pool', 'filled_at')}

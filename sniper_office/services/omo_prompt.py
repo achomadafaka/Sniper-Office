@@ -229,8 +229,9 @@ HELD_REVIEWS = """
 
 If held_positions is present, review every supplied exact open paper order, even off the board.
 Start the same JSON object with position_reviews, followed by verdicts and any other requested fields.
-Every review row requires six keys: order_id, call, edge, closer, reason, and comparison. Example shape:
-{"position_reviews":[{"order_id":"COPY_EXACT_INPUT_ORDER_ID","call":"hold","edge":"weakened","closer":"unknown","reason":"The dated mark is known; the target and stop are unknown.","comparison":"Entry hourly volume unknown; current hourly volume unknown."}],"verdicts":[]}
+Every review row requires order_id, call, edge, closer, reason, and comparison. If has_forecast is false,
+forecast is required in that row. Example shape for a position without a forecast:
+{"position_reviews":[{"order_id":"COPY_EXACT_INPUT_ORDER_ID","call":"hold","edge":"weakened","closer":"unknown","reason":"The dated mark is known; the target and stop are unknown.","comparison":"Entry hourly volume unknown; current hourly volume unknown.","forecast":{"claim":"evidence for this level","target_price_usd":null,"target_mcap_usd":null,"target_basis":"observable level and its basis","stop_price_usd":null,"horizon_min":60}}],"verdicts":[]}
 Copy each order_id exactly and replace the example judgments with the supplied evidence. Use call
 "hold" or "sell", edge "intact", "weakened" or "lost", and closer "target", "stop", "equal" or "unknown".
 In reason, weigh stored target, stop, horizon and invalidation against the dated mark. In the separate
@@ -241,7 +242,9 @@ provenance. If edge is lost, sell or include an explicit keep_reason for holding
 If a held mint also appears on the board, use only the position review. An elapsed horizon is evidence,
 not an automatic exit.
 Only advise a sell you intend to execute via the Office paper exit path.
-To establish a missing forecast or revise levels only with a new evidence basis, optionally include
-forecast with claim, target_price_usd or target_mcap_usd, target_basis, stop_price_usd and horizon_min
-(15, 60, 240 or 1440). Target and stop must bracket the supplied entry in the matching unit. Unknown
-bases stay unknown. Forecasts are advisory. Never guess an order ID."""
+For a missing forecast, propose a supported target, stop and horizon on this review. Use a forecast
+with claim, target_price_usd or target_mcap_usd, target_basis, stop_price_usd and horizon_min (15, 60,
+240 or 1440). Prefer a price target when entry market cap is unknown. Target and stop must bracket
+the supplied entry in the matching unit. Replace the example nulls when the evidence supports a level;
+keep unsupported levels unknown and explain the gap in target_basis. If a forecast already exists, only
+include a new proposal when there is a new evidence basis. Forecasts are advisory. Never guess an order ID."""

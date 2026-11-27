@@ -120,9 +120,9 @@ def test_dossier_grades_selected_long_horizon_from_exact_pool_even_when_refused(
 
 
 def test_host_trigger_keeps_prior_forecast_and_does_not_schedule_a_new_forecast():
-    original, = P._parse(json.dumps(reply(forecast(horizon_min=1440))), [candidate()])['verdicts']
+    original, = P._parse(json.dumps(reply(forecast(horizon_min=1440))), [candidate()], thinking_at=NOW)['verdicts']
     coin = candidate(price_usd=4, market_fetched_at=NOW + 10)
-    armed = dict(trigger=dict(kind='price_above', value=3.5), prior_verdict=original)
+    armed = dict(coin, trigger=dict(kind='price_above', value=3.5), prior_verdict=original)
     event = dict(kind='stalk', **{key: coin[key] for key in ('network', 'mint', 'pool', 'symbol')},
                  host_trigger=armed['trigger'])
     with closing(sqlite3.connect(':memory:')) as conn:
@@ -131,6 +131,7 @@ def test_host_trigger_keeps_prior_forecast_and_does_not_schedule_a_new_forecast(
                          clock=lambda: NOW + 10, charts=False, stalk=True, triggers=[event])
         row, = report['verdicts']
         assert row['my_thesis'] == original['my_thesis'] and row['my_thesis']['state'] == 'valid'
+        assert row['my_thesis']['authored_at'] == NOW
         assert row['thesis_inherited'] is True
         M.sync(conn, NOW + 10)
         review, = conn.execute('SELECT payload FROM omo_reviews').fetchone()
@@ -138,6 +139,13 @@ def test_host_trigger_keeps_prior_forecast_and_does_not_schedule_a_new_forecast(
         D.sync(conn, NOW + 10)
         grade = D.read(conn, [coin], NOW + 10)[0]['calls'][0]['outcome']['thesis_grade']
         assert grade['horizon_mark'] is None and grade['reason'] == 'no_new_forecast'
+
+
+def test_host_trigger_does_not_copy_forecast_from_a_different_pool():
+    prior, = P._parse(json.dumps(reply(forecast())), [candidate()], thinking_at=NOW)['verdicts']
+    armed = dict(candidate(), pool='0x' + 'f' * 40, trigger=dict(kind='price_above', value=2.5), prior_verdict=prior)
+    response = P.host_trigger_buy(armed, 2.6)(None, None)
+    assert 'my_thesis' not in json.loads(response['text'])['verdict']
 
 
 @pytest.mark.parametrize('stalk', [False, True])

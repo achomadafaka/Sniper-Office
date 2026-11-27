@@ -39,3 +39,5 @@ def test_held_review_reply_example_has_every_required_field_even_with_missing_ev
     answers = parse(example['position_reviews'], [dict(order_id=review['order_id'])])
     assert answers[review['order_id']]['comparison'] == review['comparison']
     assert 'unknown' in review['comparison']
+    assert 'has_forecast is false' in HELD_REVIEWS and 'forecast is required' in HELD_REVIEWS
+    assert 'horizon_min' in review['forecast'] and 'stop_price_usd' in review['forecast']

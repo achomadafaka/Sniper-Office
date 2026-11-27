@@ -120,7 +120,7 @@ def test_thesis_fields_are_bounded_persisted_and_visible_to_summary():
     assert len(verdict['my_thesis']['claim']) == 240
     assert len(verdict['thesis_checks']) == 4
     assert verdict['thesis_checks'][1]['status'] == 'uncheckable'
-    host_reply = P.host_trigger_buy(dict(trigger=dict(kind='price_above', value=1), prior_verdict=verdict), 1.1)
+    host_reply = P.host_trigger_buy(dict(coin, trigger=dict(kind='price_above', value=1), prior_verdict=verdict), 1.1)
     host_verdict, = P._parse(host_reply(None, None)['text'], [candidate], stalk=True)['verdicts']
     assert host_verdict['my_thesis'] == verdict['my_thesis']
     M.sync(db, 1000)

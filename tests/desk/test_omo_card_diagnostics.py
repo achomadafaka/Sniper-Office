@@ -100,3 +100,51 @@ console.log(JSON.stringify([cycle.verdicts.map(v => cycleVerdictLabel(v, cycle.o
     assert '1 buying → refused: sell test unknown' in actions[-1]
     assert '1 buying → queued' in actions[-1] and '1 buying → no order recorded' in actions[-1]
     assert '1 hold' in actions[-1] and '1 sell → exit queued' in actions[-1] and '1 sell → exit refused' in actions[-1]
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node required for floor renderer test')
+def test_position_chart_shows_advisory_levels_horizon_and_missing_target():
+    script = (Path(__file__).resolve().parents[2] / 'floor/static/office-desk.js').read_text()
+    start = script.index('  function heldDuration(')
+    end = script.index('  const openCharts', start)
+    js = '''
+class Node {
+  constructor(text) { this.text = text; this.children = []; this.dataset = {}; }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; }
+  cloneNode() { return this; }
+  contains() { return false; }
+  querySelectorAll() { return []; }
+  setAttribute() {}
+  get childElementCount() { return this.children.length; }
+}
+const el = (_, text) => new Node(text);
+const cycleRows = rows => Array.isArray(rows) ? rows : [];
+const priceCell = value => '$' + value;
+const floorTime = () => '';
+const pnlAmount = () => '', returnPct = () => '', pnlTone = () => '', liveChip = () => '';
+const chartTimeframes = [], document = {activeElement: null};
+const plots = [];
+const positionPlot = (_, levels) => (plots.push(levels), new Node('plot'));
+Date.now = () => 200000;
+'''
+    js += script[start:end]
+    js += r'''
+const text = node => node instanceof Node ? [node.text, ...node.children.map(text)].filter(Boolean).join(' ') : node;
+const row = {label: 'Example', opened: 100, entryPrice: .025};
+const out = [];
+for (const forecast of [
+  {state: 'known', target_price_usd: .06, stop_price_usd: .02, horizon_min: 15, horizon_ends_at: 800},
+  {state: 'missing'},
+]) {
+  const node = new Node();
+  positionChart({node, row, payload: {kind: 'paper', status: 'open', points: [[120, .04]], levels: {stop: .01}, forecast}});
+  out.push(text(node).replace(/\s+/g, ' '));
+}
+console.log(JSON.stringify([out, plots]));
+'''
+    rendered, plots = json.loads(subprocess.check_output(['node', '-e', js], text=True))
+    assert 'Forecast target $0.06' in rendered[0] and 'Forecast stop $0.02' in rendered[0]
+    assert 'Horizon 15 min' in rendered[0] and '10 min left' in rendered[0]
+    assert ['Stop', .01, 'stop'] in plots[0] and ['Forecast stop', .02, 'forecast-stop'] in plots[0]
+    assert 'No target set' in rendered[1] and 'Forecast stop' not in rendered[1]

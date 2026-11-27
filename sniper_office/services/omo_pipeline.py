@@ -216,8 +216,11 @@ def _thesis_fields(row, candidate, thinking_at):
         timely = thinking_at is None or (omo_misses._finite_positive(observed)
                                          and 0 <= thinking_at - observed <= omo_misses.WINDOW)
         seen = market if exact and timely else {}
-        fields['my_thesis'] = validate_prediction(row['my_thesis'], entry_price=seen.get('price_usd'),
-                                                  entry_mcap=seen.get('market_cap_usd'))
+        thesis = validate_prediction(row['my_thesis'], entry_price=seen.get('price_usd'),
+                                     entry_mcap=seen.get('market_cap_usd'))
+        if thesis['state'] == 'valid' and omo_misses._finite_positive(thinking_at):
+            thesis['authored_at'] = thinking_at
+        fields['my_thesis'] = thesis
     if isinstance(row.get('thesis_checks'), list):
         checks = []
         for check in _rows(row, 'thesis_checks', 4):
@@ -703,11 +706,15 @@ def full_look_first(triggers, stalk_row, now, poll):
 def host_trigger_buy(stalk, observed):
     """The verdict a fired host trigger stands in for: no model call, cost 0. The buy still goes through place (every gate)."""
     trigger = stalk['trigger']
+    prior = stalk.get('prior_verdict') or {}
+    if (not isinstance(prior, dict) or not CH.valid_chain(stalk.get('network'))
+            or prior.get('network') != stalk['network'] or not CH.same_address(prior.get('mint'), stalk.get('mint'))
+            or not CH.same_address(prior.get('pool'), stalk.get('pool'))):
+        prior = {}
     verdict = dict(call='buying', reason=f"host trigger {trigger['kind']} {trigger['value']:g} fired (observed {observed})",
                    checks=[f"exact-pool read: {trigger['kind']} observed {observed}"],
                    entry=stalk.get('entry'), invalidation=stalk.get('invalidation'),
-                   **{key: value for key, value in (stalk.get('prior_verdict') or {}).items()
-                      if key in ('my_thesis', 'thesis_checks')})
+                   **{key: value for key, value in prior.items() if key in ('my_thesis', 'thesis_checks')})
     return lambda system, package: dict(text=json.dumps(dict(verdict=verdict)), cost_usd=0., model_usage=None)
 
 

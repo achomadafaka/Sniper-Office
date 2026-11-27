@@ -134,6 +134,10 @@
       const reading = item.classList.contains('od-position-age') ? heldDuration(seconds) : heldLabel(seconds);
       if (item.textContent !== reading) item.textContent = reading;
     }
+    for (const item of root.querySelectorAll('[data-forecast-until]')) {
+      const reading = forecastTimeLeft(Number(item.dataset.forecastUntil), now / 1000);
+      if (item.textContent !== reading) item.textContent = reading;
+    }
     for (const item of grid.querySelectorAll('[data-omo-thinking-at]')) {
       const seconds = Math.max(0, Math.floor(now / 1000 - Number(item.dataset.omoThinkingAt)));
       const reading = 'Opus thinking · ' + seconds + ' s';
@@ -1696,7 +1700,7 @@
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 340 155');
     svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', 'USD candles with fill markers and price rails');
+    svg.setAttribute('aria-label', 'USD candles with fills and price levels');
     const shape = (tag, attrs, value) => {
       const node = document.createElementNS(svg.namespaceURI, tag);
       for (const [name, part] of Object.entries(attrs)) node.setAttribute(name, part);
@@ -1751,6 +1755,9 @@
         name + ' ' + marketPriceTitle(price));
       } else {
         tooltip(line(area.left, area.right, yy, yy, style), name + ' ' + marketPriceTitle(price));
+        if (kind.startsWith('forecast-')) {
+          label(area.left + 3, Math.max(area.top + 7, yy - 3), name, {class: 'od-candle-label od-rail-' + kind});
+        }
       }
     }
     const entry = windowRange.entry ?? fills.find(fill => fill.kind === 'entry')?.at;
@@ -1782,8 +1789,13 @@
     return minutes < 1 ? '<1 min' : minutes < 60 ? minutes + ' min' : Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm';
   }
   const heldLabel = seconds => 'Held ' + heldDuration(seconds);
+  function forecastTimeLeft(end, now) {
+    if (!Number.isFinite(end)) return 'Time left unavailable';
+    return end > now ? heldDuration(end - now) + ' left' : 'Horizon elapsed';
+  }
   function positionChart(card) {
     const {row, payload} = card;
+    const forecast = payload?.forecast;
     const candles = cycleRows(payload?.candles).filter(candle => ['t', 'o', 'h', 'l', 'c'].every(key => Number.isFinite(candle[key])));
     const points = (payload?.points ?? []).filter(point => Array.isArray(point)
       && Number.isFinite(point[0]) && Number.isFinite(point[1]));
@@ -1793,6 +1805,8 @@
       ['Target', payload?.levels?.target ?? row.targetPrice, 'target'],
       ['Catastrophe', payload?.levels?.catastrophe, 'catastrophe'],
       ['Liquidation', payload?.levels?.liquidation ?? row.liquidationPrice, 'liquidation'],
+      ['Forecast target', forecast?.target_price_usd, 'forecast-target'],
+      ['Forecast stop', forecast?.stop_price_usd, 'forecast-stop'],
     ].filter(([, price]) => Number.isFinite(price) && price > 0);
     const fills = (payload?.fills ?? []).filter(fill => Number.isFinite(fill.at) && Number.isFinite(fill.price));
     if (!fills.length && Number.isFinite(row.opened) && Number.isFinite(row.entryPrice)) {
@@ -1808,7 +1822,7 @@
     const windowRange = payload?.window ?? {};
     const preEntry = payload?.pre_entry?.state === 'unavailable' ? 'No data before the fill.' : '';
     const heldStopped = payload?.status === 'closed' && Number.isFinite(payload.held_s) ? payload.held_s : null;
-    const key = JSON.stringify([points, candles, rails, fills, windowRange, card.tf, net, pct, markAt, markPrice, unpricedAt, status, heldStopped, preEntry, row.label, row.side, row.book, row.opened]);
+    const key = JSON.stringify([points, candles, rails, fills, forecast, windowRange, card.tf, net, pct, markAt, markPrice, unpricedAt, status, heldStopped, preEntry, row.label, row.side, row.book, row.opened]);
     if (key === card.key) return;
     card.key = key;
     const caption = el('figcaption', row.label);
@@ -1836,10 +1850,23 @@
     }
     const legend = el('div', null, 'od-position-legend');
     for (const [label, price, kind] of rails) {
-      const approximate = payload?.kind === 'paper' && kind !== 'entry' ? ' ≈' : ' ';
+      const estimated = kind.startsWith('forecast-')
+        ? kind === 'forecast-target' && forecast?.target_price_basis === 'entry_market_cap_ratio'
+        : payload?.kind === 'paper' && kind !== 'entry';
       const item = el('span', null, 'od-rail-key od-rail-' + kind);
-      item.append(label + approximate, priceCell(price));
+      item.append(label + (estimated ? ' ≈' : ' '), priceCell(price));
       legend.append(item);
+    }
+    if (forecast?.state === 'known') {
+      if (Number.isFinite(forecast.target_mcap_usd)) {
+        legend.append(el('span', 'Forecast target ' + amount(forecast.target_mcap_usd, 0) + ' market cap', 'od-rail-forecast-target'));
+      }
+      const measuredAt = heldStopped === null ? Date.now() / 1000 : windowRange.end;
+      const remaining = el('time', forecastTimeLeft(forecast.horizon_ends_at, measuredAt));
+      if (heldStopped === null && Number.isFinite(forecast.horizon_ends_at)) remaining.dataset.forecastUntil = forecast.horizon_ends_at;
+      meta.append(el('span', 'Horizon ' + heldDuration(forecast.horizon_min * 60)), remaining);
+    } else if (forecast) {
+      meta.append(el('span', forecast.state === 'missing' ? 'No target set' : 'Forecast unavailable'));
     }
     if (fills.length) legend.append(el('span', '● Fill', 'od-fill-key'));
     const group = el('div', null, 'od-chart-timeframes');
