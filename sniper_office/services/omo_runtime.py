@@ -29,7 +29,7 @@ TRADER_TEXT = 400
 SCREEN_FILLER = 4  # keyword-screen rows only fill what J7 leaves
 PROMPT_BYTES = 80 * 1024
 STALK_PROMPT_BYTES = 8 * 1024
-DOSSIER_BYTES = 24 * 1024
+DOSSIER_BYTES = 12 * 1024
 MODEL_CLEANUP_S = 30  # The SDK can spend about 20 seconds closing the CLI before returning its receipt.
 LOG = logging.getLogger(__name__)
 HEAT_GATE_REFERENCE = re.compile(r'\bheat\b[^.!?\n]{0,45}\b(?:gate|band|under|below|above|100)\b', re.I)
@@ -135,6 +135,18 @@ def _attach_dossiers(payload, rows, encode, dropped):
     return encode(payload)
 
 
+def _empty_thesis_board(facts):
+    return (isinstance(facts, dict) and facts.get('state') == 'known'
+            and facts.get('sample_size') == 0 and facts.get('sample_limited') is False)
+
+
+def _market_projection(market, keys):
+    evidence = {key: market[key] for key in keys if key in market}
+    if _empty_thesis_board(facts := evidence.get('thesis_facts')):
+        evidence['thesis_facts'] = dict(state='known', fetched_at=facts.get('fetched_at'), sample_size=0)
+    return evidence
+
+
 def bounded_prompt(package, *, dropped=None):
     """Keep every verdict identity and admit optional evidence under a UTF-8 budget."""
     encode = lambda doc: json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
@@ -144,8 +156,9 @@ def bounded_prompt(package, *, dropped=None):
     if 'follow_up' in package:
         row, = raw
         if 'market' in row:
-            row = dict(row, market={key: value for key, value in row['market'].items()
-                                    if key not in ('fomo_theses', 'crowd_heat')})
+            market = row['market']
+            row = dict(row, market=_market_projection(market, (key for key in market
+                       if key not in ('fomo_theses', 'crowd_heat'))))
         payload = dict(candidates=[_compact(row)], follow_up=_compact(package['follow_up']),
                        required_verdict_symbols=[row['model_symbol']])
         text = encode(payload)
@@ -160,7 +173,7 @@ def bounded_prompt(package, *, dropped=None):
     out['candidates'] = [_compact({key: row[key] for key in keys if key in row}) for row in raw]
     for target, row in zip(out['candidates'], raw):
         market = row.get('market') or {}
-        target['market'] = _compact({key: market[key] for key in price_keys if key in market})
+        target['market'] = _compact(_market_projection(market, price_keys))
     out['book'] = _compact({key: value for key, value in book.items() if key != 'positions'})
     out['required_verdict_symbols'] = [row['model_symbol'] for row in raw if row.get('required_verdict')]
     out['evidence_bounded'] = True
@@ -185,12 +198,15 @@ def bounded_prompt(package, *, dropped=None):
                 add(target['market'], field, market[field], f'candidates.{row["model_symbol"]}.market.{field}')
     for target, row in zip(out['candidates'], raw):
         market = row.get('market') or {}
-        if 'fomo_theses' in market:
-            board = {key: value for key, value in market['fomo_theses'].items() if key != 'thesis_total'}
-            if isinstance(board.get('theses'), list) and len(board['theses']) > 8:
-                board['text_sample_size'] = 8
-            add(target['market'], 'fomo_theses', board,
-                f'candidates.{row["model_symbol"]}.market.fomo_theses')
+        board = market.get('fomo_theses')
+        if not isinstance(board, dict) or _empty_thesis_board(market.get('thesis_facts')):
+            continue
+        board = {key: value for key, value in board.items() if key != 'thesis_total'}
+        limit = 2 if row.get('required_verdict') or row.get('source') == 'j7' else 1
+        if isinstance(theses := board.get('theses'), list) and len(theses) > limit:
+            board.update(theses=theses[:limit], text_sample_size=limit)
+        add(target['market'], 'fomo_theses', board,
+            f'candidates.{row["model_symbol"]}.market.fomo_theses')
     for field in ('traders', 'research', 'story_matches', 'web'):
         for target, row in zip(out['candidates'], raw):
             if field in row:

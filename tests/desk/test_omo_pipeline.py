@@ -501,10 +501,45 @@ def test_ten_theses_reach_model_and_receipt_as_facts_instead_of_a_saturated_scor
     assert facts['theses_all_time'] == facts['theses_15m'] == facts['theses_60m'] == 'at least 10'
     assert facts['sample_size'] == 10 and facts['provider_total_hint'] == 18
     assert facts['fetched_at'] == now - 3 and facts['as_of'] == now
-    assert market['fomo_theses']['text_sample_size'] == len(market['fomo_theses']['theses']) == 8
+    assert market['fomo_theses']['text_sample_size'] == len(market['fomo_theses']['theses']) == 1
     assert 'crowd_heat' not in market
     assert cycle['evidence_receipts'][0]['thesis_facts'] == facts
     assert 'heat' not in cycle['evidence_receipts'][0]
+
+
+@pytest.mark.parametrize('stalk', [False, True])
+def test_empty_thesis_board_uses_a_small_model_projection_but_retains_its_facts(stalk):
+    from sniper_office.services.omo_runtime import bounded_prompt
+
+    board = dict(state='known', fetched_at=990, thesis_total=0, limited=False, theses=[])
+    row = dict(model_symbol='A', market=dict(fomo_theses=board))
+    facts = P.omo_theses.facts(board, 1000)
+    row['market']['thesis_facts'] = facts
+    package = dict(candidates=[row])
+    if stalk:
+        package['follow_up'] = {}
+    market = json.loads(bounded_prompt(package))['candidates'][0]['market']
+    assert market == dict(thesis_facts=dict(state='known', fetched_at=990, sample_size=0))
+    assert facts['theses_15m'] == facts['theses_all_time'] == 0
+
+    uncertain = dict(board, limited=True, thesis_total=8)
+    row['market']['thesis_facts'] = P.omo_theses.facts(uncertain, 1000)
+    market = json.loads(bounded_prompt(package))['candidates'][0]['market']
+    assert market['thesis_facts']['sample_limited'] and market['thesis_facts']['provider_total_hint'] == 8
+
+
+def test_required_and_followed_coins_get_two_text_excerpts_without_shrinking_fact_counts():
+    from sniper_office.services.omo_runtime import bounded_prompt
+
+    theses = [dict(text=f'Thesis {i}') for i in range(5)]
+    board = dict(state='known', theses=theses, thesis_total=5)
+    facts = P.omo_theses.facts(board, 1000)
+    rows = [dict(model_symbol=str(i), market=dict(fomo_theses=board, thesis_facts=facts), **fields)
+            for i, fields in enumerate(({}, dict(required_verdict=True), dict(source='j7')))]
+    markets = [row['market'] for row in json.loads(bounded_prompt(dict(candidates=rows)))['candidates']]
+    assert [market['fomo_theses']['theses'] for market in markets] == [theses[:1], theses[:2], theses[:2]]
+    assert all(market['thesis_facts']['sample_size'] == 5 for market in markets)
+    assert board['theses'] == theses
 
 
 def test_full_look_can_place_a_buy_without_model_generated_fomo():

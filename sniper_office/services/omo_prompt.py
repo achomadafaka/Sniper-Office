@@ -68,6 +68,7 @@ is optional. Judge the trader and tape evidence. Read market.thesis_facts as sam
 Compare the 15m and 60m counts with the all-time count. "At least" marks incomplete coverage.
 Direction is a text estimate. Author positions and P&L describe the observed sample.
 The provider_total_hint, when present, is a pagination estimate.
+A confirmed empty board shows state, fetched_at and sample_size 0. Raw thesis excerpts are a subset.
 Use trade evidence from old verdicts and lessons. Apply current unresolved blocking refusals.
 
 Use "stalking" for ONE simple entry condition that has yet to happen. Write it in entry and put the

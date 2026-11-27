@@ -28,6 +28,7 @@ RECEIPT_KEEP_S = 7 * 86400
 SYSTEM = """Recheck one exact paper coin. Use only the supplied current sheet and prior verdict.
 Judge the trade from current evidence. Apply current unresolved blocking refusals.
 Treat market.thesis_facts as sampled observations. "At least" marks incomplete coverage.
+A confirmed empty board shows state, fetched_at and sample_size 0.
 Reassess any prior entry or invalidation marked retired using the fresh sheet.
 If the stated invalidation hit or the thesis is broken, return pass and say why.
 If fresh evidence confirms the entry condition and the thesis still holds, return buying.

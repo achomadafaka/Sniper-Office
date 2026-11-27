@@ -52,6 +52,21 @@ def test_dossiers_have_a_separate_budget_in_both_prompt_modes(monkeypatch):
     assert json.loads(R.bounded_prompt(dict(package, follow_up={})))['coin_dossiers'] == dossiers
 
 
+def test_default_dossier_cap_is_twelve_kib_and_favors_recent_calls():
+    from sniper_office.services import omo_runtime as R
+
+    dossiers = [dict(network='base', mint=str(i),
+                     calls=[dict(at=n, evidence='x' * 500, reason='y' * 160) for n in range(5, 0, -1)])
+                for i in range(6)]
+    dropped = []
+    output = json.loads(R.bounded_prompt(dict(candidates=[], coin_dossiers=dossiers), dropped=dropped))
+    packed = output['coin_dossiers']
+    assert len(json.dumps(packed, separators=(',', ':')).encode()) <= 12 * 1024
+    assert len(packed) == len(dossiers)
+    assert all(item['calls'][0]['at'] == 5 for item in packed)
+    assert dropped and all(path.startswith('coin_dossiers.') for path in dropped)
+
+
 def test_dossier_hydrates_marks_and_verified_order_and_stalk_outcomes(tmp_path):
     from sniper_office.services import omo_dossiers as D, omo_misses as M
 
