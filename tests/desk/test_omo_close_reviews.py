@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 from sniper_office.desk import filler, paper
-from sniper_office.services import omo_pipeline
+from sniper_office.services import omo_close_reviews, omo_pipeline
 from sniper_office.services.omo_runtime import Runtime, bounded_prompt
 from test_desk_plugin import NOW, desk, seat, ticket
 from test_rug_rails import PLAN, j
@@ -153,6 +153,27 @@ def test_review_writer_refuses_a_voided_order_even_via_manual_tool(tmp_path, mon
     denied = j(paper.order_review(runtime._seat(), 'void', 'seen', 'watch the bid'))
     assert denied.get('reason') == 'order_voided', denied
     assert not reviews(ledger)
+
+
+@pytest.mark.parametrize(('update', 'values'), [
+    pytest.param('spend_usd=?', (float('inf'),), id='infinite-spend'),
+    pytest.param('spend_usd=?,costs_usd=?', (1.79e308, 1.79e308), id='net-overflow'),
+    pytest.param('order_id=order_id || ?', (' ',), id='trailing-whitespace'),
+    pytest.param('order_id=? || order_id', ('\u2003',), id='unicode-whitespace'),
+    pytest.param('order_id=? || order_id', ('x' * 128,), id='oversized-id'),
+    pytest.param('order_id=CAST(order_id AS BLOB)', (), id='blob-id'),
+    pytest.param("order_id=CAST(x'80' || order_id AS TEXT)", (), id='invalid-utf8'),
+])
+def test_malformed_older_closes_do_not_consume_the_review_batch(tmp_path, monkeypatch, update, values):
+    runtime, ledger = make_runtime(tmp_path, monkeypatch)
+    for i in range(omo_close_reviews.MAX_BATCH):
+        insert_order(ledger, f'old-{i}', at=NOW-300)
+        with closing(sqlite3.connect(ledger)) as conn, conn:
+            conn.execute(f'UPDATE orders SET {update} WHERE order_id=?', (*values, f'old-{i}'))
+    insert_order(ledger, 'valid-later')
+    _, facts, receipt = omo_close_reviews.prepare(runtime._seat, NOW)
+    assert [row['order_id'] for row in facts] == ['valid-later']
+    assert receipt['pending'] == receipt['selected'] == 1
 
 
 def test_budget_omitted_review_cannot_be_recorded_without_evidence(tmp_path, monkeypatch):

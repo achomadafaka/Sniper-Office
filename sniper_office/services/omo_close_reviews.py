@@ -1,5 +1,6 @@
 """Evidence and write receipts for Omo's paper close reviews."""
 from contextlib import closing
+from functools import partial
 import json
 import math
 import sqlite3
@@ -38,6 +39,16 @@ def _same(a, b):
     return a is None and b is None or chains.same_address(a, b)
 
 
+def _reviewable_close(encoding, raw_id, spend, proceeds, fees, filled_at, closed_at):
+    if raw_id is None or not all(map(_finite, (spend, proceeds, fees, filled_at, closed_at))):
+        return False
+    try:
+        order_id = raw_id.decode(encoding)
+    except UnicodeDecodeError:
+        return False
+    return 0 < len(order_id) <= 128 and order_id == order_id.strip() and _finite(proceeds - spend - fees)
+
+
 def _entry_plans(seat, rows):
     by_id = {row['order_id']: row for row in rows}
     if not by_id:
@@ -63,6 +74,8 @@ def _entry_plans(seat, rows):
 
 def _pending(conn, now):
     conn.row_factory = sqlite3.Row
+    encoding = conn.execute('PRAGMA encoding').fetchone()[0]
+    conn.create_function('reviewable_close', 6, partial(_reviewable_close, encoding), deterministic=True)
     have_reviews = conn.execute("SELECT 1 FROM sqlite_master WHERE name='order_reviews'").fetchone()
     unreviewed = 'AND NOT EXISTS(SELECT 1 FROM order_reviews r WHERE r.order_id=o.order_id)' if have_reviews else ''
     columns = order_columns(conn)
@@ -78,6 +91,8 @@ def _pending(conn, now):
               AND typeof(o.spend_usd) IN ('real','integer') AND o.spend_usd>0
               AND typeof(o.exit_usd) IN ('real','integer') AND o.exit_usd>=0
               AND typeof(IFNULL(o.costs_usd,0)) IN ('real','integer') AND IFNULL(o.costs_usd,0)>=0
+              AND typeof(o.order_id)='text'
+              AND reviewable_close(CAST(o.order_id AS BLOB),o.spend_usd,o.exit_usd,IFNULL(o.costs_usd,0),o.filled_at,o.closed_at)
             ORDER BY o.exit_usd-o.spend_usd-IFNULL(o.costs_usd,0)<0 DESC,o.closed_at,o.order_id LIMIT ?""",
         (BOOK, now, MAX_BATCH)).fetchall()
 
@@ -103,10 +118,6 @@ def prepare(seat_factory, now):
         order_id = row['order_id']
         spend, proceeds, fees = row['spend_usd'], row['exit_usd'], row['fees_usd']
         net = proceeds - spend - fees
-        if (type(order_id) is not str or not order_id or len(order_id) > 128
-                or _text(order_id, 512) != order_id
-                or not all(map(_finite, (spend, proceeds, fees, net, row['filled_at'], row['closed_at'])))):
-            continue
         proof = _object(row['proof'])
         exit_proof = {key: _text(proof.get(key), 96) for key in ('state', 'source', 'rail', 'unpriced_reason')
                       if isinstance(proof.get(key), str)}

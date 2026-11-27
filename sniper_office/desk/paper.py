@@ -514,6 +514,8 @@ def order_review(tools, order_id, cause, change, *, expected_closed_at=None):
     try:
         with closing(sqlite3.connect(ledger, timeout=5)) as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
+            if role_of(tools) != role:
+                return refused('role_cannot_review')
             conn.execute(REVIEWS)
             row = conn.execute(f'SELECT o.state,o.closed_at,{active_orders(conn)} FROM orders o WHERE o.order_id=? AND o.book_id=?',
                                (order_id, book_id(tools))).fetchone()
