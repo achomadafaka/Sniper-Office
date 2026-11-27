@@ -105,9 +105,9 @@ def history_read(tools, _feed, _ledger, _pol, _role, now, symbols, timeframe, st
 
 
 def backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                 params=None, sweep=None, train=None, test=None, min_n=10):
+                 params=None, sweep=None, train=None, test=None, min_n=10, rule_id=None):
     return _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                         params, sweep, train, test, min_n)
+                         params, sweep, train, test, min_n, rule_id=rule_id)
 
 
 def automatic_backtest(tools, previous):
@@ -121,7 +121,7 @@ def automatic_backtest(tools, previous):
             return None
         job = json.loads(raw)
         required = {"path_to_strategy_file", *REQUIRED}
-        if not isinstance(job, dict) or not required <= job.keys() or job.keys() - required - {"params", "train", "test", "min_n"}:
+        if not isinstance(job, dict) or not required <= job.keys() or job.keys() - required - {"params", "train", "test", "min_n", "rule_id"}:
             return None
         path = job["path_to_strategy_file"]
         if not isinstance(path, str) or not path.endswith(".py"):
@@ -138,7 +138,7 @@ def automatic_backtest(tools, previous):
 
 
 def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                  params=None, sweep=None, train=None, test=None, min_n=10, *, snapshot=None):
+                  params=None, sweep=None, train=None, test=None, min_n=10, *, rule_id=None, snapshot=None):
     now = T.now_of(tools)
     try:
         role = T.role_of(tools)
@@ -155,6 +155,8 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
             raise ValueError("expected at most eight parameter objects")
         if type(min_n) is not int or not 1 <= min_n <= 10000:
             raise ValueError("invalid minimum trade count")
+        if rule_id is not None and (not isinstance(rule_id, str) or not 0 < len(rule_id) <= 64):
+            raise ValueError("invalid Video Lab rule id")
     except (TypeError, ValueError) as exc:
         return T.refused("backtest_input", stage="parameters", detail=str(exc)[:240])
 
@@ -171,6 +173,10 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
     try:
         with closing(H.reader(ledger_path)) as ledger:
             ledger.execute("SELECT book_id FROM bk_books LIMIT 1").fetchone()
+            if rule_id is not None and not ledger.execute(
+                "SELECT 1 FROM bk_video_rules WHERE rule_id=? AND role=?", (rule_id, role)
+            ).fetchone():
+                return T.refused("video_rule_not_owned", stage="ledger_read")
     except (OSError, TypeError, sqlite3.Error):
         return T.unknown("backtest_ledger_unavailable", stage="ledger_read")
 
@@ -198,6 +204,8 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
     except (OSError, sqlite3.Error):
         return T.unknown("seat_identity_unavailable", stage="identity")
     doc.update(timeframe=timeframe, start=start, end=end)
+    if rule_id is not None:
+        doc["rule_id"] = rule_id
     try:
         uri = Path(ledger_path).resolve().as_uri() + "?mode=rw"
         with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5)) as ledger:
@@ -254,5 +262,5 @@ TOOLS = (
     ("backtest_run", "Replay a workspace Python Strategy(params). on_bar(ctx) receives only completed bars. "
      "Execution is perps only, using native perpetual candles. Files and verdict are host-scored.",
      dict(PROPERTIES, path_to_strategy_file=S, params=O, sweep={"type": "array", "items": O},
-          train=I, test=I, min_n=I), ["path_to_strategy_file", *REQUIRED], backtest_run),
+          train=I, test=I, min_n=I, rule_id=S), ["path_to_strategy_file", *REQUIRED], backtest_run),
 )

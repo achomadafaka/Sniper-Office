@@ -720,12 +720,33 @@ def review_add(tools, feed, led, pol, role, now, review, priorities=''):
 
 
 @guarded
-def video_rule_add(tools, feed, led, pol, role, now, rule_text, source_url=None, title=None, instrument=None):
+def video_rule_add(tools, feed, led, pol, role, now, rule_text, source_url=None, title=None, instrument=None,
+                   blocked_reason=None):
     rid = 'vr_' + uuid.uuid4().hex[:12]
     if not str(rule_text or '').strip() or (source_url and not C.public_url(source_url)):
         return refused('rule_text_required_or_url_not_public_https')
-    led.execute('INSERT INTO bk_video_rules VALUES(?,?,?,?,?,?,?,?,?)', (rid, role, source_url, str(title or '')[:200], str(rule_text)[:1500], instrument, 'testing', None, now))
-    return out(dict(state='recorded', rule_id=rid, note='stored as a paper rule; the source desk back-tested caption rules on stored NQ bars, which is not built here'))
+    if blocked_reason is not None and (not isinstance(blocked_reason, str) or not blocked_reason.strip()):
+        return refused('blocked_reason_must_be_nonempty_text')
+    status = 'blocked' if blocked_reason else 'testing'
+    replay = json.dumps({'reason': blocked_reason.strip()[:300]}) if blocked_reason else None
+    led.execute('INSERT INTO bk_video_rules VALUES(?,?,?,?,?,?,?,?,?)',
+                (rid, role, source_url, str(title or '')[:200], str(rule_text)[:1500], instrument, status, replay, now))
+    return out(dict(state='recorded', rule_id=rid, status=status))
+
+
+@guarded
+def video_rule_block(tools, feed, led, pol, role, now, rule_id, reason):
+    if not isinstance(rule_id, str) or not isinstance(reason, str) or not reason.strip():
+        return refused('rule_id_and_reason_required')
+    replay = json.dumps({'reason': reason.strip()[:300]})
+    updated = led.execute(
+        "UPDATE bk_video_rules SET status='blocked', backtest_json=? "
+        "WHERE rule_id=? AND role=? AND status='testing'",
+        (replay, rule_id, role),
+    )
+    if updated.rowcount != 1:
+        return refused('owned_pending_video_rule_required')
+    return out(dict(state='recorded', rule_id=rule_id, status='blocked'))
 
 
 @guarded
@@ -790,7 +811,8 @@ TOOLS = (
      ('news', 'skill_save', 'Write or revise a skill (ordered steps) with the reason; every version is kept.', dict(skill=S, steps=S, why=S), ['skill', 'steps', 'why'], skill_save),
      ('news', 'skills_read', 'Current skills (newest version of each).', dict(skill=S), [], skills_read),
      ('news', 'review_add', 'Coach: record a desk review and priorities.', dict(review=S, priorities=S), ['review'], review_add),
-     ('news', 'video_rule_add', 'Record a trading rule read from a public video page (its https url, title, the rule in your words) as a paper rule under test.', dict(rule_text=S, source_url=S, title=S, instrument=S), ['rule_text'], video_rule_add),
+     ('news', 'video_rule_add', 'Record a trading rule from a public video. Supply blocked_reason when exact settings or matching history are missing. Otherwise put its rule_id in the replay job.', dict(rule_text=S, source_url=S, title=S, instrument=S, blocked_reason=S), ['rule_text'], video_rule_add),
+     ('news', 'video_rule_block', 'Record why your existing pending Video Lab rule cannot be replayed. Keeps its original source and rule text.', dict(rule_id=S, reason=S), ['rule_id', 'reason'], video_rule_block),
      ('news', 'video_rules', 'Recorded video rules.', {}, [], video_rules),
      ('office', 'strategy_results', 'Paper status and results for one exact strategy ID: settled and open counts, net returns in percent of margin, verdict, and any registered test or kill criteria.',
       dict(strategy_id=S), ['strategy_id'], strategy_results),

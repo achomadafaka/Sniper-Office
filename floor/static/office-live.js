@@ -394,7 +394,12 @@
   function lab(d) {
     const l = d.mk?.lab;
     if (!l) return [noMarkets(d, 'lab')];
-    return [T('Video rules under test', l.rules, [['Added', r => when(r.at)], ['Video', r => short(r.title, 80)], ['Rule', r => short(r.rule_text, 300)], ['Instrument', r => r.instrument], ['Status', r => r.status], ['Back-test', r => r.backtest_json ? flat(json(r.backtest_json)) : 'not run (the back-tester needs stored bars)']], 'No video rule recorded yet.', r => r.rule_id)];
+    return [T('Video Lab rules', l.rules, [
+      ['Added', r => when(r.at)], ['Video', r => short(r.title, 80)],
+      ['Rule', r => short(r.rule_text, 300)], ['Instrument', r => r.instrument],
+      ['Status', r => r.status === 'testing' ? 'Awaiting replay' : r.status],
+      ['Replay', r => r.replay?.reason ?? (r.backtest_json ? flat(json(r.backtest_json)) : 'Awaiting replay')],
+    ], 'No video rule recorded yet.', r => r.rule_id)];
   }
 
   // ---- Control: services, health, halts (token gated), operator notes

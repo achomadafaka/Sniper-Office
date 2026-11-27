@@ -1,6 +1,8 @@
 """Read API for the floor rooms: plain functions that take open (read-only is fine) connections to the feed db and the ledger and return JSON-able dicts. The UI wires them; nothing here serves HTTP.
 Shapes are in docs/MARKETS.md. `panels(host)` also adds three operator-page panels through host.add_panel when the host config names markets_db and markets_ledger_db.
 Write actions (for the UI's token-gated POST path): book_halt, operator_notes.queue."""
+import json
+
 from .meme_leads import meme_candidates
 from . import gemini_sports as GS, operator_notes
 from . import books as B, common as C, router as R, sports as SP, strategies as ST, tools as T
@@ -90,7 +92,15 @@ def coach(led):
 
 
 def video_lab(led):
-    return dict(rules=[dict(r) for r in led.execute('SELECT * FROM bk_video_rules ORDER BY at DESC LIMIT 60')])
+    rules = [dict(r) for r in led.execute('SELECT * FROM bk_video_rules ORDER BY at DESC LIMIT 60')]
+    for rule in rules:
+        try:
+            replay = json.loads(rule['backtest_json'] or '{}')
+        except (TypeError, ValueError):
+            continue
+        if isinstance(replay, dict) and replay:
+            rule['replay'] = replay
+    return dict(rules=rules)
 
 
 def control(feed, led, now, pol):

@@ -223,6 +223,34 @@ def test_explorer_coach_video_tools(dbs):
     assert call('review_add', t, review='desk is overtrading', priorities='fewer orders')[0]['state'] == 'recorded'
 
 
+def test_video_rule_without_verified_settings_records_blocker(dbs):
+    _, ledger, tmp = dbs
+    tools = FakeTools(tmp, role='researcher')
+    reason = 'The video does not state the exit SMA length.'
+    result, error = call('video_rule_add', tools, rule_text='Bollinger breakout',
+                         blocked_reason=reason, source_url='https://video.example/v')
+    assert not error
+    [item] = api.video_lab(ledger)['rules']
+    assert item['rule_id'] == result['rule_id']
+    assert item['status'] == 'blocked'
+    assert item['replay'] == {'reason': reason}
+
+
+def test_researcher_can_block_its_pending_rule_in_place(dbs):
+    _, ledger, tmp = dbs
+    researcher = FakeTools(tmp, role='researcher')
+    result, _ = call('video_rule_add', researcher, rule_text='BTC breakout')
+    rule_id = result['rule_id']
+    reason = 'No native market history covers the source dates.'
+    assert call('video_rule_block', FakeTools(tmp, role='coach'),
+                rule_id=rule_id, reason=reason)[1]
+    researcher = FakeTools(tmp, role='researcher')
+    assert not call('video_rule_block', researcher, rule_id=rule_id, reason=reason)[1]
+    [item] = api.video_lab(ledger)['rules']
+    assert (item['rule_id'], item['status'], item['replay']) == (rule_id, 'blocked', {'reason': reason})
+    assert call('video_rule_block', researcher, rule_id=rule_id, reason='Different reason')[1]
+
+
 class FakeSeat:
     def __init__(self, tmp, role, **cfg):
         self.office = sqlite3.connect(tmp / 'seat.db', isolation_level=None)

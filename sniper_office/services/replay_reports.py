@@ -136,13 +136,26 @@ def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io):
         "symbols", "code_sha256", "coverage_complete", "out_of_sample", "verdict",
     )}
     digest["equity_curve"] = curve_points(doc)
+    rule_id = doc.get("rule_id")
+    if rule_id is not None:
+        digest["rule_id"] = rule_id
     files = [(identifier + ".json", report_text), (identifier + ".svg", svg(doc))]
     io = artifact_io
     created = io.write(files)
     try:
-        ledger.execute(REPORT_SCHEMA)
-        ledger.execute("INSERT INTO bk_backtests VALUES (?,?,?,?,?,?,?)",
-                       (identifier, role, actor, epoch, "perps", at, json.dumps(digest, allow_nan=False)))
+        with C.txn(ledger):
+            ledger.execute(REPORT_SCHEMA)
+            ledger.execute("INSERT INTO bk_backtests VALUES (?,?,?,?,?,?,?)",
+                           (identifier, role, actor, epoch, "perps", at, json.dumps(digest, allow_nan=False)))
+            if rule_id is not None:
+                status = "blocked" if not doc["coverage_complete"] else "passed" if doc["passed"] else "failed"
+                replay = json.dumps({"backtest_id": identifier, "reason": doc["verdict"]})
+                updated = ledger.execute(
+                    "UPDATE bk_video_rules SET status=?, backtest_json=? WHERE rule_id=? AND role=?",
+                    (status, replay, rule_id, role),
+                )
+                if updated.rowcount != 1:
+                    raise ReplayFailed("Video Lab rule no longer belongs to this seat")
     except BaseException:
         io.remove(created)
         raise
@@ -191,6 +204,9 @@ def recent(ledger, epoch):
     items = []
     for identifier, role, lane, at, raw in rows:
         doc = json.loads(raw)
-        items.append(dict(id=identifier, role=role, lane=lane, at=at, symbols=doc["symbols"],
-                          verdict=doc["verdict"], stats=doc["out_of_sample"], equity_curve=doc["equity_curve"]))
+        item = dict(id=identifier, role=role, lane=lane, at=at, symbols=doc["symbols"],
+                    verdict=doc["verdict"], stats=doc["out_of_sample"], equity_curve=doc["equity_curve"])
+        if "rule_id" in doc:
+            item["rule_id"] = doc["rule_id"]
+        items.append(item)
     return {"state": "known", "rows": items}

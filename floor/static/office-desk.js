@@ -1804,9 +1804,11 @@
         floorTime(row.published ?? row.fetched_at)), 'No headlines routed to live rooms.'));
     else if (room === 'research') box.append(
       floorBoard('video', 'Video Lab rules', keyed(data.mk?.lab?.rules, 'rule_id', 3), row =>
-        floorLine(displayLink(row.title ?? row.rule_text, row.source_url), row.instrument, humanValue(row.status), floorTime(row.at)), 'No video rules recorded.'),
+        floorLine(displayLink(row.title ?? row.rule_text, row.source_url), row.instrument,
+          row.status === 'testing' ? 'Awaiting replay' : humanValue(row.status),
+          clean(row.replay?.reason), floorTime(row.at)), 'No video rules recorded.'),
       floorBoard('backtests', 'Backtests', keyed(data.mk?.strategies?.backtests?.rows, 'id', 4), row =>
-        floorLine(row.symbols?.join(', ') || 'Backtest',
+        floorLine(data.mk?.lab?.rules?.find(rule => rule.rule_id === row.rule_id)?.title || row.symbols?.join(', ') || 'Backtest',
           liveChip(row.verdict === 'Holdout coverage is incomplete.' ? 'Incomplete coverage'
             : row.verdict?.startsWith('Holdout met') ? 'Holdout passed'
             : row.verdict?.startsWith('Holdout needs') ? 'Holdout criteria unmet' : humanValue(row.verdict) || 'Verdict unavailable'),
