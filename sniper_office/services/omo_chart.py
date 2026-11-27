@@ -9,7 +9,7 @@ import base64
 import io
 import math
 
-from ..desk import chains as CH, market
+from ..desk import chains as CH, gt_shared as GS, market
 
 CACHE_S = 60
 MAX_CANDLES = 240
@@ -37,7 +37,7 @@ def ohlcv(network, pool, mint, now, *, get=None):
     hit = _CACHE.get(key)
     if hit and 0 <= now - hit[1] < CACHE_S:
         return hit
-    get = get or market.net().get
+    get = get or (lambda url: GS.get(url, market.net().get))
     doc, why = get(f'https://api.geckoterminal.com/api/v2/networks/{gecko}/pools/{pool}/ohlcv/minute'
                    f'?aggregate=1&limit={MAX_CANDLES}&currency=usd&token=base')
     data = doc.get('data') if isinstance(doc, dict) else None

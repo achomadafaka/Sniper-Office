@@ -7,7 +7,7 @@ desk.market.net() (host allowlist, pacing, 429 backoff) and are cached per pool,
 """
 import math
 
-from . import chains as CH, market
+from . import chains as CH, gt_shared as GS, market
 
 CACHE_S = 60
 STALE_OK_S = 900
@@ -34,7 +34,7 @@ def pool_candles(network, pool, mint, tf, now, *, get=None):
     if hit and 0 <= now - hit[2] < CACHE_S:
         return hit[0], hit[1]
     period, aggregate = PERIODS[tf]
-    get = get or market.net().get
+    get = get or (lambda url: GS.get(url, market.net().get))
     doc, why = get(f'https://api.geckoterminal.com/api/v2/networks/{gecko}/pools/{pool}/ohlcv/{period}'
                    f'?aggregate={aggregate}&limit={LIMIT}&currency=usd&token={mint}')
     data = doc.get('data') if isinstance(doc, dict) else None
