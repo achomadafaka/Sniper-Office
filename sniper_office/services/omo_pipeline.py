@@ -409,7 +409,7 @@ def run_triggers(conn, runtime, read_pair, poll, clock=time.time):
                            pool=stalk['pool'], symbol=stalk['symbol'], host_trigger=stalk['trigger'])
             reports.append(cycle(conn, gather=lambda at, s=stalk: runtime.gather_stalk(s, at),
                                  reason=host_trigger_buy(stalk, observed), place=runtime.place, triggers=[trigger],
-                                 system='host trigger', stalk=True, charts=False, ledger_db=runtime.paper.get('ledger_db')))
+                                 system='host trigger', stalk=True, charts=False, ledger_db=runtime.paper.get('ledger_db'), clock=clock))
             omo_stalks.sync(conn, clock())   # close the stalk as ordered before the next check
     return reports
 

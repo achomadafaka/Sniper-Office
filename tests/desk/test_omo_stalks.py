@@ -131,8 +131,9 @@ def test_rollout_restores_only_current_blocking_refusals(tmp_path, rule, closed)
 POOL = '0x' + 'f' * 40
 
 
-def snap(price=1.0, buys=10, sells=2, h1=5000.0, pool=POOL):
-    return dict(pair=pool, price_usd=price, txns=dict(m5=dict(buys=buys, sells=sells)), volume_usd=dict(h1=h1))
+def snap(price=1.0, buys=10, sells=2, h1=9000.0, pool=POOL, hour=(42, 40), **market):
+    return dict(pair=pool, price_usd=price, txns=dict(m5=dict(buys=buys, sells=sells), h1=dict(zip(('buys', 'sells'), hour))),
+                volume_usd=dict(h1=h1), **market)
 
 
 def test_trigger_is_kept_only_on_stalking_and_bounded():
@@ -211,6 +212,37 @@ def test_fired_trigger_buys_through_place_once_and_closes_ordered(tmp_path):
         row, = conn.execute("SELECT payload FROM omo_stalks").fetchall()
         assert json.loads(row[0])['state'] == 'ordered'
         assert [r[0] for r in conn.execute('SELECT outcome FROM omo_trigger_checks ORDER BY id')] == ['waiting', 'fired']
+
+
+def test_five_minute_trigger_waits_for_the_hour_gate_without_a_model_recheck():
+    with closing(sqlite3.connect(':memory:')) as conn:
+        conn.executescript(P.SCHEMA + S.SCHEMA)
+        call = dict(verdict(0), trigger=dict(kind='buyers_lead_5m', value=3, within_min=10))
+        insert(conn, 1, 1000, verdicts=[call])
+        S.sync(conn, 1000)
+        runtime, clock = _Runtime(), [1000.]
+        current = [snap(buys=5, sells=1, hour=(40, 45))]
+        read = lambda **kw: (current[0], clock[0], None)
+        assert P.run_triggers(conn, runtime, read, 30, clock=lambda: clock[0]) == []
+        stalk, = S.active(conn, 1000)
+        assert stalk['trigger'] == call['trigger'] and stalk['last_trigger_check']['reason'] == 'omo_gate:buy_pressure'
+        clock[0], current[0] = 1031., snap(buys=5, sells=1, hour=(None, None))
+        assert P.run_triggers(conn, runtime, read, 30, clock=lambda: clock[0]) == [] and not runtime.placed
+        assert S.due(conn, 1060) is None
+        clock[0], current[0] = 1062., snap(buys=5, sells=1, hour=(47, 44))
+        report, = P.run_triggers(conn, runtime, read, 30, clock=lambda: clock[0])
+        assert report['cost_usd'] == 0 and runtime.placed == [(call['mint'], 'buying')]
+        assert list(conn.execute('SELECT outcome,reason FROM omo_trigger_checks ORDER BY id')) == [
+            ('waiting', 'omo_gate:buy_pressure'), ('waiting', 'omo_gate_unknown:buy_pressure'), ('fired', None)]
+
+
+def test_positive_host_trigger_still_waits_on_known_market_gate_failures():
+    stalk = dict(pool=POOL, baseline={}, trigger=dict(kind='price_above', value=1.2))
+    badly_thin = snap(price=1.3, liquidity_usd=14_999.)
+    assert S.check(stalk, badly_thin, 1000, 1000) == ('waiting', 1.3, 'omo_gate:liquidity_floor')
+    assert S.check(stalk, snap(price=1.3, h1=7_999), 1000, 1000)[2] == 'omo_gate:volume_alive'
+    absent = snap(price=1.3, presence_state='known', listed_links=[])
+    assert S.check(stalk, absent, 1000, 1000)[2] == 'omo_gate:public_presence'
 
 
 def test_model_recheck_prompt_still_exists_for_untriggered_stalks():

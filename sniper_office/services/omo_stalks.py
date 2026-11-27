@@ -2,7 +2,7 @@
 import json
 import sqlite3
 
-from ..desk import chains as CH
+from ..desk import chains as CH, omo as OMO, paper as P
 from .omo_screen import _identity
 
 CAP = 8
@@ -36,6 +36,8 @@ Return stalking only with a valid trigger for an entry condition that is still p
 trigger.kind, trigger.value and trigger.within_min (1–60). Use price_below or price_above (USD),
 buyers_lead_5m (buys/sells multiple 1–10), or volume_up_1h (USD). Supply cancel in the same shape
 if the invalidation is machine-checkable. If no valid trigger is supported, return pass and say why.
+The host also requires 1h buys above sells, live hourly volume, sufficient liquidity, and public
+presence under the Omo entry gate. A 5m lead alone cannot buy. The order is refused if a gate fails.
 Unknown market evidence cannot confirm a buy.
 If a chart is attached for the required label, cite the 1m/5m shape, base or breakout, and volume
 in your checks. Exact prices, levels and volume must come from supplied text fields, not the image.
@@ -81,22 +83,42 @@ def observe(condition, snap):
     return volume >= value, volume, None
 
 
+def _entry_gate_wait(snap, now):
+    """Hourly buy pressure is required; other market rules wait when observed failing."""
+    if not snap.get('listed_links') and snap.get('presence_state') != 'known':
+        # An empty pair profile leaves the token-level fallback to the normal order path.
+        snap = dict(snap, presence_state='unknown')
+    for rule in OMO.entry_rules(P.omo_inputs(snap, now)):
+        if rule['pass']:
+            continue
+        if rule['detail'] != 'unknown':
+            return 'omo_gate:' + rule['id']
+        if rule['id'] == 'buy_pressure':
+            return 'omo_gate_unknown:buy_pressure'
+    return None
+
+
 def check(stalk, snap, fetched_at, now):
     """(outcome, observed, reason): not_checked | cancelled | trigger_invalid | fired | waiting.
     The cancel is checked before the trigger. The first good read is the baseline: a trigger or cancel already true
-    there is invalid (a stale or mistyped number would otherwise buy at once), and the stalk returns to model rechecks."""
+    there is invalid (a stale or mistyped number would otherwise buy at once), and the stalk returns to model rechecks.
+    A trigger blocked by the market entry gate stays armed until the same fresh snapshot satisfies both."""
     if (not snap or type(fetched_at) not in (int, float) or not 0 <= now - fetched_at <= MAX_SNAPSHOT_AGE_S
             or not CH.same_address(snap.get('pair'), stalk['pool'])):
         return 'not_checked', None, 'snapshot_stale_or_other_pool'
     cancel = stalk.get('cancel')
     cancelled, seen, why = observe(cancel, snap) if cancel else (False, None, None)
     fired, observed, reason = observe(stalk['trigger'], snap)
+    gate_wait = _entry_gate_wait(snap, now)
     if stalk.get('baseline') is None:
-        stalk['baseline'] = dict(at=now, price_usd=snap.get('price_usd'), volume_h1_usd=(snap.get('volume_usd') or {}).get('h1'))
-        if fired or cancelled:
+        stalk['baseline'] = dict(at=now, price_usd=snap.get('price_usd'), volume_h1_usd=(snap.get('volume_usd') or {}).get('h1'),
+                                 entry_gate_wait=gate_wait)
+        if cancelled or fired and not gate_wait:
             return 'trigger_invalid', observed, 'already_true_at_baseline:' + ('cancel' if cancelled else 'trigger')
     if cancelled:
         return 'cancelled', seen, 'cancel:' + cancel['kind']
+    if fired and gate_wait:
+        return 'waiting', observed, gate_wait
     return ('fired' if fired else 'waiting'), observed, reason
 
 
@@ -110,7 +132,7 @@ def record(conn, stalk, now, outcome, observed, reason, poll_s):
     trigger = stalk['trigger']
     last = stalk.get('last_trigger_check') or {}
     with conn:
-        if last.get('outcome') != outcome or now - (last.get('receipt_at') or 0) >= RECEIPT_EVERY_S:
+        if last.get('outcome') != outcome or last.get('reason') != reason or now - (last.get('receipt_at') or 0) >= RECEIPT_EVERY_S:
             conn.execute('INSERT INTO omo_trigger_checks(stalk_id,at,kind,value,observed,outcome,reason) VALUES(?,?,?,?,?,?,?)',
                          (stalk['id'], now, trigger['kind'], trigger['value'], observed, outcome, reason))
             conn.execute('DELETE FROM omo_trigger_checks WHERE at<?', (now - RECEIPT_KEEP_S,))

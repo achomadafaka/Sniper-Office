@@ -81,6 +81,8 @@ times value. volume_up_1h uses a positive USD threshold and fires at or above it
 within_min (1 to 60 minutes) sets the stalk expiry. The host checks cancel first throughout the stalk
 and ignores cancel.within_min. A price_below trigger goes below current price; price_above and volume_up_1h
 go above their current readings. Use supplied levels and readings only. The trigger must still be pending.
+The host also requires the Omo entry gate: 1h buys above sells, live hourly volume, sufficient
+liquidity, and public presence. A 5m lead alone cannot buy. The order is refused if a gate fails.
 
 
 Give every verdict a my_thesis object: claim (why the name runs or stalls, including your own inference),
