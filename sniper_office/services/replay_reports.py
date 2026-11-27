@@ -22,7 +22,10 @@ LINK_SCHEMA = """CREATE TABLE IF NOT EXISTS bk_strategy_backtests (
 )"""
 
 
-def terms(db):
+FUNDING_WINDOW_S = {"hyperliquid": 7200, "bybit": 9 * 3600}   # hourly settlements vs Bybit's 8-hourly, plus slack
+
+
+def terms(db, venue="hyperliquid"):
     """lookup(symbol, at) -> (funding rate, max leverage); missing names symbols with no usable terms. Max leverage was only
     recorded from 2026-11-25, so a bar older than the first observation uses that first observation: a venue setting that
     rarely moves, assumed rather than observed, and named in `assumed` so the report says so. Funding is never assumed."""
@@ -30,9 +33,9 @@ def terms(db):
 
     def lookup(symbol, at):
         funding = db.execute(
-            "SELECT rate FROM funding WHERE venue='hyperliquid' AND symbol=? "
+            "SELECT rate FROM funding WHERE venue=? AND symbol=? "
             "AND at_ms BETWEEN ? AND ? ORDER BY at_ms DESC LIMIT 1",
-            (symbol, (at - 7200) * 1000, at * 1000),
+            (venue, symbol, (at - FUNDING_WINDOW_S[venue]) * 1000, at * 1000),
         ).fetchone()
         leverage = db.execute(
             "SELECT max_leverage FROM market_terms WHERE symbol=? AND at<=? ORDER BY at DESC LIMIT 1",
@@ -50,7 +53,7 @@ def terms(db):
     return lookup, missing
 
 
-def report(db, bars, symbols, code, configs, train, test, pol, min_n):
+def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyperliquid"):
     """Select parameters in each train window, then score unseen windows cold."""
     boundaries = sorted({b.start for b in bars} | {b.end for b in bars})
     if train is None and test is None:
@@ -65,7 +68,7 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n):
     folds = []
     for in_sample, holdout in schedule:
         candidates = [
-            one(db, bars, symbols, code, params, in_sample, pol, deadline)
+            one(db, bars, symbols, code, params, in_sample, pol, deadline, venue)
             for params in configs
         ]
         best = max(
@@ -73,7 +76,7 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n):
             key=lambda i: (candidates[i]["stats"]["mean_return"]
                            if candidates[i]["stats"]["mean_return"] is not None else float("-inf")),
         )
-        out = one(db, bars, symbols, code, configs[best], holdout, pol, deadline)
+        out = one(db, bars, symbols, code, configs[best], holdout, pol, deadline, venue)
         folds.append({
             "train": in_sample, "holdout": holdout, "params": configs[best],
             "train_scores": [candidate["stats"] for candidate in candidates], "out_of_sample": out,
@@ -99,9 +102,9 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n):
     }
 
 
-def one(db, bars, symbols, code, params, span, pol, deadline):
+def one(db, bars, symbols, code, params, span, pol, deadline, venue="hyperliquid"):
     subset = [b for b in bars if span[0] <= b.start and b.end <= span[1]]
-    lookup, missing = terms(db)
+    lookup, missing = terms(db, venue)
 
     def on_bar(at, completed):
         orders = worker.on_bar(at, completed)

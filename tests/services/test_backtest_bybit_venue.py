@@ -1,0 +1,42 @@
+from contextlib import closing
+
+import pytest
+
+from sniper_office.services import replay_history as H, replay_reports as R, replay_tools as RT
+
+
+def archive(tmp_path, minutes, start=86400 * 100, skip=()):
+    db = H.writer(tmp_path / "bybit.db")
+    with db:
+        db.executemany("INSERT INTO bars VALUES ('bybit','BTCUSDT','1m',?,?,?,?,?,?,?,'fixture')",
+                       [(start + 60 * i, start + 60 * i + 60, 100 + i, 101 + i, 99 + i, 100.5 + i, 1.)
+                        for i in range(minutes) if i not in skip])
+    return db, start
+
+
+def test_bybit_1m_builds_complete_higher_timeframes_only(tmp_path):
+    db, start = archive(tmp_path, 180, skip={70})   # the second hour misses one minute
+    with closing(db):
+        bars = RT._bybit_bars(db, ["BTCUSDT"], "1h", start, start + 3 * 3600)
+        assert [(b.start, b.open, b.high, b.low, b.close, b.volume) for b in bars] == [
+            (start, 100, 160, 99, 159.5, 60.), (start + 7200, 220, 280, 219, 279.5, 60.)]   # the hour with a gap is left out
+        assert len(RT._bybit_bars(db, ["BTCUSDT"], "1m", start, start + 3 * 3600)) == 179
+
+
+def test_bybit_funding_uses_its_own_venue_and_eight_hour_cadence(tmp_path):
+    db, _ = archive(tmp_path, 1)
+    with closing(db), db:
+        db.execute("INSERT INTO funding VALUES ('bybit','BTCUSDT',?,0.0001,'fixture')", (1000 * 1000,))
+        db.execute("INSERT INTO market_terms VALUES ('BTCUSDT', 500, 150)")
+        lookup, missing = R.terms(db, "bybit")
+        assert lookup("BTCUSDT", 1000 + 8 * 3600) == (0.0001, 150) and not missing   # 8 h after the settlement
+        hl, missing_hl = R.terms(db, "hyperliquid")
+        assert hl("BTCUSDT", 1000 + 3600)[0] is None and missing_hl == {"BTCUSDT"}    # never another venue's funding
+
+
+@pytest.mark.parametrize("venue,symbols", [("binance", ["BTC"]), ("bybit", ["BTC"]), ("bybit", ["BTCUSDT", "ETHUSDT"])])
+def test_backtest_run_refuses_an_unknown_venue_or_symbol(venue, symbols, monkeypatch):
+    monkeypatch.setattr(RT.T, "now_of", lambda tools: 10 ** 10)
+    monkeypatch.setattr(RT.T, "role_of", lambda tools: "researcher")
+    out = RT._backtest_run(object(), "s.py", symbols, "1h", 0, 3600, venue=venue)
+    assert '"backtest_input"' in out["content"][0]["text"] and "venue is hyperliquid" in out["content"][0]["text"]

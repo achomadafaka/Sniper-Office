@@ -92,8 +92,12 @@ def ingest(db, start, trades=None, fetch=public):
     ticks = buckets(trades, start) if trades is not None else None
     if ticks == []:
         raise ValueError('empty Bybit trade file')
+    instrument = fetch('instruments-info')
+    leverage = float(((instrument[0] if instrument else {}).get('leverageFilter') or {}).get('maxLeverage') or 'nan')
     db.executescript(SCHEMA)
     with C.txn(db):
+        if isfinite(leverage) and leverage > 0:   # the venue's max leverage as read now; older bars use it as an assumed term
+            db.execute('INSERT OR IGNORE INTO market_terms VALUES (?,?,?)', (SYMBOL, int(datetime.now(timezone.utc).timestamp()), leverage))
         db.executemany('INSERT OR REPLACE INTO bars VALUES (?,?,?,?,?,?,?,?,?,?,?)', closed)
         db.executemany('INSERT OR REPLACE INTO funding VALUES (?,?,?,?,?)', funding)
         if ticks is not None:

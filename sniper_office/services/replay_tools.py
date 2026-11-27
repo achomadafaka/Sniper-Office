@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import sqlite3
 
+from sniper_office.backtest import Bar
 from sniper_office.markets import books as B, tools as T
 from . import replay_history as H, replay_reports as R, replay_sources as A
 from . import bybit_history as BH, bybit_replay as BR
@@ -105,9 +106,51 @@ def history_read(tools, _feed, _ledger, _pol, _role, now, symbols, timeframe, st
 
 
 def backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                 params=None, sweep=None, train=None, test=None, min_n=10, rule_id=None):
+                 params=None, sweep=None, train=None, test=None, min_n=10, rule_id=None, venue="hyperliquid"):
     return _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                         params, sweep, train, test, min_n, rule_id=rule_id)
+                         params, sweep, train, test, min_n, rule_id=rule_id, venue=venue)
+
+
+BYBIT_PAGES = 12   # 1m pages of 100k bars: about 2.3 years, enough for the archive
+
+
+def _bybit_bars(db, symbols, timeframe, start, end):
+    """Bybit's archive holds 1m candles only: page through them and build the asked timeframe from closed 1m bars."""
+    step = H.INTERVALS[timeframe]
+    rows, after = [], None
+    for _ in range(BYBIT_PAGES):
+        page = list(islice(H.read_bars(db, BH.VENUE, symbols, "1m", start, end, after=after), 99999))
+        rows += page
+        if len(page) < 99999:
+            break
+        after = (page[-1].start, page[-1].symbol)
+    else:
+        raise ValueError("bybit range too long")
+    if step == 60:
+        bars = rows
+    else:
+        groups = {}
+        for b in rows:
+            groups.setdefault((b.symbol, b.start // step * step), []).append(b)
+        bars = [Bar(symbol, t, t + step, g[0].open, max(x.high for x in g), min(x.low for x in g), g[-1].close,
+                  sum(x.volume for x in g))
+                for (symbol, t), g in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0]))
+                if len(g) == step // 60]   # only complete periods: a missing minute leaves a gap the coverage check reports
+    if len(bars) > 100000:
+        raise ValueError("over 100000 bars: use a coarser timeframe")
+    return bars
+
+
+def _relabel(value, old, new):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(item, str) and item.startswith(old):
+                value[key] = new + item[len(old):]
+            else:
+                _relabel(item, old, new)
+    elif isinstance(value, list):
+        for item in value:
+            _relabel(item, old, new)
 
 
 def automatic_backtest(tools, previous):
@@ -121,7 +164,7 @@ def automatic_backtest(tools, previous):
             return None
         job = json.loads(raw)
         required = {"path_to_strategy_file", *REQUIRED}
-        if not isinstance(job, dict) or not required <= job.keys() or job.keys() - required - {"params", "train", "test", "min_n", "rule_id"}:
+        if not isinstance(job, dict) or not required <= job.keys() or job.keys() - required - {"params", "train", "test", "min_n", "rule_id", "venue"}:
             return None
         path = job["path_to_strategy_file"]
         if not isinstance(path, str) or not path.endswith(".py"):
@@ -138,7 +181,7 @@ def automatic_backtest(tools, previous):
 
 
 def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                  params=None, sweep=None, train=None, test=None, min_n=10, *, rule_id=None, snapshot=None):
+                  params=None, sweep=None, train=None, test=None, min_n=10, *, rule_id=None, snapshot=None, venue="hyperliquid"):
     now = T.now_of(tools)
     try:
         role = T.role_of(tools)
@@ -157,6 +200,8 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
             raise ValueError("invalid minimum trade count")
         if rule_id is not None and (not isinstance(rule_id, str) or not 0 < len(rule_id) <= 64):
             raise ValueError("invalid Video Lab rule id")
+        if venue not in ("hyperliquid", BH.VENUE) or (venue == BH.VENUE and symbols != [BH.SYMBOL]):
+            raise ValueError(f'venue is hyperliquid, or bybit with symbols ["{BH.SYMBOL}"]')
     except (TypeError, ValueError) as exc:
         return T.refused("backtest_input", stage="parameters", detail=str(exc)[:240])
 
@@ -182,8 +227,9 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
 
     coverage = None
     try:
-        with closing(archive(tools)) as db:
-            bars = list(H.read_bars(db, "hyperliquid", symbols, timeframe, start, end))
+        with closing(bybit_archive(tools) if venue == BH.VENUE else archive(tools)) as db:
+            bars = (_bybit_bars(db, symbols, timeframe, start, end) if venue == BH.VENUE
+                    else list(H.read_bars(db, "hyperliquid", symbols, timeframe, start, end)))
             counts = dict.fromkeys(symbols, 0)
             for bar in bars:
                 if isinstance(bar.close, (int, float)) and math.isfinite(bar.close):
@@ -192,7 +238,7 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
                             missing_symbols=[symbol for symbol, n in counts.items() if not n])
             if coverage["missing_symbols"] or sum(counts.values()) != len(bars):
                 return T.unknown("bar_coverage_unavailable", stage="bar_coverage", coverage=coverage)
-            doc = R.report(db, bars, symbols, code, configs, train, test, B.policy(tools.cfg), min_n)
+            doc = R.report(db, bars, symbols, code, configs, train, test, B.policy(tools.cfg), min_n, venue=venue)
     except (OSError, KeyError, sqlite3.Error):
         return T.unknown("history_unavailable", stage="bar_coverage")
     except (ValueError, ReplayFailed) as exc:
@@ -203,7 +249,9 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
             return T.refused("seat_not_in_epoch")
     except (OSError, sqlite3.Error):
         return T.unknown("seat_identity_unavailable", stage="identity")
-    doc.update(timeframe=timeframe, start=start, end=end)
+    doc.update(timeframe=timeframe, start=start, end=end, venue=venue)
+    if venue != "hyperliquid":   # the paper perps book simulates under one internal venue name; label trades with the data's venue
+        _relabel(doc, "hyperliquid:", venue + ":")
     if rule_id is not None:
         doc["rule_id"] = rule_id
     try:
@@ -260,7 +308,10 @@ TOOLS = (
      dict(PROPERTIES, venue=S, after={"type": "array"},
           dataset=dict(S, enum=["outcome_prices", "sports_lines", "bybit_polls", *A.SOURCES])), REQUIRED, history_read),
     ("backtest_run", "Replay a workspace Python Strategy(params). on_bar(ctx) receives only completed bars. "
-     "Execution is perps only, using native perpetual candles. Files and verdict are host-scored.",
+     "Execution is perps only, using native perpetual candles. Files and verdict are host-scored. "
+     "venue 'hyperliquid' (default) or 'bybit' (symbols ['BTCUSDT'], about a year of 1m candles built into 5m/1h/4h/1d; "
+     "use 1h or coarser for long ranges, 1m allows about 69 days).",
      dict(PROPERTIES, path_to_strategy_file=S, params=O, sweep={"type": "array", "items": O},
-          train=I, test=I, min_n=I, rule_id=S), ["path_to_strategy_file", *REQUIRED], backtest_run),
+          train=I, test=I, min_n=I, rule_id=S, venue=dict(S, enum=["hyperliquid", "bybit"])),
+     ["path_to_strategy_file", *REQUIRED], backtest_run),
 )
