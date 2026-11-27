@@ -21,6 +21,7 @@ import sqlite3
 import time
 
 from . import chains as CH, feed as F, onchain as OC
+from ..ledger_voids import active_orders
 from .seals import readonly as ro
 
 log = logging.getLogger('desk.ticks')
@@ -135,8 +136,9 @@ def book_live(ledger, tconn, book, now, max_age=10.):
     from . import filler as FL
     ledger.row_factory = sqlite3.Row
     initial = ledger.execute('SELECT COALESCE(SUM(usd),0) FROM capital_flows WHERE book_id=?', (book,)).fetchone()[0]
-    cash = initial + ledger.execute('SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=?', (book,)).fetchone()[0]
-    realized = ledger.execute("SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=? AND o.state='closed'", (book,)).fetchone()[0]
+    active = active_orders(ledger)
+    cash = initial + ledger.execute(f'SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=? AND {active}', (book,)).fetchone()[0]
+    realized = ledger.execute(f"SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=? AND o.state='closed' AND {active}", (book,)).fetchone()[0]
     positions, value_sum, unreal, unpriced = [], 0., 0., 0
     for o in ledger.execute("SELECT order_id,network_id,mint,qty,policy_json,filled_at FROM orders WHERE book_id=? AND state='open' ORDER BY filled_at", (book,)).fetchall():
         chain = o['network_id'] or 'solana'

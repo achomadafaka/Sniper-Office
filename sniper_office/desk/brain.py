@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 from . import paper as P, wakes as WK
+from ..ledger_voids import active_orders
 
 LOG = logging.getLogger(__name__)
 BOOT_BYTES = 6000
@@ -96,7 +97,8 @@ def _topic(kind, value):
 
 def _coin_lessons(seat, now):
     with closing(WK._ledger(seat) or sqlite3.connect(':memory:')) as conn:
-        rows = conn.execute("SELECT order_id,mint,exit_reason,entry_price_usd,exit_proof,spend_usd,filled_at,closed_at FROM orders WHERE book_id=? AND state='closed' AND closed_at>=? ORDER BY closed_at",
+        active = active_orders(conn, alias='')
+        rows = conn.execute(f"SELECT order_id,mint,exit_reason,entry_price_usd,exit_proof,spend_usd,filled_at,closed_at FROM orders WHERE book_id=? AND state='closed' AND closed_at>=? AND {active} ORDER BY closed_at",
                             (WK._book(seat), now - seat.cfg.get('wake_lookback_s', 86400))).fetchall()
         for row in [r for r in rows if not WK._done(seat, 'lesson', r[0])][:LESSONS_PER_TICK]:
             text = _lesson(conn, seat, row)

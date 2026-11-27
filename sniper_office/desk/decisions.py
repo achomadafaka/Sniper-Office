@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 
 from . import chains as CH
+from ..ledger_voids import void_fields
 from .seals import readonly
 
 LIMIT = 200
@@ -54,13 +55,18 @@ def _requested(office_db, ledgers, limit):
     for path in ledgers:
         try:
             with closing(_ro(path)) as conn:
+                fields = void_fields(conn, alias='')
                 for i in range(0, len(ids), 500):
                     part = ids[i:i + 500]
                     marks = ','.join('?' * len(part))
-                    for rid, state in conn.execute('SELECT order_id,state FROM orders WHERE order_id IN (%s)' % marks, part):
-                        states[rid] = (state, None)
+                    for rid, state, voided_at, void_reason, voided_by in conn.execute(
+                            f'SELECT order_id,state,{fields} FROM orders WHERE order_id IN ({marks})', part):
+                        if voided_at is not None:
+                            states[rid] = ('voided', None, dict(voided_at=voided_at, void_reason=void_reason, voided_by=voided_by))
+                        else:
+                            states[rid] = (state, None, {})
                     for rid, outcome, reason in conn.execute('SELECT request_id,outcome,reason FROM request_outcomes WHERE request_id IN (%s)' % marks, part):
-                        states.setdefault(rid, (outcome, reason))
+                        states.setdefault(rid, (outcome, reason, {}))
         except (OSError, sqlite3.Error):
             ledger_state = 'unknown'
     out = {}
@@ -69,8 +75,8 @@ def _requested(office_db, ledgers, limit):
             sealed = isinstance(json.loads(detail or '{}').get('seal'), dict)
         except (TypeError, ValueError, AttributeError):
             sealed = False
-        state, reason = states.get(rid, ('pending' if ledgers and ledger_state == 'known' else None, None))   # no ledger read: unknown, not pending
-        out.setdefault(ticket, dict(ticket_id=ticket, at=at, decision='ordered', reason=reason, order_state=state, sealed=sealed, actor_id=actor))
+        state, reason, void = states.get(rid, ('pending' if ledgers and ledger_state == 'known' else None, None, {}))   # no ledger read: unknown, not pending
+        out.setdefault(ticket, dict(ticket_id=ticket, at=at, decision='ordered', reason=reason, order_state=state, sealed=sealed, actor_id=actor, **void))
     return out, 'known' if ledger_state == 'known' or not ledgers else 'partial', len(raw) > limit
 
 

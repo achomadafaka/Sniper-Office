@@ -141,7 +141,7 @@
     if (!series?.length) return el('div');
     return block(...series.map(chart => {
       const bars = (chart.bars ?? []).filter(bar => Number.isFinite(bar.close));
-      const item = section(`${text(chart.symbol)} · ${text(chart.source)}`,
+      const item = section(`${text(chart.symbol)} · ${text(chart.source)}${chart.voided ? ' · Voided' : ''}`,
         el('p', [age(chart.observed_at), Number.isFinite(chart.interval_s) ? `${Math.round(chart.interval_s)} s bars` : null].filter(Boolean).join(' · ')));
       if (bars.length < 2) {
         item.append(el('p', missing(chart.reason) ? 'Fewer than two closing prices were saved.' : chart.reason));
@@ -184,7 +184,9 @@
           section('Open positions', rows(tradeHeaders, trades(book), c => tradeCells(c, asset), c => tradeId(key, c))),
           section('Charts', charts(book?.price_series)),
           section('Tickets and outcomes', rows(['Symbol', 'Side', 'Entry', 'Outcome', 'Net', 'Clock', 'Lane'], book?.calls,
-            c => [c.symbol, c.side, price(c.entry, asset), c.outcome ?? 'Open', pct(c.net_pct), clock(c.exit_at ?? c.at), laneName(c.book_lane)], c => tradeId(key, c))),
+            c => [c.symbol, c.side, price(c.entry, asset), c.voided && c.void_reason ? 'Voided · ' + c.void_reason : c.outcome ?? 'Open',
+              c.voided && Number.isFinite(c.net_pct) ? pct(c.net_pct) + ' recorded' : pct(c.net_pct),
+              clock(c.exit_at ?? c.at), laneName(c.book_lane)], c => tradeId(key, c))),
           section('Queued entries', rows(['Symbol', 'Side', 'Trigger price', 'Order direction', 'Reason', 'Lane'], book?.pending,
             c => [c.symbol, c.side, price(c.trigger_price, asset), c.trigger_direction, c.thesis ?? c.reason, laneName(c.book_lane)])),
           section('Refusals', rows(['Symbol', 'Reason', 'Clock'], book?.refused, r => [r.symbol, r.why, clock(r.at)])),

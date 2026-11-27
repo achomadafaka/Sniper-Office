@@ -5,6 +5,8 @@ from pathlib import Path
 import sqlite3
 import time
 
+from ..ledger_voids import active_orders, void_fields
+
 BOOK = 'omo-1'
 FIELDS = ('order_id,book_id,network_id,mint,pool,state,requested_at,filled_at,closed_at,'
           'spend_usd,exit_usd,costs_usd,entry_price_usd,qty,exit_reason,exit_fill_kind')
@@ -33,15 +35,18 @@ def read(path, now, limit=20):
             deadline = time.monotonic() + 2
             conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             conn.execute('BEGIN')
+            active = active_orders(conn, alias='')
+            fields = void_fields(conn, alias='')
             counts = conn.execute(
                 "SELECT min(requested_at),max(requested_at),count(*),"
                 "count(CASE WHEN state='open' THEN 1 END),count(CASE WHEN state='closed' THEN 1 END) "
-                "FROM orders WHERE book_id=?", (BOOK,),
+                f"FROM orders WHERE book_id=? AND {active}", (BOOK,),
             ).fetchone()
             items, truncated = {}, {}
             for name, condition, order in SECTIONS:
                 rows = conn.execute(
-                    f'SELECT {FIELDS} FROM orders WHERE book_id=?{condition} '
+                    f'SELECT {FIELDS},{fields} FROM orders WHERE book_id=?{condition} '
+                    f'AND {active if name != "orders" else "1"} '
                     f'ORDER BY {order} DESC, order_id DESC LIMIT ?', (BOOK, limit + 1),
                 ).fetchall()
                 items[name] = [receipt(row) for row in rows[:limit]]
@@ -56,6 +61,8 @@ def read(path, now, limit=20):
 def receipt(row):
     doc = dict(row)
     doc['net_usd'] = (doc['exit_usd'] - doc['spend_usd'] - (doc['costs_usd'] or 0)
-                      if doc['state'] == 'closed' and doc['exit_usd'] is not None
+                      if doc['state'] == 'closed' and doc['voided_at'] is None and doc['exit_usd'] is not None
                       and doc['spend_usd'] is not None else None)
+    if doc['voided_at'] is not None:
+        doc['state'] = 'voided'
     return doc

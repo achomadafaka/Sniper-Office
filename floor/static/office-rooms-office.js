@@ -82,7 +82,8 @@
   const orderTable = (title, d, wanted) => table(title, ['Ledger', 'Coin', 'Chain', 'Requested', 'Filled', 'Closed', 'Spent', 'Exit value', 'Costs', 'Net', 'Why it ended'],
     orderRows(d).filter(o => wanted.includes(o.state)).sort((a, b) => b.requested_at - a.requested_at),
     o => [o._source, coin(o.network_id, o.mint, o.ticker), o.network_id, stamp(o.requested_at), stamp(o.filled_at), stamp(o.closed_at), dollars(o.spend_usd), dollars(o.exit_usd), dollars(o.costs_usd),
-      usd(o.state === 'closed' && finite(o.exit_usd) && finite(o.spend_usd) ? o.exit_usd - o.spend_usd - (o.costs_usd ?? 0) : null), human(o.exit_reason ?? o.reason)], o => o.order_id);
+      usd(o.state === 'closed' && finite(o.exit_usd) && finite(o.spend_usd) ? o.exit_usd - o.spend_usd - (o.costs_usd ?? 0) : null),
+      finite(o.voided_at) ? ['Voided', o.void_reason].filter(Boolean).join(' · ') : human(o.exit_reason ?? o.reason)], o => o.order_id);
   const filler = d => {
     const f = d.floor?.filler;
     return section('Paper filler', f && (finite(f.last_mark_at) || finite(f.last_outcome_at)) ? block(line('Last mark', finite(f.last_mark_at) ? age(f.last_mark_at) : null), line('Last request outcome', finite(f.last_outcome_at) ? age(f.last_outcome_at) : null), line('Last fill attempt', finite(f.last_attempt_at) ? age(f.last_attempt_at) : null)) : line('The filler has recorded no mark or outcome in this ledger.'));

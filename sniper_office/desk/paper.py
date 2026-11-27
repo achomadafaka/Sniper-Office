@@ -16,6 +16,7 @@ from ..seat_tools import MAX_OUTPUT, result
 from . import market as M, ticks as TK
 from . import cluster_watch as CW, feed as F, fomo_reader as FR, omo as OMO, seals as SL
 from .rugrails import RUG_DEFAULTS, rug_numbers, rug_refusal
+from ..ledger_voids import active_orders
 
 MAX_SHEET = 48000
 RESULTS_MAX = 60
@@ -386,9 +387,12 @@ def results_view(tools):
             label = 'current' if current and Path(path).resolve() == Path(current).resolve() else 'archive:' + Path(path).stem   # epoch ids are reused across resets: the file says which era a row is from
             with closing(ro(path)) as conn:
                 conn.row_factory = sqlite3.Row
+                conn.execute('BEGIN')
+                active = active_orders(conn, '')
                 got = [dict(r, ledger=label) for r in conn.execute("SELECT order_id,epoch_id,mint,state,reason,exit_reason,requested_at,filled_at,closed_at,spend_usd,exit_usd,costs_usd,exit_fill_kind FROM orders "
-                                                                   "WHERE state IN ('closed','censored') ORDER BY requested_at DESC LIMIT ?", (RESULTS_MAX + 1,))]
-                by_ledger[label] = by_ledger.get(label, 0) + conn.execute("SELECT COUNT(*) FROM orders WHERE state IN ('closed','censored')").fetchone()[0]
+                                                                   f"WHERE state IN ('closed','censored') AND {active} ORDER BY requested_at DESC LIMIT ?", (RESULTS_MAX + 1,))]
+                by_ledger[label] = by_ledger.get(label, 0) + conn.execute(
+                    f"SELECT COUNT(*) FROM orders WHERE state IN ('closed','censored') AND {active}").fetchone()[0]
                 rows += got
     except (OSError, sqlite3.Error):
         return unknown('ledger_unreadable')   # never an empty list: that reads as no results
@@ -419,6 +423,8 @@ def book_view(tools):
     try:
         with closing(ro(ledger)) as conn:
             conn.row_factory = sqlite3.Row
+            conn.execute('BEGIN')
+            active = active_orders(conn)
             rows = conn.execute("SELECT order_id,mint,pool,state,filled_at,spend_usd,costs_usd FROM orders WHERE book_id=? AND state IN ('pending','open') ORDER BY requested_at,order_id LIMIT 100", (book,)).fetchall()
             positions = []
             valued = 'value_usd' in {c[1] for c in conn.execute('PRAGMA table_info(marks)')}   # the Office ledger prices marks in USD; the source project's ledger does not
@@ -427,10 +433,14 @@ def book_view(tools):
                 positions.append(dict(r, mark_at=mark['at'] if mark else None, mark_age_s=now - mark['at'] if mark else None, mark_lamports=mark['lamports'] if mark else None,
                                       mark_price_usd=mark['price_usd'] if mark and valued else None, mark_value_usd=mark['value_usd'] if mark and valued else None))
             initial = conn.execute('SELECT COALESCE(SUM(usd),0) FROM capital_flows WHERE book_id=? AND kind=\'initial\'', (book,)).fetchone()[0] if 'kind' in {c[1] for c in conn.execute('PRAGMA table_info(capital_flows)')} else None
-            realized_all = conn.execute("SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=? AND o.state='closed'", (book,)).fetchone()[0]
+            realized_all = conn.execute("SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) "
+                                        f"WHERE o.book_id=? AND o.state='closed' AND {active}", (book,)).fetchone()[0]
             cash = conn.execute('SELECT COALESCE(SUM(usd),0) FROM capital_flows WHERE book_id=? AND at<=?', (book, now)).fetchone()[0] \
-                + conn.execute('SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=? AND c.at<=?', (book, now)).fetchone()[0]
-            realized = conn.execute("SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=? AND o.state='closed' AND o.closed_at>=?", (book, now - now % 86400)).fetchone()[0]
+                + conn.execute('SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) '
+                               f'WHERE o.book_id=? AND c.at<=? AND {active}', (book, now)).fetchone()[0]
+            realized = conn.execute("SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) "
+                                    f"WHERE o.book_id=? AND o.state='closed' AND o.closed_at>=? AND {active}",
+                                    (book, now - now % 86400)).fetchone()[0]
     except (OSError, sqlite3.Error):
         return unknown('ledger_unreadable')
     # An open position is valued at its newest mark's modelled net exit value (after exit slippage and fee). No fresh priced mark => that position is unpriced and equity is unknown.
@@ -486,7 +496,8 @@ def unreviewed_losses(conn, book):
     """Closed orders of the book with a net loss (exit_usd - spend_usd - costs_usd < 0) and no order_reviews row. A ledger with no order_reviews table yet has no reviews."""
     has = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='order_reviews'").fetchone()
     sql = ("SELECT o.order_id,o.mint,o.spend_usd,o.exit_usd,o.costs_usd,o.exit_reason,o.closed_at FROM orders o WHERE o.book_id=? AND o.state='closed' AND o.spend_usd IS NOT NULL AND o.exit_usd IS NOT NULL "
-           "AND o.exit_usd-o.spend_usd-IFNULL(o.costs_usd,0)<0" + (' AND NOT EXISTS(SELECT 1 FROM order_reviews r WHERE r.order_id=o.order_id)' if has else '') + ' ORDER BY o.closed_at LIMIT 10')
+           f"AND {active_orders(conn)} AND o.exit_usd-o.spend_usd-IFNULL(o.costs_usd,0)<0"
+           + (' AND NOT EXISTS(SELECT 1 FROM order_reviews r WHERE r.order_id=o.order_id)' if has else '') + ' ORDER BY o.closed_at LIMIT 10')
     return [dict(zip(('order_id', 'mint', 'spend_usd', 'exit_usd', 'costs_usd', 'exit_reason', 'closed_at'), r), net_usd=r[3] - r[2] - (r[4] or 0.0)) for r in conn.execute(sql, (book,))]
 
 

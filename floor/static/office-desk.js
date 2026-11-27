@@ -314,7 +314,7 @@
     return {id: row.order_id, label: window.OfficeNames.text(row.network_id, row.mint, row.ticker), book, side: 'Long',
       entryPrice: row.entry_price_usd, entry: price(row.entry_price_usd), mark: price(row.mark_price), markAt: row.mark_at, unrealized: mark,
       pct: Number.isFinite(mark) && row.spend_usd > 0 ? 100 * mark / row.spend_usd : null, opened: row.filled_at,
-      closed: row.closed_at, net: closed, strategy: row.strategy_id, coin: row};
+      closed: row.closed_at, net: closed, strategy: row.strategy_id, coin: row, voided: window.OfficeAdapter.isVoidedOrder(row)};
   }
   function paperBooks(includeCopy = false) {
     const books = [];
@@ -353,19 +353,21 @@
     for (const {start, role, title} of [...current, ...copies.map(start => ({start, title: 'J7 copy paper · ' + start.book_id}))]) {
       const rows = (coin?.rows ?? []).filter(row => row.book_id === start.book_id && row._source === start._source);
       if (copies.includes(start) && !rows.some(row => row.state === 'open' || row.state === 'closed')) continue;
-      const open = rows.filter(row => row.state === 'open').map(row => coinPosition(row, title));
+      const inBook = rows.filter(row => !window.OfficeAdapter.isVoidedOrder(row));
+      const open = inBook.filter(row => row.state === 'open').map(row => coinPosition(row, title));
       const closes = rows.filter(row => row.state === 'closed').map(row => coinPosition(row, title));
+      const settled = closes.filter(row => !row.voided);
       const flows = data.floor.capital.filter(row => row.book_id === start.book_id && row._source === start._source);
       const capital = add(flows, 'usd');
       // The named order source is bounded at 150 rows. A full page cannot prove lifetime totals.
       const complete = coin?.state === 'known' && coin.rows.length < 150;
-      const realized = complete ? add(closes, 'net') : null;
+      const realized = complete ? add(settled, 'net') : null;
       const unrealized = complete ? add(open, 'unrealized') : null;
       const priced = [capital, realized, unrealized].every(Number.isFinite);
       const dayStart = data.desk_now?.day_start;
-      const orders = complete && Number.isFinite(dayStart) ? rows.filter(row => row.filled_at >= dayStart).length : null;
+      const orders = complete && Number.isFinite(dayStart) ? inBook.filter(row => row.filled_at >= dayStart).length : null;
       books.push({title, role, start: start.usd, equity: priced ? capital + realized + unrealized : null,
-        realized, today: complete && Number.isFinite(dayStart) ? add(closes.filter(row => row.closed >= dayStart), 'net') : null, unrealized, orders, open, closes, empty: complete && !rows.length, known: complete,
+        realized, today: complete && Number.isFinite(dayStart) ? add(settled.filter(row => row.closed >= dayStart), 'net') : null, unrealized, orders, open, closes, empty: complete && !rows.length, known: complete,
         chartCapital: flows.length === 1 ? start.usd : null,
         olderMark: open.length ? Math.min(...open.map(row => row.markAt ?? Infinity)) : null});
     }
@@ -375,7 +377,7 @@
     // Rebuild only the available sequence of settled closes, then add the current mark.
     const capital = book.chartCapital === undefined ? book.start : book.chartCapital;
     if (!Number.isFinite(capital) || !Number.isFinite(book.realized)) return null;
-    const closed = [...book.closes].sort((a, b) => a.closed - b.closed);
+    const closed = book.closes.filter(row => !row.voided).sort((a, b) => a.closed - b.closed);
     const recent = add(closed, 'net');
     if (!Number.isFinite(recent)) return null;
     let previous = capital + book.realized - recent;
@@ -548,6 +550,8 @@
     entry.append(el('h4', 'Paper fill'));
     if (fill?.state === 'known') {
       line('Order', fill.order_id);
+      const voided = fill.order_state === 'voided';
+      if (voided) line('Voided', [localClock(fill.voided_at), fill.voided_by, fill.void_reason].filter(Boolean).join(' · '));
       line('Entry price', amount(fill.entry_price_usd, fill.entry_price_usd < 1 ? 8 : 2));
       line('Paper spend', amount(fill.spend_usd));
       line('Costs', amount(fill.costs_usd));
@@ -556,7 +560,7 @@
       line('Exit proceeds', amount(fill.exit_usd));
       line('Exit reason', read(fill.exit_reason));
       if ([fill.exit_usd, fill.spend_usd, fill.costs_usd].every(Number.isFinite)) {
-        line('Realized P&L', amount(fill.exit_usd - fill.spend_usd - fill.costs_usd));
+        line(voided ? 'Recorded P&L' : 'Realized P&L', amount(fill.exit_usd - fill.spend_usd - fill.costs_usd));
       }
     } else entry.append(el('p', fill?.state === 'absent' ? 'No paper fill' : 'Paper fill unavailable'));
     const outcome = row.outcome;
@@ -995,7 +999,14 @@
     const coin = row.coin;
     const trace = coin.trace ?? {};
     const details = el('details', null, 'od-coin-trace');
-    details.append(el('summary', 'Coin details'));
+    details.append(el('summary', row.voided ? 'Coin details · Voided' : 'Coin details'));
+    if (row.voided) {
+      const record = el('p', 'Voided ');
+      record.append(clock(coin.voided_at));
+      if (clean(coin.voided_by)) record.append(' · ' + clean(coin.voided_by));
+      if (clean(coin.void_reason)) record.append(' · ' + clean(coin.void_reason));
+      details.append(record);
+    }
     if (typeof coin.mint === 'string' && coin.mint) {
       const address = el('div', null, 'od-coin-address');
       const short = coin.mint.length > 13 ? coin.mint.slice(0, 6) + '…' + coin.mint.slice(-4) : coin.mint;
@@ -1070,7 +1081,8 @@
           clock(row.opened), strategyNames.get(row.strategy) ?? row.strategy, coinTrace(row)], row => row.id),
       deskTable('Recent closes', complete ? 'No paper closes in the current ledger.' : 'Close history is unavailable for one or more books.',
         ['Book', 'Instrument', 'Side', 'Entry', 'Exit', 'Realized (USD)', 'Closed', 'Strategy', 'Trace'], closes,
-        row => [row.book, row.label, row.side, row.entry, row.exit, amount(row.net), clock(row.closed),
+        row => [row.book, row.voided ? row.label + ' · Voided' : row.label, row.side, row.entry, row.exit,
+          row.voided && Number.isFinite(row.net) ? amount(row.net) + ' recorded' : amount(row.net), clock(row.closed),
           strategyNames.get(row.strategy) ?? row.strategy, coinTrace(row)], row => row.id),
       deskTable('Strategies', Array.isArray(strategies) ? 'No strategies recorded.' : 'Strategy results unavailable.',
         ['Name', 'Lane', 'Owner', 'Status', 'Backtest', 'Settled trades', 'Open trades', 'Win rate', 'Sum of net returns (% of margin)'],
@@ -1869,7 +1881,8 @@
             pnlTone(rule.last_close?.pnl_usd ?? close?.net)) : '', floorTime(closedAt));
       }, 'No rule runtime observations yet.', strategies?.length ? null : runtime('office-markets-feed@rules')),
       floorBoard('closes', 'Recent closes', keyed(closes.length || books.every(b => b.known) ? closes : null, 'id'), row =>
-        floorLine(row.label, row.book, liveChip(pnlAmount(row.net) ?? 'Unpriced', pnlTone(row.net)), floorTime(row.closed)), 'No recent paper closes.'),
+        floorLine(row.label, row.book, row.voided ? liveChip('Voided') : liveChip(pnlAmount(row.net) ?? 'Unpriced', pnlTone(row.net)),
+          floorTime(row.closed)), 'No recent paper closes.'),
     ];
   }
   function liveRoomBoards(room) {

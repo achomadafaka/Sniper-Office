@@ -13,6 +13,7 @@ import sqlite3
 import time
 
 from . import seat_events as E, seat_host as H
+from .ledger_voids import active_orders
 
 DEADLINE_S = 1.
 MAX_SEATS = 64
@@ -598,12 +599,13 @@ def book(ledgers, *, now):
         for path in ledgers:
             name = Path(path).resolve().parent.name
             with _ro(path) as conn:
-                net = 'CASE WHEN state=\'closed\' AND exit_usd IS NOT NULL AND spend_usd IS NOT NULL THEN exit_usd-spend_usd-COALESCE(costs_usd,0) END'
-                rows = {r[0]: r[1:] for r in conn.execute('SELECT state,count(*),sum(%s),sum(%s>0) FROM orders GROUP BY state' % (net, net))}
+                active = active_orders(conn, alias='')
+                net = "CASE WHEN state='closed' AND exit_usd IS NOT NULL AND spend_usd IS NOT NULL THEN exit_usd-spend_usd-COALESCE(costs_usd,0) END"
+                rows = {r[0]: r[1:] for r in conn.execute(f'SELECT state,count(*),sum({net}),sum({net}>0) FROM orders WHERE {active} GROUP BY state')}
                 books.append(dict(name=name, open=sum(rows.get(k, (0,))[0] for k in ('pending', 'open')), closed=rows.get('closed', (0,))[0], net_usd=rows.get('closed', (0, None))[1],
                                   wins=rows.get('closed', (0, 0, 0))[2] or 0))
                 last += [dict(book=name, closed_at=r[0], exit_reason=r[1], net_usd=r[2]) for r in conn.execute(
-                    'SELECT closed_at,exit_reason,%s FROM orders WHERE state=\'closed\' AND closed_at<=? ORDER BY closed_at DESC LIMIT 2' % net, (now,))]
+                    f"SELECT closed_at,exit_reason,{net} FROM orders WHERE state='closed' AND closed_at<=? AND {active} ORDER BY closed_at DESC LIMIT 2", (now,))]
     except sqlite3.Error:
         return dict(state='unknown', reason='ledger_unreadable', books=[], last_closed=[])
     return dict(state='known', reason=None, books=books, last_closed=sorted(last, key=lambda o: o['closed_at'] or 0, reverse=True)[:2])
@@ -792,7 +794,8 @@ def _ledger_fills(office_db, ledgers, roles):
     for path in ledgers:
         try:
             with _ro(path) as conn:
-                for oid, at in conn.execute('SELECT order_id,filled_at FROM orders WHERE filled_at IS NOT NULL ORDER BY filled_at DESC LIMIT 2000'):
+                active = active_orders(conn, alias='')
+                for oid, at in conn.execute(f'SELECT order_id,filled_at FROM orders WHERE filled_at IS NOT NULL AND {active} ORDER BY filled_at DESC LIMIT 2000'):
                     if oid in asked:
                         out.setdefault(asked[oid], []).append((at, 'paper order ' + str(oid)[:8]))
         except sqlite3.Error:

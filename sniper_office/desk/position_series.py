@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 
 from sniper_office.markets.position_series import TIMEFRAMES, candles, downsample
+from ..ledger_voids import void_fields
 from .seals import readonly as _ro
 
 MAX_SOURCE_ROWS = 50000
@@ -21,7 +22,10 @@ def coin(ledgers, order_id, *, now, points=300, tf=300):
         try:
             with closing(_ro(path)) as c:
                 c.row_factory = sqlite3.Row
-                row = c.execute('SELECT * FROM orders WHERE order_id=?', (order_id,)).fetchone()
+                fields = void_fields(c, alias='o')
+                row = c.execute(f'''SELECT o.book_id,o.network_id,o.mint,o.pool,o.state,o.closed_at,o.policy_json,
+                                 o.entry_price_usd,o.filled_at,o.exit_reason,o.spend_usd,o.exit_usd,o.costs_usd,{fields}
+                                 FROM orders o WHERE order_id=?''', (order_id,)).fetchone()
                 if row is None:
                     continue
                 o = dict(row)
@@ -40,9 +44,10 @@ def coin(ledgers, order_id, *, now, points=300, tf=300):
         if o['state'] == 'closed' and o['closed_at']:
             fills.append(dict(at=float(o['closed_at']), price=priced[-1]['price_usd'] if priced else None, kind='exit', reason=o['exit_reason']))
         spend = o['spend_usd'] or 0
+        void = {key: o[key] for key in ('voided_at', 'void_reason', 'voided_by')} if o['voided_at'] is not None else {}
         if o['state'] == 'closed' and o['exit_usd'] is not None and spend:
             net = o['exit_usd'] - spend - (o['costs_usd'] or 0)
-            pnl = dict(usd=round(net, 4), pct=round(100 * net / spend, 2), basis='ledger_closed')
+            pnl = dict(usd=round(net, 4), pct=round(100 * net / spend, 2), basis='ledger_closed_voided' if void else 'ledger_closed')
         elif priced and spend and priced[-1]['value_usd'] is not None:
             v = priced[-1]['value_usd']
             pnl = dict(usd=round(v - spend, 4), pct=round(100 * (v / spend - 1), 2), basis='mark_net_value')
@@ -50,7 +55,7 @@ def coin(ledgers, order_id, *, now, points=300, tf=300):
             pnl = dict(usd=None, pct=None, basis='unpriced')
         last = priced[-1] if priced else None
         return dict(state='known' if priced else 'partial', kind='paper', id=order_id, book_id=o['book_id'], network_id=o['network_id'], mint=o['mint'], pool=o['pool'], side='long',
-                    status=o['state'], points=downsample([(m['at'], m['price_usd']) for m in priced], points), points_source='filler_marks',
+                    status='voided' if void else o['state'], points=downsample([(m['at'], m['price_usd']) for m in priced], points), points_source='filler_marks',
                     levels=dict(entry=entry, stop=at_pct(levels_pct['stop']), target=at_pct(levels_pct['target']), catastrophe=at_pct(levels_pct['catastrophe']), liquidation=None),
                     levels_pct=levels_pct, levels_basis='rails fire on net P&L %% of spend; price lines are entry x (1 + pct)',
                     fills=fills, mark=dict(at=float(last['at']), age_s=round(now - last['at']), price=last['price_usd'],
@@ -59,5 +64,6 @@ def coin(ledgers, order_id, *, now, points=300, tf=300):
                     pnl=pnl, held_s=round(until - o['filled_at']) if o['filled_at'] else None, as_of=now, max_hold_s=pol.get('max_hold_s'),
                     tf_s=tf, timeframes=list(TIMEFRAMES), candles=candles([(m['at'], m['price_usd']) for m in priced], tf), candles_source='filler_marks (about every 15 s, from the fill)',
                     pre_entry=dict(state='unavailable', reason='no_stored_price_before_the_fill'),
-                    window=dict(start=float(o['filled_at']) if o['filled_at'] else None, end=float(until), entry=float(o['filled_at']) if o['filled_at'] else None))
+                    window=dict(start=float(o['filled_at']) if o['filled_at'] else None, end=float(until), entry=float(o['filled_at']) if o['filled_at'] else None),
+                    **void)
     return dict(state='unknown', reason='order_not_found' if ledgers else 'no_paper_ledger')

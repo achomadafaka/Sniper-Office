@@ -28,6 +28,8 @@ from .. import clock as K
 from ..markets.common import _NoRedirect
 from . import chains as CH, cluster_watch as CW, omo as OMO, rugrails as RR, seals as SL, ticks as TK
 from .feed import finite
+from ..ledger_voids import active_orders
+from .ledger_voids import ensure_schema
 
 log = logging.getLogger('desk.filler')
 HOST = 'api.dexscreener.com'
@@ -39,7 +41,8 @@ MAX_SLIP_BPS = 9500.
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS orders(order_id TEXT PRIMARY KEY, book_id TEXT NOT NULL, epoch_id TEXT NOT NULL, network_id TEXT, mint TEXT NOT NULL, pool TEXT, state TEXT NOT NULL,
   reason TEXT, requested_at REAL NOT NULL, filled_at REAL, closed_at REAL, spend_usd REAL, exit_usd REAL, costs_usd REAL NOT NULL DEFAULT 0, exit_reason TEXT, exit_fill_kind TEXT,
-  exit_requested_at REAL, qty REAL, entry_price_usd REAL, peak_value_usd REAL, policy_json TEXT, fill_proof TEXT, exit_proof TEXT);
+  exit_requested_at REAL, qty REAL, entry_price_usd REAL, peak_value_usd REAL, policy_json TEXT, fill_proof TEXT, exit_proof TEXT,
+  voided_at REAL, void_reason TEXT, voided_by TEXT);
 CREATE TABLE IF NOT EXISTS marks(id INTEGER PRIMARY KEY, order_id TEXT NOT NULL, at REAL NOT NULL, lamports TEXT, price_usd REAL, value_usd REAL, source TEXT, reason TEXT);
 CREATE INDEX IF NOT EXISTS marks_order_at ON marks(order_id, at);
 CREATE TABLE IF NOT EXISTS cashflows(id INTEGER PRIMARY KEY, order_id TEXT NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL, usd REAL NOT NULL, UNIQUE(order_id, kind));
@@ -55,6 +58,7 @@ def open_ledger(path):
     conn = sqlite3.connect(path, timeout=10, isolation_level=None)
     conn.execute('PRAGMA journal_mode=WAL')
     conn.executescript(SCHEMA)
+    ensure_schema(conn)
     return conn
 
 
@@ -170,9 +174,10 @@ def exit_value(pol, qty, quote):
 
 
 def book_cash(conn, book):
-    """A book's cash: its capital plus every cashflow of its orders."""
+    """A book's cash: its capital plus the cashflows of orders still counted in the book."""
     cap = conn.execute('SELECT COALESCE(SUM(usd),0) FROM capital_flows WHERE book_id=?', (book,)).fetchone()[0]
-    return cap + conn.execute('SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=?', (book,)).fetchone()[0]
+    return cap + conn.execute('SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) '
+                              f'WHERE o.book_id=? AND {active_orders(conn)}', (book,)).fetchone()[0]
 
 
 # ---- the engine ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -238,7 +243,9 @@ class Filler:
         return book_cash(self.ledger, book)
 
     def realized_today(self, book, now):
-        return self.ledger.execute("SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=? AND o.state='closed' AND o.closed_at>=?", (book, now - now % 86400)).fetchone()[0]
+        return self.ledger.execute("SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) "
+                                   "WHERE o.book_id=? AND o.state='closed' AND o.closed_at>=? AND o.voided_at IS NULL",
+                                   (book, now - now % 86400)).fetchone()[0]
 
     # -- entries
     def fill_entry(self, req, now, now_host, halts):

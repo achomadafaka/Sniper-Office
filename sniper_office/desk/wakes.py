@@ -10,6 +10,7 @@ import sqlite3
 import time
 
 from . import paper as P
+from ..ledger_voids import active_orders
 
 NO_FEED_ROLES = ('researcher', 'narrative', 'copy_desk')   # copy_desk is woken by its own J7 signals (copydesk.py), not by feed tickets
 SCHEMA = 'CREATE TABLE IF NOT EXISTS desk_wakes(actor_id TEXT NOT NULL,kind TEXT NOT NULL,key TEXT NOT NULL,at REAL NOT NULL,PRIMARY KEY(actor_id,kind,key))'
@@ -179,7 +180,8 @@ def _close_wake(seat, now):
         return None
     with closing(_ledger(seat) or sqlite3.connect(':memory:')) as conn:
         try:
-            rows = conn.execute("SELECT order_id,mint,state,exit_reason,entry_price_usd,exit_proof,spend_usd,closed_at,exit_usd FROM orders WHERE book_id=? AND state='closed' AND closed_at>=? ORDER BY closed_at",
+            active = active_orders(conn, alias='')
+            rows = conn.execute(f"SELECT order_id,mint,state,exit_reason,entry_price_usd,exit_proof,spend_usd,closed_at,exit_usd FROM orders WHERE book_id=? AND state='closed' AND closed_at>=? AND {active} ORDER BY closed_at",
                                 (_book(seat), now - seat.cfg.get('wake_lookback_s', 86400))).fetchall()
             for oid, mint, _, reason, entry, proof, spend, closed_at, gross in rows:
                 if _done(seat, 'close', oid):

@@ -15,6 +15,7 @@ import uuid
 from .. import host_guard, plugins, quota_measurement as Q, search_broker, seat_host, seat_main, seat_sandbox as B
 from .. import seat_tools as T
 from ..desk import chains as CH, copydesk, market, paper as P, watch
+from ..ledger_voids import active_orders
 from ..markets import common as C
 from ..supervisor import run_child
 from . import omo_misses, omo_screen, omo_summary
@@ -343,8 +344,9 @@ def _copy_signals(cfg, now):
 def _recent_fills(path, now):
     try:
         with closing(C.ro(path)) as conn:
-            rows = conn.execute('''SELECT order_id,mint,pool,filled_at,entry_price_usd,spend_usd
-                                  FROM orders WHERE book_id=? AND filled_at<=?
+            active = active_orders(conn, alias='')
+            rows = conn.execute(f'''SELECT order_id,mint,pool,filled_at,entry_price_usd,spend_usd
+                                  FROM orders WHERE book_id=? AND filled_at<=? AND {active}
                                   ORDER BY filled_at DESC LIMIT 5''', (BOOK, now)).fetchall()
         return dict(state='known', items=[dict(row) for row in rows])
     except (OSError, sqlite3.Error):

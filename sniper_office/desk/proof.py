@@ -5,6 +5,7 @@ import re
 import sqlite3
 
 from . import chains, seals
+from ..ledger_voids import VOID_COLUMNS, void_fields
 
 REQUEST_KEYS = ('request_id', 'kind', 'epoch_id', 'actor_id', 'at', 'ticket_id', 'network_id',
                 'mint', 'pool', 'order_id', 'reason', 'detail_json')
@@ -26,7 +27,11 @@ def _single(conn, table, keys, key, rid):
     if conn is None:
         return None, False
     try:
-        row = conn.execute(f'SELECT {",".join(keys)} FROM {table} WHERE {key}=?', (rid,)).fetchone()
+        columns = ','.join(keys)
+        if table == 'orders':
+            columns += ',' + void_fields(conn)
+            keys += tuple(name for name, _ in VOID_COLUMNS)
+        row = conn.execute(f'SELECT {columns} FROM {table} WHERE {key}=?', (rid,)).fetchone()
     except sqlite3.Error:
         return None, False
     return dict(zip(keys, row)) if row is not None else None, True
@@ -40,7 +45,8 @@ def _receipt(ledgers, table, fields, key, rid):
     if found:
         row = found[0]
         if table == 'orders':
-            row['order_state'] = row.pop('state')
+            state = row.pop('state')
+            row['order_state'] = 'voided' if row['voided_at'] is not None else state
         return dict(state='known', **row)
     if not values or not all(ok for _, ok in values):
         return dict(state='unknown', reason='paper_ledger_unavailable')

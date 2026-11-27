@@ -25,16 +25,18 @@
     }
     return runtime(data, unit);
   }
+  const isVoidedOrder = order => fin(order?.voided_at);
   const netUsd = o => o.state === 'closed' && fin(o.exit_usd) && fin(o.spend_usd) ? o.exit_usd - o.spend_usd - (o.costs_usd ?? 0) : null;
   const markCache = new Map();
 
   // The ledger's recorded marks for one order, as the line chart of the Trading room reads them. Fetched once per (order, mark count).
   async function series(order, source) {
-    const key = order.marks_n + ':' + order.mark_at;
+    const key = order.marks_n + ':' + order.mark_at + ':' + order.voided_at;
     const hit = markCache.get(order.order_id);
     if (hit?.key === key) return hit.value;
     const item = {symbol: symbolOf(order), source: source === 'ledger' ? 'ledger marks' : 'ledger marks · ' + source,   // the file stem is often just "ledger": say it once
-      chain: order.network_id, mint: order.mint, observed_at: order.mark_at, bars: [], quote_asset: 'USD'};
+      chain: order.network_id, mint: order.mint, observed_at: order.mark_at, bars: [], quote_asset: 'USD',
+      voided: isVoidedOrder(order)};
     try {
       const response = await fetch('/api/office/query?name=marks&order=' + encodeURIComponent(order.order_id), {cache: 'no-store'});
       if (!response.ok) throw new Error('HTTP ' + response.status);
@@ -92,16 +94,18 @@
       const initial = capital.find(c => c._source === name && c.kind === 'initial');
       const calls = mine.filter(o => o.state === 'open' || o.state === 'closed').map(o => {
         const net = netUsd(o);
+        const voided = isVoidedOrder(o);
         return {symbol: symbolOf(o), side: 'long', at: o.filled_at ?? o.requested_at, entry: o.entry_price_usd, exit_at: o.closed_at, mark: o.mark_price,
-          outcome: o.state === 'closed' ? (o.exit_reason ?? 'closed') : null, net_usd: net, net_pct: fin(net) && o.spend_usd > 0 ? 100 * net / o.spend_usd : null,
+          outcome: voided ? 'Voided' : o.state === 'closed' ? (o.exit_reason ?? 'closed') : null,
+          voided, void_reason: o.void_reason, net_usd: net, net_pct: fin(net) && o.spend_usd > 0 ? 100 * net / o.spend_usd : null,
           mark_pct: o.state === 'open' && fin(o.mark_value) && o.spend_usd > 0 ? 100 * (o.mark_value - o.spend_usd) / o.spend_usd : null, order_id: o.order_id, address: o.mint, spend_usd: o.spend_usd};
       });
-      const scored = calls.filter(c => fin(c.net_usd));
+      const scored = calls.filter(c => !c.voided && fin(c.net_usd));
       const open = calls.filter(c => !c.outcome).length;
       out[key] = {
         read: [initial ? 'Paper capital $' + initial.usd + ' (' + initial.book_id + ')' : null, 'Modelled paper fills, no landing proof; a small sample shows no skill.'].filter(Boolean).join(' · '),
         summary: {open, scored: scored.length, wins: scored.filter(c => c.net_usd > 0).length, net_usd: scored.reduce((n, c) => n + c.net_usd, 0), sum_net_pct: scored.reduce((n, c) => n + (c.net_pct ?? 0), 0),
-          censored: mine.filter(o => o.state === 'censored').length},
+          censored: mine.filter(o => !isVoidedOrder(o) && o.state === 'censored').length},
         calls, pending: mine.filter(o => o.state === 'pending').map(o => ({symbol: symbolOf(o), side: 'long', thesis: o.reason, order_id: o.order_id})),
         refused: mine.filter(o => o.state === 'censored').map(o => ({symbol: symbolOf(o), why: o.reason ?? 'censored: no fill before the entry timeout', at: o.requested_at})),
         price_series: [],
@@ -137,5 +141,5 @@
     };
   }
 
-  window.OfficeAdapter = {adapt, runtime, seatRuntime};
+  window.OfficeAdapter = {adapt, runtime, seatRuntime, isVoidedOrder};
 })();
