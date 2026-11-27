@@ -13,9 +13,9 @@ import uuid
 
 from .. import clock as K
 from ..seat_tools import MAX_OUTPUT, result
-from . import market as M, ticks as TK
+from . import chains as CH, market as M, ticks as TK
 from . import cluster_watch as CW, feed as F, fomo_reader as FR, omo as OMO, seals as SL
-from .rugrails import RUG_DEFAULTS, rug_numbers, rug_refusal
+from .rugrails import RUG_DEFAULTS, rug_numbers, rug_refusal, valid_sell_override
 from ..ledger_voids import active_orders
 
 MAX_SHEET = 48000
@@ -561,6 +561,12 @@ def _queued(tools, kind, seal=None, **fields):
         except (OSError, sqlite3.Error, ValueError) as exc:
             raise SealUnavailable(str(exc)[:80])
     with closing(own(tools)) as conn, conn:
+        mint = fields.get('mint')
+        if kind == 'order' and seal is not None and isinstance(mint, str) and CH.EVM_ADDRESS.fullmatch(mint):
+            conn.execute('BEGIN IMMEDIATE')
+            if conn.execute("SELECT 1 FROM desk_paper_requests WHERE kind='order' AND epoch_id=? AND network_id IS ? AND mint=? COLLATE NOCASE",
+                            (tools.epoch, fields.get('network_id'), mint)).fetchone():
+                raise sqlite3.IntegrityError('case_insensitive_coin_duplicate')
         conn.execute('INSERT INTO desk_paper_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
                      (request_id, kind, tools.epoch, tools.actor, tools.incarnation, at, fields.get('ticket_id'), fields.get('network_id'), fields.get('mint'), fields.get('pool'),
                       fields.get('order_id'), fields['reason'], json.dumps(detail)))
@@ -606,7 +612,8 @@ def _omo_book_rules(tools, mint, policy):
             with closing(ro(ledger)) as conn:
                 book = book_id(tools)
                 cash = book_cash(conn, book)
-                held = conn.execute("SELECT 1 FROM orders WHERE book_id=? AND mint=? AND state IN ('pending','open') LIMIT 1", (book, mint)).fetchone() is not None
+                collation = ' COLLATE NOCASE' if isinstance(mint, str) and CH.EVM_ADDRESS.fullmatch(mint) else ''
+                held = conn.execute(f"SELECT 1 FROM orders WHERE book_id=? AND mint=?{collation} AND state IN ('pending','open') LIMIT 1", (book, mint)).fetchone() is not None
         except (OSError, sqlite3.Error):
             pass
     return [{'id': 'cash_available', 'pass': cash is not None and cash >= clip, 'detail': 'unknown' if cash is None else 'cash %.2f, ticket %.2f' % (cash, clip)},
@@ -617,7 +624,7 @@ HOLDER_COUNT_MAX_AGE_S = 90.
 OMO_ZERO = dict(liquidity_usd=0., vol1h_usd=0., buys1h=0., sells1h=0., chg1h_pct=0., age_h=0., socials=[], has_site=False)   # the original pipeline's `?? 0` defaults
 
 
-def _rug_gate(tools, rails, inputs_json, chain, mint, pool, advisory=()):
+def _rug_gate(tools, rails, inputs_json, chain, mint, pool, advisory=(), *, allow_sell_probe_unknown=False):
     """Hard rug rails on an entry (book policy rug_rails). Returns (refusal or None, numbers seen, pool to record).
     A J7 copy ticket carries no checks: its holder and market evidence is collected now (cluster_watch.j7_order_evidence) and its pool is the one resolved there.
     Other tickets: the ticket's numbers, a holder count fetched now when the holders rail is on and the ticket has none, and the market part re-read live when older than sheet_max_age_s.
@@ -673,13 +680,22 @@ def _rug_gate(tools, rails, inputs_json, chain, mint, pool, advisory=()):
     n['network'] = chain or 'solana'   # carried to the filler's re-check with the rest of the order-time numbers
     n['omo'] = omo_inputs(snap if snap is not None else evidence.get('market'), now)
     notes = []
-    hit = rug_refusal(rails, n, advisory, notes)
+    hit = rug_refusal(rails, n, advisory, notes, allow_sell_probe_unknown=allow_sell_probe_unknown)
+    if n['round_trip_loss_pct'] == float('inf'):
+        n['round_trip_loss_pct'] = None   # sell_probe_status preserves a kill in a JSON-compatible seal
     if notes:
         n['would_block'] = notes   # advisory rails of this book: evaluated, recorded, not refusing
     return hit, dict(n, at=now), pool
 
 
 NOT_FILLED = 'recorded as a paper request only: there is no fill, position or result until the desk filler process (python3 -m sniper_office.desk.filler) picks it up; it may never fill if the price is unknown'
+
+
+def _ticket_operator_override(inputs_json):
+    try:
+        return json.loads(inputs_json).get('evidence', {}).get('operator_override')
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def _scalp_origin_lp_refusal(inputs_json):
@@ -751,6 +767,15 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     if ticket is None:
         return refused('ticket_unknown')
     network_id, mint, pool, inputs_json = ticket
+    from .candidate_tickets import OPERATOR_TICKET_PREFIX
+    override = tools.operator_override if isinstance(tools, _HostSeat) else None
+    ticket_override = _ticket_operator_override(inputs_json)
+    if (ticket_id.startswith(OPERATOR_TICKET_PREFIX) or ticket_override is not None or override is not None) and (
+            override != ticket_override or not valid_sell_override(override, book=book_id(tools), network=network_id, mint=mint, pool=pool)):
+        return refused('operator_override_ticket_mismatch')
+    order_detail = dict(plan=plan, rails=rails, max_entry_price_usd=max_entry_price_usd)
+    if override is not None:
+        order_detail['operator_override'] = override
     if book_id(tools) == 'scalp-1' and (lp_refusal := _scalp_origin_lp_refusal(inputs_json)):
         return refused('scalp_gate:creator_pool_lp_unproven', **lp_refusal)
     policy = policy_of(tools) if path_of(tools, 'book_policy') else None
@@ -766,13 +791,15 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     gate_results = []
     if isinstance(rug, dict):   # hard rails, configured per book (book_policy.json rug_rails); absent means this book has none
         advisory = policy.get('rug_rails_advisory') if isinstance(policy.get('rug_rails_advisory'), list) else ()
-        hit, rug_seen, pool = _rug_gate(tools, rug, inputs_json, network_id, mint, pool, advisory)
+        hit, rug_seen, pool = _rug_gate(tools, rug, inputs_json, network_id, mint, pool, advisory,
+                                        allow_sell_probe_unknown=override is not None)
         gate_results.append({'id': 'rug_rails', 'pass': hit is None, 'detail': hit[0] if hit else 'pass'})
-        gate_results += [{'id': 'rug_advisory', 'pass': True, 'detail': w['reason']} for w in (rug_seen or {}).get('would_block') or []]
+        gate_results += [{'id': 'operator_override' if w['reason'].startswith('operator_override:') else 'rug_advisory',
+                          'pass': True, 'detail': w['reason']} for w in (rug_seen or {}).get('would_block') or []]
         if hit:
             if sealed:
                 return _seal_refusal(tools, hit[0], hit[1], gate_results, dict(rug=rug_seen, detail=hit[1]), ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
-                                     detail=dict(plan=plan, rails=rails, max_entry_price_usd=max_entry_price_usd))
+                                     detail=order_detail)
             return refused(hit[0], **hit[1])
         o = (policy or {}).get('omo')
         if isinstance(o, dict) and o.get('gate') is True and type(o.get('since')) in (int, float) and (_now(tools) or tools.clock()) >= o['since']:   # omo's fixed entry rules, after the rug rails
@@ -795,13 +822,14 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
                 why, more = 'omo_gate:' + failed['id'], dict(rules=rules)
                 if sealed:
                     return _seal_refusal(tools, why, more, gate_results, dict(rug=rug_seen), ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
-                                         detail=dict(plan=plan, rails=rails, max_entry_price_usd=max_entry_price_usd))
+                                         detail=order_detail)
                 return refused(why, **more)
     ledger = path_of(tools, 'ledger_db')
     if ledger is not None:   # one entry per coin per book: an order already in the ledger counts, an unreadable ledger is unknown
         try:
             with closing(ro(ledger)) as conn:
-                prior = conn.execute('SELECT order_id,state FROM orders WHERE book_id=? AND mint=? LIMIT 1', (book_id(tools), mint)).fetchone()
+                collation = ' COLLATE NOCASE' if pipeline and isinstance(mint, str) and CH.EVM_ADDRESS.fullmatch(mint) else ''
+                prior = conn.execute(f'SELECT order_id,state FROM orders WHERE book_id=? AND mint=?{collation} LIMIT 1', (book_id(tools), mint)).fetchone()
         except (OSError, sqlite3.Error):
             return unknown('ledger_unreadable')
         if prior:
@@ -809,16 +837,18 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     try:
         if sealed:   # a duplicate coin is answered before sealing, so no queued seal is left without its request
             with closing(own(tools)) as conn:
-                if conn.execute("SELECT 1 FROM desk_paper_requests WHERE kind='order' AND epoch_id=? AND network_id IS ? AND mint=?", (tools.epoch, network_id, mint)).fetchone():
+                collation = ' COLLATE NOCASE' if isinstance(mint, str) and CH.EVM_ADDRESS.fullmatch(mint) else ''
+                if conn.execute(f"SELECT 1 FROM desk_paper_requests WHERE kind='order' AND epoch_id=? AND network_id IS ? AND mint=?{collation}", (tools.epoch, network_id, mint)).fetchone():
                     return out(dict(state='duplicate', reason='coin_already_requested'), False)
         request_id = _queued(tools, 'order', seal=(gate_results, dict(rug=rug_seen)) if sealed else None, ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
-                             detail=dict(plan=plan, rails=rails, max_entry_price_usd=max_entry_price_usd, rug=rug_seen,
+                             detail=dict(order_detail, rug=rug_seen,
                                          **({'omo_exit': OMO.exit_profile(policy)} if isinstance((policy or {}).get('omo'), dict) else {})))
     except SealUnavailable as exc:
         return unknown('seal_store_unavailable', why=str(exc))
     except sqlite3.IntegrityError:
         return out(dict(state='duplicate', reason='coin_already_requested'), False)
-    return out(dict(state='queued', request_id=request_id, order_id=None, filled=False, note=NOT_FILLED))
+    return out(dict(state='queued', request_id=request_id, order_id=None, filled=False, note=NOT_FILLED,
+                    **({'operator_override': override} if override is not None else {})))
 
 
 def paper_exit(tools, order_id, reason):
@@ -851,11 +881,12 @@ def paper_exit(tools, order_id, reason):
 
 class _HostSeat:
     """The omo pipeline's stand-in for a seat's tools: the omo seat's config and roster row, the host clock. host_detail rides into the sealed request."""
-    def __init__(self, cfg, actor, epoch, incarnation, clock, host_detail):
+    def __init__(self, cfg, actor, epoch, incarnation, clock, host_detail, operator_override=None):
         self.cfg, self.actor, self.epoch, self.incarnation, self.clock, self.db_path, self.host_detail = cfg, actor, epoch, incarnation, clock, cfg['office_db'], host_detail
+        self.operator_override = operator_override
 
 
-def host_order(cfg, actor, ticket_id, verdict, cycle_id, *, clock=None):
+def host_order(cfg, actor, ticket_id, verdict, cycle_id, *, clock=None, operator_override=None):
     """The omo pipeline's one order path (host side): paper_order for the omo seat's roster row, so every rail, the omo gate, the seal and the
     queue are the seat path's own. The model's verdict supplies the plan text only; its fomo number is recorded as commentary (pipeline.model_fomo) and never gates.
     Returns paper_order's result dict."""
@@ -868,8 +899,10 @@ def host_order(cfg, actor, ticket_id, verdict, cycle_id, *, clock=None):
         return dict(state='refused', reason='pipeline_seat_not_omo')
     fomo = verdict.get('fomo')
     seat = _HostSeat(cfg, actor, row[1], row[3], clock or _time.time,
-                     dict(cycle_id=cycle_id, model=str(verdict.get('model') or '')[:64] or None, model_fomo=fomo if type(fomo) in (int, float) else None))
+                     dict(cycle_id=cycle_id, model=str(verdict.get('model') or '')[:64] or None, model_fomo=fomo if type(fomo) in (int, float) else None),
+                     operator_override=operator_override)
     line = lambda k, d: (str(verdict.get(k) or '').strip().replace('\n', ' ') or d)[:400]
-    doc = paper_order(seat, ticket_id, ('omo pipeline ' + cycle_id)[:160], thesis=line('thesis', 'omo verdict buying'), disproof=line('invalidation', 'omo invalidation not stated'),
+    reason = operator_override.get('reason', '') if isinstance(operator_override, dict) else ('omo pipeline ' + cycle_id)[:160]
+    doc = paper_order(seat, ticket_id, reason, thesis=line('thesis', 'omo verdict buying'), disproof=line('invalidation', 'omo invalidation not stated'),
                       exit_plan='omo exit profile (frozen at order); Office catastrophe backstop and max hold')
     return json.loads(doc['content'][0]['text'])

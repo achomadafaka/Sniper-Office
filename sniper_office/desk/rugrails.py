@@ -1,8 +1,28 @@
 """Coin desk hard rug rails (book policy rug_rails): pure checks shared by the order tool (paper.paper_order) and the fill engine (filler), so a queued entry is re-checked at fill."""
 import math
 
+from . import chains as CH
+
 
 RUG_DEFAULTS = dict(top10_pct_max=50.0, holders_min=100, liquidity_usd_min=20000.0, vol24h_mcap_max=10.0, young_pool_s=1800.0, young_pool_share_max=80.0, young_pool_holders_exempt=500, sheet_max_age_s=120.0)
+SELL_OVERRIDE_KIND = 'sell_probe_unknown'
+SELL_OVERRIDE_NETWORKS = frozenset({'bsc', 'base', 'ethereum'})
+SELL_OVERRIDE_FIELDS = frozenset({'kind', 'operator', 'reason', 'note', 'at', 'book', 'network', 'mint', 'pool'})
+
+
+def valid_sell_override(audit, *, book, network, mint, pool):
+    """Bind the operator decision to one exact Omo paper pair."""
+    if (not isinstance(audit, dict) or audit.keys() != SELL_OVERRIDE_FIELDS or audit['kind'] != SELL_OVERRIDE_KIND
+            or book != 'omo-1' or audit['book'] != book or not isinstance(network, str)
+            or network not in SELL_OVERRIDE_NETWORKS or audit['network'] != network):
+        return False
+    if any(not isinstance(key, str) or CH.EVM_ADDRESS.fullmatch(key) is None for key in (audit['mint'], audit['pool'], mint, pool)):
+        return False
+    at = audit['at']
+    return (CH.same_address(audit['mint'], mint) and CH.same_address(audit['pool'], pool)
+            and not CH.same_address(mint, pool) and type(at) in (int, float) and 0 < at < 253402300800
+            and all(isinstance(audit[key], str) and audit[key].strip() and len(audit[key]) <= limit
+                    for key, limit in (('operator', 80), ('reason', 160), ('note', 400))))
 
 
 def rug_numbers(evidence, snap, now):
@@ -19,7 +39,8 @@ def rug_numbers(evidence, snap, now):
     probe = checks.get('sell_probe') if isinstance(checks.get('sell_probe'), dict) else {}
     status = probe.get('status')   # the hard filter's vocabulary: pass, kill, unknown
     round_trip = num(probe.get('round_trip_loss_pct')) if status in (None, 'pass', 'unknown') else float('inf')   # any other verdict (kill, or a word we do not know) is unsellable; unknown or absent is recorded, not refused
-    return dict(round_trip_loss_pct=round_trip, blacklisted=[str(x.get('kind'))[:32] for x in hits if isinstance(x, dict)] if isinstance(hits, list) else [],   # hook: checks.blacklist.hits [{kind, address}]
+    return dict(round_trip_loss_pct=round_trip, sell_probe_status=status if isinstance(status, str) or status is None else 'invalid',
+                blacklisted=[str(x.get('kind'))[:32] for x in hits if isinstance(x, dict)] if isinstance(hits, list) else [],   # hook: checks.blacklist.hits [{kind, address}]
                 bundled_pct=num((checks.get('bundle') or {}).get('bundled_pct')) if isinstance(checks.get('bundle'), dict) else None,   # hook: checks.bundle.bundled_pct
                 top10_pct=top10, holders=num(h.get('holder_count')), liquidity_usd=num(m.get('liquidity_usd')),
                 vol24h_mcap=vol / cap if vol is not None and cap else None,
@@ -30,7 +51,7 @@ def rug_numbers(evidence, snap, now):
 ADVISORY_RAILS = ('young_pool_share', 'holders_min', 'vol24h_mcap_max', 'top10_pct_max')   # the only rails a book may make advisory (book policy rug_rails_advisory); blacklist, bundle, liquidity (exit depth) and the sell round trip never are
 
 
-def rug_refusal(rails, n, advisory=(), notes=None):
+def rug_refusal(rails, n, advisory=(), notes=None, *, allow_sell_probe_unknown=False):
     """The first rug rail an entry breaks, as (reason, detail), or None. An unknown number a rail needs refuses: rug_check_unknown:<field>.
     advisory: rails of ADVISORY_RAILS this book only records: a hit is appended to notes as 'would_block:<reason>' and does not refuse. An unknown holder count or
     pool share is advisory with them; an unknown vol24h/mcap is missing market data and still refuses."""
@@ -49,13 +70,18 @@ def rug_refusal(rails, n, advisory=(), notes=None):
             return 'rug_check_unknown:bundled_pct', {}
         if n['bundled_pct'] > r['bundled_pct_max']:
             return 'rug_rail:bundled_pct', dict(value=round(n['bundled_pct'], 4), limit=r['bundled_pct_max'])
-    if r.get('round_trip_loss_pct_max') is not None:   # the sell round trip (the hard filter's sell probe): a known loss over the limit, or a failed probe, refuses; a ticket without a probe is recorded, not refused
+    if allow_sell_probe_unknown and n.get('sell_probe_status') not in (None, 'pass', 'unknown'):
+        return 'rug_rail:round_trip_loss_pct', dict(value=None, limit=r.get('round_trip_loss_pct_max'))
+    if r.get('round_trip_loss_pct_max') is not None:   # unknown on covered chains refuses unless the exact operator entry carries an explicit unknown probe
         rt = n.get('round_trip_loss_pct')
         if rt is None:
             strict = r.get('round_trip_unknown_refuses')   # True: every network; a list: only those networks (the ones a sell simulation covers)
             if strict is True or isinstance(strict, list) and n.get('network') in strict:
-                return 'rug_check_unknown:round_trip_loss_pct', dict(network=n.get('network'))
-            if notes is not None:
+                if not allow_sell_probe_unknown or n.get('sell_probe_status') != 'unknown':
+                    return 'rug_check_unknown:round_trip_loss_pct', dict(network=n.get('network'))
+                if notes is not None:
+                    notes.append(dict(reason='operator_override:sell_probe_unknown'))
+            elif notes is not None:
                 notes.append(dict(reason='would_block:rug_check_unknown:round_trip_loss_pct'))
         elif rt > r['round_trip_loss_pct_max']:
             return 'rug_rail:round_trip_loss_pct', dict(value=None if rt == float('inf') else round(rt, 4), limit=r['round_trip_loss_pct_max'])

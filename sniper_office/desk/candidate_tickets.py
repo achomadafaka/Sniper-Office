@@ -8,10 +8,11 @@ import time
 
 from ..services import common
 from ..services.creator import _proofs
-from . import chains as CH, cluster_watch as CW, feed, market, network_feed, seals
+from . import chains as CH, cluster_watch as CW, feed, market, network_feed, rugrails, seals
 from .feed import Feed
 
 SOURCES = frozenset({'omo_screen', 'j7'})
+OPERATOR_TICKET_PREFIX = 'omo:operator:'
 
 
 class TicketWriter:
@@ -39,11 +40,16 @@ class TicketWriter:
                 return dict(signal=original['signal'], trader=trader, protocol=original.get('protocol'))
         return None
 
-    def ticket_for_pair(self, network, mint, pool, source, now, *, signal_id=None):
+    def ticket_for_pair(self, network, mint, pool, source, now, *, signal_id=None, operator_override=None):
         if (not isinstance(source, str) or source not in SOURCES or not CH.valid_chain(network)
                 or not all(isinstance(v, str) and market._addr_ok(network, v) for v in (mint, pool))
                 or not feed.finite(now) or not 0 <= now <= 253402300799):
             return None, 'SKIP', 'candidate_identity_invalid'
+        if operator_override is not None and (
+            source != 'omo_screen' or network == 'solana' or not rugrails.valid_sell_override(
+                operator_override, book=self.cfg.get('ledger_epoch'), network=network, mint=mint, pool=pool)
+        ):
+            return None, 'SKIP', 'candidate_operator_override_invalid'
         try:
             if source == 'j7':
                 binding = self._signal(network, mint, signal_id, now)
@@ -52,8 +58,12 @@ class TicketWriter:
             else:
                 binding = {}
             # Same candidate at the same decision time is idempotent; later evaluations are separate evidence.
-            key = json.dumps((source, network, mint, pool, signal_id, now), separators=(',', ':'))
-            rid = 'omo:' + source + ':' + hashlib.sha256(key.encode()).hexdigest()[:32]
+            identity = (source, network, mint, pool, signal_id, now)
+            if operator_override is not None:
+                identity += (operator_override,)
+            key = json.dumps(identity, sort_keys=True, separators=(',', ':'))
+            prefix = OPERATOR_TICKET_PREFIX if operator_override is not None else 'omo:' + source + ':'
+            rid = prefix + hashlib.sha256(key.encode()).hexdigest()[:32]
             started = self.clock()
 
             def clock():
@@ -66,7 +76,7 @@ class TicketWriter:
                 if network == 'solana':
                     ticket = self._solana(mint, pool, source, clock)
                 else:
-                    ticket = self._network(db, network, mint, pool, source, clock)
+                    ticket = self._network(db, network, mint, pool, source, clock, operator_override=operator_override)
                 if binding:
                     doc = json.loads(ticket['inputs_json'])
                     doc['evidence'].update(binding)
@@ -105,7 +115,7 @@ class TicketWriter:
                                      'unknown:market_data:' + (why or 'exact_pair_not_found'))
             return collector.evaluate(mint, source, claim, at, pair=pair, watch_low_cap=False)
 
-    def _network(self, db, network, mint, pool, source, clock):
+    def _network(self, db, network, mint, pool, source, clock, *, operator_override=None):
         cfg = self._config('network_feed')
         spec = next((row for row in cfg['networks'] if row['id'] == network), None)
         spec = network_feed.Network(**(spec or dict(id=network, gecko=CH.gecko_network(network) or network)))
@@ -115,5 +125,6 @@ class TicketWriter:
         scanner = network_feed.Scanner(db, watch_path, rails=policy['policy']['rug_rails'],
                                        clock=clock, metadata_net=market.net())
         advisory = self._omo_policy().get('rug_rails_advisory')
-        return scanner.evaluate(spec, mint, pool, source=source,
-                                advisory=tuple(key for key in advisory if isinstance(key, str)) if isinstance(advisory, list) else ())
+        advisory = tuple(key for key in advisory if isinstance(key, str)) if isinstance(advisory, list) else ()
+        return scanner.evaluate(spec, mint, pool, source=source, advisory=advisory,
+                                operator_override=operator_override)

@@ -157,7 +157,8 @@ class Scanner:
             written += self.observe(spec, mint, pool, created, key, refresh=bool(previous and previous[1]))
         return written
 
-    def evaluate(self, spec, mint, pool, *, source='geckoterminal:new_pools', created=None, refresh=False, advisory=()):
+    def evaluate(self, spec, mint, pool, *, source='geckoterminal:new_pools', created=None, refresh=False,
+                 advisory=(), operator_override=None):
         snap, fetched, why = self.pair_reader(mint=mint, pool=pool, chain=spec.id)
         now = self.clock()
         holders = dict(status='unknown', reason='market_data_or_liquidity_unavailable')
@@ -188,6 +189,8 @@ class Scanner:
                         discovery=dict(source=source, network=spec.gecko, created_at=created),
                         checks=dict(holders=holders, chart=dict(age_s=(snap or {}).get('pair_age_s')),
                                     flow=dict(buys_m5=flow.get('buys'), sells_m5=flow.get('sells')), **stored))
+        if operator_override is not None:
+            evidence['operator_override'] = operator_override
         reason = None
         if stored['blacklist']['hits']:
             reason = 'blacklisted:' + stored['blacklist']['hits'][0]['kind']
@@ -201,6 +204,10 @@ class Scanner:
             numbers = dict(rugrails.rug_numbers(evidence, market_cut, now), network=spec.id)
             notes = []
             hit = rugrails.rug_refusal(self.rails, numbers, advisory, notes if advisory else None)
+            if operator_override is not None and hit and hit[0] == 'rug_check_unknown:round_trip_loss_pct':
+                evidence['operator_override_original_reason'] = hit[0]
+                notes = []
+                hit = rugrails.rug_refusal(self.rails, numbers, advisory, notes, allow_sell_probe_unknown=True)
             if notes:
                 evidence['would_block'] = notes
             reason = hit[0] if hit else None

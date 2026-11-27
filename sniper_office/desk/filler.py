@@ -258,6 +258,15 @@ class Filler:
         seal = self.seal_check(req, book, now)
         if seal is not None:
             return seal
+        override = detail.get('operator_override')
+        if override is not None:
+            omo = self.policies[book].get('omo')
+            if (not isinstance(omo, dict) or omo.get('seal') is not True or omo.get('gate') is not True
+                    or not finite(omo.get('since')) or req['at'] < omo['since']
+                    or not isinstance(self.policies[book].get('rug_rails'), dict)
+                    or not RR.valid_sell_override(override, book=book, network=req['network_id'], mint=req['mint'], pool=req['pool'])):
+                self.outcome(req, 'refused', 'operator_override_not_verified', now)
+                return 'refused'
         pol = pol_of(self.policies[book], detail.get('rails') or {})
         if isinstance(detail.get('omo_exit'), dict):
             pol['omo_exit'] = detail['omo_exit']   # frozen at order time with the rest of the policy
@@ -270,6 +279,8 @@ class Filler:
             return self.defer(req, why, now)
         clip = pol['clip_usd']
         quote = self.quote(req['mint'], req['pool'], req['network_id'])
+        if override is not None and quote['state'] == 'known' and not CH.same_address(quote.get('pair'), req['pool']):
+            quote = self.prices.read(req['mint'], req['pool'], req['network_id'])
         if quote['state'] != 'known':
             return self.defer(req, quote['reason'], now)
         if not finite(quote['liquidity_usd']):
@@ -287,7 +298,7 @@ class Filler:
             if stored['bundle']['bundled_pct'] is not None:
                 fill_seen['bundled_pct'] = stored['bundle']['bundled_pct']
             adv = self.policies[book].get('rug_rails_advisory')
-            hit = RR.rug_refusal(rails, fill_seen, adv if isinstance(adv, list) else ())
+            hit = RR.rug_refusal(rails, fill_seen, adv if isinstance(adv, list) else (), allow_sell_probe_unknown=override is not None)
             if hit:
                 self.outcome(req, 'refused', hit[0], now)
                 return 'refused'
@@ -303,6 +314,8 @@ class Filler:
             self.outcome(req, 'censored', 'insufficient_capital', now)
             return 'censored'
         proof = dict(quote, request_at=req['at'], filled_host_at=now_host, filled_at=now, slippage_bps=slip, impact_bps=impact, fill_price_usd=price, max_entry_price_usd=cap, fee_bps=pol['fee_bps'], fee_usd=fee, note='priced from one provider lookup at fill time; no landing proof')
+        if override is not None:
+            proof['operator_override'] = override
         try:
             self.ledger.execute('BEGIN IMMEDIATE')
             self.ledger.execute("INSERT INTO orders(order_id,book_id,epoch_id,network_id,mint,pool,state,requested_at,filled_at,spend_usd,costs_usd,qty,entry_price_usd,peak_value_usd,policy_json,fill_proof) VALUES(?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?,?)",

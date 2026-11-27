@@ -501,6 +501,20 @@
       paintLatestProof();
     }
   }
+  function operatorOverrideRecord(value) {
+    if (typeof value === 'string') {
+      try { value = JSON.parse(value); }
+      catch { return null; }
+    }
+    const {kind, operator, reason, note, at, book, network, mint, pool} = value ?? {};
+    if (typeof kind !== 'string' || !kind.trim() || typeof operator !== 'string' || !operator.trim()) return null;
+    const text = [kind.replaceAll('_', ' '), operator, reason, note, book, network, mint, pool]
+      .filter(part => typeof part === 'string' && part.trim()).join(' · ');
+    const record = el('p');
+    record.append(el('strong', 'Operator override'), ' · ' + text);
+    if (Number.isFinite(at)) record.append(' · ', clock(at));
+    return record;
+  }
   function proofDecision(row) {
     const entry = el('details', null, 'od-proof-decision');
     const seal = row.seal ?? {};
@@ -509,9 +523,12 @@
     const status = {
       verified: 'Verified local SHA-256', tampered: 'Seal mismatch', missing: 'Seal missing',
     }[state] ?? 'Verification unavailable';
+    const body = state === 'tampered' ? null : seal.preimage;
+    const override = operatorOverrideRecord(body?.request?.detail?.operator_override);
     const summary = el('summary');
     summary.append(el('strong', [row.network_id, row.mint].filter(Boolean).join(' · ') || 'Decision ' + row.decision_id),
       el('span', status, verified ? 'od-proof-good' : 'od-proof-bad'));
+    if (override) summary.append(' · Operator override');
     if (Number.isFinite(row.at)) summary.append(clock(row.at));
     entry.append(summary);
     const read = value => typeof value === 'string' ? value.replaceAll('_', ' ') : '';
@@ -522,9 +539,9 @@
       entry.append(field);
     };
 
-    const body = state === 'tampered' ? null : seal.preimage;
     const plan = body?.request?.detail?.plan;
     line('Decision', read(body?.verdict));
+    if (override) entry.append(override);
     line('Thesis', plan?.thesis);
     line('Invalidation', plan?.disproof);
     line('Exit plan', plan?.exit_plan);
@@ -998,8 +1015,10 @@
     if (!row.coin) return null;
     const coin = row.coin;
     const trace = coin.trace ?? {};
+    const override = operatorOverrideRecord(coin.operator_override);
     const details = el('details', null, 'od-coin-trace');
-    details.append(el('summary', row.voided ? 'Coin details · Voided' : 'Coin details'));
+    const summary = ['Coin details', row.voided && 'Voided', override && 'Operator override'].filter(Boolean).join(' · ');
+    details.append(el('summary', summary));
     if (row.voided) {
       const record = el('p', 'Voided ');
       record.append(clock(coin.voided_at));
@@ -1007,6 +1026,7 @@
       if (clean(coin.void_reason)) record.append(' · ' + clean(coin.void_reason));
       details.append(record);
     }
+    if (override) details.append(override);
     if (typeof coin.mint === 'string' && coin.mint) {
       const address = el('div', null, 'od-coin-address');
       const short = coin.mint.length > 13 ? coin.mint.slice(0, 6) + '…' + coin.mint.slice(-4) : coin.mint;
