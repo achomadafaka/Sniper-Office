@@ -661,9 +661,16 @@
   const cycleCost = cycle => Number.isFinite(cycle.cost_usd) ? amount(cycle.cost_usd, 6) : 'Cost unavailable';
   const cycleScreen = cycle => Number.isInteger(cycle.screen_count) ? cycle.screen_count + ' screened' : 'Screen size unavailable';
   const cycleToken = row => clean(row.symbol ?? row.mint) || 'Coin unavailable';
-  function cycleVerdictLabel(verdict, orders) {
+  function cycleVerdictLabel(verdict, orders, heldReviews) {
     const status = verdict.status ?? verdict.call;
-    if (status !== 'buying') return ({stalking: 'Stalking', pass: 'Pass'})[status] ?? 'Verdict unavailable';
+    if (status === 'sell') {
+      const exit = cycleRows(heldReviews?.results).find(row => row.order_id === verdict.order_id)?.exit;
+      if (!exit) return 'Sell → no exit recorded';
+      if (exit.state === 'queued') return 'Sell → exit queued';
+      const reason = humanValue(exit.reason);
+      return 'Sell → ' + (exit.state === 'refused' ? 'exit refused' : 'exit outcome unknown') + (reason ? ': ' + reason : '');
+    }
+    if (status !== 'buying') return ({stalking: 'Stalking', pass: 'Pass', hold: 'Hold'})[status] ?? 'Verdict unavailable';
     const order = cycleOrderFor(verdict, orders);
     if (!order) return 'Buying → no order recorded';
     if (['queued', 'ordered'].includes(order.state)) return 'Buying → queued';
@@ -682,9 +689,9 @@
   function cycleVerdictGroups(cycle) {
     const verdicts = cycleRows(cycle?.verdicts);
     const groups = new Map();
-    for (const kind of ['buying', 'stalking', 'pass']) {
+    for (const kind of ['buying', 'sell', 'hold', 'stalking', 'pass']) {
       for (const row of verdicts.filter(row => (row.status ?? row.call) === kind)) {
-        const label = cycleVerdictLabel(row, cycle.orders);
+        const label = cycleVerdictLabel(row, cycle.orders, cycle.held_reviews);
         const tone = label === 'Buying → queued' ? 'good' : kind === 'stalking' ? 'warm' : '';
         if (!groups.has(label)) groups.set(label, {label, tone, rows: []});
         groups.get(label).rows.push(row);
@@ -781,8 +788,8 @@
     const cards = running ? (preview.length ? preview : triggers) : verdicts;
     for (const [index, card] of cards.slice(0, 5).entries()) {
       const kind = card.status ?? card.call ?? 'reading';
-      const label = running ? 'Reading' : cycleVerdictLabel(card, output?.orders);
-      const state = label === 'Buying → queued' ? 'buying' : ['stalking', 'pass'].includes(kind) ? kind : 'reading';
+      const label = running ? 'Reading' : cycleVerdictLabel(card, output?.orders, output?.held_reviews);
+      const state = label === 'Buying → queued' ? 'buying' : ['stalking', 'pass', 'hold', 'sell'].includes(kind) ? kind : 'reading';
       const origin = sourceKinds.find(([, , aliases]) => aliases.includes(card.source ?? card.kind))?.[0] ?? 'screen';
       const node = el('article', null, 'od-omo-tape-card is-' + state + ' from-' + origin);
       node.style.setProperty('--omo-delay', index * 280 + 'ms');
@@ -946,7 +953,7 @@
     if (!verdicts.length) box.append(el('p', 'No verdicts recorded.'));
     for (const verdict of verdicts) {
       const record = el('div', null, 'od-omo-record');
-      record.append(el('strong', [cycleToken(verdict), clean(verdict.network), cycleVerdictLabel(verdict, cycle.orders)].filter(Boolean).join(' · ')));
+      record.append(el('strong', [cycleToken(verdict), clean(verdict.network), cycleVerdictLabel(verdict, cycle.orders, cycle.held_reviews)].filter(Boolean).join(' · ')));
       for (const [label, text] of [['Reason', verdict.reason], ['Entry', verdict.entry], ['Invalidation', verdict.invalidation]]) {
         if (clean(text)) record.append(el('p', label + ' ' + clean(text)));
       }

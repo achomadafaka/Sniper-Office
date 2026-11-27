@@ -16,8 +16,8 @@ import sqlite3
 import time
 
 from ..desk import chains as CH, fomo_reader as FR
-from .omo_prompt import CLOSE_REVIEWS, DECISION_SHADOW, SYSTEM
-from . import omo_chart, omo_close_reviews, omo_dossiers, omo_events, omo_misses, omo_stalks, omo_summary, omo_theses
+from .omo_prompt import CLOSE_REVIEWS, DECISION_SHADOW, HELD_REVIEWS, SYSTEM
+from . import omo_chart, omo_close_reviews, omo_dossiers, omo_events, omo_hold_reviews, omo_misses, omo_stalks, omo_summary, omo_theses
 
 BOOK = 'omo-1'
 MODEL = 'claude-opus-5-5'
@@ -106,11 +106,20 @@ def _model_json(text, *, stalk=False):
         # Inspect overwritten keys too. Strict decoding would reject their constants.
         pending = [((), None, None, doc)]
         invalid = set()
+        invalid_positions, invalid_position_forecasts = set(), set()
         while pending:
             path, parent, key, value = pending.pop()
             if value is marker:
                 if path[0] in ('decision_shadow', 'close_reviews'):
                     invalid.add(path[0])
+                elif path[0] == omo_hold_reviews.OUTPUT_FIELD:
+                    if len(path) > 1 and type(path[1]) is int:
+                        if path[2:3] == ('forecast',):
+                            invalid_position_forecasts.add(path[1])
+                        else:
+                            invalid_positions.add(path[1])
+                    else:
+                        invalid.add(path[0])
                 elif (path[-2:-1] == ('my_thesis',)
                       and key in ('horizon_min', 'target_price_usd', 'target_mcap_usd', 'stop_price_usd')
                       and ((len(path) == 4 and path[0] == 'verdicts' and type(path[1]) is int)
@@ -124,6 +133,14 @@ def _model_json(text, *, stalk=False):
                 pending.extend((path + (index,), value, index, child) for index, child in enumerate(value))
         for field in invalid:
             doc[field] = False  # Existing field validators report it as invalid, not absent.
+        positions = doc.get(omo_hold_reviews.OUTPUT_FIELD)
+        if isinstance(positions, list):
+            for index in invalid_positions:
+                if index < len(positions):
+                    positions[index] = False
+            for index in invalid_position_forecasts:
+                if index < len(positions) and isinstance(positions[index], dict):
+                    positions[index]['forecast'] = False
         return doc
 
 
@@ -192,7 +209,8 @@ def _thesis_fields(row, candidate, thinking_at):
     return fields
 
 
-def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=(), thinking_at=None):
+def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=(), thinking_at=None,
+           held=(), show_held=False):
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError('empty_model_text')
     if len(raw) > 60_000:
@@ -203,6 +221,7 @@ def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=(), t
     if not isinstance(doc, dict):
         raise ValueError('model_json_not_object')
     single = stalk and len(candidates) == 1
+    candidate_board = [row for row in candidates if not omo_hold_reviews.is_held(row, held)]
     rows = doc.get('verdicts')
     if single and not isinstance(rows, list):
         shorthand = doc.get('verdict', doc)
@@ -210,7 +229,7 @@ def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=(), t
             rows = [shorthand]
     if not isinstance(rows, list):
         raise ValueError('missing_verdicts_array')
-    labels = {entry['model_symbol']: entry for entry in candidates}
+    labels = {entry['model_symbol']: entry for entry in candidate_board}
     verdicts, seen = [], set()
     fomo = _number(doc.get('fomo'), 0, 100)
     for row in rows[:32]:
@@ -239,9 +258,9 @@ def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=(), t
                              **_thesis_fields(row, candidate, thinking_at),
                              **({'trigger': trigger, 'cancel': omo_stalks.valid_trigger(row.get('cancel'))}
                                 if trigger else {})))
-    if single and not verdicts:
+    if single and candidate_board and not verdicts:
         raise ValueError('stalk_verdict_unbound')
-    verdicts.extend(_ungraded(candidates, seen, 'model_omitted_required_verdict'))
+    verdicts.extend(_ungraded(candidate_board, seen, 'model_omitted_required_verdict'))
     remember = [dict(topic=topic, note=note) for row in _rows(doc, 'remember', 2) if isinstance(row, dict)
                 and (topic := _text(row.get('topic'), 64)) and (note := _text(row.get('note')))]
     pause = doc.get('break')
@@ -266,6 +285,8 @@ def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=(), t
             result['decision_shadow'] = dict(state='recorded', call=reply['call'], reason=why)
     if review_ids:
         result['close_review_answers'] = omo_close_reviews.parse(doc.get('close_reviews'), review_ids)
+    if show_held:
+        result['held_review_answers'] = omo_hold_reviews.parse(doc.get(omo_hold_reviews.OUTPUT_FIELD), held)
     return result
 
 
@@ -296,6 +317,9 @@ def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
     review_ids = {row['order_id'] for row in package.get(omo_close_reviews.INPUT_FIELD) or []}
     if review_ids:
         system += CLOSE_REVIEWS
+    held = package.get(omo_hold_reviews.INPUT_FIELD) or []
+    if held:
+        system += HELD_REVIEWS
     for instruction in (system, system + RETRY_FORMAT):
         reply = reason(instruction, package)
         attempt = dict(cost_usd=_number(reply.get('cost_usd'), 0, 10_000))
@@ -308,7 +332,7 @@ def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             attempt['model_timing'] = doc['model_timing'] = reply['model_timing']
         if reply.get('reason'):
             attempt['reason'] = reply['reason']
-            return reply['reason'], None
+            return reply['reason'], None, None
         raw = reply.get('text')
         try:
             usage = attempt.get('model_usage')
@@ -317,18 +341,20 @@ def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             shown = requested and 'decision_shadow' not in dropped
             parsed = _parse(raw, candidates, stalk=stalk, thinking_at=doc.get('thinking_at'),
                             shadow_symbol=requested['symbol'] if shown else None,
-                            review_ids=review_ids if omo_close_reviews.INPUT_FIELD not in dropped else ())
+                            review_ids=review_ids if omo_close_reviews.INPUT_FIELD not in dropped else (),
+                            held=held, show_held=bool(held) and omo_hold_reviews.INPUT_FIELD not in dropped)
             if requested:
                 doc['decision_shadow'].update(parsed.pop('decision_shadow', None) or
                                               dict(state='unavailable', reason='shadow_prompt_budget'))
             review_answers = parsed.pop('close_review_answers', None)
+            held_answers = parsed.pop('held_review_answers', None)
             doc.update(parsed)
-            return None, review_answers
+            return None, review_answers, held_answers
         except (ValueError, TypeError, OverflowError) as exc:
             failure = attempt['parse_failure'] = _parse_failure(raw, exc)
             LOG.warning('omo_parse_failed cycle=%s attempt=%s diagnostic=%s', doc['id'], len(attempts), _json(failure))
             _save(conn, doc)
-    return 'invalid_model_output', None
+    return 'invalid_model_output', None, None
 
 
 def shadow_triggers(triggers):
@@ -458,7 +484,7 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
 
 
 def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, charts=True, j7_db=None,
-          ledger_db=None, shadow_check=None, close_review_seat=None):
+          ledger_db=None, shadow_check=None, close_review_seat=None, hold_review_seat=None, held_context=None):
     now = clock()
     conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_dossiers.SCHEMA)
     triggers, expired = omo_events.reviewable(conn, triggers, now)
@@ -480,10 +506,12 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         if triggers and not stalk:
             omo_events.consume(conn, triggers, now)
     review_facts = []
+    held_facts = []
     try:
         package = gather(now)
         package.pop('decision_shadow', None)
         package.pop(omo_close_reviews.INPUT_FIELD, None)
+        package.pop(omo_hold_reviews.INPUT_FIELD, None)
         candidates = package['candidates']
         doc['screen_count'] = len(candidates)
         source_counts = doc['candidate_source_counts'] = dict(
@@ -506,22 +534,38 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
                                      for candidate in candidates[:PREVIEW_LIMIT]]
         doc['candidate_observations'] = [
             dict(symbol=row['symbol'], network=row['network'], mint=row['mint'], pool=row.get('pool'),
+                 held_entry_context=omo_hold_reviews.market_context(row.get('market') or {}),
                  **omo_dossiers.observation(row.get('market') or {}))
             for row in candidates
         ]
+        if hold_review_seat is not None:
+            held_seat, held_facts, doc['held_reviews'] = omo_hold_reviews.prepare(
+                conn, hold_review_seat, clock(), candidates=candidates)
+            if held_facts:
+                if held_context is not None:
+                    try:
+                        held_context(held_facts, candidates, full_look=not stalk)
+                    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, OverflowError):
+                        doc['held_reviews']['context_reason'] = 'held_context_unavailable'
+                package[omo_hold_reviews.INPUT_FIELD] = held_facts
         doc['thinking_at'] = clock()
         package['coin_dossiers'] = omo_dossiers.read(conn, candidates, doc['thinking_at'], ledger_db=ledger_db)
         package['charts'], chart_receipts = (omo_chart.charts_for(candidates, doc['thinking_at'], stalk=stalk) if charts
                                              else ([], {i: dict(state='unavailable', reason='no_model_call') for i in range(len(candidates))}))
-        doc['evidence_receipts'] = evidence_receipts(candidates, package['coin_dossiers'], doc['thinking_at'],
-                                                     trader_flow(j7_db, candidates, doc['thinking_at']), chart_receipts)
+        flow = trader_flow(j7_db, [*candidates, *held_facts], doc['thinking_at'])
+        doc['evidence_receipts'] = evidence_receipts(candidates, package['coin_dossiers'], doc['thinking_at'], flow, chart_receipts)
+        for row in held_facts:
+            block = (flow or {}).get((row['network'], _flow_key(row['mint'])))
+            row['followed_trader_flow_60m'] = (dict(state='known', **block) if block is not None else
+                                              dict(state='unknown', reason='j7_flow_unavailable'))
         for row, receipt in zip(candidates, doc['evidence_receipts']):
             row.setdefault('market', {})['thesis_facts'] = receipt['thesis_facts']
             if 'fomo_read' in receipt:
                 row['market']['fomo_read'] = receipt['fomo_read']
             row['flow_60m'] = receipt['flow_60m']
         if close_review_seat is not None and not stalk:
-            review_seat, review_facts, doc['close_reviews'] = omo_close_reviews.prepare(close_review_seat, clock())
+            review_seat, review_facts, doc['close_reviews'] = omo_close_reviews.prepare(
+                close_review_seat, clock(), edge_history=lambda order, at: omo_hold_reviews.edge_history(conn, order, at))
             if review_facts:
                 package[omo_close_reviews.INPUT_FIELD] = review_facts
         if any(trigger.get('kind') == 'j7' for trigger in triggers):
@@ -541,7 +585,7 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         if (shadow_kinds := [] if stalk else shadow_triggers(triggers)):
             _prepare_shadow(doc, package, candidates, shadow_check, clock, shadow_kinds)
         _save(conn, doc)
-        failure, review_answers = _reason_with_retry(conn, doc, reason, system, package, candidates, stalk)
+        failure, review_answers, held_answers = _reason_with_retry(conn, doc, reason, system, package, candidates, stalk)
         if stalk and any(trigger.get('host_trigger') for trigger in triggers):
             prior = (package.get('follow_up') or {}).get('prior_verdict') or {}
             for verdict in doc['verdicts']:
@@ -559,7 +603,14 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         if failure:
             doc.update(state='unknown', reason=failure)
         if doc['state'] == 'unknown':
-            doc['verdicts'] = _ungraded(candidates, set(), doc['reason'])
+            doc['verdicts'] = _ungraded([row for row in candidates if not omo_hold_reviews.is_held(row, held_facts)], set(), doc['reason'])
+        if held_facts:
+            unavailable = 'model_unavailable' if failure else 'prompt_budget' if held_answers is None else None
+            held_verdicts, receipt = omo_hold_reviews.record(
+                conn, held_seat, held_facts, held_answers, candidates,
+                validate=validate_prediction, clock=clock, cycle_id=doc['id'], unavailable=unavailable)
+            doc['held_reviews'].update(receipt)
+            doc['verdicts'].extend(held_verdicts)
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
         doc.update(state='unknown', reason='cycle_input_' + type(exc).__name__)
     if doc['state'] == 'running':
@@ -693,13 +744,15 @@ def main():
                     report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers),
                                    reason=runtime.reason, place=runtime.place, triggers=triggers,
                                    j7_db=runtime.paper.get('j7_db'), ledger_db=runtime.paper.get('ledger_db'),
-                                   shadow_check=runtime.shadow_refusal, close_review_seat=runtime._seat)
+                                   shadow_check=runtime.shadow_refusal, close_review_seat=runtime._seat,
+                                   hold_review_seat=runtime._seat, held_context=runtime.held_context)
                 elif stalk_row:
                     trigger = dict(kind='stalk', stalk_id=stalk_row['id'], network=stalk_row['network'],
                                    mint=stalk_row['mint'], pool=stalk_row['pool'], symbol=stalk_row['symbol'])
                     report = cycle(conn, gather=lambda at: runtime.gather_stalk(stalk_row, at),
                                    reason=runtime.reason, place=runtime.place, triggers=[trigger],
-                                   system=omo_stalks.SYSTEM, stalk=True, ledger_db=runtime.paper.get('ledger_db'))
+                                   system=omo_stalks.SYSTEM, stalk=True, ledger_db=runtime.paper.get('ledger_db'),
+                                   hold_review_seat=runtime._seat, held_context=runtime.held_context)
                 if report:
                     omo_stalks.sync(conn, time.time())
                     print(_json({key: report[key] for key in ('id', 'state', 'screen_count', 'screen_counts_by_chain', 'model')}), flush=True)

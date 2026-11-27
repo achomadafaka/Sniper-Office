@@ -59,8 +59,8 @@ restatements of the tape. Work through these buckets and use at least four of th
 - the counter-case: the strongest reason you could be wrong, stated as a check, not as a hedge.
 Each check is a short clause with the finding and the word "fails" or "holds" where a threshold applies.
 No two checks in one verdict may test the same thing. Then a call — buying / stalking / pass — with an
-entry condition and an invalidation. On a pass, name the failed check. If the name is already in your
-open positions, use "pass" and say you're holding it.
+entry condition and an invalidation. On a pass, name the failed check. Open positions use the
+separate position review when supplied.
 Use flow_60m for stored followed-trader buys and sells on this coin. The USD totals only include the
 buy_usd_n or sell_usd_n reported amounts. This sample cannot establish upstream coverage. Treat unknown
 values as unknown. Trader tested_history covers observed watch-window returns before fees and stops.
@@ -249,5 +249,24 @@ CLOSE_REVIEWS = """
 If close_review_facts is present, review each supplied settled paper order, including wins,
 flat exits and losses. Add a top-level close_reviews array to the same JSON object. Each row
 has order_id copied exactly, cause grounded in the supplied entry and exit evidence, and a
-specific change or rule to keep. Say when evidence is missing instead of inventing a cause.
+specific change or rule to keep. If edge_history is supplied, consider when edge was first lost and
+how long it took to request an exit. Say when evidence is missing instead of inventing a cause.
 Keep each cause and change to one short sentence. Omit the array when no facts are supplied."""
+
+
+HELD_REVIEWS = """
+
+If held_positions is present, review every supplied exact open paper order, even off the board.
+Return position_reviews with one row per order: order_id copied exactly, call "hold" or "sell",
+edge "intact", "weakened" or "lost", closer "target", "stop", "equal" or "unknown", and a short
+reason weighing stored target, stop, horizon and invalidation against the dated mark. In comparison,
+name the original claim holding or breaking and give the current number against its number at entry.
+Use unknown when evidence is missing. Consider exact-pool flow, volume changes, crowd P&L and followed
+trades, with supplied provenance. If edge is lost, sell or include an explicit keep_reason for holding.
+If a held mint also appears on the board, use only the position review. An elapsed horizon is evidence,
+not an automatic exit.
+Only advise a sell you intend to execute via the Office paper exit path.
+To establish a missing forecast or revise levels only with a new evidence basis, optionally include
+forecast with claim, target_price_usd or target_mcap_usd, target_basis, stop_price_usd and horizon_min
+(15, 60, 240 or 1440). Target and stop must bracket the supplied entry in the matching unit. Unknown
+bases stay unknown. Forecasts are advisory. Never guess an order ID."""

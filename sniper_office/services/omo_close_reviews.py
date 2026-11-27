@@ -97,7 +97,7 @@ def _pending(conn, now):
         (BOOK, now, MAX_BATCH)).fetchall()
 
 
-def prepare(seat_factory, now):
+def prepare(seat_factory, now, *, edge_history=None):
     """Take a bounded snapshot. The current loss gate's pending losses go first."""
     receipt = dict(state='unknown', pending=None, selected=0, sent=0, recorded=0, missing=0, results=[])
     try:
@@ -134,6 +134,16 @@ def prepare(seat_factory, now):
         if len(json.dumps([*facts, fact], ensure_ascii=False, separators=(',', ':')).encode()) > MAX_FACT_BYTES:
             break
         facts.append(fact)
+    if edge_history is not None:
+        for fact in facts:
+            history = edge_history(fact['order_id'], fact['filled_at'])
+            if not history['review_count']:
+                continue
+            lost, acted = history['first_lost_at'], history['exit_requested_at']
+            delay = round(acted - lost, 1) if lost is not None and acted is not None and acted >= lost else None
+            fact['edge_history'] = dict(history, first_exit_after_loss_s=delay)
+            if len(json.dumps(facts, ensure_ascii=False, separators=(',', ':')).encode()) > MAX_FACT_BYTES:
+                fact.pop('edge_history')
     return seat, facts, dict(receipt, state='known', pending=rows[0]['pending'] if rows else 0,
                              selected=len(facts), missing=len(facts))
 
