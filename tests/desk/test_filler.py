@@ -289,3 +289,22 @@ def test_zero_max_hold_means_no_time_exit():
     pol = dict(FL.DEFAULTS, max_hold_s=0., sl_pct=0., tp_pct=0., trail_pct=0., catastrophe_pct=50.)
     assert FL.rail(pol, filled_at=0., spend=25., peak=25., value=25., now=10 * 86400.) is None
     assert FL.rail(dict(pol, max_hold_s=3600.), filled_at=0., spend=25., peak=25., value=25., now=3600.) == 'max_hold'
+
+
+def test_a_pulled_pool_exits_but_an_ordinary_sell_off_does_not():
+    from sniper_office.desk import filler as FL
+    proof = json.dumps(dict(liquidity_usd=80000.))
+    pol = dict(liq_pull_pct=80.)
+    assert FL.liquidity_pulled(pol, proof, dict(liquidity_usd=56000.)) is None          # -30%: what a 50% price drop does to a constant-product pool
+    assert FL.liquidity_pulled(pol, proof, dict(liquidity_usd=9000.)) == 'liquidity_pull'
+    assert FL.liquidity_pulled({}, proof, dict(liquidity_usd=1.)) is None              # off unless the book sets it
+    assert FL.liquidity_pulled(pol, proof, dict(liquidity_usd=None)) is None and FL.liquidity_pulled(pol, '{}', dict(liquidity_usd=1.)) is None
+
+
+def test_liquidity_pull_closes_the_position_at_the_current_quote(tmp_path):
+    r = Rig(tmp_path, dict(POLICY, liq_pull_pct=80.))
+    r.request()
+    r.tick()
+    r.market.liq = 15000.   # 85% of the pool pulled, price unchanged
+    r.tick()
+    assert r.q('SELECT state,exit_reason FROM orders') == [('closed', 'liquidity_pull')]

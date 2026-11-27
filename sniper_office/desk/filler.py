@@ -36,7 +36,7 @@ HOST = 'api.dexscreener.com'
 SOURCE = 'dexscreener:provider_claim'
 # Used only when book_policy does not carry the key; every fill records the values it used and where they came from.
 DEFAULTS = dict(fill_model_version='desk-paper-v1', slippage_bps=50., fee_bps=100., max_impact_bps=1000., mark_max_age_s=120., entry_timeout_s=60., max_hold_s=3600.,
-                unpriced_writeoff_s=1800., catastrophe_pct=60., sl_pct=30., tp_pct=100., trail_pct=20.)
+                unpriced_writeoff_s=1800., catastrophe_pct=60., sl_pct=30., tp_pct=100., trail_pct=20., liq_pull_pct=0.)
 MAX_SLIP_BPS = 9500.
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS orders(order_id TEXT PRIMARY KEY, book_id TEXT NOT NULL, epoch_id TEXT NOT NULL, network_id TEXT, mint TEXT NOT NULL, pool TEXT, state TEXT NOT NULL,
@@ -160,6 +160,23 @@ def rail(pol, filled_at, spend, peak, value, now):
     if pol['trail_pct'] > 0 and peak > spend and value <= peak * (1 - pol['trail_pct'] / 100.):
         return 'trail'
     return None
+
+
+def liquidity_pulled(pol, fill_proof, quote):
+    """'liquidity_pull' when the pool's liquidity fell by liq_pull_pct or more from its level at the fill (source desk memecoin_lp_removal).
+    USD liquidity also falls with price, but only about 30% for a 50% price drop on a constant-product pool, so an 80% fall is a pulled pool,
+    not a sell-off. Off (0) unless the book sets it; unknown liquidity at either end never fires."""
+    pct = pol.get('liq_pull_pct', 0.)
+    if not (finite(pct) and pct > 0):
+        return None
+    try:
+        at_fill = json.loads(fill_proof or '{}').get('liquidity_usd')
+    except ValueError:
+        return None
+    now_liq = quote.get('liquidity_usd')
+    if not (finite(at_fill) and finite(now_liq) and at_fill > 0):
+        return None
+    return 'liquidity_pull' if now_liq <= at_fill * (1 - pct / 100.) else None
 
 
 def exit_value(pol, qty, quote):
@@ -409,6 +426,8 @@ class Filler:
         peak = max(row['peak_value_usd'] or 0., net)
         self.ledger.execute('INSERT INTO marks(order_id,at,price_usd,value_usd,source) VALUES(?,?,?,?,?)', (row['order_id'], now, quote['price_usd'], net, SOURCE))
         reason = 'requested' if row['exit_requested_at'] is not None else rail(pol, row['filled_at'], row['spend_usd'], peak, net, now)
+        if reason is None:
+            reason = liquidity_pulled(pol, row['fill_proof'], quote)
         if reason is None and isinstance(pol.get('omo_exit'), dict) and row['spend_usd'] > 0:   # omo's exit rules after the Office rails; inputs this quote does not carry stay unknown and cannot fire
             spend = row['spend_usd']
             fraction, fired, _ = OMO.evaluate_exit(pol['omo_exit'], dict(unrealizedPct=(net / spend - 1.) * 100., peakPct=(peak / spend - 1.) * 100., liquidityUsd=quote.get('liquidity_usd'),
