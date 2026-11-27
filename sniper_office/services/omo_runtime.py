@@ -417,6 +417,23 @@ def _recent_fills(path, now):
         return dict(state='unknown', reason='paper_fills_unavailable')
 
 
+def _fomo_board(reader, candidate, now):
+    if not reader:
+        return dict(state='unknown', reason='reader_unavailable', read_state='unavailable')
+    mint, network = candidate['mint'], candidate['network']
+    required = bool(candidate.get('required_verdict'))
+    board = reader.theses_for_evidence(mint, now, network=network, fresh=required)
+    retry = board.get('retry_after_s')
+    if required and board.get('reason') == 'rate_limited' and type(retry) in (int, float) and 0 < retry <= 10:
+        time.sleep(retry)
+        return reader.theses_for_evidence(mint, now, network=network, fresh=True)
+    return board
+
+
+def _closed_tape_window():
+    return dict(source=omo_pool_trades.SOURCE, state='unavailable', reason='tape_fomo_window_closed')
+
+
 class Runtime:
     def __init__(self, cfg, *, clock=time.time):
         self.cfg = cfg
@@ -625,9 +642,16 @@ class Runtime:
                                    market=dict(state='unknown', reason=why or 'trigger_pair_unavailable'),
                                    snapshot=dict(snap, fetched_at=fetched) if snap else None))
             seen.add(key)
-        # Required pools get a turn before optional discovery uses the same provider.
-        if pool_trade_get is not None:
-            omo_pool_trades.collect(candidates, pool_trade_get, self.clock)
+        # Read required tape during the required FOMO reads, before optional Gecko discovery.
+        fomo_reader = P.FR.reader_for_config(self.paper)
+        required_priority = {'scanner': 0, 'j7': 1}
+        required = sorted(enumerate(candidates), key=lambda item: required_priority.get(item[1]['source'], 2))
+        tape_read = (omo_pool_trades.TapeRead(candidates, pool_trade_get, self.clock)
+                     if pool_trade_get is not None and candidates and fomo_reader else None)
+        try:
+            required_boards = {index: _fomo_board(fomo_reader, candidate, now) for index, candidate in required}
+        finally:
+            tapes = tape_read.finish() if tape_read else []
         signals = _copy_signals(self.paper, now)
         solana_slots = max(0, 6 - sum(row['network'] == 'solana' for row in candidates))
         j7_added = 0
@@ -689,22 +713,11 @@ class Runtime:
                 candidate['traders'] = traders[:TRADERS_MAX]
         signals = {key: value for key, value in signals.items() if key != 'items'}  # per-candidate traders carry the rows
         _labels(candidates)
-        fomo_reader = P.FR.reader_for_config(self.paper)
         run_shadow = bool(shadow_triggers(triggers))
-        required_priority = {'scanner': 0, 'j7': 1}
-        schedule = sorted(enumerate(candidates), key=lambda item:
-                          required_priority.get(item[1]['source'], 2) if item[1].get('required_verdict') else 3)
+        schedule = required + list(enumerate(candidates[len(required):], start=len(required)))
         for index, candidate in schedule:
             network, mint, pool = (candidate[key] for key in ('network', 'mint', 'pool'))
-            tape = (candidate.get('market') or {}).get(omo_pool_trades.FIELD)
-            board = dict(state='unknown', reason='reader_unavailable', read_state='unavailable')
-            if fomo_reader:
-                required = bool(candidate.get('required_verdict'))
-                board = fomo_reader.theses_for_evidence(mint, now, network=network, fresh=required)
-                retry = board.get('retry_after_s')
-                if required and board.get('reason') == 'rate_limited' and type(retry) in (int, float) and 0 < retry <= 10:
-                    time.sleep(retry)
-                    board = fomo_reader.theses_for_evidence(mint, now, network=network, fresh=True)
+            board = required_boards[index] if index in required_boards else _fomo_board(fomo_reader, candidate, now)
             snapshot = candidate.pop('snapshot', None)
             if snapshot is not None:
                 candidate['market'] = dict(state='observed', pool=pool, market_fetched_at=snapshot['fetched_at'],
@@ -725,8 +738,9 @@ class Runtime:
             # Thesis reads are research evidence, independent of pool identity and the rug verdict.
             market_fields = candidate.setdefault('market', dict(state='unknown', reason='market_unavailable'))
             market_fields['fomo_theses'] = board
-            if tape is not None:
-                market_fields[omo_pool_trades.FIELD] = tape
+            if pool_trade_get is not None and index in required_boards:
+                tape = tapes[index] if tapes else None
+                market_fields[omo_pool_trades.FIELD] = tape or _closed_tape_window()
             candidate['story_matches'] = _story_matches(self.cfg, candidate, now)
             if not run_shadow and index < self.search_max:
                 self._research(get, candidate)
@@ -824,18 +838,25 @@ class Runtime:
                 return dict(reason=exc.reason)
             return self._reason(quota, system, package, started)
 
-    def gather_stalk(self, stalk, now):
+    def gather_stalk(self, stalk, now, *, pool_trade_get=None):
         seat = self._seat()
         candidate = {key: stalk[key] for key in ('network', 'mint', 'pool', 'symbol')}
-        evidence = (watch.sheet(seat, stalk['network'], stalk['mint'], now, pool=stalk['pool'], fomo='theses')
-                    if seat else dict(state='unknown', reason='paper_identity_unavailable'))
+        candidate.update(source='omo_screen', required_verdict=True, stalk_expires_at=stalk['expires_at'])
+        tape_read = (omo_pool_trades.TapeRead([candidate], pool_trade_get, self.clock)
+                     if seat and pool_trade_get is not None else None)
+        try:
+            evidence = (watch.sheet(seat, stalk['network'], stalk['mint'], now, pool=stalk['pool'], fomo='theses')
+                        if seat else dict(state='unknown', reason='paper_identity_unavailable'))
+        finally:
+            tapes = tape_read.finish() if tape_read else []
         market_fields = ('state', 'reason', 'pool', 'market_fetched_at', 'price_usd', 'market_cap_usd', 'liquidity_usd',
                          'flow', 'run_up_pct', 'listed_links', 'presence_state', 'omo_inputs', 'fomo_theses',
                          'holders', 'top10_pct', 'pool_share_pct')
         market_fields = {key: evidence[key] for key in market_fields if key in evidence}
         market_fields.setdefault('fomo_theses', dict(state='unknown', reason=evidence.get('reason') or 'thesis_board_unavailable'))
-        candidate.update(market=market_fields, source='omo_screen', required_verdict=True,
-                         stalk_expires_at=stalk['expires_at'])
+        if pool_trade_get is not None:
+            market_fields[omo_pool_trades.FIELD] = (tapes[0] if tapes else None) or _closed_tape_window()
+        candidate['market'] = market_fields
         _labels([candidate])
         return dict(candidates=[candidate], follow_up={key: stalk[key] for key in
                     ('entry', 'invalidation', 'prior_verdict', 'expires_at', 'last_gate_refusal', 'last_trigger_check')

@@ -1,6 +1,7 @@
 """Feed staleness (known empty vs unknown), the chart activity rule, fuller sheets, and the market_data tool, all against fake providers."""
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -157,6 +158,38 @@ def test_market_data_is_a_separate_group_and_the_transport_allowlist_holds(tmp_p
     plain = seat(tmp_path, monkeypatch, groups=['paper'])
     assert 'market_data' not in plain._names()
     assert M.net().get('https://evil.example.test/x') == (None, 'host_not_allowed')
+
+
+def test_tape_transport_never_sleeps_or_overlaps_an_inflight_gecko_read():
+    gecko = 'https://api.geckoterminal.com/trades'
+    dex = 'https://api.dexscreener.com/tokens'
+    entered, release = threading.Event(), threading.Event()
+    calls, sleeps = [], []
+
+    def fetch(url, body):
+        calls.append(url)
+        if url == gecko:
+            entered.set()
+            assert release.wait(2)
+            return 429, None, 60
+        return 200, {'data': []}, None
+
+    net = M._MarketNet(fetch, lambda: NOW, sleeps.append, F.DEFAULTS['min_interval_s'])
+    worker = threading.Thread(target=net.get_tape, args=(gecko,), daemon=True)
+    worker.start()
+    try:
+        assert entered.wait(2)
+        assert net.get(gecko) == (None, 'geckoterminal_read_in_flight')
+        assert net.get(dex) == ({'data': []}, None)
+    finally:
+        release.set()
+        worker.join(2)
+    assert net.get_tape(gecko) == (None, 'geckoterminal_process_cooldown')
+    assert net.get(gecko) == (None, 'rate_limited')
+    net.stop_until.clear()
+    assert net.get_tape(gecko) == (None, 'geckoterminal_process_pace')
+    assert sleeps == []
+    assert calls == [gecko, dex]
 
 
 # ---- 5. the Office data-sources example

@@ -753,6 +753,7 @@ def main():
             queue = omo_events.Queue(conn, now)
             omo_events.requeue_aborted(conn, now)
             runtime.start()
+            tape_get = market.net().get_tape
             while True:
                 start = time.monotonic()
                 now = time.time()
@@ -773,8 +774,7 @@ def main():
                 triggers = queue.due(now, interval)
                 stalk_row = omo_stalks.due(conn, now)
                 if full_look_first(triggers, stalk_row, now, poll):
-                    report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers,
-                                                                         pool_trade_get=market.net().get),
+                    report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers, pool_trade_get=tape_get),
                                    reason=runtime.reason, place=runtime.place, triggers=triggers,
                                    j7_db=runtime.paper.get('j7_db'), ledger_db=runtime.paper.get('ledger_db'),
                                    shadow_check=runtime.shadow_refusal, close_review_seat=runtime._seat,
@@ -782,11 +782,10 @@ def main():
                 elif stalk_row:
                     trigger = dict(kind='stalk', stalk_id=stalk_row['id'], network=stalk_row['network'],
                                    mint=stalk_row['mint'], pool=stalk_row['pool'], symbol=stalk_row['symbol'])
-                    report = cycle(conn, gather=lambda at: runtime.gather_stalk(stalk_row, at),
+                    report = cycle(conn, gather=lambda at: runtime.gather_stalk(stalk_row, at, pool_trade_get=tape_get),
                                    reason=runtime.reason, place=runtime.place, triggers=[trigger],
                                    system=omo_stalks.SYSTEM, stalk=True, ledger_db=runtime.paper.get('ledger_db'),
-                                   hold_review_seat=runtime._seat, held_context=runtime.held_context,
-                                   pool_trade_get=market.net().get)
+                                   hold_review_seat=runtime._seat, held_context=runtime.held_context)
                 if report:
                     omo_stalks.sync(conn, time.time())
                     print(_json({key: report[key] for key in ('id', 'state', 'screen_count', 'screen_counts_by_chain', 'model')}), flush=True)

@@ -1,6 +1,7 @@
 """Bounded GeckoTerminal pool-trade evidence for Omo's required candidates."""
 from datetime import datetime
 import math
+from threading import Event, Lock, Thread
 from urllib.parse import quote
 
 from ..desk import chains as CH, gt_shared as GS, market
@@ -100,7 +101,7 @@ def _summarize(rows, mint, now):
                 net_whale_usd=round(whale['buy'] - whale['sell'], 2)), reason
 
 
-def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None, wait_s=0., clock=None):
+def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None, wait_s=0., clock=None, stop=None):
     """Return one exact-pool tape snapshot under GeckoTerminal's shared pace."""
     unavailable = dict(source=SOURCE, state='unavailable')
     if not CH.valid_chain(network) or (chain := CH.gecko_network(network)) is None:
@@ -111,7 +112,7 @@ def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None, wait_
     pool = pool.lower() if CH.EVM_ADDRESS.fullmatch(pool) else pool
     url = f'https://api.geckoterminal.com/api/v2/networks/{chain}/pools/{quote(pool, safe="")}/trades'
     if per_pool is None or url not in per_pool:
-        snapshot = GS.read(url, get, now=now, path=cache_path, wait_s=wait_s, clock=clock)
+        snapshot = GS.read(url, get, now=now, path=cache_path, wait_s=wait_s, clock=clock, stop=stop)
         if per_pool is not None:
             per_pool[url] = snapshot
     else:
@@ -133,15 +134,59 @@ def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None, wait_
                 fetched_at=fetched_at, age_s=round(age), reason=reason or sample_reason)
 
 
-def collect(candidates, get, clock):
-    """Attach one observation per required pool, including a shared failure if it could not be read."""
+def _required(candidates):
+    return [(i, row['network'], row.get('pool'), row['mint']) for i, row in enumerate(candidates)
+            if row.get('required_verdict')]
+
+
+def _read_batch(required, get, clock, *, stop=None):
     per_pool = {}
     deadline = clock() + WAIT_S
-    for row in candidates:
-        if row.get('required_verdict'):
-            market_fields = row.get('market')
-            if not isinstance(market_fields, dict):
-                market_fields = row['market'] = {}
-            now = clock()
-            market_fields[FIELD] = read(row['network'], row.get('pool'), row['mint'], now, get=get,
-                                        per_pool=per_pool, wait_s=max(0., deadline - now), clock=clock)
+    for index, network, pool, mint in required:
+        if stop is not None and stop.is_set():
+            return
+        now = clock()
+        yield index, read(network, pool, mint, now, get=get, per_pool=per_pool,
+                          wait_s=max(0., deadline - now), clock=clock, stop=stop)
+
+
+def collect(candidates, get, clock):
+    """Attach one observation per required pool, including a shared failure if it could not be read."""
+    for index, tape in _read_batch(_required(candidates), get, clock):
+        row = candidates[index]
+        market_fields = row.get('market')
+        if not isinstance(market_fields, dict):
+            market_fields = row['market'] = {}
+        market_fields[FIELD] = tape
+
+
+class TapeRead:
+    """Collect required tape alongside other evidence and freeze the result without joining the worker."""
+
+    def __init__(self, candidates, get, clock):
+        self._results = [None] * len(candidates)
+        self._stop = Event()
+        self._lock = Lock()
+        required = _required(candidates)
+        if required:
+            Thread(target=self._run, args=(required, get, clock), name='omo-pool-tape', daemon=True).start()
+
+    def _run(self, required, get, clock):
+        def safe_get(url):
+            try:
+                doc, reason = get(url)
+                return doc, reason
+            except Exception:
+                return None, 'trades_read_failed'
+
+        for index, tape in _read_batch(required, safe_get, clock, stop=self._stop):
+            with self._lock:
+                if self._stop.is_set():
+                    return
+                self._results[index] = tape
+
+    def finish(self):
+        """Cancel pending slots and snapshot tapes in the original candidate order."""
+        self._stop.set()
+        with self._lock:
+            return self._results.copy()

@@ -26,19 +26,24 @@ def test_gather_prioritizes_fresh_required_fomo_over_optional_cache(tmp_path, mo
     monkeypatch.setattr(R.market, 'read_pair', lambda mint, chain, pool=None: (dict(pair=mint), 1000, None))
     tape = dict(state='fresh', trades_n=3, fetched_at=1004)
     tape_calls = []
+    calls = []
 
-    def collect(rows, get, clock):
-        tape_calls.extend(row['mint'] for row in rows)
-        for row in rows:
-            row['market']['pool_trades_60m'] = tape.copy()
+    class TapeRead:
+        def __init__(self, rows, get, clock):
+            assert not calls
+            tape_calls.extend(row['mint'] for row in rows)
+
+        def finish(self):
+            assert calls == [(mints[idx], True) for idx in (1, 0, 0, 2)]
+            tape_calls.append('finish')
+            return [tape.copy(), None, tape.copy()]
 
     def scan(*args):
-        assert tape_calls == [mints[1], mints[2], mints[0]]
+        assert tape_calls == [mints[1], mints[2], mints[0], 'finish']
         return []
 
-    monkeypatch.setattr(R.omo_pool_trades, 'collect', collect)
+    monkeypatch.setattr(R.omo_pool_trades, 'TapeRead', TapeRead, raising=False)
     monkeypatch.setattr(R.omo_screen, 'scan', scan)
-    calls = []
 
     class Reader:
         def theses_for_evidence(self, mint, now, *, network, fresh=None):
@@ -87,6 +92,36 @@ def test_gather_prioritizes_fresh_required_fomo_over_optional_cache(tmp_path, mo
     assert known['market']['fomo_theses']['theses'] == [dict(text='Evidence thesis')]
     assert known['market']['pool_trades_60m'] == dict(tape, age_at_thinking_s=16)
     assert next(row for row in cycle['evidence_receipts'] if row['mint'] == mints[0])['pool_trades_60m'] == known['market']['pool_trades_60m']
+    pending = next(row for row in cycle['evidence_receipts'] if row['mint'] == mints[2])['pool_trades_60m']
+    assert (pending['state'], pending['reason']) == ('unavailable', 'tape_fomo_window_closed')
+
+
+def test_stalk_tape_starts_before_the_sheet_and_finishes_without_another_read(monkeypatch):
+    runtime = object.__new__(R.Runtime)
+    runtime.clock = lambda: 1000
+    monkeypatch.setattr(runtime, '_seat', object)
+    stalk = dict(network='base', mint='0x' + '1' * 40, pool='0x' + '2' * 40, symbol='A', expires_at=1010)
+    events = []
+
+    class TapeRead:
+        def __init__(self, rows, get, clock):
+            assert rows[0]['required_verdict'] and rows[0]['pool'] == stalk['pool']
+            events.append('started')
+
+        def finish(self):
+            events.append('finished')
+            return [None]
+
+    def sheet(*args, fomo, **kwargs):
+        assert fomo == 'theses'
+        events.append('sheet')
+        return dict(state='observed')
+
+    monkeypatch.setattr(R.omo_pool_trades, 'TapeRead', TapeRead)
+    monkeypatch.setattr(R.watch, 'sheet', sheet)
+    (row,) = runtime.gather_stalk(stalk, 1000, pool_trade_get=lambda _: None)['candidates']
+    assert events == ['started', 'sheet', 'finished']
+    assert row['market']['pool_trades_60m']['reason'] == 'tape_fomo_window_closed'
 
 
 def test_scanner_trigger_wins_same_mint_dedup_over_story(tmp_path, monkeypatch):

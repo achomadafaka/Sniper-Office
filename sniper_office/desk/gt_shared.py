@@ -21,6 +21,7 @@ STALE_S = 900
 MIN_INTERVAL_S = 3.0      # ~20 requests a minute across all Office chart readers, under the free limit with room for the scanner
 BACKOFF_S = 30.0
 MAX_BODY = 2_000_000
+_CANCELLED = (None, 'shared_wait_cancelled', None, False)
 
 
 def _conn(path):
@@ -40,8 +41,10 @@ def get(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, in
 
 
 def read(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, interval_s=MIN_INTERVAL_S,
-         allow_unshared=False, wait_s=0., sleep=time.sleep, clock=None):
+         allow_unshared=False, wait_s=0., sleep=time.sleep, clock=None, stop=None):
     """Return (body, provider reason, fetched_at, cached). Waiters recheck the shared allowance before dispatch."""
+    if stop is not None and stop.is_set():
+        return _CANCELLED
     if now is None:
         clock = clock or time.time
         now = clock()
@@ -65,6 +68,9 @@ def read(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, i
                 if nxt and (type(nxt[0]) not in (int, float) or not math.isfinite(nxt[0])):
                     raise ValueError('invalid shared pacing deadline')
                 turn = max(now, nxt[0]) if nxt else now
+                if stop is not None and stop.is_set():
+                    conn.execute('ROLLBACK')
+                    return _CANCELLED
                 if turn == now and (not waited or now <= deadline):
                     conn.execute('INSERT INTO pace VALUES(?,?) ON CONFLICT(host) DO UPDATE SET next_ok=excluded.next_ok',
                                  (host, now + interval_s))
@@ -75,11 +81,16 @@ def read(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, i
                     if cached is not None and 0 <= now - row[1] < stale_s:
                         return cached, 'rate_limited', row[1], True
                     return None, 'rate_limited', None, False
-                sleep(turn - now)
+                if stop is None:
+                    sleep(turn - now)
+                elif stop.wait(turn - now):
+                    return _CANCELLED
                 woke_at = clock() if clock is not None else turn
                 if woke_at <= now:
                     return None, 'rate_limited', None, False
                 now, waited = woke_at, True
+            if stop is not None and stop.is_set():
+                return _CANCELLED
             dispatched = True
             doc, why = fetch(url)
             now = clock() if clock is not None else now
@@ -96,6 +107,8 @@ def read(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, i
                 return cached, why, row[1], True
             return None, why, None, False
     except (OSError, sqlite3.Error, ValueError):
+        if stop is not None and stop.is_set():
+            return _CANCELLED
         if allow_unshared and not dispatched:   # preserve the chart reader's process-paced fallback
             doc, why = fetch(url)
             return doc, why, now, False

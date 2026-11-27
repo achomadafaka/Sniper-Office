@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import json
 import sqlite3
+from threading import Event, Thread
 
 import pytest
 
@@ -216,6 +217,59 @@ def test_tape_batch_has_one_wait_budget_even_with_several_required_pools(tmp_pat
     tapes = [row['market']['pool_trades_60m'] for row in rows]
     assert [tape['state'] for tape in tapes] == ['fresh', 'fresh', 'unavailable', 'unavailable']
     assert [tape['reason'] for tape in tapes] == [None, None, 'rate_limited', 'rate_limited']
+
+
+@pytest.mark.parametrize('failed', [False, True])
+def test_background_tape_preserves_completed_aliases_and_leaves_inflight_read_out(tmp_path, monkeypatch, failed):
+    from sniper_office.services import omo_pool_trades as T
+
+    monkeypatch.setattr(GS, 'PATH', tmp_path / 'gt.db')
+    pool_two, pool_three = '0x' + '4' * 40, '0x' + '5' * 40
+    rows = [candidate('BASE', MINT, True), candidate('QUOTE', QUOTE, True),
+            candidate('OPTIONAL', MINT, False, pool=pool_three),
+            candidate('LATE', MINT, True, pool=pool_two), candidate('CANCELLED', MINT, True, pool=pool_three)]
+    in_flight, release, returned = Event(), Event(), Event()
+    now = NOW
+    calls, workers = [], []
+
+    def thread(*args, **kwargs):
+        worker = Thread(*args, **kwargs)
+        workers.append(worker)
+        return worker
+
+    monkeypatch.setattr(T, 'Thread', thread)
+
+    def get(url):
+        nonlocal now
+        calls.append(url)
+        now += GS.MIN_INTERVAL_S
+        if url == URL:
+            if failed:
+                raise RuntimeError('provider transport failed')
+            return {'data': [trade('a', 2200, 1)]}, None
+        in_flight.set()
+        assert release.wait(2)
+        returned.set()
+        return {'data': [trade('b', 4300, 1)]}, None
+
+    job = T.TapeRead(rows, get, lambda: now)
+    try:
+        assert in_flight.wait(2)
+        tapes = job.finish()
+        assert not returned.is_set()
+        assert tapes[2:] == [None, None, None]
+        assert all(T.FIELD not in row['market'] for row in rows)
+        if failed:
+            assert [(t['state'], t['reason']) for t in tapes[:2]] == [('unavailable', 'trades_read_failed')] * 2
+        else:
+            assert [t['net_whale_usd'] for t in tapes[:2]] == [2200., -2200.]
+    finally:
+        release.set()
+    (worker,) = workers
+    worker.join(2)
+    assert returned.is_set() and not worker.is_alive()
+    assert job.finish() == tapes
+    assert calls == [URL, URL.replace(POOL, pool_two)]
 
 
 @pytest.mark.parametrize('bad_deadline', ['bad-allowance', float('inf'), float('-inf')])

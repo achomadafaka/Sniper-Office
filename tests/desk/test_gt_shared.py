@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 import sqlite3
+from threading import Event
 
 from sniper_office.desk import gt_shared as GS
 
@@ -100,3 +102,28 @@ def test_429_backoff_is_based_on_response_clock_and_never_shortens_a_later_deadl
         assert GS.read(URL, rate_limited, path=db)[1] == 'rate_limited'
         with sqlite3.connect(db) as conn:
             assert conn.execute('SELECT next_ok FROM pace').fetchone() == (later_deadline or 1038.,)
+
+
+def test_cancelling_a_pending_wait_wakes_the_reader_without_taking_a_slot(tmp_path, monkeypatch):
+    db = tmp_path / 'gt.db'
+    assert GS.get(URL, lambda _: ({'data': 'chart'}, None), now=1000, path=db)[1] is None
+    stop, waiting = Event(), Event()
+    wait = stop.wait
+    calls = []
+
+    def signal_wait(timeout):
+        waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(stop, 'wait', signal_wait)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(GS.read, URL + '&tape', lambda url: calls.append(url),
+                                 now=1001, path=db, wait_s=10, stop=stop)
+        try:
+            assert waiting.wait(1)
+        finally:
+            stop.set()
+        assert result.result(timeout=1) == (None, 'shared_wait_cancelled', None, False)
+    assert not calls
+    with sqlite3.connect(db) as conn:
+        assert conn.execute('SELECT next_ok FROM pace').fetchone() == (1003.,)

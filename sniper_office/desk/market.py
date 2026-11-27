@@ -1,6 +1,7 @@
 """Public, keyless market reads for the desk plug-in, host side: one DexScreener pair on any chain (the provider's claim, never a fill price) and GeckoTerminal's recent trades for a pool.
 Transport is feed.py's: https, fixed host allowlist, no redirects, 2 MB cap, per-host pause and 429 backoff, shared by every seat in the process."""
 from datetime import datetime
+from threading import Lock
 import time
 
 from . import chains as CH, feed as F
@@ -11,10 +12,42 @@ TRADE_CAP = 300               # GeckoTerminal returns at most this many recent t
 _NET = None
 
 
+class _MarketNet(F.Net):
+    def __init__(self, fetch, clock, sleep, intervals):
+        super().__init__(fetch, clock, sleep, intervals)
+        self._gecko_lock = Lock()
+
+    def get(self, url, body=None):
+        if self._key(url) == 'geckoterminal':
+            return self._get_gecko(url, body, wait=True)
+        return super().get(url, body)
+
+    def get_tape(self, url):
+        if self._key(url) != 'geckoterminal':
+            return None, 'host_not_allowed'
+        return self._get_gecko(url, None, wait=False)
+
+    def _get_gecko(self, url, body, *, wait):
+        # The tape worker shares Net's cooldown with foreground Gecko metadata and discovery.
+        if not self._gecko_lock.acquire(blocking=False):
+            return None, 'geckoterminal_read_in_flight'
+        try:
+            key = 'geckoterminal'
+            if not wait:
+                now = self.clock()
+                if now < self.stop_until.get(key, 0.):
+                    return None, 'geckoterminal_process_cooldown'
+                if now < self.next_ok.get(key, 0.):
+                    return None, 'geckoterminal_process_pace'
+            return super().get(url, body)
+        finally:
+            self._gecko_lock.release()
+
+
 def net():
     global _NET
     if _NET is None:
-        _NET = F.Net(lambda url, body=None: FETCH(url, body), time.time, time.sleep, INTERVALS)
+        _NET = _MarketNet(lambda url, body=None: FETCH(url, body), time.time, time.sleep, INTERVALS)
     return _NET
 
 
