@@ -24,7 +24,20 @@ def test_gather_prioritizes_fresh_required_fomo_over_optional_cache(tmp_path, mo
     monkeypatch.setattr(R, '_copy_signals', lambda *a: dict(state='known', items=signals))
     monkeypatch.setattr(R, '_screen', lambda *a: [])
     monkeypatch.setattr(R.market, 'read_pair', lambda mint, chain, pool=None: (dict(pair=mint), 1000, None))
-    monkeypatch.setattr(R.omo_screen, 'scan', lambda *a: [])
+    tape = dict(state='fresh', trades_n=3, fetched_at=1004)
+    tape_calls = []
+
+    def collect(rows, get, clock):
+        tape_calls.extend(row['mint'] for row in rows)
+        for row in rows:
+            row['market']['pool_trades_60m'] = tape.copy()
+
+    def scan(*args):
+        assert tape_calls == [mints[1], mints[2], mints[0]]
+        return []
+
+    monkeypatch.setattr(R.omo_pool_trades, 'collect', collect)
+    monkeypatch.setattr(R.omo_screen, 'scan', scan)
     calls = []
 
     class Reader:
@@ -46,7 +59,7 @@ def test_gather_prioritizes_fresh_required_fomo_over_optional_cache(tmp_path, mo
     triggers = [dict(kind='story', network='base', mint=mints[2]),
                 dict(kind='j7', event_key='s0', network='base', mint=mints[0]),
                 dict(kind='scanner', ticket_id='office:feed:x', ticket_at=999, network='base', mint=mints[1])]
-    package = runtime.gather(1000, triggers=triggers)
+    package = runtime.gather(1000, triggers=triggers, pool_trade_get=lambda _: None)
     assert calls == [(mints[idx], fresh) for idx, fresh in
                      [(1, True), (0, True), (0, True), (2, True), (3, False), (4, False), (5, False)]]
     assert sleeps == [10]
@@ -72,6 +85,8 @@ def test_gather_prioritizes_fresh_required_fomo_over_optional_cache(tmp_path, mo
         assert row['market']['fomo_read'] == reads[row['mint']]
     known = next(row for row in prompt['candidates'] if row['mint'] == mints[0])
     assert known['market']['fomo_theses']['theses'] == [dict(text='Evidence thesis')]
+    assert known['market']['pool_trades_60m'] == dict(tape, age_at_thinking_s=16)
+    assert next(row for row in cycle['evidence_receipts'] if row['mint'] == mints[0])['pool_trades_60m'] == known['market']['pool_trades_60m']
 
 
 def test_scanner_trigger_wins_same_mint_dedup_over_story(tmp_path, monkeypatch):

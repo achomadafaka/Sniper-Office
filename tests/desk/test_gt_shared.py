@@ -1,3 +1,5 @@
+import sqlite3
+
 from sniper_office.desk import gt_shared as GS
 
 URL = 'https://api.geckoterminal.com/api/v2/networks/solana/pools/P/ohlcv/minute?aggregate=1'
@@ -39,3 +41,62 @@ def test_waiting_readers_queue_for_successive_turns_instead_of_failing(tmp_path)
     assert a[0] == {'data': URL + '&a'} and b[0] == {'data': URL + '&b'}
     assert slept == [2, 5] and (a[2], b[2]) == (1003, 1006)                           # reserved 1003, then 1006
     assert GS.read(URL + '&c', fetch, now=1001, path=db, wait_s=3)[1] == 'rate_limited'   # next turn 1009 is too far
+
+
+def test_waiter_rechecks_shared_cooldown_after_waking(tmp_path, monkeypatch):
+    db = tmp_path / 'gt.db'
+    now = 1001.
+    monkeypatch.setattr(GS.time, 'time', lambda: now)
+    GS.get(URL, lambda _: ({'data': 'chart'}, None), now=1000, path=db)
+
+    def wait(seconds):
+        nonlocal now
+        now += seconds
+        with sqlite3.connect(db) as conn:
+            conn.execute('UPDATE pace SET next_ok=?', (now + GS.BACKOFF_S,))
+
+    calls = []
+    result = GS.read(URL + '&tape', lambda url: (calls.append(url), None), path=db, wait_s=10, sleep=wait)
+    assert result == (None, 'rate_limited', None, False)
+    assert not calls
+
+
+def test_waiter_rechecks_the_actual_slot_and_cache_after_a_competing_reader(tmp_path, monkeypatch):
+    db = tmp_path / 'gt.db'
+    now = 1001.
+    monkeypatch.setattr(GS.time, 'time', lambda: now)
+    GS.get(URL, lambda _: ({'data': 'chart'}, None), now=1000, path=db)
+    shared = URL + '&tape'
+    dispatch = []
+
+    def fetch(url):
+        dispatch.append((url, now))
+        return {'data': 'tape'}, None
+
+    def wait(seconds):
+        nonlocal now
+        now += seconds
+        assert GS.read(shared, fetch, path=db) == ({'data': 'tape'}, None, 1003, False)
+
+    assert GS.read(shared, fetch, path=db, wait_s=10, sleep=wait) == ({'data': 'tape'}, None, 1003, True)
+    assert dispatch == [(shared, 1003)]
+
+
+def test_429_backoff_is_based_on_response_clock_and_never_shortens_a_later_deadline(tmp_path, monkeypatch):
+    now = 1000.
+    monkeypatch.setattr(GS.time, 'time', lambda: now)
+    for later_deadline in (None, 1050.):
+        db = tmp_path / f'{later_deadline}.db'
+        now = 1000.
+
+        def rate_limited(_):
+            nonlocal now
+            now += 8
+            if later_deadline is not None:
+                with sqlite3.connect(db) as conn:
+                    conn.execute('UPDATE pace SET next_ok=?', (later_deadline,))
+            return None, 'rate_limited'
+
+        assert GS.read(URL, rate_limited, path=db)[1] == 'rate_limited'
+        with sqlite3.connect(db) as conn:
+            assert conn.execute('SELECT next_ok FROM pace').fetchone() == (later_deadline or 1038.,)

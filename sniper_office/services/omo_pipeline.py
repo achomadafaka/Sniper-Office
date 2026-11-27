@@ -494,6 +494,10 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
                 elif block[side + 's'] and not block[usd_key + '_n']:
                     flow_60m[usd_key] = None
         tape = market_fields.get(omo_pool_trades.FIELD) if row.get('required_verdict') else None
+        if isinstance(tape, dict):
+            as_of, fetched = FR.numeric(now), FR.numeric(tape.get('fetched_at'))
+            if as_of is not None and fetched is not None and 0 <= fetched <= as_of:
+                tape['age_at_thinking_s'] = round(as_of - fetched, 1)
         receipts.append(dict(
             symbol=row.get('symbol'), network=row['network'], mint=row['mint'],
             fomo_theses=dict(state=facts['state'], count=facts.get('sample_size'), reason=facts['reason']),
@@ -769,12 +773,12 @@ def main():
                 triggers = queue.due(now, interval)
                 stalk_row = omo_stalks.due(conn, now)
                 if full_look_first(triggers, stalk_row, now, poll):
-                    report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers),
+                    report = cycle(conn, gather=lambda at: runtime.gather(at, triggers=triggers,
+                                                                         pool_trade_get=market.net().get),
                                    reason=runtime.reason, place=runtime.place, triggers=triggers,
                                    j7_db=runtime.paper.get('j7_db'), ledger_db=runtime.paper.get('ledger_db'),
                                    shadow_check=runtime.shadow_refusal, close_review_seat=runtime._seat,
-                                   hold_review_seat=runtime._seat, held_context=runtime.held_context,
-                                   pool_trade_get=market.net().get)
+                                   hold_review_seat=runtime._seat, held_context=runtime.held_context)
                 elif stalk_row:
                     trigger = dict(kind='stalk', stalk_id=stalk_row['id'], network=stalk_row['network'],
                                    mint=stalk_row['mint'], pool=stalk_row['pool'], symbol=stalk_row['symbol'])

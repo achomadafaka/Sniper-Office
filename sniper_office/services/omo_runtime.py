@@ -588,7 +588,7 @@ class Runtime:
         symbol = SYMBOL.sub('', candidate['symbol'])[:30]
         candidate['web'] = self._search(f'{symbol} {network} token {mint}')
 
-    def gather(self, now, *, triggers=()):
+    def gather(self, now, *, triggers=(), pool_trade_get=None):
         seat = self._seat()
         get = market.net().get
         rotation = self.rotation
@@ -625,6 +625,9 @@ class Runtime:
                                    market=dict(state='unknown', reason=why or 'trigger_pair_unavailable'),
                                    snapshot=dict(snap, fetched_at=fetched) if snap else None))
             seen.add(key)
+        # Required pools get a turn before optional discovery uses the same provider.
+        if pool_trade_get is not None:
+            omo_pool_trades.collect(candidates, pool_trade_get, self.clock)
         signals = _copy_signals(self.paper, now)
         solana_slots = max(0, 6 - sum(row['network'] == 'solana' for row in candidates))
         j7_added = 0
@@ -693,6 +696,7 @@ class Runtime:
                           required_priority.get(item[1]['source'], 2) if item[1].get('required_verdict') else 3)
         for index, candidate in schedule:
             network, mint, pool = (candidate[key] for key in ('network', 'mint', 'pool'))
+            tape = (candidate.get('market') or {}).get(omo_pool_trades.FIELD)
             board = dict(state='unknown', reason='reader_unavailable', read_state='unavailable')
             if fomo_reader:
                 required = bool(candidate.get('required_verdict'))
@@ -719,7 +723,10 @@ class Runtime:
             except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                 candidate.setdefault('market', dict(state='unknown', reason='market_read_failed'))
             # Thesis reads are research evidence, independent of pool identity and the rug verdict.
-            candidate.setdefault('market', dict(state='unknown', reason='market_unavailable'))['fomo_theses'] = board
+            market_fields = candidate.setdefault('market', dict(state='unknown', reason='market_unavailable'))
+            market_fields['fomo_theses'] = board
+            if tape is not None:
+                market_fields[omo_pool_trades.FIELD] = tape
             candidate['story_matches'] = _story_matches(self.cfg, candidate, now)
             if not run_shadow and index < self.search_max:
                 self._research(get, candidate)

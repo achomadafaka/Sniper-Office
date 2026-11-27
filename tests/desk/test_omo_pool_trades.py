@@ -153,6 +153,71 @@ def candidate(symbol, mint, required, *, pool=POOL):
                     fomo_theses=dict(state='known', fetched_at=NOW, theses=[dict(author='example', pnl_pct=27)])))
 
 
+def _paced_clock(monkeypatch):
+    now = NOW
+    original = GS.read
+
+    def wait(seconds):
+        nonlocal now
+        now += seconds
+
+    def shared(*args, **kwargs):
+        return original(*args, **dict(kwargs, sleep=wait))
+
+    monkeypatch.setattr(GS, 'read', shared)
+    return lambda: now
+
+
+def test_cycle_waits_for_a_shared_slot_and_passes_delayed_tape_to_the_model(tmp_path, monkeypatch):
+    from sniper_office.services import omo_pipeline as P, omo_runtime as R
+
+    clock = _paced_clock(monkeypatch)
+    monkeypatch.setattr(GS, 'PATH', tmp_path / 'gt.db')
+    chart = URL.removesuffix('/trades') + '/ohlcv/minute'
+    assert GS.get(chart, lambda _: ({'data': []}, None), now=NOW - 1)[1] is None
+    calls, prompts = [], []
+    row = candidate('BASE', MINT, True)
+
+    def fetch(url):
+        calls.append((url, clock()))
+        return dict(data=[trade('after-cycle-start', 2200, -1)]), None
+
+    def reason(_system, package):
+        prompts.append(json.loads(R.bounded_prompt(package)))
+        return dict(text=json.dumps(dict(verdicts=[dict(symbol='BASE', call='pass', reason='fixture')])))
+
+    with sqlite3.connect(':memory:') as conn:
+        cycle = P.cycle(conn, gather=lambda _: dict(candidates=[row]), reason=reason,
+                        place=lambda *a: None, clock=clock, charts=False, pool_trade_get=fetch)
+    assert cycle['state'] == 'completed'
+    assert calls == [(URL, NOW + 2)]
+    tape = cycle['evidence_receipts'][0]['pool_trades_60m']
+    assert tape == prompts[0]['candidates'][0]['market']['pool_trades_60m']
+    assert (tape['state'], tape['trades_n'], tape['fetched_at'], tape['net_whale_usd']) == ('fresh', 1, NOW + 2, 2200.)
+    assert tape['fetched_at'] <= cycle['thinking_at']
+
+
+def test_tape_batch_has_one_wait_budget_even_with_several_required_pools(tmp_path, monkeypatch):
+    from sniper_office.services import omo_pool_trades as T
+
+    clock = _paced_clock(monkeypatch)
+    monkeypatch.setattr(GS, 'PATH', tmp_path / 'gt.db')
+    chart = URL.removesuffix('/trades') + '/ohlcv/minute'
+    assert GS.get(chart, lambda _: (None, 'rate_limited'), now=NOW)[1] == 'rate_limited'
+    rows = [candidate(f'PAIR{n}', MINT, True, pool='0x' + str(n) * 40) for n in range(1, 5)]
+    calls = []
+
+    def fetch(url):
+        calls.append((url, clock()))
+        return dict(data=[trade('a', 2200, 3)]), None
+
+    T.collect(rows, fetch, clock)
+    assert calls == [(URL.replace(POOL, rows[i]['pool']), NOW + 30 + 3 * i) for i in range(2)]
+    tapes = [row['market']['pool_trades_60m'] for row in rows]
+    assert [tape['state'] for tape in tapes] == ['fresh', 'fresh', 'unavailable', 'unavailable']
+    assert [tape['reason'] for tape in tapes] == [None, None, 'rate_limited', 'rate_limited']
+
+
 @pytest.mark.parametrize('bad_deadline', ['bad-allowance', float('inf'), float('-inf')])
 def test_invalid_shared_pace_keeps_optional_tape_out_of_ordinary_order_path(tmp_path, monkeypatch, bad_deadline):
     from sniper_office.services import omo_pipeline as P
@@ -185,15 +250,14 @@ def test_a_failed_pool_read_is_shared_by_exact_pool_aliases(monkeypatch):
     pool = '0x' + 'c' * 40
     rows = [candidate('BASE', MINT, True, pool=pool),
             candidate('QUOTE', QUOTE, True, pool='0x' + 'C' * 40)]
-    times = iter([NOW, NOW + GS.MIN_INTERVAL_S + 1])
     calls = []
 
-    def shared(url, fetch, *, now, path):
+    def shared(url, fetch, *, now, **kwargs):
         calls.append((url, now))
         return None, 'rate_limited', None, False
 
     monkeypatch.setattr(GS, 'read', shared)
-    T.collect(rows, None, lambda: next(times))
+    T.collect(rows, None, lambda: NOW)
     assert calls == [(URL.replace(POOL, pool), NOW)]
     assert [r['market']['pool_trades_60m']['reason'] for r in rows] == ['rate_limited', 'rate_limited']
 

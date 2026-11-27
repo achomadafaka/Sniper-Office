@@ -7,6 +7,7 @@ from ..desk import chains as CH, gt_shared as GS, market
 from ..desk.feed import num
 
 WINDOW_S = 3600
+WAIT_S = 35.   # one shared pacing budget per cycle, including a 30 s provider cooldown
 SOURCE = 'geckoterminal:pool_trades'
 FIELD = 'pool_trades_60m'
 BAD_ROW = 'trades_unreadable'
@@ -99,7 +100,7 @@ def _summarize(rows, mint, now):
                 net_whale_usd=round(whale['buy'] - whale['sell'], 2)), reason
 
 
-def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None):
+def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None, wait_s=0., clock=None):
     """Return one exact-pool tape snapshot under GeckoTerminal's shared pace."""
     unavailable = dict(source=SOURCE, state='unavailable')
     if not CH.valid_chain(network) or (chain := CH.gecko_network(network)) is None:
@@ -110,11 +111,13 @@ def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None):
     pool = pool.lower() if CH.EVM_ADDRESS.fullmatch(pool) else pool
     url = f'https://api.geckoterminal.com/api/v2/networks/{chain}/pools/{quote(pool, safe="")}/trades'
     if per_pool is None or url not in per_pool:
-        snapshot = GS.read(url, get, now=now, path=cache_path)
+        snapshot = GS.read(url, get, now=now, path=cache_path, wait_s=wait_s, clock=clock)
         if per_pool is not None:
             per_pool[url] = snapshot
     else:
         snapshot = per_pool[url]
+    if clock is not None:
+        now = clock()
     doc, reason, fetched_at, cached = snapshot
     rows = doc.get('data') if isinstance(doc, dict) else None
     if not isinstance(rows, list) or fetched_at is None or not 0 <= now - fetched_at:
@@ -133,10 +136,12 @@ def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None):
 def collect(candidates, get, clock):
     """Attach one observation per required pool, including a shared failure if it could not be read."""
     per_pool = {}
+    deadline = clock() + WAIT_S
     for row in candidates:
         if row.get('required_verdict'):
             market_fields = row.get('market')
             if not isinstance(market_fields, dict):
                 market_fields = row['market'] = {}
-            market_fields[FIELD] = read(
-                row['network'], row.get('pool'), row['mint'], clock(), get=get, per_pool=per_pool)
+            now = clock()
+            market_fields[FIELD] = read(row['network'], row.get('pool'), row['mint'], now, get=get,
+                                        per_pool=per_pool, wait_s=max(0., deadline - now), clock=clock)
