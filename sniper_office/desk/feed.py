@@ -62,6 +62,36 @@ def num(v):
     return f if type(v) is not bool and math.isfinite(f) else None
 
 
+RESERVE_GAP_MAX = 0.20   # a DexScreener price further than this from its own pool's reserves is a stale last-trade claim
+
+
+def constant_product(pair):
+    """A pool whose price is quote reserve / base reserve: PumpSwap, any v2 pool, Raydium AMM/CPMM. Concentrated-liquidity
+    (v3/v4, CLMM, DLMM) and bonding-curve pools hold reserves that do not give the price, so they are never corrected."""
+    dex = str(pair.get('dexId') or '').lower()
+    labels = {str(x).lower() for x in (pair.get('labels') or [])}
+    if labels & {'v3', 'v4', 'clmm', 'dlmm', 'dyn', 'dyn2'}:
+        return False
+    return dex == 'pumpswap' or 'v2' in labels or (dex == 'raydium' and bool(labels & {'amm', 'cpmm'}))
+
+
+def reserve_checked_price(pair):
+    """(price_usd, basis, provider_price_usd) for a DexScreener pair. On a constant-product pool whose provider price is
+    more than RESERVE_GAP_MAX from quote/base reserves, the reserves are what the pool would actually pay: price from
+    them (basis 'reserves'). Anything else keeps the provider price (basis 'provider'); None when it is missing."""
+    price, native = num(pair.get('priceUsd')), num(pair.get('priceNative'))
+    if price is None or price <= 0:
+        return None, None, None
+    liquidity = pair.get('liquidity') if isinstance(pair.get('liquidity'), dict) else {}
+    base, quote = num(liquidity.get('base')), num(liquidity.get('quote'))
+    if not (constant_product(pair) and native and native > 0 and base and base > 0 and quote is not None and quote >= 0):
+        return price, 'provider', price
+    implied = quote / base
+    if abs(native / implied - 1) <= RESERVE_GAP_MAX if implied > 0 else False:
+        return price, 'provider', price
+    return implied * (price / native), 'reserves', price
+
+
 # ---- http ---------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 _OPENER = urllib.request.build_opener(_NoRedirect)

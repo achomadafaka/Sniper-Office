@@ -27,7 +27,7 @@ import urllib.request
 from .. import clock as K
 from ..markets.common import _NoRedirect
 from . import chains as CH, cluster_watch as CW, omo as OMO, omo_clip as OC, rugrails as RR, seals as SL, ticks as TK
-from .feed import finite
+from .feed import finite, reserve_checked_price
 from ..ledger_voids import active_orders
 from .ledger_voids import ensure_schema
 
@@ -104,13 +104,13 @@ class Prices:
         pair = max(pairs, key=liq, default=None)
         if pair is None:
             return dict(state='unknown', reason='no_matching_pair')
-        try:
-            price = float(pair.get('priceUsd'))
-        except (TypeError, ValueError):
+        price, basis, claimed = reserve_checked_price(pair)
+        if claimed is None:
             return dict(state='unknown', reason='price_missing')
         if not (math.isfinite(price) and price > 0):
             return dict(state='unknown', reason='price_invalid')
-        return dict(state='known', price_usd=price, liquidity_usd=liq(pair) or None, pair=pair.get('pairAddress'), dex=pair.get('dexId'), source=SOURCE, provider=HOST, fetched_at=at)
+        return dict(state='known', price_usd=price, liquidity_usd=liq(pair) or None, pair=pair.get('pairAddress'), dex=pair.get('dexId'), source=SOURCE, provider=HOST, fetched_at=at,
+                    price_basis=basis, provider_price_usd=claimed)
 
 
 # ---- fill model ---------------------------------------------------------------------------------------------------------------------------------------------------------

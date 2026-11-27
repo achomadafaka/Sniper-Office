@@ -271,7 +271,8 @@ class Recorder:
             for p in (doc or {}).get('pairs') or [] if isinstance(doc, dict) else []:
                 pair = norm(p.get('pairAddress')) if isinstance(p, dict) else None
                 token = m.get(pair)
-                price, liq = F.num(p.get('priceUsd')), F.num((p.get('liquidity') or {}).get('usd'))
+                price, basis, _ = F.reserve_checked_price(p) if isinstance(p, dict) else (None, None, None)
+                liq = F.num((p.get('liquidity') or {}).get('usd'))
                 if token is None or p.get('chainId') != chain or not CH.same_address((p.get('baseToken') or {}).get('address'), token) or not price or price <= 0:
                     continue
                 seen.add(token)
@@ -286,7 +287,7 @@ class Recorder:
                     if self.oc.healthy(chain, token):
                         self.miss[key] = 0
                         continue
-                self.db.execute('INSERT INTO ticks(at,chain,token,pair,price_usd,liquidity_usd,source,changed) VALUES(?,?,?,?,?,?,?,?)', (at, chain, token, pair, price, liq, SOURCE, int(self.last.get(key) != price)))
+                self.db.execute('INSERT INTO ticks(at,chain,token,pair,price_usd,liquidity_usd,source,changed) VALUES(?,?,?,?,?,?,?,?)', (at, chain, token, pair, price, liq, SOURCE + (':reserves' if basis == 'reserves' else ''), int(self.last.get(key) != price)))
                 self.last[key] = price
                 self.miss[key] = 0
                 polled += 1
