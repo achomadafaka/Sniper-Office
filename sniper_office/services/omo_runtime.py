@@ -471,8 +471,29 @@ class Runtime:
         paths = dict.fromkeys(self.paper[key] for key in ('ticks_db', 'j7_db', 'desk_db') if self.paper.get(key))
         omo_misses.sample(conn, paths, now, market.read_pair)
 
-    def shadow_refusal(self, candidate, now):
-        """Check the existing market evidence and source binding without refreshing or issuing a ticket."""
+    def _shadow_prior_orders(self, candidates):
+        """Read one ledger snapshot restricted to this board's candidate mints."""
+        mints = {row['mint'] for row in candidates if row.get('source') in ('j7', 'scanner')
+                 and isinstance(row.get('mint'), str)}
+        if not mints:
+            return set()
+        path = self.paper.get('ledger_db')
+        if not path:
+            return None
+        values = ','.join('(?,?)' for _ in mints)
+        params = [value for mint in mints for value in (mint, bool(CH.EVM_ADDRESS.fullmatch(mint)))]
+        try:
+            with closing(P.ro(path)) as conn:
+                # Mirror paper_order's book-and-mint fence, including historical and voided orders.
+                return {row[0] for row in conn.execute(f'''WITH board(mint,evm) AS (VALUES {values})
+                    SELECT board.mint FROM board WHERE EXISTS (
+                        SELECT 1 FROM orders WHERE book_id=? AND (orders.mint=board.mint
+                            OR (board.evm AND orders.mint=board.mint COLLATE NOCASE)))''', (*params, BOOK))}
+        except (OSError, sqlite3.Error, TypeError, ValueError):
+            return None
+
+    def shadow_refusal(self, candidate, now, *, prior_orders=None):
+        """Check market evidence, source binding and prior entries without issuing a ticket."""
         source = candidate.get('source')
         if source not in ('j7', 'scanner'):
             return 'source_without_ticket'
@@ -492,6 +513,12 @@ class Runtime:
             if not rule['pass']:
                 prefix = 'omo_gate_unknown:' if rule['detail'] == 'unknown' else 'omo_gate:'
                 return prefix + rule['id']
+        if prior_orders is None:
+            prior_orders = self._shadow_prior_orders([candidate])
+        if prior_orders is None:
+            return 'shadow_ledger_unreadable'
+        if mint in prior_orders:
+            return 'coin_already_ordered'
         try:
             if source == 'j7':
                 from ..desk.candidate_tickets import TicketWriter
@@ -513,9 +540,12 @@ class Runtime:
 
     def shadow_selection(self, candidates, now):
         excluded = {}
+        prior_orders = self._shadow_prior_orders(candidates)
+        if prior_orders is None:
+            return dict(state='unavailable', reason='shadow_ledger_unreadable', excluded=excluded)
         for row in candidates:
             try:
-                reason = self.shadow_refusal(row, now)
+                reason = self.shadow_refusal(row, now, prior_orders=prior_orders)
             except (ValueError, TypeError, OverflowError):
                 reason = 'market_inputs_invalid'
             if reason is None:
