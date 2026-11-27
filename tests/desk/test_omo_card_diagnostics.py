@@ -75,6 +75,8 @@ const cycle = {verdicts: [
   {network: 'solana', mint: 'SOL', status: 'buying', symbol: 'MISSING'},
   {network: 'solana', mint: 'WATCH', status: 'stalking', symbol: 'WATCH'},
   {order_id: 'held', status: 'hold', symbol: 'HELD'},
+  {order_id: 'unreviewed', status: 'ungraded', symbol: 'UNREVIEWED', reason: 'model_omitted_position_review'},
+  {status: 'ungraded', symbol: 'UNGRADED', reason: 'model_omitted_verdict'},
   {order_id: 'first', status: 'sell', symbol: 'SAME'},
   {order_id: 'second', status: 'sell', symbol: 'SAME'},
 ], orders: [
@@ -84,11 +86,14 @@ const cycle = {verdicts: [
   {order_id: 'second', exit: {state: 'refused', reason: 'position_changed'}},
   {order_id: 'first', exit: {state: 'queued'}},
 ]}};
-console.log(JSON.stringify([cycle.verdicts.map(v => cycleVerdictLabel(v, cycle.orders, cycle.held_reviews)), pipelineFigureRow(cycle).actions]));
+const reasons = typeof cycleVerdictReason === 'function' ? cycle.verdicts.map(cycleVerdictReason) : [];
+console.log(JSON.stringify([cycle.verdicts.map(v => cycleVerdictLabel(v, cycle.orders, cycle.held_reviews)), pipelineFigureRow(cycle).actions, reasons]));
 """
-    labels, actions = json.loads(subprocess.check_output(['node', '-e', js], text=True))
+    labels, actions, reasons = json.loads(subprocess.check_output(['node', '-e', js], text=True))
     assert labels == ['Buying → refused: sell test unknown', 'Buying → queued', 'Buying → no order recorded', 'Stalking',
-                      'Hold', 'Sell → exit queued', 'Sell → exit refused: position changed']
+                      'Hold', 'Position review unavailable', 'Verdict unavailable', 'Sell → exit queued',
+                      'Sell → exit refused: position changed']
+    assert reasons[5:7] == ['No valid hold or sell review returned.', 'model_omitted_verdict']
     assert '1 buying → refused: sell test unknown' in actions[-1]
     assert '1 buying → queued' in actions[-1] and '1 buying → no order recorded' in actions[-1]
     assert '1 hold' in actions[-1] and '1 sell → exit queued' in actions[-1] and '1 sell → exit refused' in actions[-1]

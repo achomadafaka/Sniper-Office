@@ -150,11 +150,11 @@ def _empty_thesis_board(facts):
 def _finish_prompt(payload, package, encode, cap, dropped):
     if positions := package.get(omo_hold_reviews.INPUT_FIELD):
         # The entire book must fit. Keep the existing payload unchanged when it does not.
-        payload[omo_hold_reviews.INPUT_FIELD] = positions
-        if len(encode(payload).encode()) > cap:
-            del payload[omo_hold_reviews.INPUT_FIELD]
-            if dropped is not None:
-                dropped.append(omo_hold_reviews.INPUT_FIELD)
+        ordered = {omo_hold_reviews.INPUT_FIELD: positions, **payload}
+        if len(encode(ordered).encode()) <= cap:
+            payload = ordered
+        elif dropped is not None:
+            dropped.append(omo_hold_reviews.INPUT_FIELD)
     baseline = _attach_dossiers(_attach_summary(payload, package.get('self_summary')),
                                 package.get('coin_dossiers'), encode, dropped)
     tape_key = omo_pool_trades.FIELD

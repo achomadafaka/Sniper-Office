@@ -99,7 +99,9 @@ def test_held_mint_is_hold_or_sell_never_pass_or_buy(tmp_path, monkeypatch):
     calls = []
 
     def model(_, package):
-        calls.append(json.loads(bounded_prompt(package))['held_positions'])
+        prompt = json.loads(bounded_prompt(package))
+        assert next(iter(prompt)) == 'held_positions'
+        calls.append(prompt['held_positions'])
         return dict(text=json.dumps(dict(verdicts=[dict(symbol='HELD', call='buying', reason='add'), VERDICT],
                                          position_reviews=[position_answer(closer='unknown'),
                                                            position_answer('off-board', 'sell', 'unknown')])))
@@ -267,6 +269,7 @@ def test_stalk_uses_existing_model_wake_for_off_board_holdings(tmp_path, monkeyp
     with closing(sqlite3.connect(':memory:')) as journal:
         report = run_cycle(journal, runtime, model, candidates=(CANDIDATE,), stalk=True)
     assert len(calls) == 1 and calls[0]['held_positions'][0]['order_id'] == 'held'
+    assert next(iter(calls[0])) == 'held_positions'
     assert [row['status'] for row in report['verdicts']] == ['pass', 'hold'] and exit_rows(runtime) == []
 
 
