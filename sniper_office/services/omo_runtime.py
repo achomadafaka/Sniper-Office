@@ -18,7 +18,7 @@ from ..desk import chains as CH, copydesk, market, paper as P, watch
 from ..ledger_voids import active_orders
 from ..markets import common as C
 from ..supervisor import run_child
-from . import omo_misses, omo_screen, omo_summary
+from . import omo_events, omo_misses, omo_screen, omo_summary
 from .omo_pipeline import BOOK, MODEL
 
 SYMBOL = re.compile(r'[^\w$.-]', re.UNICODE)
@@ -444,6 +444,8 @@ class Runtime:
         candidates = []
         seen = set()
         for trigger in triggers:
+            if omo_events.j7_expired(trigger, now):
+                continue
             network, mint = trigger.get('network'), trigger.get('mint')
             if not CH.valid_chain(network) or not CH.valid_address(mint):
                 continue

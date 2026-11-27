@@ -285,6 +285,9 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
 def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, charts=True, j7_db=None, ledger_db=None):
     now = clock()
     conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_dossiers.SCHEMA)
+    triggers, expired = omo_events.reviewable(conn, triggers, now)
+    if expired and not triggers:
+        return None
     omo_dossiers.sync(conn, now)
     history = [json.loads(row[0]) for row in conn.execute('SELECT payload FROM cycles ORDER BY id DESC LIMIT 30')]
     memory = [dict(topic=topic, note=note) for topic, note in conn.execute(
@@ -333,6 +336,20 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
                                                      trader_flow(j7_db, candidates, doc['thinking_at']), chart_receipts)
         for row, receipt in zip(candidates, doc['evidence_receipts']):
             row.setdefault('market', {})['thesis_facts'] = receipt['thesis_facts']
+        if any(trigger.get('kind') == 'j7' for trigger in triggers):
+            triggers, expired_now = omo_events.reviewable(conn, triggers, clock())
+            expired += expired_now
+        if expired:
+            doc['expired_j7_triggers'] = expired
+            doc['triggers'] = list(triggers)
+            package['triggers'] = list(triggers)
+            if not triggers:
+                doc.update(state='completed', reason=omo_events.EXPIRED, completed_at=clock())
+                _save(conn, doc)
+                return doc
+            expired_keys = set(expired)
+            candidates = package['candidates'] = [row for row in candidates if not (
+                row.get('source') == 'j7' and row.get('required_verdict') and row.get('signal_id') in expired_keys)]
         _save(conn, doc)
         if failure := _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             doc.update(state='unknown', reason=failure)

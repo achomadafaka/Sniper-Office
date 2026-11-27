@@ -1,6 +1,7 @@
 """Durable input detection for the paper Omo reasoning cycle."""
 from contextlib import closing
 import json
+import math
 import sqlite3
 from urllib.parse import quote
 
@@ -19,6 +20,34 @@ CREATE INDEX IF NOT EXISTS omo_events_pending ON omo_events(status,seen_at);
 '''
 DEX_SOURCES = {'latest_boosts': '/token-boosts/latest/v1', 'latest_profiles': '/token-profiles/latest/v1'}
 EVENT_BATCH = 12  # Keep every claimed identity within the model package.
+EXPIRED = 'expired_before_review'
+
+
+def _j7_window(payload, now):
+    until = payload.get('watch_until')
+    if type(until) not in (int, float) or not math.isfinite(until):
+        return 'watch_until_unknown'
+    return EXPIRED if until <= now else None
+
+
+def j7_expired(trigger, now):
+    return trigger.get('kind') == 'j7' and _j7_window(trigger, now) == EXPIRED
+
+
+def reviewable(conn, triggers, now):
+    """Keep the trigger receipt but prevent an expired J7 signal from forcing a model review."""
+    kept, expired = [], []
+    for trigger in triggers:
+        key = trigger.get('event_key')
+        if key and j7_expired(trigger, now):
+            expired.append(key)
+        else:
+            kept.append(trigger)
+    if expired:
+        with conn:
+            conn.executemany("UPDATE omo_events SET status=? WHERE kind='j7' AND event_key=? AND status IN ('pending','done')",
+                             [(EXPIRED, key) for key in expired])
+    return kept, expired
 
 
 class Queue:
@@ -38,6 +67,10 @@ class Queue:
                           (kind, key, now, json.dumps(payload), status))
 
     def due(self, now, heartbeat):
+        with self.conn:
+            for key, payload in self.conn.execute("SELECT event_key,payload FROM omo_events WHERE kind='j7' AND status='pending'").fetchall():
+                if state := _j7_window(json.loads(payload), now):
+                    self.conn.execute("UPDATE omo_events SET status=? WHERE kind='j7' AND event_key=?", (state, key))
         rows = self.conn.execute('''SELECT kind,event_key,seen_at,payload FROM omo_events
                                   WHERE status='pending' ORDER BY seen_at,rowid LIMIT ?''', (EVENT_BATCH,)).fetchall()
         last = self._state('last_cycle')
@@ -61,7 +94,13 @@ class Queue:
                     events = read(source, cut, now)
                 with self.conn:
                     for event_key, payload in events:
-                        self._insert(key, event_key, payload, now, 'pending')
+                        state = _j7_window(payload, now) if key == 'j7' else None
+                        self._insert(key, event_key, payload, now, state or 'pending')
+                        if key == 'j7' and payload.get('watch_until') is not None:
+                            self.conn.execute("""UPDATE omo_events SET payload=json_set(payload,'$.watch_until',?),status=?
+                                                  WHERE kind='j7' AND event_key=? AND status='pending'
+                                                    AND json_type(payload,'$.watch_until') IS NULL""",
+                                              (payload['watch_until'], state or 'pending', event_key))
             except (OSError, sqlite3.Error):
                 # An unavailable source does not mark anything seen.
                 continue
@@ -121,14 +160,15 @@ def _dex_key(network, mint):
 
 
 def _buys(conn, cut, now):
-    rows = conn.execute("""SELECT s.signal_id,s.chain,s.token,s.symbol,s.recv_at
+    rows = conn.execute("""SELECT s.signal_id,s.chain,s.token,s.symbol,s.recv_at,s.watch_until
                             FROM j7_signals s JOIN desk_tickets t ON t.ticket_id=s.ticket_id
                             WHERE s.side='buy' AND s.recv_at BETWEEN ? AND ?
                               AND t.stage='hard_filter' AND t.verdict='PASS'
                               AND json_extract(CASE WHEN json_valid(t.inputs_json) THEN t.inputs_json END,
                                                '$.evidence.trader.tier') IN ('armed','watch')
                             ORDER BY s.recv_at LIMIT 1000""", (cut, now)).fetchall()
-    return [(sid, dict(network=chain, mint=mint, symbol=symbol, at=at)) for sid, chain, mint, symbol, at in rows]
+    return [(sid, dict(network=chain, mint=mint, symbol=symbol, at=at, watch_until=until))
+            for sid, chain, mint, symbol, at, until in rows]
 
 
 def _stories(conn, cut, now):
@@ -172,6 +212,9 @@ def requeue_aborted(conn, now):
                                           AND json_extract(t.value,'$.event_key')=? LIMIT 1""",
                                      (cycle_id, kind, key)).fetchone()
                 if newer:
+                    continue
+                if kind == 'j7' and _j7_window(trigger, now) == EXPIRED:
+                    conn.execute("UPDATE omo_events SET status=? WHERE kind='j7' AND event_key=? AND status='done'", (EXPIRED, key))
                     continue
                 payload = {k: v for k, v in trigger.items() if k not in ('kind', 'event_key', 'seen_at')}
                 restored += conn.execute("""INSERT INTO omo_events VALUES(?,?,?,?,'pending')
