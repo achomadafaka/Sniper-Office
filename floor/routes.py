@@ -738,8 +738,8 @@ def routes(cfg, dbs):
         except (ValueError, TypeError, IndexError):
             return dict(state='unknown', reason='tf_invalid')
         if not pid.startswith('pos_'):
-            from sniper_office.desk import position_series as DPS
-            return DPS.coin(ledgers, pid, now=now, tf=tf)
+            from sniper_office.desk import position_series as DPS, provider_candles as DPC
+            return DPS.coin(ledgers, pid, now=now, tf=tf, provider=DPC.pool_candles)
         from sniper_office.markets import books as MB, common as MC, position_series as PS
         led_path, feed_path = dbs.get('markets_ledger'), dbs.get('markets')
         if not (led_path and Path(led_path).is_file()):

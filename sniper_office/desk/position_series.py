@@ -8,12 +8,14 @@ import sqlite3
 
 from sniper_office.markets.position_series import TIMEFRAMES, candles, downsample
 from ..ledger_voids import void_fields
+from . import provider_candles as PC
 from .seals import readonly as _ro
 
 MAX_SOURCE_ROWS = 50000
 
 
-def coin(ledgers, order_id, *, now, points=300, tf=300):
+def coin(ledgers, order_id, *, now, points=300, tf=300, provider=None):
+    """provider(network, pool, mint, tf, now) -> (candles, reason) adds the exact pool's candles before and after the fill."""
     if tf not in TIMEFRAMES:
         return dict(state='unknown', reason='tf_invalid', timeframes=list(TIMEFRAMES))
     for path in ledgers:
@@ -54,6 +56,21 @@ def coin(ledgers, order_id, *, now, points=300, tf=300):
         else:
             pnl = dict(usd=None, pct=None, basis='unpriced')
         last = priced[-1] if priced else None
+        mark_candles = candles([(m['at'], m['price_usd']) for m in priced], tf)
+        series, source = mark_candles, 'filler_marks (about every 15 s, from the fill)'
+        pre_entry = dict(state='unavailable', reason='no_stored_price_before_the_fill')
+        start = float(o['filled_at']) if o['filled_at'] else None
+        if provider is not None and o['pool'] and o['mint']:
+            got, why = provider(o['network_id'] or 'solana', o['pool'], o['mint'], tf, now)
+            if got:
+                series = PC.merge(got, mark_candles, tf)[-300:]
+                source = 'geckoterminal exact-pool OHLCV (closed periods) + filler marks for the open period'
+                first = series[0]['t']
+                if start is not None and first < start:
+                    pre_entry = dict(state='known', source='geckoterminal', since=first)
+                    start = float(first)
+            else:
+                pre_entry = dict(state='unavailable', reason='provider:' + str(why))
         return dict(state='known' if priced else 'partial', kind='paper', id=order_id, book_id=o['book_id'], network_id=o['network_id'], mint=o['mint'], pool=o['pool'], side='long',
                     status='voided' if void else o['state'], points=downsample([(m['at'], m['price_usd']) for m in priced], points), points_source='filler_marks',
                     levels=dict(entry=entry, stop=at_pct(levels_pct['stop']), target=at_pct(levels_pct['target']), catastrophe=at_pct(levels_pct['catastrophe']), liquidation=None),
@@ -62,8 +79,8 @@ def coin(ledgers, order_id, *, now, points=300, tf=300):
                                            last_unpriced_at=float(unpriced[-1]['at']) if unpriced and unpriced[-1]['at'] > last['at'] else None,
                                            last_unpriced_reason=unpriced[-1]['reason'] if unpriced and unpriced[-1]['at'] > last['at'] else None) if last else None,
                     pnl=pnl, held_s=round(until - o['filled_at']) if o['filled_at'] else None, as_of=now, max_hold_s=pol.get('max_hold_s'),
-                    tf_s=tf, timeframes=list(TIMEFRAMES), candles=candles([(m['at'], m['price_usd']) for m in priced], tf), candles_source='filler_marks (about every 15 s, from the fill)',
-                    pre_entry=dict(state='unavailable', reason='no_stored_price_before_the_fill'),
-                    window=dict(start=float(o['filled_at']) if o['filled_at'] else None, end=float(until), entry=float(o['filled_at']) if o['filled_at'] else None),
+                    tf_s=tf, timeframes=list(TIMEFRAMES), candles=series, candles_source=source,
+                    pre_entry=pre_entry,
+                    window=dict(start=start, end=float(until), entry=float(o['filled_at']) if o['filled_at'] else None),
                     **void)
     return dict(state='unknown', reason='order_not_found' if ledgers else 'no_paper_ledger')
