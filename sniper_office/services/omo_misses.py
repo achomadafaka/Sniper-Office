@@ -10,6 +10,7 @@ from ..desk import chains as CH
 from ..markets import common as C
 
 HORIZONS = {'15m': 900, '1h': 3600, '4h': 14400}
+THESIS_HORIZONS = {15: '15m', 60: '1h', 240: '4h', 1440: '24h'}
 WINDOW = 120
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS omo_review_state(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
@@ -24,7 +25,10 @@ CREATE INDEX IF NOT EXISTS omo_reviews_at ON omo_reviews(at);
 
 
 def _finite_positive(price):
-    return type(price) in (int, float) and math.isfinite(price) and price > 0
+    try:
+        return type(price) in (int, float) and math.isfinite(price) and price > 0
+    except OverflowError:
+        return False
 
 
 def _mark(due, *, price=None, at=None, source=None, reason=None):
@@ -43,9 +47,15 @@ def _reviews(cycle):
     for row in cycle.get('candidates_preview', []) + cycle.get('triggers', []):
         candidates.setdefault(_identity(row), row)
     orders = {_identity(row): row for row in cycle.get('orders', [])}
+    predictions = {}
     review = {}
     for row in cycle.get('verdicts', []):
         key = _identity(row)
+        thesis = row.get('my_thesis')
+        if isinstance(thesis, dict) and thesis.get('state') == 'valid' and not row.get('thesis_inherited'):
+            horizon = thesis.get('horizon_min')
+            if type(horizon) is int and horizon in THESIS_HORIZONS:
+                predictions[key] = horizon
         if row.get('status') == 'pass':
             review[key] = (row, 'pass', row.get('reason') or 'model_pass')
         elif row.get('status') in ('buying', 'stalking'):
@@ -75,10 +85,12 @@ def _reviews(cycle):
         if (pool and CH.same_address(pool, obs.get('pool')) and type(observed) in (int, float)
                 and 0 <= at - observed <= WINDOW and _finite_positive(price)):
             baseline = _mark(at, price=price, at=observed, source='cycle_market')
+        keep = {key: _mark(at + delay) for key, delay in HORIZONS.items() if decision != 'dossier' or key != '4h'}
+        if pool and (horizon := predictions.get(key)):
+            keep.setdefault(THESIS_HORIZONS[horizon], _mark(at + horizon * 60))
         yield dict(cycle_id=cycle['id'], network=network, mint=mint, pool=pool,
                    symbol=row.get('symbol') or obs.get('symbol'), at=at, decision=decision, reason=reason,
-                   baseline=baseline, marks={key: _mark(at + delay) for key, delay in HORIZONS.items()
-                                             if decision != 'dossier' or key != '4h'}, missed=False)
+                   baseline=baseline, marks=keep, missed=False)
 
 
 def sync(conn, now):
@@ -137,7 +149,9 @@ def _observe(dbs, row, mark, now, fetch, *, baseline=False):
     result = _mark(due, price=price, at=at, source=source)
     base = row['baseline'].get('price_usd')
     if not baseline and _finite_positive(base):
-        result['return_pct'] = (price / base - 1) * 100
+        change = (price / base - 1) * 100
+        if math.isfinite(change):
+            result['return_pct'] = change
     return result
 
 
@@ -170,7 +184,8 @@ def sample(conn, paths, now, fetch):
             for label, mark in row['marks'].items():
                 if mark['state'] == 'pending' and mark['due_at'] <= now:
                     row['marks'][label] = _observe(dbs, row, mark, now, read_pair)
-            returns = [mark['return_pct'] for mark in row['marks'].values() if mark['return_pct'] is not None]
+            returns = [mark['return_pct'] for key, mark in row['marks'].items()
+                       if key in HORIZONS and mark['return_pct'] is not None]
             row['missed'] = row['decision'] != 'dossier' and any(value > 50 for value in returns)
             pending = [max(mark['due_at'], now + 30) for mark in (row['baseline'], *row['marks'].values())
                        if mark['state'] == 'pending']
@@ -188,7 +203,7 @@ def memories(conn, now):
     for (raw,) in rows:
         row = json.loads(raw)
         returns = ', '.join(f'{key} {mark["return_pct"]:+.1f}%' for key, mark in row['marks'].items()
-                            if mark['return_pct'] is not None)
+                            if key in HORIZONS and mark['return_pct'] is not None)
         notes.append(dict(topic=f'miss:{row["network"]}:{row["mint"]}',
                           note=f'Cycle {row["cycle_id"]}: {row["symbol"] or row["mint"]} {row["decision"]} ({row["reason"]}). Observed {returns}.'[:400]))
     return notes

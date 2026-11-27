@@ -15,7 +15,7 @@ import re
 import sqlite3
 import time
 
-from ..desk import fomo_reader as FR
+from ..desk import chains as CH, fomo_reader as FR
 from .omo_prompt import CLOSE_REVIEWS, DECISION_SHADOW, SYSTEM
 from . import omo_chart, omo_close_reviews, omo_dossiers, omo_events, omo_misses, omo_stalks, omo_summary, omo_theses
 
@@ -82,8 +82,8 @@ def _reject_constant(_):
     raise ValueError('non_finite_json')
 
 
-def _model_json(text):
-    """Quarantine non-finite constants only in the two optional reply fields."""
+def _model_json(text, *, stalk=False):
+    """Keep malformed optional fields local and let thesis validation reject bad numbers."""
     try:
         return json.loads(text, parse_constant=_reject_constant)
     except ValueError as exc:
@@ -104,31 +104,78 @@ def _model_json(text):
         if not isinstance(doc, dict):
             raise
         # Inspect overwritten keys too. Strict decoding would reject their constants.
-        pending = list(original_pairs[id(doc)])
+        pending = [((), None, None, doc)]
         invalid = set()
         while pending:
-            field, value = pending.pop()
+            path, parent, key, value = pending.pop()
             if value is marker:
-                if field not in ('decision_shadow', 'close_reviews'):
+                if path[0] in ('decision_shadow', 'close_reviews'):
+                    invalid.add(path[0])
+                elif (path[-2:-1] == ('my_thesis',)
+                      and key in ('horizon_min', 'target_price_usd', 'target_mcap_usd', 'stop_price_usd')
+                      and ((len(path) == 4 and path[0] == 'verdicts' and type(path[1]) is int)
+                           or (stalk and path[:-2] in ((), ('verdict',))))):
+                    parent[key] = math.nan
+                else:
                     raise
-                invalid.add(field)
             elif isinstance(value, dict):
-                pending.extend((field, child) for _, child in original_pairs[id(value)])
+                pending.extend((path + (key,), value, key, child) for key, child in original_pairs[id(value)])
             elif isinstance(value, list):
-                pending.extend((field, child) for child in value)
+                pending.extend((path + (index,), value, index, child) for index, child in enumerate(value))
         for field in invalid:
             doc[field] = False  # Existing field validators report it as invalid, not absent.
         return doc
 
 
-def _thesis_fields(row):
+def validate_prediction(thesis, *, entry_price=None, entry_mcap=None):
+    """Normalize a forecast against the supplied exact entry evidence."""
+    if not isinstance(thesis, dict):
+        return dict(state='invalid', reason='thesis_not_object')
+
+    def usd(field, source):
+        value = source.get(field)
+        return value if omo_misses._finite_positive(value) else None
+
+    entry_price = entry_price if omo_misses._finite_positive(entry_price) else None
+    entry_mcap = entry_mcap if omo_misses._finite_positive(entry_mcap) else None
+    price, cap, stop = (usd(field, thesis) for field in ('target_price_usd', 'target_mcap_usd', 'stop_price_usd'))
+    horizon = thesis.get('horizon_min')
+    horizon = horizon if type(horizon) is int and horizon in omo_misses.THESIS_HORIZONS else None
+    claim, basis = _text(thesis.get('claim'), 240), _text(thesis.get('target_basis'), 160)
+    invalid = (
+        ('claim_missing', not claim),
+        ('invalid_horizon', horizon is None),
+        ('invalid_target_price', thesis.get('target_price_usd') is not None and price is None),
+        ('invalid_target_mcap', thesis.get('target_mcap_usd') is not None and cap is None),
+        ('target_missing', price is None and cap is None),
+        ('target_basis_missing', not basis),
+        ('invalid_stop_price', stop is None),
+        ('entry_price_unavailable', entry_price is None),
+        ('entry_mcap_unavailable', cap is not None and entry_mcap is None),
+        ('target_price_not_above_entry', price is not None and entry_price is not None and price <= entry_price),
+        ('target_mcap_not_above_entry', cap is not None and entry_mcap is not None and cap <= entry_mcap),
+        ('stop_price_not_below_entry', stop is not None and entry_price is not None and stop >= entry_price),
+    )
+    reason = next((name for name, failed in invalid if failed), None)
+    return dict(claim=claim, catalyst=_text(thesis.get('catalyst'), 160), horizon_min=horizon,
+                proves_wrong=_text(thesis.get('proves_wrong'), 160), target_price_usd=price, target_mcap_usd=cap,
+                target_basis=basis, stop_price_usd=stop, entry_price_usd=entry_price, entry_mcap_usd=entry_mcap,
+                state='invalid' if reason else 'valid', reason=reason)
+
+
+def _thesis_fields(row, candidate, thinking_at):
     fields = {}
-    thesis = row.get('my_thesis')
-    if isinstance(thesis, dict) and (claim := _text(thesis.get('claim'), 240)):
-        horizon = thesis.get('horizon_min')
-        fields['my_thesis'] = dict(claim=claim, catalyst=_text(thesis.get('catalyst'), 160),
-                                   horizon_min=horizon if type(horizon) is int and 1 <= horizon <= 1440 else None,
-                                   proves_wrong=_text(thesis.get('proves_wrong'), 160))
+    if 'my_thesis' in row:
+        market = candidate.get('market')
+        market = market if isinstance(market, dict) else {}
+        observed = market.get('market_fetched_at')
+        exact = (CH.valid_address(candidate.get('pool')) and CH.same_address(market.get('pool'), candidate['pool'])
+                 and market.get('state') == 'observed')
+        timely = thinking_at is None or (omo_misses._finite_positive(observed)
+                                         and 0 <= thinking_at - observed <= omo_misses.WINDOW)
+        seen = market if exact and timely else {}
+        fields['my_thesis'] = validate_prediction(row['my_thesis'], entry_price=seen.get('price_usd'),
+                                                  entry_mcap=seen.get('market_cap_usd'))
     if isinstance(row.get('thesis_checks'), list):
         checks = []
         for check in _rows(row, 'thesis_checks', 4):
@@ -145,14 +192,14 @@ def _thesis_fields(row):
     return fields
 
 
-def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=()):
+def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=(), thinking_at=None):
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError('empty_model_text')
     if len(raw) > 60_000:
         raise ValueError('model_text_too_large')
     text = raw.strip().removeprefix('\ufeff').strip()
     fenced = JSON_FENCE.fullmatch(text)
-    doc = _model_json(fenced[1] if fenced else text)
+    doc = _model_json(fenced[1] if fenced else text, stalk=stalk)
     if not isinstance(doc, dict):
         raise ValueError('model_json_not_object')
     single = stalk and len(candidates) == 1
@@ -189,7 +236,7 @@ def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=()):
                              reason=reason, entry=_text(row.get('entry')),
                              invalidation=_text(row.get('invalidation')), model=MODEL,
                              required_verdict=bool(candidate.get('required_verdict')),
-                             **_thesis_fields(row),
+                             **_thesis_fields(row, candidate, thinking_at),
                              **({'trigger': trigger, 'cancel': omo_stalks.valid_trigger(row.get('cancel'))}
                                 if trigger else {})))
     if single and not verdicts:
@@ -268,7 +315,8 @@ def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             dropped = usage.get('prompt_dropped_fields') if isinstance(usage, dict) else None
             dropped = dropped if isinstance(dropped, list) else []
             shown = requested and 'decision_shadow' not in dropped
-            parsed = _parse(raw, candidates, stalk=stalk, shadow_symbol=requested['symbol'] if shown else None,
+            parsed = _parse(raw, candidates, stalk=stalk, thinking_at=doc.get('thinking_at'),
+                            shadow_symbol=requested['symbol'] if shown else None,
                             review_ids=review_ids if omo_close_reviews.INPUT_FIELD not in dropped else ())
             if requested:
                 doc['decision_shadow'].update(parsed.pop('decision_shadow', None) or
@@ -494,6 +542,15 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
             _prepare_shadow(doc, package, candidates, shadow_check, clock, shadow_kinds)
         _save(conn, doc)
         failure, review_answers = _reason_with_retry(conn, doc, reason, system, package, candidates, stalk)
+        if stalk and any(trigger.get('host_trigger') for trigger in triggers):
+            prior = (package.get('follow_up') or {}).get('prior_verdict') or {}
+            for verdict in doc['verdicts']:
+                verdict['thesis_inherited'] = True
+                if (isinstance(prior, dict) and isinstance(prior.get('my_thesis'), dict)
+                        and prior.get('network') == verdict['network']
+                        and CH.same_address(prior.get('mint'), verdict['mint'])
+                        and CH.same_address(prior.get('pool'), verdict['pool'])):
+                    verdict['my_thesis'] = prior['my_thesis']
         if review_facts:
             if review_answers is not None:
                 doc['close_reviews'].update(omo_close_reviews.record(review_seat, review_facts, review_answers))
@@ -556,7 +613,8 @@ def host_trigger_buy(stalk, observed):
     verdict = dict(call='buying', reason=f"host trigger {trigger['kind']} {trigger['value']:g} fired (observed {observed})",
                    checks=[f"exact-pool read: {trigger['kind']} observed {observed}"],
                    entry=stalk.get('entry'), invalidation=stalk.get('invalidation'),
-                   **_thesis_fields(stalk.get('prior_verdict') or {}))
+                   **{key: value for key, value in (stalk.get('prior_verdict') or {}).items()
+                      if key in ('my_thesis', 'thesis_checks')})
     return lambda system, package: dict(text=json.dumps(dict(verdict=verdict)), cost_usd=0., model_usage=None)
 
 

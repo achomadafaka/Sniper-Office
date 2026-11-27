@@ -6,7 +6,7 @@ import sqlite3
 
 from ..desk import chains as CH
 from ..markets import common as C
-from .omo_misses import _finite_positive as _positive
+from .omo_misses import THESIS_HORIZONS, _finite_positive as _positive
 
 RETENTION = 90 * 86400
 KEEP = 5
@@ -57,7 +57,7 @@ def _store(conn, cycle):
         if not identity:
             continue
         entry = {key: verdict.get(key) for key in ('status', 'reason', 'entry', 'invalidation', 'pool')}
-        entry.update({key: verdict[key] for key in ('my_thesis', 'thesis_checks') if key in verdict})
+        entry.update({key: verdict[key] for key in ('my_thesis', 'thesis_checks', 'thesis_inherited') if key in verdict})
         evidence = observations.get(identity, {})
         entry.update(at=cycle.get('completed_at') or cycle['at'], cycle_id=cycle['id'],
                      market={key: evidence[key] for key in ('price_at', 'price_usd', 'flow') if key in evidence})
@@ -107,9 +107,19 @@ def _later(entry, current, pool, now):
     return None
 
 
+def _selected_horizon(entry):
+    thesis = entry.get('my_thesis') or {}
+    horizon = thesis.get('horizon_min')
+    if thesis.get('state') == 'valid' and not entry.get('thesis_inherited') and type(horizon) is int:
+        return THESIS_HORIZONS.get(horizon)
+
+
 def _price_outcome(entry, review, now):
     marks = {}
-    for label, key, delay in (('15m', '15m', 900), ('60m', '1h', 3600)):
+    horizons = [('15m', '15m', 900), ('60m', '1h', 3600)]
+    if (selected := _selected_horizon(entry)) in ('4h', '24h'):
+        horizons.append((selected, selected, entry['my_thesis']['horizon_min'] * 60))
+    for label, key, delay in horizons:
         mark = (review or {}).get('marks', {}).get(key, {})
         at = mark.get('at')
         value = mark.get('return_pct')
@@ -124,17 +134,43 @@ def _price_outcome(entry, review, now):
     return marks
 
 
-def _thesis_grade(thesis, outcome):
+def _thesis_grade(entry, outcome, review, now):
     """Grade observable price and gate evidence. Neither identifies the cause of a move."""
+    thesis = entry['my_thesis']
     horizon = thesis.get('horizon_min')
     marks = {}
     for key, mark in outcome['price_change_pct'].items():
         change = mark['return_pct']
         direction = None if change is None else 'up' if change > 0 else 'down' if change < 0 else 'flat'
         marks[key] = dict(mark, direction=direction)
-    horizon_mark = {15: '15m', 60: '60m'}.get(horizon)
-    return dict(horizon_min=horizon, horizon_mark=horizon_mark, marks=marks, gate=outcome.get('order'),
-                reason=None if horizon_mark else 'no_exact_horizon_mark', causal_claim='not_assessed')
+    horizon_mark = {15: '15m', 60: '60m'}.get(horizon) if type(horizon) is int else None
+    selected = _selected_horizon(entry)
+    if selected in ('4h', '24h'):
+        horizon_mark = selected
+    if entry.get('thesis_inherited'):
+        horizon_mark = None
+    grade = dict(horizon_min=horizon, horizon_mark=horizon_mark, marks=marks, gate=outcome.get('order'),
+                 reason=None if horizon_mark else 'no_exact_horizon_mark', causal_claim='not_assessed')
+    if entry.get('thesis_inherited'):
+        grade.update(reason='no_new_forecast', prediction=dict(state='inherited', reason='no_new_forecast'))
+    elif thesis.get('state') == 'invalid':
+        grade['prediction'] = dict(state='invalid', reason=thesis.get('reason'))
+    elif selected:
+        mark = (review or {}).get('marks', {}).get(selected, {})
+        at = mark.get('at')
+        price = mark.get('price_usd') if at is not None and at <= now else None
+        if _positive(price) and _positive(entry_price := thesis.get('entry_price_usd')):
+            target, stop = thesis.get('target_price_usd'), thesis.get('stop_price_usd')
+            change = (price / entry_price - 1) * 100
+            grade['prediction'] = dict(state='observed', observed_price_usd=price,
+                                       return_pct=change if math.isfinite(change) else None,
+                                       target_price_reached=price >= target if _positive(target) else None,
+                                       stop_price_reached=price <= stop if _positive(stop) else None)
+            if _positive(thesis.get('target_mcap_usd')):
+                grade['prediction'].update(target_mcap_reached=None, target_mcap_reason='market_cap_observation_unavailable')
+        else:
+            grade['prediction'] = dict(state='unavailable', reason=marks[horizon_mark]['reason'])
+    return grade
 
 
 def _order_outcome(entry, ledger, now):
@@ -236,7 +272,7 @@ def _read(conn, candidates, now, ledger):
             elif entry['status'] == 'stalking':
                 outcome['stalk'] = _stalk_outcome(conn, entry, identity, now)
             if entry.get('my_thesis'):
-                outcome['thesis_grade'] = _thesis_grade(entry['my_thesis'], outcome)
+                outcome['thesis_grade'] = _thesis_grade(entry, outcome, payload, now)
             entry['outcome'] = outcome
             calls.append(entry)
         if calls:

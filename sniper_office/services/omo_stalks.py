@@ -41,13 +41,16 @@ presence under the Omo entry gate. A 5m lead alone cannot buy. The order is refu
 Unknown market evidence cannot confirm a buy.
 If a chart is attached for the required label, cite the 1m/5m shape, base or breakout, and volume
 in your checks. Exact prices, levels and volume must come from supplied text fields, not the image.
-Include my_thesis with claim, catalyst (null when unknown), horizon_min (15 or 60), and proves_wrong.
+Include my_thesis with claim, catalyst (null when unknown), horizon_min (15, 60, 240 or 1440), and proves_wrong.
+Set numeric target_price_usd or target_mcap_usd above the supplied entry in the matching unit,
+target_basis from a peer comparison, liquidity depth or narrative stage, and a positive stop_price_usd
+below the supplied entry price. Use null for unsupported levels or basis. These are forecasts only.
 For outside claims include at most four thesis_checks: source (supplied handle or fomo), claim,
 status (verified, refuted, or uncheckable), and evidence (supplied field or number, or null).
 Use [] when there are no outside claims. Check claims only against supplied evidence.
 Return exactly one complete JSON object. No Markdown or explanation outside it:
 {"verdicts":[{"symbol":"exact required label","call":"buying|stalking|pass",
-"checks":["observed evidence"],"my_thesis":{"claim":"why it runs or stalls","catalyst":null,"horizon_min":15,"proves_wrong":"observable falsifier"},"thesis_checks":[],"reason":"why","entry":"entry condition","invalidation":"condition that kills it","trigger":null,"cancel":null}]}.
+"checks":["observed evidence"],"my_thesis":{"claim":"why it runs or stalls","catalyst":null,"horizon_min":15,"proves_wrong":"observable falsifier","target_price_usd":null,"target_mcap_usd":null,"target_basis":null,"stop_price_usd":null},"thesis_checks":[],"reason":"why","entry":"entry condition","invalidation":"condition that kills it","trigger":null,"cancel":null}]}.
 Use the supplied label exactly."""
 
 
