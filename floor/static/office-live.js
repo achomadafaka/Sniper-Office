@@ -3,7 +3,7 @@
   // The newer rooms of the floor: the markets plug-in (newsroom, situation, sports, strategy lab, paper labs, explorer, memes, coach, video lab, control), the J7 copy lane and its 1 s ticks,
   // the books with live PnL, and the animations (J7 ping, routed-story cards, mail between desks). Every value comes from the host's read-only routes; nothing is invented, and
   // whatever a source does not hold is said to be unknown. All text from feeds and seats goes in with textContent (the helpers below), never as markup.
-  const D = window.OfficeDetail, {table, section, block, line, time, text} = D;
+  const D = window.OfficeDetail, {table, section, block, line, time, text, marketPrice, marketPriceNode, marketPriceTitle} = D;
   const N = window.OfficeNames;
   const fin = Number.isFinite;
   const el = (tag, content, cls) => { const n = document.createElement(tag); if (content != null) n.textContent = content; if (cls) n.className = cls; return n; };
@@ -11,8 +11,10 @@
   const usd = (n, d = 2) => fin(n) ? (n < 0 ? '-$' : '+$') + Math.abs(n).toFixed(d) : null;
   const money = (n, d = 2) => fin(n) ? '$' + n.toFixed(d) : null;
   const pct = (n, d = 1) => fin(n) ? (n > 0 ? '+' : '') + n.toFixed(d) + '%' : null;
-  const cents = n => fin(n) ? (100 * n).toFixed(1) + '¢' : null;
-  const px = n => !fin(n) ? null : n >= 1000 ? n.toFixed(1) : n >= 1 ? n.toFixed(3) : n.toPrecision(4);
+  const cents = n => marketPriceNode(n, '¢');
+  const feeCents = n => fin(n) ? (100 * n).toFixed(1) + '¢' : null;
+  const quantity = n => !fin(n) ? null : n >= 1000 ? n.toFixed(1) : n >= 1 ? n.toFixed(3) : n.toPrecision(4);
+  const positionPrice = (row, n) => marketPriceNode(n, row.lane === 'polymarket' ? '¢' : 'USD');
   const tone = n => !fin(n) || n === 0 ? '' : n > 0 ? 'ol-pos' : 'ol-neg';
   const human = v => String(v ?? '').replaceAll('_', ' ');
   const ageText = at => {
@@ -166,7 +168,7 @@
     const row = kind === 'book' ? (S.books ?? []).find(b => b.book_id === id) : kind === 'pos' ? (S.positions ?? []).find(p => p.order_id === id) : null;
     if (!row) return null;
     const v = row[field];
-    return /pct/.test(field) ? pct(v) : /price/.test(field) ? px(v) : /_n$/.test(field) ? (fin(v) ? String(v) : null) : /usd/.test(field) && /unrealized|total|realized/.test(field) ? usd(v) : money(v);
+    return /pct/.test(field) ? pct(v) : /price/.test(field) ? marketPrice(v) : /_n$/.test(field) ? (fin(v) ? String(v) : null) : /usd/.test(field) && /unrealized|total|realized/.test(field) ? usd(v) : money(v);
   }
   function paintLive() {
     for (const node of document.querySelectorAll('[data-live]')) {
@@ -174,6 +176,10 @@
       if (v != null && node.textContent !== v) node.textContent = v;
       const row = node.dataset.live.split(':');
       const n = row[0] === 'hdr' ? null : (row[0] === 'book' ? (S.books ?? []).find(b => b.book_id === row[1]) : (S.positions ?? []).find(p => p.order_id === row[1]))?.[row[2]];
+      if (/price/.test(row[2])) {
+        node.title = marketPriceTitle(n);
+        if (v == null) node.textContent = 'unknown';
+      }
       if (fin(n) && /usd|pct/.test(row[2]) && !/equity|cost|value|price|qty/.test(row[2])) node.classList.toggle('ol-pos', n > 0), node.classList.toggle('ol-neg', n < 0);
     }
     for (const card of document.querySelectorAll('.ol-chart')) drawChart(card);
@@ -212,10 +218,12 @@
   function drawChart(card) {
     const rows = S.ticks.get(card.dataset.key) ?? [];
     const svg = card.querySelector('svg'), line = svg.querySelector('.ol-line'), dot = svg.querySelector('.ol-dot'), labels = card.querySelector('.ol-chart-labels');
+    const lastLabel = card.querySelector('.ol-chart-last');
     const win = Number(card.dataset.window) || 600;
     if (rows.length < 2) {
       line.setAttribute('points', ''); dot.setAttribute('cx', -10);
-      card.querySelector('.ol-chart-last').textContent = rows.length ? '' : 'no ticks stored for this coin yet';
+      lastLabel.textContent = rows.length ? '' : 'no ticks stored for this coin yet';
+      lastLabel.title = '';
       labels.textContent = '';
       return;
     }
@@ -223,7 +231,8 @@
     const t0 = fin(sigAt) && t1 - sigAt < win ? sigAt - 20 : t1 - win;
     const shown = rows.filter(r => r[0] >= t0);
     const prices = shown.map(r => r[1]);
-    let lo = Math.min(...prices), hi = Math.max(...prices);      // the range is the prices; entry, tp and sl are drawn only when they fall inside it, else named in the caption
+    const low = Math.min(...prices), high = Math.max(...prices);
+    let lo = low, hi = high;      // the range is the prices; entry, tp and sl are drawn only when they fall inside it, else named in the caption
     if (hi === lo) { hi *= 1.001; lo *= 0.999; }
     const pad = (hi - lo) * 0.08;
     lo -= pad; hi += pad;
@@ -240,13 +249,17 @@
       if (!fin(level) || card.dataset[k] === '') { l.setAttribute('visibility', 'hidden'); continue; }
       if (level >= lo && level <= hi) {
         l.setAttribute('visibility', 'visible'); l.setAttribute('x1', PAD); l.setAttribute('x2', W - PAD); l.setAttribute('y1', y(level).toFixed(1)); l.setAttribute('y2', y(level).toFixed(1));
-        notes.push(name + ' ' + px(level));
-      } else { l.setAttribute('visibility', 'hidden'); notes.push(name + ' ' + px(level) + (level > hi ? ' (above the chart)' : ' (below the chart)')); }
+        notes.push(' · ', name + ' ', marketPriceNode(level));
+      } else {
+        l.setAttribute('visibility', 'hidden');
+        notes.push(' · ', name + ' ', marketPriceNode(level), level > hi ? ' (above the chart)' : ' (below the chart)');
+      }
     }
     const sig = svg.querySelector('.ol-sig');
-    if (fin(sigAt) && sigAt >= t0) { sig.setAttribute('visibility', 'visible'); sig.setAttribute('x1', x(sigAt)); sig.setAttribute('x2', x(sigAt)); sig.setAttribute('y1', 0); sig.setAttribute('y2', H); notes.push('signal'); } else sig.setAttribute('visibility', 'hidden');
-    card.querySelector('.ol-chart-last').textContent = `${px(last[1])} · ${shown.length} ticks · last ${Math.max(0, (Date.now() / 1000 - last[0])).toFixed(0)} s ago`;
-    labels.textContent = [px(hi) + ' high', px(lo) + ' low', ...notes].join(' · ');
+    if (fin(sigAt) && sigAt >= t0) { sig.setAttribute('visibility', 'visible'); sig.setAttribute('x1', x(sigAt)); sig.setAttribute('x2', x(sigAt)); sig.setAttribute('y1', 0); sig.setAttribute('y2', H); notes.push(' · signal'); } else sig.setAttribute('visibility', 'hidden');
+    lastLabel.textContent = `${marketPrice(last[1])} · ${shown.length} ticks · last ${Math.max(0, (Date.now() / 1000 - last[0])).toFixed(0)} s ago`;
+    lastLabel.title = marketPriceTitle(last[1]);
+    labels.replaceChildren(marketPriceNode(high), ' high · ', marketPriceNode(low), ' low', ...notes);
   }
 
   // ---- table helpers: unknown vs. empty is always said
@@ -308,7 +321,7 @@
     const n = d.mk?.newsroom;
     return [
       T('News calls (forced picks with a control arm)', n?.news_calls, CALL_COLS, 'No news calls yet.'),
-      T('Calls on stories', n?.calls, [['Market', r => r.label ?? r.instrument], ['Side', r => r.side], ['Entry', r => px(r.entry_price)], ['Live', r => r.live?.state === 'unknown' ? 'unpriced' : money(r.live?.value)], ['Unrealized', r => colored(usd(r.live?.unrealized), r.live?.unrealized)], ['Lane', r => r.lane]], 'No position names a story.'),
+      T('Calls on stories', n?.calls, [['Market', r => r.label ?? r.instrument], ['Side', r => r.side], ['Entry', r => positionPrice(r, r.entry_price)], ['Live', r => r.live?.state === 'unknown' ? 'unpriced' : money(r.live?.value)], ['Unrealized', r => colored(usd(r.live?.unrealized), r.live?.unrealized)], ['Lane', r => r.lane]], 'No position names a story.'),
     ];
   }
   function newsroom(d) {
@@ -335,7 +348,7 @@
         ['Fair home', r => prob(r.fair_home)], ['Fair draw', r => prob(r.fair_draw)], ['Fair away', r => prob(r.fair_away)],
         ['Bookmaker', r => r.odds_provider]], 'No games fetched in the last hour.'),
       T('Pregame reference comparison', comparisons, [['Market', r => short(r.question, 105)], ['Team', r => r.team], ['Token side', r => r.side],
-        ['Fair', r => prob(r.fair)], ['Ask', r => cents(r.ask)], ['Spread', r => points(100 * r.spread)], ['Entry fee', r => cents(r.fee)],
+        ['Fair', r => prob(r.fair)], ['Ask', r => cents(r.ask)], ['Spread', r => points(100 * r.spread)], ['Entry fee', r => feeCents(r.fee)],
         ['Hold gap after entry fee', r => colored(points(r.gap_pp), r.gap_pp)], ['Fair minus ask', r => points(r.gross_gap_pp)],
         ['3× round-trip cost hurdle', r => points(r.cost_hurdle_pp)], ['Quote age', r => ageOf(r.quote_age_s)],
         ['Line polled', r => ageOf(r.line_age_s)], ['Line unchanged', r => ageOf(r.line_unchanged_s)], ['PM midpoint move', r => points(r.pm_move_pp) ?? 'Unknown'], ['Reference sources', r => r.provider],
@@ -344,9 +357,9 @@
         ['Payout gap', r => points(r.gap_pp)], ['Top size', r => r.ask_size], ['Oldest quote', r => ageOf(r.quote_age_s)]]) : null,
       s.gemini ? section('Gemini Predictions', el('p', s.gemini.feed ? s.gemini.fixtures + ' fresh pregame fixtures · ' + s.gemini.feed.detail : 'No feed observation yet.')) : null,
       s.cross_venue ? T('Polymarket / Gemini quote gaps', s.cross_venue,
-        [['Market', r => short(r.question, 105)], ['PM side', r => r.pm_side], ['PM ask', r => cents(r.pm_ask)], ['PM fee', r => cents(r.pm_fee)],
+        [['Market', r => short(r.question, 105)], ['PM side', r => r.pm_side], ['PM ask', r => cents(r.pm_ask)], ['PM fee', r => feeCents(r.pm_fee)],
         ['PM quote age', r => ageOf(r.pm_quote_age_s)], ['Gemini side', r => r.gemini_side], ['Gemini ask', r => cents(r.gemini_ask)],
-        ['Gemini fee', r => cents(r.gemini_fee)], ['Gemini poll age', r => ageOf(r.gemini_quote_age_s)], ['Gap after fees', r => points(r.gap_pp)],
+        ['Gemini fee', r => feeCents(r.gemini_fee)], ['Gemini poll age', r => ageOf(r.gemini_quote_age_s)], ['Gap after fees', r => points(r.gap_pp)],
         ['Evidence', r => r.note]], 'No fresh matched cross-venue quotes.') : null,
       feedTable('Feed', d, s, 'No feed has reported.'),
     ].filter(Boolean);
@@ -584,8 +597,21 @@
       const info = el('div', null, 'ol-pos-info');
       const entry = p.entry_price_usd;
       const slPrice = fin(entry) && fin(p.sl_pct) ? entry * (1 - p.sl_pct / 100) : null, tpPrice = fin(entry) && fin(p.tp_pct) ? entry * (1 + p.tp_pct / 100) : null;
-      const val = (field, label) => { const s = el('span', null, 'ol-fig'); const b = el('b', liveValue('pos:' + p.order_id + ':' + field) ?? 'unknown'); b.dataset.live = 'pos:' + p.order_id + ':' + field; s.append(el('i', label + ' '), b); return s; };
-      info.append(N.node(p.chain, p.mint), ' ', val('price_usd', 'price'), val('unrealized_usd', 'unrealized'), val('unrealized_pct', 'unrealized %'), val('value_usd', 'value'), el('span', 'cost ' + (money(p.cost_usd) ?? 'unknown') + ' · entry ' + (px(entry) ?? 'unknown') + ' · tp ' + (fin(p.tp_pct) ? '+' + p.tp_pct + '%' : 'unset') + ' · sl ' + (fin(p.sl_pct) ? '-' + p.sl_pct + '%' : 'unset') + (fin(p.trail_pct) ? ' · trail ' + p.trail_pct + '%' : ''), 'ol-fig'));
+      const val = (field, label) => {
+        const s = el('span', null, 'ol-fig');
+        const spec = 'pos:' + p.order_id + ':' + field;
+        const b = el('b', liveValue(spec) ?? 'unknown', field === 'price_usd' ? 'od-price' : null);
+        if (field === 'price_usd') b.title = marketPriceTitle(p[field]);
+        b.dataset.live = spec;
+        s.append(el('i', label + ' '), b);
+        return s;
+      };
+      const levels = el('span', null, 'ol-fig');
+      levels.append('cost ' + (money(p.cost_usd) ?? 'unknown') + ' · entry ', marketPriceNode(entry) ?? 'unknown',
+        ' · tp ' + (fin(p.tp_pct) ? '+' + p.tp_pct + '%' : 'unset') + ' · sl ' + (fin(p.sl_pct) ? '-' + p.sl_pct + '%' : 'unset') +
+        (fin(p.trail_pct) ? ' · trail ' + p.trail_pct + '%' : ''));
+      info.append(N.node(p.chain, p.mint), ' ', val('price_usd', 'price'), val('unrealized_usd', 'unrealized'),
+        val('unrealized_pct', 'unrealized %'), val('value_usd', 'value'), levels);
       card.append(info, chart({key: posKey(p), title: N.node(p.chain, p.mint), entry, sl: slPrice, tp: tpPrice, windowS: 600,
         note: 'tp and sl rails act on the net exit value (after modelled slippage and fees); the lines are drawn from the entry price, so they are approximate.'}));
       return card;
@@ -613,9 +639,14 @@
       ['Open', r => r.open], ['Closed', r => r.closed], ['Wins', r => r.wins], ['Halted', r => r.halted ? 'YES' : null]], 'No book yet.'));
     return section('All books', box);
   }
-  const posCols = [['Market', r => r.label ?? r.instrument], ['Side', r => r.side], ['Qty', r => px(r.qty)], ['Entry', r => px(r.entry_price)], ['Live', r => r.live?.state === 'unknown' ? 'unpriced' : px(r.live?.price ?? r.live?.mid ?? r.live?.bid)], ['Unrealized', r => r.live?.state === 'unknown' ? 'unknown' : colored(usd(r.live?.unrealized), r.live?.unrealized)],
-    ['tp', r => px(r.tp_price)], ['sl', r => px(r.sl_price)], ['Liq', r => px(r.liq_price)], ['Lev', r => r.leverage > 1 ? r.leverage + 'x' : null], ['Opened', r => when(r.entry_at)], ['Thesis', r => short(r.thesis, 100)]];
-  const closedCols = [['Closed', r => when(r.exit_at)], ['Market', r => r.label ?? r.instrument], ['Side', r => r.side], ['Entry', r => px(r.entry_price)], ['Exit (fill)', r => px(r.exit_price)], ['Realized', r => colored(usd(r.realized), r.realized)], ['Why', r => human(r.exit_reason)]];
+  const posCols = [['Market', r => r.label ?? r.instrument], ['Side', r => r.side], ['Qty', r => quantity(r.qty)],
+    ['Entry', r => positionPrice(r, r.entry_price)], ['Live', r => r.live?.state === 'unknown' ? 'unpriced' : positionPrice(r, r.live?.price ?? r.live?.mid ?? r.live?.bid)],
+    ['Unrealized', r => r.live?.state === 'unknown' ? 'unknown' : colored(usd(r.live?.unrealized), r.live?.unrealized)],
+    ['tp', r => positionPrice(r, r.tp_price)], ['sl', r => positionPrice(r, r.sl_price)], ['Liq', r => positionPrice(r, r.liq_price)],
+    ['Lev', r => r.leverage > 1 ? r.leverage + 'x' : null], ['Opened', r => when(r.entry_at)], ['Thesis', r => short(r.thesis, 100)]];
+  const closedCols = [['Closed', r => when(r.exit_at)], ['Market', r => r.label ?? r.instrument], ['Side', r => r.side],
+    ['Entry', r => positionPrice(r, r.entry_price)], ['Exit (fill)', r => positionPrice(r, r.exit_price)],
+    ['Realized', r => colored(usd(r.realized), r.realized)], ['Why', r => human(r.exit_reason)]];
   const laneSection = (d, lane, title) => {
     const allBooks = d.mk?.paper_labs?.books;
     if (!Array.isArray(allBooks)) return noMarkets(d, 'paper_labs');
@@ -626,7 +657,7 @@
   };
   const copyFills = d => {
     const rows = (d.floor?.orders ?? []).filter(o => /copy/.test(o.book_id ?? '')).sort((a, b) => b.requested_at - a.requested_at);
-    return T('Copy desk orders and fills', d.floor?.orders ? rows : null, [['Requested', r => when(r.requested_at)], ['Coin', r => N.node(r.network_id, r.mint, r.ticker)], ['State', r => r.state], ['Filled', r => when(r.filled_at)], ['Entry', r => px(r.entry_price_usd)], ['Spent', r => money(r.spend_usd)], ['Closed', r => when(r.closed_at)], ['Exit value', r => money(r.exit_usd)],
+    return T('Copy desk orders and fills', d.floor?.orders ? rows : null, [['Requested', r => when(r.requested_at)], ['Coin', r => N.node(r.network_id, r.mint, r.ticker)], ['State', r => r.state], ['Filled', r => when(r.filled_at)], ['Entry', r => marketPriceNode(r.entry_price_usd)], ['Spent', r => money(r.spend_usd)], ['Closed', r => when(r.closed_at)], ['Exit value', r => money(r.exit_usd)],
       ['Net', r => r.state === 'closed' && fin(r.exit_usd) ? colored(usd(r.exit_usd - r.spend_usd - (r.costs_usd ?? 0)), r.exit_usd - r.spend_usd - (r.costs_usd ?? 0)) : null], ['Why', r => human(r.exit_reason ?? r.reason)]], 'The copy desk has placed no order yet.', r => r.order_id);
   };
   function trading(d) {
@@ -697,7 +728,13 @@
     strategies: [['Strategies', 'gold', d => lines(d, mk => (mk.strategies?.strategies ?? []).slice(0, 4).map(s => [short(s.name ?? s.strategy_id, 26), s.status, s.settled_n + ' settled'].join(' · ')))],
       ['By lane', 'screen', d => lines(d, mk => Object.entries(mk.strategies?.totals_by_lane ?? {}).slice(0, 4).map(([k, v]) => laneLine(k, v)))]],
     'paper-labs': [['Rule markets', 'screen', d => lines(d, mk => { const r = mk.paper_labs?.rule_markets; return r ? {figure: figure(String(r.temperature + r.posts), 'temperature and post-count markets'), lines: (r.trackers ?? []).filter(t => t.total).slice(0, 3).map(t => short(t.title, 40) + ' · ' + t.total + ' so far, pace ' + t.pace)} : []; })],
-      ['News calls', 'screen', d => lines(d, mk => { const c = mk.paper_labs?.news_calls ?? []; return {figure: figure(String(c.length), 'forced paper calls'), lines: c.slice(0, 3).map(x => [x.side, cents(x.entry_ask), x.horizon].filter(Boolean).join(' · '))}; })],
+      ['News calls', 'screen', d => lines(d, mk => {
+        const c = mk.paper_labs?.news_calls ?? [];
+        return {figure: figure(String(c.length), 'forced paper calls'), lines: c.slice(0, 3).map(x => ({
+          text: [x.side, marketPrice(x.entry_ask, '¢'), x.horizon].filter(Boolean).join(' · '),
+          title: marketPriceTitle(x.entry_ask, '¢'),
+        }))};
+      })],
       ['Books', 'paper', d => lines(d, mk => (mk.paper_labs?.books ?? []).map(b => [b.lane, usd((b.realized_total ?? 0) + (b.unrealized_total ?? 0)), (b.open ?? []).length + ' open'].join(' · ')))]],
     sports: [['Games', 'screen', d => lines(d, mk => { const g = mk.sports?.games ?? []; return {figure: figure(String(g.length), 'games, last hour'), lines: g.slice(0, 3).map(x => x.away + ' at ' + x.home + (fin(x.fair_home) ? ' · fair ' + Math.round(100 * x.fair_home) + '%' : ''))}; })],
       ['Edges', 'gold', d => lines(d, mk => (mk.sports?.edges ?? []).slice(0, 3).map(e => [e.side ?? e.team, fin(e.gap_pp) ? e.gap_pp.toFixed(1) + ' pp' : null].filter(Boolean).join(' · ')))]],

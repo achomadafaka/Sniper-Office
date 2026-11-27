@@ -45,18 +45,20 @@
   const tableSort = new Map();
   const collator = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'});
   function sortValue(cell) {
+    const number = cell.querySelector('[data-sort-number]');
+    if (number) return Number(number.dataset.sortNumber);
     const time = cell.querySelector('time');
     if (time) return Date.parse(time.dateTime);
     const value = cell.textContent.trim();
     if (missing(value)) return null;
-    const number = value.match(/^([+-]?\d+(?:\.\d+)?)(?:%|¢| points)?$/);
-    return number ? Number(number[1]) : value;
+    const reading = value.match(/^([+-]?\d+(?:\.\d+)?)(?:%|¢| points)?$/);
+    return reading ? Number(reading[1]) : value;
   }
 
-  function table(title, headers, rows, cells, key = () => null) {
+  function table(title, headers, rows, cells, key = () => null, {fixedColumns = false} = {}) {
     if (!rows?.length) return text('div');
     const values = rows.map(cells);
-    const columns = headers.map((_, index) => index).filter(index => values.some(row =>
+    const columns = headers.map((_, index) => index).filter(index => fixedColumns || values.some(row =>
       row[index] instanceof Node ? row[index].textContent.trim() : !missing(row[index])));
     if (!columns.length) return text('div');
     const node = text('table');

@@ -46,7 +46,7 @@
 .od-detail-scroll summary { cursor: pointer; }
 .od-detail-scroll pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .od-detail-scroll canvas { max-width: 100%; height: auto; background: #182b38; }
-.od-table { overflow-x: auto; }
+.od-table, .od-table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; }
 .od-tile { display: flex; flex-direction: column; overflow: hidden; }
 .od-figures { display: flex; gap: 14px; flex-wrap: wrap; margin: 1px 0 6px; }
 .od-figures:empty { display: none; }
@@ -179,15 +179,6 @@
 }
 @media (max-width: 760px) {
   .od-detail, .od-detail-scroll, .od-detail-scroll > * { min-width: 0; overflow-wrap: anywhere; }
-  #office-desk .od-detail-scroll table, #office-desk .od-detail-scroll thead,
-  #office-desk .od-detail-scroll tbody, #office-desk .od-detail-scroll tr { display: block; width: 100%; }
-  #office-desk .od-detail-scroll th { display: inline-block; max-width: 100%; padding: 4px 6px; }
-  #office-desk .od-detail-scroll tbody tr { border: 1px solid #425a67; margin-block: 8px; }
-  #office-desk .od-detail-scroll td {
-    display: grid; grid-template-columns: minmax(0,2fr) minmax(0,5fr); gap: 6px;
-    width: 100%; min-width: 0; overflow-wrap: anywhere;
-  }
-  #office-desk .od-detail-scroll td::before { content: attr(data-label); font-weight: 700; }
   #office-desk .od-detail-scroll :is(button, img, canvas, svg) { max-width: 100%; overflow-wrap: anywhere; }
   .vo-board-wall .vo-board-lines { flex: 1 0 auto; max-height: 115px; }
 }
@@ -370,7 +361,6 @@
 .od-room-panel { background: #14222c; border: 1px solid #31495a; border-radius: 10px; padding: 18px 20px; }
 .od-room-panel h3 { font-size: 20px; margin: 0 0 12px; }
 .od-room-panel p, .od-room-panel li { max-width: 90ch; }
-.od-table-wrap { overflow-x: auto; }
 .od-room-panel table { width: 100%; font-size: 15px; }
 .od-room-panel th { position: sticky; top: 0; background: #1c303d; text-align: left; }
 .od-room-panel td, .od-room-panel th { padding: 10px 12px; vertical-align: top; }
@@ -455,7 +445,13 @@
 #office-desk .od-detail { grid-column: 1 / -1; }
 #office-desk .od-detail-scroll { overflow: visible; }
 #office-desk .od-room-diagnostics section { margin-top: 12px; }
-#office-desk td { overflow-wrap: anywhere; }
+#office-desk table, #office-desk table :is(th, td, button, .tok-name) {
+  overflow-wrap: normal; word-break: normal;
+}
+#office-desk :is(th, .od-price),
+#office-desk .od-open-positions td:is([data-label="Side"], [data-label="P&L $"], [data-label="P&L %"], [data-label="Age"]) {
+  white-space: nowrap;
+}
 @media (max-width: 1050px) {
   #office-desk > .od-body { grid-template-columns: minmax(0, 1fr); }
 }
@@ -613,7 +609,6 @@
 .od-drawer-content { padding: 4px 2px 16px; }
 .od-drawer-tools { margin: 4px 0; padding-inline-start: 18px; }
 .od-drawer-tools li + li { margin-top: 3px; }
-.od-drawer-content .od-table-wrap { overflow-x: auto; }
 @keyframes od-drawer-in { from { transform: translateX(25px); opacity: .65; } to { transform: none; opacity: 1; } }
 @media (max-width: 1050px) {
   #office-desk .od-floor-view .od-floor-room { min-height: 225px; }

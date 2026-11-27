@@ -66,7 +66,12 @@
           panel.append(row);
         }
         const scroll = make('div', null, 'vo-board-lines');
-        for (const value of (Array.isArray(reading) ? reading : reading.lines).filter(Boolean)) scroll.append(make('p', window.OfficeNames ? window.OfficeNames.scrub(value) : value));
+        for (const value of (Array.isArray(reading) ? reading : reading.lines).filter(Boolean)) {
+          const text = value.text ?? value;
+          const line = make('p', window.OfficeNames ? window.OfficeNames.scrub(text) : text);
+          if (value.title) line.title = value.title;
+          scroll.append(line);
+        }
         if (!scroll.children.length && !shown.length) scroll.append(make('p', 'Nothing recorded yet'));
         if (scroll.children.length) panel.append(scroll);
         wall.append(panel);

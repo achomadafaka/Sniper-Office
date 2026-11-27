@@ -2,7 +2,6 @@
   'use strict';
   const unknown = 'unknown';
   const text = value => value == null || value === '' ? unknown : String(value);
-  const num = (value, digits = 2) => Number.isFinite(value) ? value.toFixed(digits) : unknown;
   const pct = value => Number.isFinite(value) ? `${value.toFixed(2)}%` : unknown;
   const clock = value => Number.isFinite(value) ? new Date(value * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : unknown;
   const missing = value => value == null || (typeof value === 'object' && !(value instanceof Node))
@@ -40,7 +39,29 @@
     }
     node.append(plain(source.slice(end)));
   }
-  window.OfficeDetail = {missing, readable};
+  const priceDigits = new Intl.NumberFormat('en-US', {minimumSignificantDigits: 4, maximumSignificantDigits: 4});
+  function marketPrice(value, unit = 'USD') {
+    if (!Number.isFinite(value)) return null;
+    const magnitude = Math.abs(unit === '¢' ? value * 100 : value);
+    const digits = magnitude === 0 ? '0' : magnitude < 0.01 ? magnitude.toExponential(3) : priceDigits.format(magnitude);
+    const sign = value < 0 ? '-' : '';
+    return unit === 'USD' ? sign + '$' + digits : sign + digits + (unit === '¢' ? unit : ' ' + unit);
+  }
+  function marketPriceTitle(value, unit = 'USD') {
+    if (!Number.isFinite(value)) return '';
+    if (unit === 'USD') return (value < 0 ? '-$' : '$') + Math.abs(value);
+    return value + ' ' + (unit === '¢' ? 'USD' : unit);
+  }
+  function marketPriceNode(value, unit) {
+    if (!Number.isFinite(value)) return null;
+    const node = document.createElement('span');
+    node.className = 'od-price';
+    node.textContent = marketPrice(value, unit);
+    node.title = marketPriceTitle(value, unit);
+    node.dataset.sortNumber = value;
+    return node;
+  }
+  window.OfficeDetail = {missing, readable, marketPrice, marketPriceNode, marketPriceTitle};
   const bookList = data => data.floor?.book_list ?? [['stocks', 'Stocks'], ['crypto', 'Perps']];
   const age = value => {
     if (!Number.isFinite(value) || value <= 0) return null;
@@ -48,7 +69,6 @@
     const [scale, unit] = seconds >= 86400 ? [86400, 'd'] : seconds >= 3600 ? [3600, 'h'] : seconds >= 60 ? [60, 'min'] : [1, 's'];
     return Math.floor(seconds / scale) + ' ' + unit + ' ago';
   };
-  const price = (value, asset = 'USD') => Number.isFinite(value) ? (asset === 'USD' ? '$' + num(value, value < 1 ? 6 : 2) : num(value, 4) + ' ' + asset) : null;
   function el(tag, value) {
     const node = document.createElement(tag);
     if (value != null) readable(node, value);
@@ -84,7 +104,8 @@
         descending = sortColumn === index && !descending;
         sortColumn = index;
         const entries = [...body.rows];
-        const sortValue = row => row.cells[index].textContent;
+        const sortValue = row => row.cells[index].querySelector('[data-sort-number]')?.dataset.sortNumber
+          ?? row.cells[index].textContent;
         entries.sort((a, b) => {
           const x = sortValue(a), y = sortValue(b);
           if (missing(x) || missing(y)) return Number(missing(x)) - Number(missing(y));
@@ -134,7 +155,7 @@
 
   OfficeRooms.register({id: 'strategies', title: 'Strategy Lab', order: 12, seats: [], detail() { return null; }}); // rendered from the markets ledger by office-live.js
   const trades = book => book?.calls?.filter(c => !c.outcome);
-  const tradeCells = (c, asset) => [c.symbol, c.side, price(c.entry, asset), pct(c.stop_pct), pct(c.target_pct), price(c.mark, asset), laneName(c.book_lane)];
+  const tradeCells = (c, asset) => [c.symbol, c.side, marketPriceNode(c.entry, asset), pct(c.stop_pct), pct(c.target_pct), marketPriceNode(c.mark, asset), laneName(c.book_lane)];
   const tradeHeaders = ['Symbol', 'Side', 'Entry', 'Stop %', 'Target %', 'Mark', 'Lane'];
   const tradeId = (book, c) => `${book}:${c.symbol}:${c.at}`;
   function charts(series) {
@@ -153,7 +174,8 @@
       canvas.width = 560;
       canvas.height = 100;
       canvas.setAttribute('role', 'img');
-      canvas.setAttribute('aria-label', `${chart.symbol} recorded close prices from ${num(lo)} to ${num(hi)}`);
+      canvas.setAttribute('aria-label', `${chart.symbol} recorded close prices from ${marketPrice(lo, chart.quote_asset)} to ${marketPrice(hi, chart.quote_asset)}`);
+      canvas.title = 'Range ' + marketPriceTitle(lo, chart.quote_asset) + ' to ' + marketPriceTitle(hi, chart.quote_asset);
       const ctx = canvas.getContext('2d');
       ctx.strokeStyle = '#8be2d0';
       ctx.lineWidth = 2;
@@ -165,7 +187,10 @@
         else ctx.lineTo(x, y);
       });
       ctx.stroke();
-      item.append(canvas, el('p', `${price(lo, chart.quote_asset)}–${price(hi, chart.quote_asset)} · latest ${price(closes.at(-1), chart.quote_asset)}`));
+      const caption = el('p');
+      caption.append(marketPriceNode(lo, chart.quote_asset), '–', marketPriceNode(hi, chart.quote_asset),
+        ' · latest ', marketPriceNode(closes.at(-1), chart.quote_asset));
+      item.append(canvas, caption);
       return item;
     }));
   }
@@ -184,11 +209,11 @@
           section('Open positions', rows(tradeHeaders, trades(book), c => tradeCells(c, asset), c => tradeId(key, c))),
           section('Charts', charts(book?.price_series)),
           section('Tickets and outcomes', rows(['Symbol', 'Side', 'Entry', 'Outcome', 'Net', 'Clock', 'Lane'], book?.calls,
-            c => [c.symbol, c.side, price(c.entry, asset), c.voided && c.void_reason ? 'Voided · ' + c.void_reason : c.outcome ?? 'Open',
+            c => [c.symbol, c.side, marketPriceNode(c.entry, asset), c.voided && c.void_reason ? 'Voided · ' + c.void_reason : c.outcome ?? 'Open',
               c.voided && Number.isFinite(c.net_pct) ? pct(c.net_pct) + ' recorded' : pct(c.net_pct),
               clock(c.exit_at ?? c.at), laneName(c.book_lane)], c => tradeId(key, c))),
           section('Queued entries', rows(['Symbol', 'Side', 'Trigger price', 'Order direction', 'Reason', 'Lane'], book?.pending,
-            c => [c.symbol, c.side, price(c.trigger_price, asset), c.trigger_direction, c.thesis ?? c.reason, laneName(c.book_lane)])),
+            c => [c.symbol, c.side, marketPriceNode(c.trigger_price, asset), c.trigger_direction, c.thesis ?? c.reason, laneName(c.book_lane)])),
           section('Refusals', rows(['Symbol', 'Reason', 'Clock'], book?.refused, r => [r.symbol, r.why, clock(r.at)])),
           section('Autopsies', rows(['Symbol', 'Result', 'Verdict', 'After 1 h', 'After 4 h', 'Best move', 'Worst move'],
             data.trade_autopsies?.filter(a => a.book === key), a => [a.symbol, pct(a.net_pct), a.autopsy?.verdict ?? a.autopsy?.error ?? a.error,

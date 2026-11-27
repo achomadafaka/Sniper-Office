@@ -130,7 +130,8 @@
       if (item.textContent !== reading) item.textContent = reading;
     }
     for (const item of root.querySelectorAll('[data-held-since]')) {
-      const reading = heldLabel(now / 1000 - Number(item.dataset.heldSince));
+      const seconds = now / 1000 - Number(item.dataset.heldSince);
+      const reading = item.classList.contains('od-position-age') ? heldDuration(seconds) : heldLabel(seconds);
       if (item.textContent !== reading) item.textContent = reading;
     }
     for (const item of grid.querySelectorAll('[data-omo-thinking-at]')) {
@@ -295,14 +296,30 @@
   const returnPct = n => Number.isFinite(n) ? n.toFixed(2) + '%' : null;
   const add = (rows, field) => rows.every(row => Number.isFinite(row[field]))
     ? rows.reduce((total, row) => total + row[field], 0) : null;
+  function priceCell(value, unit, markAt) {
+    if (!Number.isFinite(value)) return null;
+    const node = window.OfficeDetail.marketPriceNode(value, unit);
+    if (Number.isFinite(markAt)) node.title += ' · Mark ' + clock(markAt).title;
+    return node;
+  }
+  function positionAge(opened) {
+    if (!Number.isFinite(opened)) return null;
+    const node = clock(opened);
+    node.className = 'od-position-age';
+    node.title = 'Opened ' + node.dateTime + ' · ' + new Date(opened * 1000).toLocaleString();
+    node.textContent = heldDuration(Date.now() / 1000 - opened);
+    node.dataset.heldSince = opened;
+    node.dataset.sortNumber = opened;
+    return node;
+  }
   function marketPosition(position, book, bookId) {
     const quote = position.live;
-    const price = n => Number.isFinite(n) ? position.lane === 'polymarket' ? (n * 100).toFixed(1) + '¢'
-      : amount(n, n < 1 ? 6 : 2) : null;
-    return {id: position.pos_id, label: position.label ?? position.instrument, book, bookId, side: position.side, entry: price(position.entry_price),
-      entryPrice: position.entry_price, stopPrice: position.sl_price, targetPrice: position.tp_price,
-      liquidationPrice: position.leverage > 1 ? position.liq_price : null, mark: price(quote?.price), markAt: quote?.mark_at, unrealized: quote?.unrealized, pct: quote?.pnl_pct_of_margin,
-      opened: position.entry_at, closed: position.exit_at, exit: price(position.exit_price), net: position.realized,
+    const side = ({long: 'Long', short: 'Short'})[position.side] ?? position.side;
+    return {id: position.pos_id, label: position.label ?? position.instrument, book, bookId, side,
+      entryPrice: position.entry_price, markPrice: quote?.price ?? quote?.mid ?? quote?.bid, exitPrice: position.exit_price,
+      priceUnit: position.lane === 'polymarket' ? '¢' : 'USD', stopPrice: position.sl_price, targetPrice: position.tp_price,
+      liquidationPrice: position.leverage > 1 ? position.liq_price : null, markAt: quote?.mark_at, unrealized: quote?.unrealized, pct: quote?.pnl_pct_of_margin,
+      opened: position.entry_at, closed: position.exit_at, net: position.realized,
       strategy: position.strategy_id};
   }
   function coinPosition(row, book) {
@@ -310,9 +327,8 @@
       ? row.mark_value - row.spend_usd - (row.costs_usd ?? 0) : null;
     const closed = Number.isFinite(row.exit_usd) && Number.isFinite(row.spend_usd)
       ? row.exit_usd - row.spend_usd - (row.costs_usd ?? 0) : null;
-    const price = n => Number.isFinite(n) ? amount(n, Math.abs(n) < 1 ? 8 : 2) : null;
-    return {id: row.order_id, label: window.OfficeNames.text(row.network_id, row.mint, row.ticker), book, side: 'Long',
-      entryPrice: row.entry_price_usd, entry: price(row.entry_price_usd), mark: price(row.mark_price), markAt: row.mark_at, unrealized: mark,
+    return {id: row.order_id, label: window.OfficeNames.text(row.network_id, row.mint, row.ticker), book, bookId: row.book_id, side: 'Long',
+      entryPrice: row.entry_price_usd, markPrice: row.mark_price, markAt: row.mark_at, unrealized: mark,
       pct: Number.isFinite(mark) && row.spend_usd > 0 ? 100 * mark / row.spend_usd : null, opened: row.filled_at,
       closed: row.closed_at, net: closed, strategy: row.strategy_id, coin: row, voided: window.OfficeAdapter.isVoidedOrder(row)};
   }
@@ -445,8 +461,8 @@
     }
     return card;
   }
-  function deskTable(title, empty, columns, rows, values, key) {
-    return rows?.length ? window.OfficeDetail.table(title, columns, rows, values, key)
+  function deskTable(title, empty, columns, rows, values, key, options) {
+    return rows?.length ? window.OfficeDetail.table(title, columns, rows, values, key, options)
       : window.OfficeDetail.section(title, el('p', empty));
   }
   function renderPnl() {
@@ -535,7 +551,7 @@
     const line = (label, value, tag = 'span') => {
       if (value == null || value === '') return;
       const field = el('p', label + ' ');
-      field.append(el(tag, value));
+      field.append(value instanceof Node ? value : el(tag, value));
       entry.append(field);
     };
 
@@ -569,7 +585,7 @@
       line('Order', fill.order_id);
       const voided = fill.order_state === 'voided';
       if (voided) line('Voided', [localClock(fill.voided_at), fill.voided_by, fill.void_reason].filter(Boolean).join(' · '));
-      line('Entry price', amount(fill.entry_price_usd, fill.entry_price_usd < 1 ? 8 : 2));
+      line('Entry price', priceCell(fill.entry_price_usd));
       line('Paper spend', amount(fill.spend_usd));
       line('Costs', amount(fill.costs_usd));
       if (Number.isFinite(fill.filled_at)) line('Filled', localClock(fill.filled_at));
@@ -1108,20 +1124,18 @@
     const opens = ordered('open').sort((a, b) => b.opened - a.opened);
     const closes = ordered('closes').sort((a, b) => b.closed - a.closed);
     const complete = books.length && books.every(book => book.known);
-    const mark = row => {
-      if (!row.mark) return null;
-      const node = el('span', row.mark);
-      if (Number.isFinite(row.markAt)) node.append(' · ', clock(row.markAt));
-      return node;
-    };
+    const openPositions = deskTable('Open positions', complete ? 'No open paper positions.' : 'Open positions are unavailable for one or more books.',
+      ['Book', 'Coin', 'Side', 'Entry', 'Now', 'P&L $', 'P&L %', 'Age', 'Trace'],
+      opens, row => [({'omo-1': 'omo', 'scalp-1': 'scalp'})[row.bookId] ?? row.book, row.label, row.side, priceCell(row.entryPrice, row.priceUnit),
+        priceCell(row.markPrice, row.priceUnit, row.markAt), amount(row.unrealized), returnPct(row.pct),
+        positionAge(row.opened), coinTrace(row)], row => row.id, {fixedColumns: true});
+    openPositions.classList.add('od-open-positions');
     records.append(
-      deskTable('Open positions', complete ? 'No open paper positions.' : 'Open positions are unavailable for one or more books.',
-        ['Book', 'Instrument', 'Side', 'Entry', 'Mark', 'Unrealized (USD)', 'Unrealized (%)', 'Opened', 'Strategy', 'Trace'],
-        opens, row => [row.book, row.label, row.side, row.entry, mark(row), amount(row.unrealized), returnPct(row.pct),
-          clock(row.opened), strategyNames.get(row.strategy) ?? row.strategy, coinTrace(row)], row => row.id),
+      openPositions,
       deskTable('Recent closes', complete ? 'No paper closes in the current ledger.' : 'Close history is unavailable for one or more books.',
         ['Book', 'Instrument', 'Side', 'Entry', 'Exit', 'Realized (USD)', 'Closed', 'Strategy', 'Trace'], closes,
-        row => [row.book, row.voided ? row.label + ' · Voided' : row.label, row.side, row.entry, row.exit,
+        row => [row.book, row.voided ? row.label + ' · Voided' : row.label, row.side,
+          priceCell(row.entryPrice, row.priceUnit), priceCell(row.exitPrice, row.priceUnit),
           row.voided && Number.isFinite(row.net) ? amount(row.net) + ' recorded' : amount(row.net), clock(row.closed),
           strategyNames.get(row.strategy) ?? row.strategy, coinTrace(row)], row => row.id),
       deskTable('Strategies', Array.isArray(strategies) ? 'No strategies recorded.' : 'Strategy results unavailable.',
@@ -1568,7 +1582,7 @@
       const change = Number.isFinite(quote?.change_1h_pct) ? returnPct(quote.change_1h_pct) + ' / 1 h' : '1 h change unavailable';
       const feed = runtime('office-markets-feed@perps', quote?.at, 90);
       return floorLine(symbol, feed.state === 'running' ? '' : liveChip(runtimeText(feed)),
-        amount(quote?.price) ?? 'Price unavailable', liveChip(change, pnlTone(quote?.change_1h_pct)), quoteAge);
+        priceCell(quote?.price) ?? 'Price unavailable', liveChip(change, pnlTone(quote?.change_1h_pct)), quoteAge);
     });
     const session = board?.stock_session;
     const eastern = at => new Intl.DateTimeFormat('en-US', {
@@ -1654,9 +1668,9 @@
     if (rule.lane === 'stocks' && stockSession === 'closed' && [undefined, 'unknown', 'no_trigger'].includes(status)) return 'Market closed';
     return ({no_trigger: 'No setup', fired: 'Fired', open: 'Open', closed: 'Closed', inactive: 'Inactive'})[status];
   }
-  const chartPrice = price => price !== 0 && Math.abs(price) < 0.01 ? '$' + price.toPrecision(4) : amount(price, 4);
   const chartTimeframes = [[60, '1m'], [300, '5m'], [900, '15m'], [3600, '1h'], [14400, '4h']];
   function positionPlot(points, rails, fills, candles = [], windowRange = {}, timeframe = 300) {
+    const {marketPrice, marketPriceTitle} = window.OfficeDetail;
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 340 155');
     svg.setAttribute('role', 'img');
@@ -1695,7 +1709,7 @@
       const price = min + (max - min) * fraction;
       const yy = y(price);
       line(area.left, area.right, yy, yy, 'od-candle-gridline');
-      label(area.right + 4, yy + 3, chartPrice(price));
+      tooltip(label(area.right + 4, yy + 3, marketPrice(price)), marketPriceTitle(price));
     }
     const formatTime = new Intl.DateTimeFormat(undefined, end - start >= 86400
       ? {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}
@@ -1710,10 +1724,11 @@
       if (yy < area.top || yy > area.bottom) {
         const above = yy < area.top;
         const xPos = kind === 'catastrophe' ? area.left + 7 : area.left + 100;
-        label(xPos, above ? area.top + 10 : area.bottom - 4,
-          (above ? '↑ ' : '↓ ') + name + ' ' + chartPrice(price), {class: 'od-candle-label od-rail-' + kind});
+        tooltip(label(xPos, above ? area.top + 10 : area.bottom - 4,
+          (above ? '↑ ' : '↓ ') + name + ' ' + marketPrice(price), {class: 'od-candle-label od-rail-' + kind}),
+        name + ' ' + marketPriceTitle(price));
       } else {
-        tooltip(line(area.left, area.right, yy, yy, style), name + ' ' + chartPrice(price));
+        tooltip(line(area.left, area.right, yy, yy, style), name + ' ' + marketPriceTitle(price));
       }
     }
     const entry = windowRange.entry ?? fills.find(fill => fill.kind === 'entry')?.at;
@@ -1726,23 +1741,25 @@
         line(center, center, y(h), y(l), cls);
         const body = shape('rect', {x: center - width / 2, y: y(Math.max(o, c)), width,
           height: Math.max(1, Math.abs(y(o) - y(c))), class: cls});
-        tooltip(body, [formatTime.format(new Date(t * 1000)), 'O ' + chartPrice(o), 'H ' + chartPrice(h), 'L ' + chartPrice(l), 'C ' + chartPrice(c)].join(' · '));
+        tooltip(body, [formatTime.format(new Date(t * 1000)), 'O ' + marketPriceTitle(o), 'H ' + marketPriceTitle(h),
+          'L ' + marketPriceTitle(l), 'C ' + marketPriceTitle(c)].join(' · '));
       }
     } else if (points.length === 1) {
-      shape('circle', {cx: x(points[0][0]), cy: y(points[0][1]), r: 3, class: 'od-series-price'});
+      tooltip(shape('circle', {cx: x(points[0][0]), cy: y(points[0][1]), r: 3, class: 'od-series-price'}), marketPriceTitle(points[0][1]));
     } else if (points.length > 1) {
       shape('polyline', {points: points.map(([at, price]) => x(at).toFixed(2) + ',' + y(price).toFixed(2)).join(' '), class: 'od-series-price'});
     }
     for (const fill of fills) {
       const marker = shape('circle', {cx: x(fill.at), cy: y(fill.price), r: 3.5, class: 'od-series-fill'});
-      tooltip(marker, fill.kind + ' fill at ' + chartPrice(fill.price) + (fill.reason ? ' (' + fill.reason + ')' : ''));
+      tooltip(marker, fill.kind + ' fill at ' + marketPriceTitle(fill.price) + (fill.reason ? ' (' + fill.reason + ')' : ''));
     }
     return svg;
   }
-  function heldLabel(seconds) {
+  function heldDuration(seconds) {
     const minutes = Math.max(0, Math.floor(seconds / 60));
-    return 'Held ' + (minutes < 1 ? '<1 min' : minutes < 60 ? minutes + ' min' : Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm');
+    return minutes < 1 ? '<1 min' : minutes < 60 ? minutes + ' min' : Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm';
   }
+  const heldLabel = seconds => 'Held ' + heldDuration(seconds);
   function positionChart(card) {
     const {row, payload} = card;
     const candles = cycleRows(payload?.candles).filter(candle => ['t', 'o', 'h', 'l', 'c'].every(key => Number.isFinite(candle[key])));
@@ -1787,14 +1804,20 @@
       bar.setAttribute('aria-label', 'Absolute unrealized return, percent, scaled to 25');
       meta.append(bar);
     }
-    if (Number.isFinite(markPrice)) meta.append(el('span', 'Mark ' + chartPrice(markPrice)));
+    if (Number.isFinite(markPrice)) {
+      const mark = el('span');
+      mark.append('Mark ', priceCell(markPrice));
+      meta.append(mark);
+    }
     if (Number.isFinite(unpricedAt) && (!Number.isFinite(markAt) || unpricedAt > markAt)) {
       meta.append(floorTime(unpricedAt, 'Unpriced update'));
     }
     const legend = el('div', null, 'od-position-legend');
     for (const [label, price, kind] of rails) {
       const approximate = payload?.kind === 'paper' && kind !== 'entry' ? ' ≈' : ' ';
-      legend.append(el('span', label + approximate + chartPrice(price), 'od-rail-key od-rail-' + kind));
+      const item = el('span', null, 'od-rail-key od-rail-' + kind);
+      item.append(label + approximate, priceCell(price));
+      legend.append(item);
     }
     if (fills.length) legend.append(el('span', '● Fill', 'od-fill-key'));
     const group = el('div', null, 'od-chart-timeframes');
@@ -2106,11 +2129,17 @@
     container.append(more);
     update();
   }
-  function limitTables(panel, key) {
+  function limitTables(panel, key, roomKey = key) {
+    const labelledTables = new Map();
     for (const [index, table] of [...panel.querySelectorAll('table')].entries()) {
       const rows = [...table.tBodies].flatMap(body => [...body.rows]);
       const id = key + '|' + index;
       const wrap = el('div', null, 'od-table-wrap');
+      const label = table.closest('section')?.querySelector(':scope > h3')?.textContent
+        ?? table.tHead?.textContent ?? '';
+      const occurrence = labelledTables.get(label) ?? 0;
+      labelledTables.set(label, occurrence + 1);
+      wrap.dataset.tableScrollKey = JSON.stringify([roomKey, label, occurrence]);
       wrap.tabIndex = 0;
       wrap.setAttribute('role', 'region');
       wrap.setAttribute('aria-label', 'Scrollable table');
@@ -2124,6 +2153,14 @@
   function renderDetail() {
     const room = rooms.get(active);
     const view = detail.querySelector('.od-detail-scroll');
+    const offsets = new Map([...view.querySelectorAll('[data-table-scroll-key]')]
+      .map(wrap => [wrap.dataset.tableScrollKey, wrap.scrollLeft]));
+    const restoreTableScroll = () => {
+      for (const wrap of view.querySelectorAll('[data-table-scroll-key]')) {
+        wrap.scrollLeft = offsets.get(wrap.dataset.tableScrollKey) ?? 0;
+      }
+    };
+    const showDiagnostics = view.querySelector('.od-room-diagnostics')?.open;
     const content = roomContent(room, 'detail');
     if (active === 'control') {
       content.prepend(toolRequestsPanel());
@@ -2137,9 +2174,10 @@
     const diagnostics = sections.filter(node => diagnostic.test(node.querySelector(':scope > h3').textContent));
     if (diagnostics.length) {
       const more = el('details', null, 'od-room-diagnostics');
+      more.open = showDiagnostics ?? false;
       more.append(el('summary', 'Diagnostics'), ...diagnostics);
       body.after(more);
-      limitTables(more, room.id + '|diagnostics');
+      limitTables(more, room.id + '|diagnostics', room.id);
       for (const node of diagnostics) sections.splice(sections.indexOf(node), 1);
     }
     if (sections.length < 2) {
@@ -2147,6 +2185,7 @@
       panel.append(content);
       limitTables(panel, room.id);
       body.append(panel);
+      restoreTableScroll();
       return;
     }
     const tabs = el('div', null, 'od-tabs'), panel = el('div', null, 'od-room-panel');
@@ -2181,10 +2220,11 @@
     const shown = el('div', null, 'od-room-section');
     shown.append(sections[selected]);
     panel.append(shown);
-    limitTables(panel, room.id + '|' + names[selected]);
+    limitTables(panel, room.id + '|' + names[selected], room.id);
     if (rest.length && selected === 0) panel.append(...rest);
     if (names.length > 8) body.classList.add('od-side-index');
     body.append(tabs, panel);
+    restoreTableScroll();
   }
   function open(id, trigger, itemId, syncHash = true) {
     if (!canOpen(id)) return;
