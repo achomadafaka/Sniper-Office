@@ -6,6 +6,7 @@ applies sl / tp / trail / catastrophe / max-hold rails and executes exits.
 Paper only: no key, no signing, no chain write, no import from the source project. The one network read is a public price lookup (api.dexscreener.com, https, no redirects, no key).
 That price is a PROVIDER CLAIM, not a proven fill: it carries no timestamp of its own, so every fill, mark and exit records the price, the source, the host and our fetch time.
 Unknown price (or liquidity, or clock) => no fill and no mark value; the reason is written down. A price is never invented, defaulted or carried over from an earlier fetch.
+Past max hold, a position without a priced mark for its unpriced_writeoff_s window may close as a zero-proceeds write-off.
 
 At-most-once: an order's id IS its request id (primary key), and a request's final outcome (filled, refused or accepted) is written in the same ledger transaction as the rows it causes,
 so a restart re-reads the requests and skips every one that already has an order or an outcome. The supervisor's apply_action receipts are turn/lease based and do not fit a poller;
@@ -33,7 +34,7 @@ HOST = 'api.dexscreener.com'
 SOURCE = 'dexscreener:provider_claim'
 # Used only when book_policy does not carry the key; every fill records the values it used and where they came from.
 DEFAULTS = dict(fill_model_version='desk-paper-v1', slippage_bps=50., fee_bps=100., max_impact_bps=1000., mark_max_age_s=120., entry_timeout_s=60., max_hold_s=3600.,
-                catastrophe_pct=60., sl_pct=30., tp_pct=100., trail_pct=20.)
+                unpriced_writeoff_s=1800., catastrophe_pct=60., sl_pct=30., tp_pct=100., trail_pct=20.)
 MAX_SLIP_BPS = 9500.
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS orders(order_id TEXT PRIMARY KEY, book_id TEXT NOT NULL, epoch_id TEXT NOT NULL, network_id TEXT, mint TEXT NOT NULL, pool TEXT, state TEXT NOT NULL,
@@ -123,7 +124,7 @@ def pol_of(policy, rails):
     pol, defaulted = {}, []
     for k, d in DEFAULTS.items():
         v = policy.get(k)
-        if not (isinstance(v, str) if k == 'fill_model_version' else finite(v)):
+        if not (isinstance(v, str) if k == 'fill_model_version' else finite(v)) or (k == 'unpriced_writeoff_s' and v <= 0):
             v = d
             defaulted.append(k)
         pol[k] = v
@@ -385,8 +386,8 @@ class Filler:
         if not ev:
             reason = quote.get('reason') if quote['state'] != 'known' else 'liquidity_unknown'
             self.ledger.execute('INSERT INTO marks(order_id,at,source,reason) VALUES(?,?,?,?)', (row['order_id'], now, SOURCE, reason))
-            return 'unpriced'
-        gross, fee, net, slip = ev
+            return self.write_off_if_due(row, pol, now, now_host, reason)
+        _, fee, net, slip = ev
         peak = max(row['peak_value_usd'] or 0., net)
         self.ledger.execute('INSERT INTO marks(order_id,at,price_usd,value_usd,source) VALUES(?,?,?,?,?)', (row['order_id'], now, quote['price_usd'], net, SOURCE))
         reason = 'requested' if row['exit_requested_at'] is not None else rail(pol, row['filled_at'], row['spend_usd'], peak, net, now)
@@ -400,12 +401,39 @@ class Filler:
             self.ledger.execute('UPDATE orders SET peak_value_usd=? WHERE order_id=?', (peak, row['order_id']))
             return 'marked'
         proof = dict(quote, exit_host_at=now_host, exit_at=now, slippage_bps=slip, fee_bps=pol['fee_bps'], fee_usd=fee, rail=reason, note='priced from the same provider lookup that triggered the exit; no landing proof')
-        self.ledger.execute('BEGIN IMMEDIATE')
-        cur = self.ledger.execute("UPDATE orders SET state='closed',closed_at=?,exit_usd=?,costs_usd=costs_usd+?,exit_reason=COALESCE(exit_reason,?),exit_fill_kind=?,exit_proof=?,peak_value_usd=? WHERE order_id=? AND state='open'",
-                                  (now, gross, fee, reason, 'priced_at_trigger_fetch', json.dumps(proof, sort_keys=True), peak, row['order_id']))
-        if cur.rowcount == 1:
-            self.ledger.execute("INSERT INTO cashflows(order_id,kind,at,usd) VALUES(?,'exit',?,?)", (row['order_id'], now, net))
-        self.ledger.execute('COMMIT')
+        return self.close_order(row, now, reason, proof, ev, peak)
+
+    def write_off_if_due(self, row, pol, now, now_host, unpriced_reason):
+        if now - row['filled_at'] < pol['max_hold_s']:
+            return 'unpriced'
+        mark = self.ledger.execute("""SELECT at,price_usd,value_usd,source FROM marks
+                                       WHERE order_id=? AND price_usd IS NOT NULL AND value_usd IS NOT NULL
+                                       ORDER BY at DESC,id DESC LIMIT 1""", (row['order_id'],)).fetchone()
+        last_priced_mark = dict(mark) if mark is not None else None
+        unpriced_since = max(row['filled_at'], mark['at']) if mark is not None else row['filled_at']
+        interval = pol.get('unpriced_writeoff_s', DEFAULTS['unpriced_writeoff_s'])
+        if now - unpriced_since < interval:
+            return 'unpriced'
+        reason = 'written_off_unpriced'
+        proof = dict(state='unpriced', exit_host_at=now_host, exit_at=now, rail=reason, unpriced_reason=unpriced_reason,
+                     unpriced_since=unpriced_since, unpriced_writeoff_s=interval, last_priced_mark=last_priced_mark,
+                     note='zero-proceeds paper write-off; no executable exit value observed')
+        return self.close_order(row, now, reason, proof, (0., 0., 0., None), row['peak_value_usd'], kind='write_off')
+
+    def close_order(self, row, now, reason, proof, ev, peak, *, kind='priced_at_trigger_fetch'):
+        gross, fee, net, _ = ev
+        override = reason if kind == 'write_off' else None
+        try:
+            self.ledger.execute('BEGIN IMMEDIATE')
+            cur = self.ledger.execute("UPDATE orders SET state='closed',closed_at=?,exit_usd=?,costs_usd=costs_usd+?,exit_reason=COALESCE(?,exit_reason,?),exit_fill_kind=?,exit_proof=?,peak_value_usd=? WHERE order_id=? AND state='open'",
+                                      (now, gross, fee, override, reason, kind, json.dumps(proof, sort_keys=True), peak, row['order_id']))
+            if cur.rowcount == 1:
+                self.ledger.execute("INSERT INTO cashflows(order_id,kind,at,usd) VALUES(?,'exit',?,?)", (row['order_id'], now, net))
+            self.ledger.execute('COMMIT')
+        except sqlite3.Error:
+            if self.ledger.in_transaction:
+                self.ledger.execute('ROLLBACK')
+            raise
         return 'closed:' + reason
 
     def tick(self):

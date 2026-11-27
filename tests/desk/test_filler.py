@@ -2,6 +2,8 @@
 import json
 import sqlite3
 
+import pytest
+
 from test_desk_plugin import NOW, call, seat, write_json
 
 from sniper_office.desk import filler as F, paper as P
@@ -126,6 +128,75 @@ def test_exit_request_closes_at_the_next_priced_tick_once(tmp_path):
     r.tick(); r.tick(); r.tick()
     assert r.q('SELECT state,exit_reason FROM orders') == [('closed', 'requested:because')]
     assert r.q("SELECT outcome FROM request_outcomes WHERE request_id='x1'") == [('accepted',)] and r.q("SELECT COUNT(*) FROM cashflows WHERE kind='exit'")[0][0] == 1
+
+
+def test_legacy_position_writes_off_after_max_hold_and_retains_the_last_mark(tmp_path, monkeypatch):
+    r = Rig(tmp_path)
+    r.request()
+    r.tick(1.)
+    r.market.price = 1.05
+    r.tick(60.)
+    at, price, value, source = r.q('SELECT at,price_usd,value_usd,source FROM marks ORDER BY id DESC LIMIT 1')[0]
+    with sqlite3.connect(r.cfg['ledger_db']) as conn:
+        conn.execute("UPDATE orders SET policy_json=json_remove(policy_json,'$.unpriced_writeoff_s')")
+    r.market.liq = None
+    r.request('exit', rid='x1', order_id='req1')
+    assert r.tick(3539.)['results'] == ['unpriced']
+    assert r.q('SELECT state FROM orders') == [('open',)]
+    write_json(tmp_path / 'clock.json', dict(offset_s=0., at=r.now))
+    r.f = r.start()
+    assert r.tick(1.)['results'] == ['closed:written_off_unpriced']
+    state, reason, kind, proceeds, fees, raw = r.q(
+        'SELECT state,exit_reason,exit_fill_kind,exit_usd,costs_usd,exit_proof FROM orders')[0]
+    assert (state, reason, kind, proceeds, fees) == ('closed', 'written_off_unpriced', 'write_off', 0., .25)
+    proof = json.loads(raw)
+    assert proof['last_priced_mark'] == dict(at=at, price_usd=price, value_usd=value, source=source)
+    assert proof['unpriced_reason'] == 'liquidity_unknown'
+    assert r.q("SELECT outcome FROM request_outcomes WHERE request_id='x1'") == [('accepted',)]
+    r.f = r.start()
+    r.tick()
+    assert r.q("SELECT kind,usd FROM cashflows ORDER BY id") == [('entry', -25.25), ('exit', 0.)]
+    t = seat(tmp_path, monkeypatch, cfg=dict(ledger_db=r.cfg['ledger_db'], book_policy=r.cfg['book_policy'],
+                                          ledger_epoch='ep', clock_file=r.cfg['clock_file']))
+    write_json(tmp_path / 'clock.json', dict(offset_s=0., at=r.now))
+    t.clock = lambda: r.now
+    err, view = call(t, 'book_view')
+    assert not err, view
+    assert view['positions'] == []
+    assert view['equity']['state'] == 'known' and view['equity']['usd'] == 974.75
+
+
+@pytest.mark.parametrize('quote_recovers', [False, True])
+def test_writeoff_respects_frozen_interval_and_prefers_a_current_priced_exit(tmp_path, quote_recovers):
+    r = Rig(tmp_path, dict(POLICY, unpriced_writeoff_s=120.))
+    r.request()
+    r.tick(1.)
+    r.tick(3481.)
+    write_json(tmp_path / 'pol.json', dict(policy=POLICY))
+    r.f = r.start()
+    r.market.liq = None
+    write_json(tmp_path / 'clock.json', dict(offset_s=0., at=r.now))
+    assert r.tick(119.)['results'] == ['unpriced']
+    assert r.q('SELECT state FROM orders') == [('open',)]
+    if quote_recovers:
+        r.market.liq = 100000.
+    r.tick(1.)
+    reason, kind = ('max_hold', 'priced_at_trigger_fetch') if quote_recovers else ('written_off_unpriced', 'write_off')
+    assert r.q('SELECT state,exit_reason,exit_fill_kind FROM orders') == [('closed', reason, kind)]
+
+
+def test_writeoff_uses_fill_time_when_no_priced_mark_exists(tmp_path):
+    r = Rig(tmp_path, dict(POLICY, max_hold_s=60.))
+    r.request()
+    r.tick(1.)
+    with sqlite3.connect(r.cfg['ledger_db']) as conn:
+        conn.execute('DELETE FROM marks')
+    r.market.status = 503
+    assert r.tick(1799.)['results'] == ['unpriced']
+    assert r.tick(1.)['results'] == ['closed:written_off_unpriced']
+    proof = json.loads(r.q('SELECT exit_proof FROM orders')[0][0])
+    assert proof['last_priced_mark'] is None
+    assert proof['unpriced_since'] == NOW + 1.
 
 
 def test_restart_does_not_fill_or_exit_twice(tmp_path):
