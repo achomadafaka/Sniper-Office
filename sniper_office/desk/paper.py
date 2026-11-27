@@ -587,6 +587,45 @@ def _censored_omo_request(tools, previous, fields, ticket_at, now, collation):
     return bool(ended and F.finite(ended[0]) and 0 <= ended[0] < ticket_at <= now)
 
 
+def _coin_slot_schema(conn):
+    """One active order request per coin per SEAT, not per epoch: every seat shares the epoch, so an epoch-wide slot let
+    one book's order on a coin lock every other book out of it for good. A superseded request frees its slot."""
+    if not any(row[1] == 'superseded_by' for row in conn.execute('PRAGMA table_info(desk_paper_requests)')):
+        conn.execute('ALTER TABLE desk_paper_requests ADD COLUMN superseded_by TEXT')
+    index = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='desk_paper_requests_coin'").fetchone()
+    if not index or 'actor_id' not in (index[0] or ''):
+        conn.execute('DROP INDEX IF EXISTS desk_paper_requests_coin')
+        conn.execute("""CREATE UNIQUE INDEX desk_paper_requests_coin ON desk_paper_requests(epoch_id,actor_id,network_id,mint)
+                        WHERE kind='order' AND superseded_by IS NULL""")
+
+
+def _other_seat_holds(conn, tools, fields):
+    collation = ' COLLATE NOCASE' if isinstance(fields.get('mint'), str) and CH.EVM_ADDRESS.fullmatch(fields['mint']) else ''
+    return conn.execute(f"""SELECT 1 FROM desk_paper_requests WHERE kind='order' AND epoch_id=? AND actor_id<>?
+                            AND network_id IS ? AND mint=?{collation} LIMIT 1""",
+                        (tools.epoch, tools.actor, fields.get('network_id'), fields.get('mint'))).fetchone() is not None
+
+
+def _release_spent(conn, tools, fields, request_id):
+    """Re-entry after a closed position: supersede this seat's earlier request for the coin once the filler has
+    recorded its outcome. A request still waiting for the filler keeps its slot, so a new one stays a duplicate."""
+    collation = ' COLLATE NOCASE' if isinstance(fields.get('mint'), str) and CH.EVM_ADDRESS.fullmatch(fields['mint']) else ''
+    rows = [r[0] for r in conn.execute(f"""SELECT request_id FROM desk_paper_requests WHERE kind='order' AND epoch_id=?
+                                            AND actor_id=? AND network_id IS ? AND mint=?{collation} AND superseded_by IS NULL""",
+                                        (tools.epoch, tools.actor, fields.get('network_id'), fields.get('mint')))]
+    ledger = path_of(tools, 'ledger_db')
+    if not rows or ledger is None:
+        return
+    try:
+        with closing(ro(ledger)) as lc:
+            spent = {r[0] for r in lc.execute('SELECT request_id FROM request_outcomes WHERE request_id IN (%s)' % ','.join('?' * len(rows)), rows)}
+    except (OSError, sqlite3.Error) as exc:
+        raise RetryLedgerUnavailable from exc
+    for old in rows:
+        if old in spent:
+            conn.execute('UPDATE desk_paper_requests SET superseded_by=? WHERE request_id=?', (request_id, old))
+
+
 def _retry_request(conn, tools, fields, ticket_at, request_id, now):
     """Release the original coin slot only as part of the fresh request's transaction."""
     migrated = any(row[1] == 'superseded_by' for row in conn.execute('PRAGMA table_info(desk_paper_requests)'))
@@ -595,9 +634,9 @@ def _retry_request(conn, tools, fields, ticket_at, request_id, now):
     rows = conn.execute(f"""SELECT request_id,ticket_id,actor_id,
                                    json_extract(CASE WHEN json_valid(detail_json) THEN detail_json END, '$.book_id')
                             FROM desk_paper_requests
-                            WHERE kind='order' AND epoch_id=? AND network_id IS ?
+                            WHERE kind='order' AND epoch_id=? AND actor_id=? AND network_id IS ?
                             AND mint=?{collation}{active} LIMIT 2""",
-                        (tools.epoch, fields.get('network_id'), fields.get('mint'))).fetchall()
+                        (tools.epoch, tools.actor, fields.get('network_id'), fields.get('mint'))).fetchall()
     if not rows:
         return None
     if (ticket_at is None or len(rows) != 1 or role_of(tools) != 'omo'
@@ -614,7 +653,7 @@ def _retry_request(conn, tools, fields, ticket_at, request_id, now):
     return old_id
 
 
-def _queued(tools, kind, seal=None, retry_ticket_at=None, **fields):
+def _queued(tools, kind, seal=None, retry_ticket_at=None, reentry=False, **fields):
     """Publish one request. An uncommitted sealed order remains invisible until its seal is stored."""
     request_id, at = uuid.uuid4().hex, tools.clock()
     detail = json.loads(json.dumps(fields.get('detail') or {}, default=str))   # the exact JSON form the row will hold, so the seal covers what is stored
@@ -628,6 +667,10 @@ def _queued(tools, kind, seal=None, retry_ticket_at=None, **fields):
             conn.execute('BEGIN IMMEDIATE')
         if bound_exit and _role_on(conn, tools) != 'omo':
             raise ExitSeatChanged
+        if kind == 'order' and (reentry or _other_seat_holds(conn, tools, fields)):   # lazy: the schema changes only when a slot must be freed
+            _coin_slot_schema(conn)
+            if reentry:
+                _release_spent(conn, tools, fields, request_id)
         if seal is not None:
             corrected = K.corrected_now(tools.cfg.get('clock_file') or '', host_now=at) if retry_ticket_at is not None else None
             if old_id := _retry_request(conn, tools, fields, retry_ticket_at, request_id, corrected):
@@ -902,19 +945,28 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
                                          detail=order_detail)
                 return refused(why, **more)
     ledger = path_of(tools, 'ledger_db')
-    if ledger is not None:   # one entry per coin per book: an order already in the ledger counts, an unreadable ledger is unknown
+    reentry = False
+    if ledger is not None:   # one entry per coin per book, unless the book allows re-entry after a cooldown; an unreadable ledger is unknown
         try:
             with closing(ro(ledger)) as conn:
                 collation = ' COLLATE NOCASE' if pipeline and isinstance(mint, str) and CH.EVM_ADDRESS.fullmatch(mint) else ''
-                prior = conn.execute(f'SELECT order_id,state FROM orders WHERE book_id=? AND mint=?{collation} LIMIT 1', (book_id(tools), mint)).fetchone()
+                prior = conn.execute(f'SELECT order_id,state,closed_at FROM orders WHERE book_id=? AND mint=?{collation} ORDER BY requested_at DESC',
+                                     (book_id(tools), mint)).fetchall()
         except (OSError, sqlite3.Error):
             return unknown('ledger_unreadable')
         if prior:
-            return out(dict(state='duplicate', reason='coin_already_ordered', order_id=prior[0]), False)
+            cooldown = (policy or {}).get('reentry_cooldown_s')
+            now = _now(tools) or tools.clock()
+            if not (F.finite(cooldown) and cooldown >= 0 and all(r[1] == 'closed' and F.finite(r[2]) for r in prior)):
+                return out(dict(state='duplicate', reason='coin_already_ordered', order_id=prior[0][0]), False)
+            if now - max(r[2] for r in prior) < cooldown:
+                return out(dict(state='duplicate', reason='reentry_cooldown', order_id=prior[0][0],
+                                retry_after_s=round(cooldown - (now - max(r[2] for r in prior)))), False)
+            reentry = True
     try:
         retry_ticket_at = _stamp(ticket_ts) if sealed and pipeline and isinstance(tools, _HostSeat) and book_id(tools) == 'omo-1' else None
         request_id = _queued(tools, 'order', seal=(gate_results, dict(rug=rug_seen)) if sealed else None,
-                             retry_ticket_at=retry_ticket_at, ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
+                             retry_ticket_at=retry_ticket_at, reentry=reentry, ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
                              detail=dict(order_detail, rug=rug_seen,
                                          **({'omo_exit': OMO.exit_profile(policy)} if isinstance((policy or {}).get('omo'), dict) else {})))
     except SealUnavailable as exc:

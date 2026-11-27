@@ -224,3 +224,69 @@ def test_seal_failure_does_not_supersede_the_existing_request(tmp_path, monkeypa
         assert conn.execute('SELECT request_id FROM desk_paper_requests').fetchall() == [(old,)]
         assert 'superseded_by' not in {r[1] for r in conn.execute('PRAGMA table_info(desk_paper_requests)')}
     assert submit(rig, t, 'new')['state'] == 'queued'
+
+
+def reentry_setup(tmp_path, monkeypatch, cooldown):
+    policy = dict(POLICY, omo=dict(OMO, gate=True), rug_rails=dict(holders_min=None), max_concurrent=None,
+                  **({'reentry_cooldown_s': cooldown} if cooldown is not None else {}))
+    rig = Rig(tmp_path, policy, book_id='omo-1')
+    rig.market = Market(chain='bsc', mint=MINT, pool=POOL)
+    rig.f.ledger.close()
+    rig.f = rig.start()
+    t = seat(tmp_path, monkeypatch, role='judge',
+             cfg=dict(rig.cfg, desk_db=desk(tmp_path / 'desk.db', []), ledger_epoch='omo-1', review_gate=False))
+    set_role(t, 'omo')
+    monkeypatch.setattr(P.CW, 'entry_checks', lambda *a: dict(blacklist=dict(hits=[]), bundle=dict(bundled_pct=None)))
+    monkeypatch.setattr(P.FR, 'reader_for_config', lambda *a: None)
+    return rig, t
+
+
+def fill_then_close(rig, t):
+    ticket(t, 'first', NOW)
+    assert submit(rig, t, 'first')['state'] == 'queued'
+    rig.tick(1)
+    (order_id,) = rig.q("SELECT order_id FROM orders WHERE state='open'")[0]
+    with closing(sqlite3.connect(rig.cfg['ledger_db'])) as conn, conn:
+        conn.execute("UPDATE orders SET state='closed', closed_at=? WHERE order_id=?", (rig.now, order_id))
+    return order_id
+
+
+@pytest.mark.parametrize('cooldown', [None, 600])
+def test_reentry_after_a_closed_position_only_when_the_book_allows_it_and_after_its_cooldown(tmp_path, monkeypatch, cooldown):
+    rig, t = reentry_setup(tmp_path, monkeypatch, cooldown)
+    fill_then_close(rig, t)
+    closed_at = rig.now
+    ticket(t, 'second', closed_at + 60)
+    rig.now = closed_at + 60
+    early = submit(rig, t, 'second')
+    if cooldown is None:   # scalp-style books: one entry per coin, ever
+        assert (early['state'], early['reason']) == ('duplicate', 'coin_already_ordered')
+        return
+    assert (early['state'], early['reason']) == ('duplicate', 'reentry_cooldown') and early['retry_after_s'] == 540
+    ticket(t, 'third', closed_at + 601)
+    rig.now = closed_at + 601
+    again = submit(rig, t, 'third')
+    assert again['state'] == 'queued'
+    with closing(sqlite3.connect(t.db_path)) as conn:
+        rows = conn.execute("SELECT ticket_id, superseded_by IS NOT NULL FROM desk_paper_requests WHERE kind='order' ORDER BY at").fetchall()
+    assert rows == [('first', 1), ('third', 0)]
+
+
+def test_reentry_is_refused_while_an_earlier_position_is_still_open(tmp_path, monkeypatch):
+    rig, t = reentry_setup(tmp_path, monkeypatch, 0)
+    ticket(t, 'first', NOW)
+    assert submit(rig, t, 'first')['state'] == 'queued'
+    rig.tick(1)
+    ticket(t, 'second', rig.now + 5)
+    rig.now += 5
+    refused = submit(rig, t, 'second')   # omo's own gate already refuses a held coin; the ledger rule backs it up
+    assert refused['state'] != 'queued' and refused['reason'] in ('omo_gate:already_held', 'coin_already_ordered')
+
+
+def test_another_seats_order_on_the_coin_does_not_lock_this_seat_out(tmp_path, monkeypatch):
+    rig, t = reentry_setup(tmp_path, monkeypatch, None)
+    with closing(sqlite3.connect(t.db_path)) as conn, conn:
+        conn.execute("""INSERT INTO desk_paper_requests(request_id,kind,epoch_id,actor_id,incarnation,at,ticket_id,network_id,mint,pool,order_id,reason,detail_json)
+                        VALUES('scalp-req','order',?,'another-seat',1,?,'office:feed:x','bsc',?,?,NULL,'scalp','{}')""", (t.epoch, NOW, MINT, POOL))
+    ticket(t, 'first', NOW)
+    assert submit(rig, t, 'first')['state'] == 'queued'

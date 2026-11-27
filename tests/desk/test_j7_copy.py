@@ -367,7 +367,7 @@ def test_paper_order_for_the_copy_seat_needs_both_sl_and_tp_and_is_a_queued_mark
     assert not error and doc['state'] == 'queued' and doc['filled'] is False
     assert sqlite3.connect(t.db_path).execute('SELECT network_id,mint,detail_json FROM desk_paper_requests').fetchone()[:2] == ('base', EVM)
     judge = desk_seat(tmp_path, monkeypatch, role='judge')
-    assert call(judge, 'paper_order', ticket_id=tid, **plan)[1]['reason'] != 'tp_sl_required'   # other seats keep optional rails
+    assert call(judge, 'paper_order', ticket_id=tid, **plan)[1].get('reason') != 'tp_sl_required'   # other seats keep optional rails
 
 
 def test_scout_orders_a_j7_ticket_from_its_separate_j7_db(tmp_path, monkeypatch):
