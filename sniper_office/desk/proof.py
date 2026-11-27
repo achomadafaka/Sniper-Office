@@ -4,8 +4,8 @@ from pathlib import Path
 import re
 import sqlite3
 
-from . import chains, seals
-from ..ledger_voids import VOID_COLUMNS, void_fields
+from . import chains, omo_clip, seals
+from ..ledger_voids import VOID_COLUMNS, order_columns, void_fields
 
 REQUEST_KEYS = ('request_id', 'kind', 'epoch_id', 'actor_id', 'at', 'ticket_id', 'network_id',
                 'mint', 'pool', 'order_id', 'reason', 'detail_json')
@@ -31,6 +31,9 @@ def _single(conn, table, keys, key, rid):
         if table == 'orders':
             columns += ',' + void_fields(conn)
             keys += tuple(name for name, _ in VOID_COLUMNS)
+            if 'fill_proof' in order_columns(conn):
+                columns += f", CASE WHEN book_id='{omo_clip.BOOK}' THEN substr(fill_proof,1,{omo_clip.PROOF_BYTES + 1}) END"
+                keys += ('_fill_proof',)
         row = conn.execute(f'SELECT {columns} FROM {table} WHERE {key}=?', (rid,)).fetchone()
     except sqlite3.Error:
         return None, False
@@ -47,6 +50,9 @@ def _receipt(ledgers, table, fields, key, rid):
         if table == 'orders':
             state = row.pop('state')
             row['order_state'] = 'voided' if row['voided_at'] is not None else state
+            sizing = omo_clip.proof_sizing(row.pop('_fill_proof', None))
+            if sizing is not None:
+                row['sizing'] = sizing
         return dict(state='known', **row)
     if not values or not all(ok for _, ok in values):
         return dict(state='unknown', reason='paper_ledger_unavailable')

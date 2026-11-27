@@ -116,3 +116,21 @@ def test_proof_reports_orphan_and_real_fill_separately(tmp_path):
     assert row['outcome']['outcome'] == 'filled' and row['fill']['entry_price_usd'] == .25
     # A receipt can still be found when the queued request is no longer readable.
     assert row['seal']['verification'] == dict(state='unavailable', reason='request_missing', scope='local_record')
+
+
+def test_proof_exposes_only_fill_sizing_and_keeps_legacy_or_bad_fill_rows(tmp_path):
+    store, office, ledger = [tmp_path / (name + '.db') for name in ('seals', 'office', 'ledger')]
+    sizing = dict(version='omo_closed_ledger_v1', as_of=102., base_clip_usd=25., clip_cap_usd=25.,
+                  derived_clip_usd=24.16, applied_clip_usd=24.16, sample_order_ids=['loss'], sample_n=1)
+    with closing(filler.open_ledger(ledger)) as conn:
+        for order_id, raw in [('sized', json.dumps(dict(sizing=sizing, other_field='not in receipt'))),
+                              ('legacy', None), ('corrupt', 'not JSON'),
+                              ('invalid-number', json.dumps(dict(sizing=dict(sizing, as_of=10**400)))),
+                              ('oversized', json.dumps(dict(sizing=sizing, padding=' ' * 24000)))]:
+            seals.persist(store, request(order_id, book='omo-1'), [], {})
+            conn.execute('''INSERT INTO orders(order_id,book_id,epoch_id,mint,state,requested_at,filled_at,spend_usd,fill_proof)
+                            VALUES(?,'omo-1','ep','abc','open',100,102,24.16,?)''', (order_id, raw))
+    fills = {row['request_id']: row['fill'] for row in proof.page(store, office, [ledger])['rows']}
+    assert all(fill['state'] == 'known' for fill in fills.values())
+    assert fills['sized']['sizing'] == sizing and 'other_field' not in fills['sized']
+    assert all('sizing' not in fills[order] for order in ('legacy', 'corrupt', 'invalid-number', 'oversized'))

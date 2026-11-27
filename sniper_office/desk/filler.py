@@ -12,7 +12,7 @@ At-most-once: an order's id IS its request id (primary key), and a request's fin
 so a restart re-reads the requests and skips every one that already has an order or an outcome. The supervisor's apply_action receipts are turn/lease based and do not fit a poller;
 the same idea (one durable key, one transaction) is used directly."""
 import argparse
-from contextlib import closing
+from contextlib import closing, nullcontext
 import fcntl
 import json
 import logging
@@ -26,7 +26,7 @@ import urllib.request
 
 from .. import clock as K
 from ..markets.common import _NoRedirect
-from . import chains as CH, cluster_watch as CW, omo as OMO, rugrails as RR, seals as SL, ticks as TK
+from . import chains as CH, cluster_watch as CW, omo as OMO, omo_clip as OC, rugrails as RR, seals as SL, ticks as TK
 from .feed import finite
 from ..ledger_voids import active_orders
 from .ledger_voids import ensure_schema
@@ -291,10 +291,14 @@ class Filler:
             last = self.ledger.execute('SELECT reason FROM fill_attempts WHERE request_id=? ORDER BY id DESC LIMIT 1', (req['request_id'],)).fetchone()
             self.outcome(req, 'censored', last[0] if last else 'entry_timeout_unattempted', now)   # unattempted: never priced (e.g. the filler did not yet serve this seat's book)
             return 'censored'
-        why = self.entry_refusal(req, book, pol, now, halts)
+        try:
+            why = self.entry_refusal(req, book, pol, now, halts)
+        except sqlite3.Error:
+            if book != OC.BOOK:
+                raise
+            why = OC.UNAVAILABLE
         if why:
             return self.defer(req, why, now)
-        clip = pol['clip_usd']
         quote = self.quote(req['mint'], req['pool'], req['network_id'])
         if quote['state'] != 'known':
             return self.defer(req, quote['reason'], now)
@@ -317,6 +321,22 @@ class Filler:
             if hit:
                 self.outcome(req, 'refused', hit[0], now)
                 return 'refused'
+        if book != OC.BOOK:
+            return self._fill_priced_entry(req, book, pol, quote, detail, now, now_host)
+        # Read loss capacity and write the amount it authorizes on the same ledger snapshot.
+        with self.ledger:
+            self.ledger.execute('BEGIN IMMEDIATE')
+            try:
+                sizing, why = OC.sizing(self.ledger, now, configured=pol['clip_usd'],
+                                        daily_loss=pol['daily_loss_usd'], fee_bps=pol['fee_bps'])
+            except sqlite3.Error:
+                return self.defer(req, OC.UNAVAILABLE, now)
+            if why:
+                return self.defer(req, why, now)
+            return self._fill_priced_entry(req, book, pol, quote, detail, now, now_host, sizing=sizing)
+
+    def _fill_priced_entry(self, req, book, pol, quote, detail, now, now_host, *, sizing=None):
+        clip = pol['clip_usd'] if sizing is None else sizing['applied_clip_usd']
         slip, impact = slip_bps(pol, clip, quote['liquidity_usd'])
         if impact > pol['max_impact_bps']:
             return self.defer(req, 'impact_too_high', now)
@@ -329,18 +349,17 @@ class Filler:
             self.outcome(req, 'censored', 'insufficient_capital', now)
             return 'censored'
         proof = dict(quote, request_at=req['at'], filled_host_at=now_host, filled_at=now, slippage_bps=slip, impact_bps=impact, fill_price_usd=price, max_entry_price_usd=cap, fee_bps=pol['fee_bps'], fee_usd=fee, note='priced from one provider lookup at fill time; no landing proof')
-        if override is not None:
-            proof['operator_override'] = override
-        try:
+        if detail.get('operator_override') is not None:
+            proof['operator_override'] = detail['operator_override']
+        if sizing is not None:
+            proof['sizing'] = sizing
+        else:
             self.ledger.execute('BEGIN IMMEDIATE')
+        with (self.ledger if sizing is None else nullcontext()):
             self.ledger.execute("INSERT INTO orders(order_id,book_id,epoch_id,network_id,mint,pool,state,requested_at,filled_at,spend_usd,costs_usd,qty,entry_price_usd,peak_value_usd,policy_json,fill_proof) VALUES(?,?,?,?,?,?,'open',?,?,?,?,?,?,?,?,?)",
                                 (req['request_id'], book, req['epoch_id'], req['network_id'], req['mint'], req['pool'], req['at'], now, clip, fee, qty, price, clip, json.dumps(pol, sort_keys=True), json.dumps(proof, sort_keys=True)))
             self.ledger.execute("INSERT INTO cashflows(order_id,kind,at,usd) VALUES(?,'entry',?,?)", (req['request_id'], now, -(clip + fee)))
             self.outcome(req, 'filled', None, now)
-            self.ledger.execute('COMMIT')
-        except sqlite3.Error:
-            self.ledger.execute('ROLLBACK')
-            raise
         return 'filled'
 
     def seal_check(self, req, book, now):

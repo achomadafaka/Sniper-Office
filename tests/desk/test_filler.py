@@ -27,13 +27,13 @@ class Market:
 
 
 class Rig:
-    def __init__(self, tmp, policy=POLICY):
+    def __init__(self, tmp, policy=POLICY, *, book_id='ep'):
         self.tmp, self.now, self.market = tmp, NOW, Market()
         conn = sqlite3.connect(tmp / 'o.db')
         conn.executescript(P.SCHEMA + 'CREATE TABLE IF NOT EXISTS x(a);')
         conn.commit(); conn.close()
         self.cfg = dict(office_db=str(tmp / 'o.db'), ledger_db=str(tmp / 'ledger.db'), book_policy=write_json(tmp / 'pol.json', dict(policy=policy)), clock_file=write_json(tmp / 'clock.json', dict(offset_s=0., at=NOW)),
-                        books=[dict(book_id='ep', actor_ids=[ACTOR], capital_usd=1000.)], mark_every_s=0.001)
+                        books=[dict(book_id=book_id, actor_ids=[ACTOR], capital_usd=1000.)], mark_every_s=0.001)
         self.f = self.start()
 
     def start(self):
@@ -65,6 +65,189 @@ def test_entry_fills_once_at_the_fetched_price_with_slippage_fee_and_proof(tmp_p
     proof = json.loads(order[6])
     assert proof['source'] == F.SOURCE and proof['price_usd'] == 1.0 and proof['fetched_at'] and proof['fee_bps'] == 100. and proof['slippage_bps'] == slip
     assert r.q('SELECT COUNT(*) FROM cashflows')[0][0] == 1 and r.q("SELECT outcome FROM request_outcomes") == [('filled',)]
+
+
+def _seed_omo_outcome(rig, order_id, at, *, book='omo-1', state='closed', spend=25., gross=20., costs=.5,
+                      voided_at=None, cash=None, historical_exit=None):
+    policy = json.dumps({'operator_changes': [{'closed_at': at, 'exit_usd': historical_exit}]} if historical_exit else {})
+    close_at = at if state == 'closed' else None
+    with sqlite3.connect(rig.cfg['ledger_db']) as conn:
+        conn.execute('''INSERT INTO orders(order_id,book_id,epoch_id,mint,state,requested_at,filled_at,closed_at,spend_usd,
+                                         exit_usd,costs_usd,policy_json,voided_at)
+                        VALUES (?,?,'ep',?,?,?,?,?,?,?,?,?,?)''',
+                     (order_id, book, MINT, state, at - 10, at - 5, close_at, spend,
+                      gross if state == 'closed' else None, costs, policy, voided_at))
+        if cash is not None:
+            conn.executemany('INSERT INTO cashflows(order_id,kind,at,usd) VALUES(?,?,?,?)',
+                             [(order_id, 'entry', at - 5, cash[0]), (order_id, 'exit', at, cash[1])])
+
+
+def _try_omo_entry(rig, request_id='req1'):
+    reqs, halts = rig.f.requests()
+    request = next(req for req in reqs if req['request_id'] == request_id)
+    return rig.f.fill_entry(request, rig.now, rig.now, halts)
+
+
+def test_omo_clip_uses_only_settled_exact_book_net_after_fees(tmp_path):
+    r = Rig(tmp_path, book_id='omo-1')
+    yesterday = NOW - 86400
+    _seed_omo_outcome(r, 'loss', yesterday - 3)
+    _seed_omo_outcome(r, 'win', yesterday - 2, gross=26.)
+    _seed_omo_outcome(r, 'flat', yesterday - 1, gross=25.5)
+    _seed_omo_outcome(r, 'bad-costs', yesterday, costs='invalid')
+    _seed_omo_outcome(r, 'void', yesterday + 1, gross=0., voided_at=yesterday + 2)
+    _seed_omo_outcome(r, 'other-book', yesterday + 2, book='ep', gross=0.)
+    _seed_omo_outcome(r, 'future', NOW + 10, gross=0.)
+    _seed_omo_outcome(r, 'reopened', NOW - 5, state='open', historical_exit=1.)
+    r.request(clip_usd=1000.)  # The model or operator request cannot pick the notional.
+    assert _try_omo_entry(r) == 'filled' and _try_omo_entry(r) == 'skipped'
+    [(spend, fees, quantity, price, peak, policy, fill)] = r.q('''SELECT spend_usd,costs_usd,qty,entry_price_usd,
+                                                                            peak_value_usd,policy_json,fill_proof
+                                                                     FROM orders WHERE order_id='req1' ''')
+    assert spend == peak == 23.33
+    assert quantity * price == pytest.approx(spend)
+    assert fees == pytest.approx(.2333)
+    assert json.loads(policy)['clip_usd'] == 25.
+    proof = json.loads(fill)
+    assert proof['impact_bps'] == pytest.approx(2 * spend / r.market.liq * 1e4)
+    assert r.q("SELECT usd FROM cashflows WHERE order_id='req1'") == [(-(spend + fees),)]
+    size = proof['sizing']
+    assert size['as_of'] == NOW and size['base_clip_usd'] == 25. and size['clip_cap_usd'] == 25.
+    assert size['derived_clip_usd'] == pytest.approx(23.3333333)
+    assert size['applied_clip_usd'] == spend and size['factor'] == pytest.approx(.9333333)
+    assert size['sample_order_ids'] == ['flat', 'win', 'loss'] and size['skipped_invalid'] == 1
+    assert (size['sample_n'], size['wins'], size['flats'], size['losses']) == (3, 1, 1, 1)
+    assert size['avg_win_pct'] == pytest.approx(2.) and size['avg_loss_pct'] == pytest.approx(-11.)
+    assert size['expectancy_pct'] == pytest.approx(-20 / 3)
+
+
+@pytest.mark.parametrize('mode,closed,configured,expected', [('positive', True, 40., 25.),
+                                                            ('cold', False, 24.50, 24.50)])
+def test_omo_clip_keeps_healthy_or_empty_calibration_within_policy_and_hard_cap(tmp_path, mode, closed, configured, expected):
+    r = Rig(tmp_path, dict(POLICY, clip_usd=configured), book_id='omo-1')
+    if closed:
+        for i in range(60):
+            _seed_omo_outcome(r, f'win-{i}', NOW - 86400 + i, gross=30.)
+        _seed_omo_outcome(r, 'outside-window', NOW - 86401, gross=0.)
+    r.request()
+    assert _try_omo_entry(r) == 'filled'
+    [(spend, proof)] = r.q("SELECT spend_usd,fill_proof FROM orders WHERE order_id='req1'")
+    assert spend == expected
+    size = json.loads(proof)['sizing']
+    assert size['base_clip_usd'] == configured and size['clip_cap_usd'] == expected
+    assert size['applied_clip_usd'] == expected and size['factor'] == 1.
+    assert size['sample_n'] == (60 if mode == 'positive' else 0)
+    assert 'outside-window' not in size['sample_order_ids']
+
+
+@pytest.mark.parametrize('count,expected', [(6, 20.), (12, 15.), (20, 15.)])
+def test_omo_clip_bounds_extreme_loss_with_sample_confidence(tmp_path, count, expected):
+    r = Rig(tmp_path, book_id='omo-1')
+    for i in range(count):
+        _seed_omo_outcome(r, f'loss-{i}', NOW - 86400 + i, gross=0.)
+    r.request()
+    assert _try_omo_entry(r) == 'filled'
+    assert r.q("SELECT spend_usd FROM orders WHERE order_id='req1'") == [(expected,)]
+
+
+@pytest.mark.parametrize('loss,expected', [(95., 4.95), (99.995, None)])
+def test_omo_daily_allowance_includes_the_entry_fee_and_rounds_down(tmp_path, loss, expected):
+    r = Rig(tmp_path, book_id='omo-1')
+    _seed_omo_outcome(r, 'todays-close', NOW - 10, spend=100., gross=101. - loss, costs=1., cash=(-101., 101. - loss))
+    _seed_omo_outcome(r, 'future-win', NOW + 30, gross=200., cash=(-25.25, 199.))
+    _seed_omo_outcome(r, 'voided-win', NOW - 15, gross=200., cash=(-25.25, 199.), voided_at=NOW - 2)
+    _seed_omo_outcome(r, 'other-win', NOW - 20, book='scalp-1', gross=200., cash=(-25.25, 199.))
+    r.request()
+    result = _try_omo_entry(r)
+    if expected is None:
+        assert result == 'deferred:omo_daily_loss_capacity'
+        assert r.q("SELECT reason FROM fill_attempts WHERE request_id='req1'") == [('omo_daily_loss_capacity',)]
+        assert not r.q("SELECT 1 FROM orders WHERE order_id='req1'")
+    else:
+        assert result == 'filled'
+        [(spend, fee, proof)] = r.q("SELECT spend_usd,costs_usd,fill_proof FROM orders WHERE order_id='req1'")
+        assert spend == expected and spend + fee <= 100. - loss
+        assert fee == pytest.approx(.0495)
+        size = json.loads(proof)['sizing']
+        assert size['realized_today_usd'] == -loss and size['daily_loss_remaining_usd'] == 100. - loss
+
+
+@pytest.mark.parametrize('table,column', [('orders', 'spend_usd'), ('cashflows', 'usd')])
+def test_omo_calibration_read_failure_defers_without_an_order(tmp_path, table, column):
+    r = Rig(tmp_path, book_id='omo-1')
+    r.request()
+
+    def authorize(action, relation, field, _database, _trigger):
+        if action == sqlite3.SQLITE_READ and (relation, field) == (table, column):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    r.f.ledger.set_authorizer(authorize)
+    try:
+        result = _try_omo_entry(r)
+    finally:
+        r.f.ledger.set_authorizer(None)
+    assert result == 'deferred:omo_sizing_unavailable'
+    assert not r.q("SELECT 1 FROM orders WHERE order_id='req1'")
+
+
+def test_omo_missing_current_day_cashflows_defers_without_assuming_loss_capacity(tmp_path):
+    r = Rig(tmp_path, book_id='omo-1')
+    _seed_omo_outcome(r, 'todays-close', NOW - 10, gross=0.)
+    r.request()
+    assert _try_omo_entry(r) == 'deferred:omo_sizing_unavailable'
+    assert not r.q("SELECT 1 FROM orders WHERE order_id='req1'")
+
+
+def test_omo_sizes_and_records_entry_under_one_ledger_transaction(tmp_path):
+    r = Rig(tmp_path, book_id='omo-1')
+    r.request()
+    r.f.ledger.execute('PRAGMA busy_timeout=0')
+    with sqlite3.connect(r.cfg['ledger_db']) as blocker:
+        blocker.execute('BEGIN IMMEDIATE')
+        with pytest.raises(sqlite3.OperationalError, match='locked'):
+            _try_omo_entry(r)
+        assert not r.q("SELECT 1 FROM orders WHERE order_id='req1'")
+        assert not r.q("SELECT 1 FROM request_outcomes WHERE request_id='req1'")
+    statements = []
+    r.f.ledger.set_trace_callback(statements.append)
+    assert _try_omo_entry(r) == 'filled'
+    r.f.ledger.set_trace_callback(None)
+    assert statements.count('BEGIN IMMEDIATE') == statements.count('COMMIT') == 1
+    sample = [i for i, sql in enumerate(statements) if 'SELECT order_id,filled_at,closed_at,spend_usd' in sql]
+    orders = [i for i, sql in enumerate(statements) if 'INSERT INTO orders' in sql]
+    assert sample and orders and statements.index('BEGIN IMMEDIATE') < sample[0] < orders[0] < statements.index('COMMIT')
+
+
+@pytest.mark.parametrize('guard,reason', [('open', 'max_concurrent'), ('loss', 'daily_loss_halted'),
+                                         ('seal', 'seal_missing'), ('liquidity', 'rug_rail:liquidity_usd')])
+def test_omo_sizing_keeps_existing_entry_guards(tmp_path, guard, reason):
+    pol = dict(POLICY)
+    if guard == 'open':
+        pol['max_concurrent'] = 0
+    elif guard == 'seal':
+        pol['omo'] = dict(since=NOW - 20, seal=True, gate=True)
+    elif guard == 'liquidity':
+        pol['rug_rails'] = dict(holders_min=None, liquidity_usd_min=150000.)
+    r = Rig(tmp_path, pol, book_id='omo-1')
+    if guard == 'loss':
+        _seed_omo_outcome(r, 'todays-close', NOW - 10, spend=100., gross=1., costs=1., cash=(-101., 1.))
+    r.request(rug=SEEN)
+    result = _try_omo_entry(r)
+    if guard in ('seal', 'liquidity'):
+        assert result == 'refused' and r.q("SELECT reason FROM request_outcomes WHERE request_id='req1'") == [(reason,)]
+    else:
+        assert result == 'deferred:' + reason and r.market.calls == 0
+    assert not r.q("SELECT 1 FROM orders WHERE order_id='req1'")
+
+
+def test_another_book_keeps_its_configured_clip(tmp_path):
+    r = Rig(tmp_path, dict(POLICY, clip_usd=40.))
+    _seed_omo_outcome(r, 'loss', NOW - 86400, book='ep', gross=0.)
+    r.request()
+    assert _try_omo_entry(r) == 'filled'
+    [(spend, proof)] = r.q("SELECT spend_usd,fill_proof FROM orders WHERE order_id='req1'")
+    assert spend == 40. and 'sizing' not in json.loads(proof)
 
 
 def test_unknown_price_never_fills_and_the_reason_is_recorded_then_censored(tmp_path):
