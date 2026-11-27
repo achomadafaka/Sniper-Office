@@ -1,16 +1,20 @@
 """Evaluate a fixed, paper-only catalog on retained observations. No network or venue orders."""
 
 from collections import Counter, defaultdict
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 from dataclasses import asdict
 import math
+from pathlib import Path
+import sqlite3
 
 from . import books as B, common as C, rule_signals as S, stocks
 
 DEFAULTS = dict(enabled=False, symbols=['SPY', 'QQQ'], coins=['BTC', 'ETH', 'SOL'],
                 margin_usd=20, interval_s=30)
 HISTORY = 8 * 86400
+NATIVE_FRAMES = {300: '5m', 900: '15m', 3600: '1h', 14400: '4h'}
+WARMUP_BARS = max(S.NEEDED.values())
 SIGNAL_SQL = """
 CREATE TABLE IF NOT EXISTS bk_rule_signals(
   book_id TEXT NOT NULL,strategy_id TEXT NOT NULL,bar_end REAL NOT NULL,
@@ -78,6 +82,52 @@ def contiguous(bars):
         if a.end != b.start and (a.session == b.session or b.start != b.session):
             return bars[i:]
     return bars
+
+
+def _native_frame(history, coin, seconds, start, seam):
+    rows = history.execute("""SELECT start, end, open, high, low, close, volume FROM bars
+                              WHERE venue='hyperliquid' AND symbol=? AND timeframe=?
+                                AND source='hyperliquid:candleSnapshot'
+                                AND start>=? AND end<=? AND end=start+?""",
+                           (coin, NATIVE_FRAMES[seconds], start, seam, seconds))
+    return {at: S.Bar(at, end, op, hi, lo, close, 1, volume=volume)
+            for at, end, op, hi, lo, close, volume in rows
+            if all(isinstance(value, (int, float)) and math.isfinite(value)
+                   for value in (op, hi, lo, close, volume))
+            and 0 < lo <= min(op, close) <= max(op, close) <= hi and volume >= 0}
+
+
+def native_perp_prefix(history, coin, seconds, seam, count):
+    """Return only the closed native run reaching the first current Office bar."""
+    if history is None or seconds not in NATIVE_FRAMES or count <= 0:
+        return []
+    seam = int(seam)
+    floor = seam - seconds * count
+    try:
+        native = _native_frame(history, coin, seconds, floor, seam)
+        five = _native_frame(history, coin, 300, floor, seam) if seconds == 900 else {}
+    except sqlite3.Error:
+        return []
+    prefix = []
+    for start in range(seam - seconds, floor - 1, -seconds):
+        bar = native.get(start)
+        if bar is None:
+            parts = [five.get(start + offset) for offset in (0, 300, 600)]
+            if seconds != 900 or not all(parts):
+                break
+            bar = S.Bar(start, start + seconds, parts[0].open, max(b.high for b in parts),
+                        min(b.low for b in parts), parts[-1].close, len(parts),
+                        volume=sum(b.volume for b in parts))
+        prefix.append(bar)
+    return prefix[::-1]
+
+
+def _history_reader(cfg):
+    path = cfg.get('history_db') or Path(cfg['markets_db']).with_name('history.db')
+    try:
+        return closing(C.ro(path))
+    except (OSError, sqlite3.Error):
+        return nullcontext()
 
 
 def signal_features(feed, family, lane, instrument, bars, seconds):
@@ -194,7 +244,7 @@ def signal_bar_current(lane, bar_end, now, seconds, pol):
             else 0 <= age <= min(seconds, pol['stock_quote_max_age_s']))
 
 
-def evaluate(feed, led, cfg, now):
+def evaluate(feed, led, cfg, now, *, history=None):
     pol = B.policy(cfg)
     with C.txn(led):
         seed(led, now)
@@ -224,10 +274,16 @@ def evaluate(feed, led, cfg, now):
                 continue
             if cache_key not in cache:
                 make = stock_bars if lane == 'stocks' else perp_bars
-                cache[cache_key] = contiguous(make(feed, instrument, seconds, now))
+                bars = contiguous(make(feed, instrument, seconds, now))
+                if lane == 'perps' and 0 < len(bars) < WARMUP_BARS:
+                    bars = native_perp_prefix(history, instrument, seconds, bars[0].start,
+                                              WARMUP_BARS - len(bars)) + bars
+                cache[cache_key] = bars
             bars = cache[cache_key]
             if len(bars) < S.NEEDED[family]:
                 outcome[f'warming: {len(bars)}/{S.NEEDED[family]} bars'] += 1
+                if lane == 'perps' and bars:
+                    outcome[f'native_history_incomplete: {instrument}'] += 1
                 continue
             bar = bars[-1]
             if (lane == 'stocks' and bar.session != q['start']
@@ -264,6 +320,8 @@ def evaluate(feed, led, cfg, now):
             proof = dict(bar_end=bar.end, signal_age_s=now-bar.end, timeframe_s=seconds, samples=bar.n,
                          bar_source='provider_minute_ohlcv' if bar.volume is not None else 'sampled_quotes',
                          sampled_atr_bars=sum(b.volume is None for b in bars[-15:]), atr=S.atr(bars), cost_pct=costs, features=asdict(features))
+            if lane == 'perps':
+                proof['native_warmup_bars'] = sum(b.volume is not None for b in bars)
             result = B.place(led, feed, book_id, lane, args, now, pol, role=S.OWNER, rule_signal=proof)
             outcome[result.get('reason', result['state'])] += 1
             if result['state'] == 'filled':
@@ -279,12 +337,14 @@ def tick(cfg, now):
         return json.dumps({'state': 'disabled'})
     if cfg['margin_usd'] != 20:
         raise ValueError('rules_margin_must_be_20')
-    with closing(C.connect(cfg['markets_db'], C.FEED_SCHEMA)) as feed, closing(C.connect(cfg['ledger_db'], C.LEDGER_SCHEMA)) as led:
+    with (closing(C.connect(cfg['markets_db'], C.FEED_SCHEMA)) as feed,
+          closing(C.connect(cfg['ledger_db'], C.LEDGER_SCHEMA)) as led,
+          _history_reader(cfg) as history):
         feed.execute(stocks.MINUTES_SQL)
         led.executescript(SIGNAL_SQL)
         feed.execute('BEGIN')  # pin the same quote snapshot for signals and the paper fill
         try:
-            result = evaluate(feed, led, cfg, now)
+            result = evaluate(feed, led, cfg, now, history=history)
         finally:
             feed.execute('ROLLBACK')
         with C.txn(led):   # the newest outcome per rule, for the floor's rule board

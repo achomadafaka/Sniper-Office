@@ -1,4 +1,5 @@
 import json
+from contextlib import closing
 from dataclasses import replace
 
 import pytest
@@ -7,6 +8,7 @@ from conftest import put_perp, put_stock
 from sniper_office.markets import books as B
 from sniper_office.markets import rule_runner as R
 from sniper_office.markets import rule_signals as S
+from sniper_office.services import replay_history as H
 
 SID = 'catalog-v1-perps-funding-3600-long'
 
@@ -49,6 +51,48 @@ def test_sampled_bars_exclude_future_and_forming_samples():
     assert not R.sample_bars(samples[:3], 300, 300)
     bars = R.sample_bars(samples, 300, 350)
     assert [(b.end,b.high,b.close,b.n) for b in bars] == [(300,12,12,3)]
+
+
+def test_restart_warms_through_a_feed_gap_using_native_history(dbs):
+    feed, led, tmp = dbs
+    end = 1800000000
+    cfg = rules_cfg(tmp)
+    for start, mid in ((end - 5 * 3600, 80), (end - 3600, 102)):
+        for minute in (0, 20, 59):
+            put_perp(feed, mid=mid + minute/60, funding=-.00005, at=start + minute*60)
+    put_perp(feed, mid=104, funding=-.00005, at=end+1)
+    cold = json.loads(R.tick(cfg, end+1))['strategies'][SID]
+    assert cold['warming: 1/15 bars'] == 1
+    with closing(H.writer(tmp / 'history.db')) as archive:
+        archive.executemany('INSERT INTO bars VALUES (?,?,?,?,?,?,?,?,?,?,?)', [
+            ('hyperliquid', 'BTC', '1h', ts, ts + 3600, 100, 101, 99, 100, 10,
+             'hyperliquid:candleSnapshot') for ts in range(end - 15*3600, end, 3600)
+        ])
+    assert json.loads(R.tick(cfg, end+2))['strategies'][SID] == {'filled': 1}
+    pos = led.execute("SELECT proof_json FROM bk_positions WHERE strategy_id=?", (SID,)).fetchone()
+    signal = json.loads(pos[0])['rule_signal']
+    assert signal['native_warmup_bars'] == 14
+    assert signal['bar_end'] == end
+    assert signal['features']['close'] == pytest.approx(102 + 59/60)
+    assert cold['native_history_incomplete: BTC'] == 1
+
+
+def test_native_15m_uses_complete_same_coin_five_minute_bars_and_stops_at_a_hole(tmp_path):
+    boundary = 1800000000
+    rows = [
+        ('hyperliquid', 'BTC', '5m', boundary + offset, boundary + offset + 300,
+         100+i, 101+i, 99+i, 100.5+i, 10+i, 'hyperliquid:candleSnapshot')
+        for i, offset in enumerate((-1800, -1200, -900, -600, -300, 0))
+    ]
+    rows.append(('hyperliquid', 'ETH', '5m', boundary-1500, boundary-1200, 200, 201, 199, 200, 1,
+                 'hyperliquid:candleSnapshot'))
+    rows.append(('hyperliquid', 'BTC', '5m', boundary-1500, boundary-1200, 200, 201, 199, 200, 1,
+                 'office:mk_perp_ticks'))
+    with closing(H.writer(tmp_path / 'history.db')) as archive:
+        archive.executemany('INSERT INTO bars VALUES (?,?,?,?,?,?,?,?,?,?,?)', rows)
+        [bar] = R.native_perp_prefix(archive, 'BTC', 900, boundary, 2)
+    assert (bar.start, bar.end) == (boundary-900, boundary)
+    assert (bar.open, bar.high, bar.low, bar.close, bar.volume) == (102, 105, 101, 104.5, 39)
 
 
 def test_service_fills_current_quote_and_respects_rails(dbs):
