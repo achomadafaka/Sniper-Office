@@ -14,6 +14,7 @@ from sniper_office.desk.onchain import b58
 addr = lambda n: b58(bytes([n]) * 32)      # a real 32-byte address per number
 MINT, POOL, HOLDER = addr(7), 'PooBBBB' + '2' * 35, 'HodCCCC' + '3' * 35
 LP_MINT, CREATOR, LP_ACCT = addr(11), addr(12), addr(13)
+TOKEN_VAULT, SOL_VAULT = addr(14), addr(15)
 RPC = 'https://rpc.example.test/?api-key=SECRETKEY'
 SECRET = 'SECRETKEY'
 
@@ -48,15 +49,29 @@ class World:
         self.liq_sol, self.mcap, self.m5, self.mint_auth, self.freeze_auth, self.hook = 40., 200_000., dict(buys=10, sells=8), None, None, None
         self.created_ms, self.loss_back, self.down, self.calls, self.status = (NOW - 120) * 1000, 99_000_000, False, [], {}
         self.whale = 30
-        self.lp_supply, self.lp_owner, self.lp_creator_ok, self.programs, self.funder, self.extra = 0, addr(99), True, {}, lambda owner: None, []
+        self.lp_supply, self.programs, self.funder, self.extra = 0, {}, lambda owner: None, []
         self.pool_dex = 'pumpswap'
 
     def book(self):
         return [('vault', POOL, 500000), ('h1', HOLDER, self.whale * 10000)] + self.extra     # (token account, owner, atomic amount)
 
     def pool_account(self):
-        raw = bytes(11) + bytes(RC._decode(CREATOR)) + bytes(RC._decode(MINT)) + bytes(RC._decode(F.WSOL)) + bytes(RC._decode(LP_MINT)) + bytes(64) + bytes(8)
+        raw = bytes.fromhex('f19a6d0411b16dbc') + bytes(3) + b''.join(RC._decode(key) for key in (CREATOR, MINT, F.WSOL, LP_MINT, TOKEN_VAULT, SOL_VAULT))
+        raw += (10_000_000).to_bytes(8, 'little')
         return dict(owner=RC.PUMP_AMM, data=[base64.b64encode(raw).decode(), 'base64'])
+
+    def lp_snapshot(self, addresses):
+        def token(kind, **info):
+            return dict(owner=F.TOKEN_2022, data=dict(parsed=dict(type=kind, info=info)))
+
+        def balance(mint, owner, amount):
+            return token('account', mint=mint, owner=owner, state='initialized', tokenAmount=dict(amount=str(amount)))
+
+        accounts = {POOL: self.pool_account(), LP_MINT: token('mint', supply=str(self.lp_supply)),
+                    TOKEN_VAULT: balance(MINT, POOL, 1_000_000_000_000),
+                    SOL_VAULT: balance(F.WSOL, POOL, 40_000_000_000),
+                    LP_ACCT: balance(LP_MINT, CREATOR, self.lp_supply)}
+        return dict(context=dict(slot=9), value=[accounts[key] for key in addresses])
 
     def pair(self):
         return dict(chainId='solana', pairAddress=POOL, dexId=self.pool_dex, baseToken=dict(address=MINT), quoteToken=dict(address=F.WSOL), priceUsd='0.0001', marketCap=self.mcap, fdv=self.mcap,
@@ -85,8 +100,6 @@ class World:
             if m == 'getAccountInfo':
                 if ps[0] == POOL:
                     return 200, dict(result=dict(context=dict(slot=9), value=self.pool_account())), None
-                if ps[0] == LP_ACCT:
-                    return 200, dict(result=dict(context=dict(slot=9), value=dict(owner='Tokenkeg', data=dict(parsed=dict(info=dict(owner=self.lp_owner)))))), None
                 return 200, dict(result=dict(context=dict(slot=9), value=dict(owner=F.TOKEN_2022 if self.hook else 'Tokenkeg', data=dict(parsed=dict(info=dict(
                     mintAuthority=self.mint_auth, freezeAuthority=self.freeze_auth, supply='1000000', decimals=6,
                     extensions=[dict(extension='transferHook', state=dict(programId=self.hook))] if self.hook else [])))))), None
@@ -94,9 +107,11 @@ class World:
                 return 200, dict(result=dict(context=dict(slot=9), value=dict(amount=str(self.lp_supply)))), None
             if m == 'getTokenLargestAccounts':
                 if ps[0] == LP_MINT:
-                    return 200, dict(result=dict(value=[dict(address=LP_ACCT, amount=str(self.lp_supply))])), None
+                    return 200, dict(result=dict(context=dict(slot=9), value=[dict(address=LP_ACCT)] if self.lp_supply else [])), None
                 return 200, dict(result=dict(value=[dict(address=a, amount=str(n)) for a, _, n in self.book()])), None
             if m == 'getMultipleAccounts':
+                if ps[0][:2] == [POOL, LP_MINT]:
+                    return 200, dict(result=self.lp_snapshot(ps[0])), None
                 if ps[0] == [a for a, _, _ in self.book()]:
                     return 200, dict(result=dict(value=[dict(data=dict(parsed=dict(info=dict(owner=o)))) for _, o, _ in self.book()])), None
                 program = lambda o: RC.PUMP_AMM if o == POOL else self.programs.get(o, RC.SYSTEM_PROGRAM)

@@ -1,8 +1,8 @@
 """Rug detectors for the hard filter, adapted from the source project's proven ones (nothing imported from it): the check row, PumpSwap LP custody, the on-curve test and the program-owner lookup
 for wallet-only holder concentration, and the funder cluster. Every function answers a check row (status pass/kill/unknown + reason); a read that fails is unknown, never pass.
 
-RPC cost per mint (read-only methods through feed.Net.rpc): lp 2 calls (pool, lp supply; +3 when the LP is not burned); holders +1 (owner programs); cluster 0 to 2 per traced owner
-(a getSignaturesForAddress page, capped at 2 pages, and one getTransaction) over the top-20 wallets, run last and only when every other check would pass."""
+RPC cost per mint (read-only methods through feed.Net.rpc): LP up to 3 calls (pool, largest account addresses, one consistent snapshot); holders +1 (owner programs);
+cluster up to 2 signature pages and one transaction per traced owner over the top-20 wallets, run last and only when every other check would pass."""
 import base64
 import json
 from pathlib import Path
@@ -10,7 +10,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 
-from .onchain import B58 as B58_ALPHABET, WSOL, b58
+from .onchain import B58 as B58_ALPHABET, WSOL, b58, decode_pool
 
 PUMP_AMM = 'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA'
 SYSTEM_PROGRAM = '11111111111111111111111111111111'
@@ -29,6 +29,8 @@ POOL_PROGRAMS = frozenset({
     'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc',   # Orca Whirlpool
 })
 POOL_KEYS_AT = 11      # discriminator 8, bump 1, index 2; then creator, base mint, quote mint, lp mint, two vaults, lp_supply u64
+TOKEN_PROGRAMS = frozenset({'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'})
+MIN_LP_PROOF_WSOL = 1_000_000  # 0.001 SOL; a dust reserve does not prove liquidity survived a burn
 MAX_PAGES = 2          # signature pages per funder trace: an owner with more than 1000 * MAX_PAGES signatures is 'deep', unresolved
 KNOWN_FUNDERS_PATH = Path(__file__).with_name('cluster_known_funders.json')
 P25519 = 2 ** 255 - 19
@@ -69,56 +71,133 @@ def known_funders():
 
 # ---- PumpSwap LP custody -------------------------------------------------------------------------------------------------------------------------------------------------
 
-def _account(net, address, encoding):
-    """(value, why): the account, or None with why None when the address has no account."""
-    res, why = net.rpc('getAccountInfo', [address, dict(encoding=encoding, commitment='confirmed')])
-    if why or not isinstance(res, dict) or 'value' not in res:
-        return None, why or 'rpc_error'
-    return res['value'], None
+def _rpc_slot(result):
+    context = result.get('context') if isinstance(result, dict) else None
+    slot = context.get('slot') if isinstance(context, dict) else None
+    return slot if type(slot) is int and slot > 0 else None
+
+
+def _lp_pool(account):
+    if not isinstance(account, dict):
+        return None, 'lp_pool_missing'
+    if account.get('owner') != PUMP_AMM:
+        return None, 'lp_pool_not_pumpswap'
+    data = account.get('data')
+    if not isinstance(data, list) or len(data) != 2 or data[1] != 'base64':
+        return None, 'lp_pool_unreadable'
+    try:
+        raw = base64.b64decode(data[0], validate=True)
+    except (TypeError, ValueError):
+        return None, 'lp_pool_unreadable'
+    decoded = decode_pool('pumpswap', raw)
+    if decoded is None:
+        return None, 'lp_pool_unreadable'
+    creator = b58(raw[POOL_KEYS_AT:POOL_KEYS_AT + 32])
+    lp_mint = b58(raw[107:139])
+    if SYSTEM_PROGRAM in (creator, lp_mint, *decoded['vaults']):
+        return None, 'lp_pool_unreadable'
+    return dict(decoded, creator=creator, lp_mint=lp_mint, tracked=int.from_bytes(raw[203:211], 'little')), None
+
+
+def _lp_token_info(account, kind):
+    owner = account.get('owner') if isinstance(account, dict) else None
+    if not isinstance(owner, str) or owner not in TOKEN_PROGRAMS:
+        return {}
+    data = account.get('data')
+    parsed = data.get('parsed') if isinstance(data, dict) else None
+    info = parsed.get('info') if isinstance(parsed, dict) and parsed.get('type') == kind else None
+    return info if isinstance(info, dict) else {}
+
+
+def _atomic(value):
+    if not isinstance(value, str) or len(value) > 20 or not value.isascii() or not value.isdecimal():
+        return None
+    amount = int(value)
+    return amount if amount < 2**64 else None
+
+
+def _lp_balance(account, mint, owner=None):
+    info = _lp_token_info(account, 'account')
+    token_amount = info.get('tokenAmount')
+    if info.get('mint') != mint or info.get('state') != 'initialized' or (owner is not None and info.get('owner') != owner):
+        return None, info
+    return _atomic(token_amount.get('amount')) if isinstance(token_amount, dict) else None, info
+
+
+def _only_extensions(info, allowed):
+    extensions = info.get('extensions', [])
+    return isinstance(extensions, list) and all(isinstance(ext, dict) and ext.get('extension') in allowed for ext in extensions)
 
 
 def lp_check(net, clock, pair, mint, pool):
-    """Who can pull a PumpSwap pool's liquidity. Pass `lp_burned` when the LP mint supply is 0 at a dated slot. Kill `lp_held_by_creator` when the LP is outstanding and its largest holder
-    is the pool creator, or the mint did not come from a launchpad migration (suffix 'pump': a heuristic, as in feed.pool_origin). Anything unread is unknown."""
+    """Check the exact pool, reserves and LP balances. Top-account enumeration can give a lower bound for creator custody."""
     src = 'rpc:pumpswap_pool'
     if str(pair.get('dexId') or '') != 'pumpswap':
         return check('unknown', 'lp_reader_not_available', 'none', clock())
-    unknown = lambda reason: check('unknown', reason, src, clock())
-    acct, why = _account(net, pool, 'base64')
-    if why or not isinstance(acct, dict):
-        return unknown(why or 'lp_pool_missing')
-    if acct.get('owner') != PUMP_AMM:
-        return unknown('lp_pool_not_pumpswap')
-    try:
-        raw = base64.b64decode(acct['data'][0])
-    except (KeyError, IndexError, TypeError, ValueError):
-        return unknown('lp_pool_unreadable')
-    if len(raw) < POOL_KEYS_AT + 32 * 6 + 8:
-        return unknown('lp_pool_short')
-    key = lambda n: b58(raw[POOL_KEYS_AT + 32 * n:POOL_KEYS_AT + 32 * (n + 1)])
-    creator, lp_mint = key(0), key(3)
-    if key(1) != mint or key(2) != WSOL:
-        return unknown('lp_pool_mismatch')
-    res, why = net.rpc('getTokenSupply', [lp_mint, dict(commitment='confirmed')])
-    try:
-        supply, slot = int(res['value']['amount']), res['context']['slot']
-    except (KeyError, TypeError, ValueError):
-        return unknown(why or 'lp_supply_unreadable')
-    if supply < 0 or type(slot) is not int or slot <= 0:
-        return unknown('lp_supply_unusable')      # burned is claimed only at a dated slot
+    facts = {}
+
+    def result(status, reason, custody='unverified'):
+        return check(status, reason, src, clock(), custody=custody, **facts)
+
+    config = dict(commitment='confirmed')
+    initial, why = net.rpc('getAccountInfo', [pool, dict(config, encoding='base64')])
+    if why or not isinstance(initial, dict):
+        return result('unknown', why or 'lp_pool_unreadable')
+    state, why = _lp_pool(initial.get('value'))
+    if why:
+        return result('unknown', why)
+    base, quote = state['base'], state['quote']
+    if base == quote or {base, quote} != {mint, WSOL}:
+        return result('unknown', 'lp_pool_mismatch')
+    first_slot = _rpc_slot(initial)
+    if first_slot is None:
+        return result('unknown', 'lp_pool_slot_unknown')
+    creator, lp_mint = state['creator'], state['lp_mint']
+    pool_keys = [pool, lp_mint, *state['vaults']]
+    largest, _ = net.rpc('getTokenLargestAccounts', [lp_mint, config])
+    rows = largest.get('value') if isinstance(largest, dict) else None
+    addresses = dict.fromkeys(row['address'] for row in rows[:20] if isinstance(row, dict)
+                              and _decode(row.get('address')) is not None and row['address'] not in pool_keys) if isinstance(rows, list) else {}
+    min_slot = max(first_slot, _rpc_slot(largest) or first_slot)
+    snapshot, why = net.rpc('getMultipleAccounts', [pool_keys + list(addresses), dict(config, encoding='jsonParsed', minContextSlot=min_slot)])
+    values = snapshot.get('value') if isinstance(snapshot, dict) else None
+    slot = _rpc_slot(snapshot)
+    if slot is None or slot < min_slot or not isinstance(values, list) or len(values) != len(pool_keys) + len(addresses):
+        return result('unknown', why or 'lp_snapshot_unusable')
+    current, why = _lp_pool(values[0])
+    if why or any(current[key] != state[key] for key in ('creator', 'lp_mint', 'base', 'quote', 'vaults')):
+        return result('unknown', why or 'lp_pool_changed')
+    lp_info = _lp_token_info(values[1], 'mint')
+    supply, tracked = _atomic(lp_info.get('supply')), current['tracked']
+    if supply is None or supply > tracked:
+        return result('unknown', 'lp_supply_unusable')
+    base_amount, _ = _lp_balance(values[2], base, pool)
+    quote_amount, _ = _lp_balance(values[3], quote, pool)
+    wsol, token = (base_amount, quote_amount) if base == WSOL else (quote_amount, base_amount)
+    facts.update(creator=creator, lp_mint=lp_mint, lp_supply_atomic=supply, pool_lp_supply_atomic=tracked,
+                 slot=slot, wsol_reserve_lamports=wsol, token_reserve_atomic=token, wsol_side='base' if base == WSOL else 'quote')
     if supply == 0:
-        return check('pass', 'lp_burned', src, clock(), creator=creator, lp_mint=lp_mint, lp_supply_atomic=0, slot=slot)
-    owner = None
-    res, _ = net.rpc('getTokenLargestAccounts', [lp_mint, dict(commitment='confirmed')])
-    rows = (res or {}).get('value') if isinstance(res, dict) else None
-    if isinstance(rows, list) and rows and isinstance(rows[0], dict) and rows[0].get('address'):
-        value, _ = _account(net, rows[0]['address'], 'jsonParsed')
-        owner = ((((value or {}).get('data') or {}).get('parsed') or {}).get('info') or {}).get('owner') if isinstance(value, dict) and isinstance(value.get('data'), dict) else None
-    migrated = mint.endswith('pump')
-    facts = dict(creator=creator, lp_mint=lp_mint, lp_supply_atomic=supply, slot=slot, largest_holder_owner=owner, launchpad_migrated=migrated)
-    if owner == creator or not migrated:
-        return check('kill', 'lp_held_by_creator', src, clock(), **facts)
-    return check('unknown', 'lp_outstanding_holder_unproven' if owner else 'lp_holder_unreadable', src, clock(), **facts)
+        if wsol is None or token is None:
+            return result('unknown', 'lp_vaults_unreadable', 'no_outstanding')
+        if wsol < MIN_LP_PROOF_WSOL or not token:
+            return result('unknown', 'lp_reserves_depleted', 'no_outstanding')
+        return result('pass', 'lp_burned', 'burned') if tracked else result('unknown', 'lp_burn_unproven', 'no_outstanding')
+
+    balances = [(amount, info) for account in values[4:] if isinstance(account, dict) and account.get('owner') == values[1]['owner']
+                for amount, info in [_lp_balance(account, lp_mint)] if amount is not None and _decode(info.get('owner')) is not None]
+    observed = sum(amount for amount, _ in balances)
+    if observed > supply:
+        return result('unknown', 'lp_holder_snapshot_inconsistent')
+    creator_balance = sum(amount for amount, info in balances if info['owner'] == creator)
+    facts.update(creator_lp_atomic=creator_balance, creator_lp_pct=100 * creator_balance / supply,
+                 creator_reserve_pct=100 * creator_balance / tracked, creator_lp_pct_is_lower_bound=observed < supply)
+    if creator_balance:
+        return result('kill', 'lp_held_by_creator', 'unlocked')
+    locked = sum(amount for amount, info in balances if info['owner'] == INCINERATOR and not info.get('delegate')
+                 and _only_extensions(info, ('immutableOwner',)))
+    if locked == supply and _only_extensions(lp_info, ('metadataPointer', 'tokenMetadata')):
+        return result('pass', 'lp_locked_in_incinerator', 'locked')
+    return result('unknown', 'lp_outstanding_holder_unproven' if balances else 'lp_holder_unreadable')
 
 
 # ---- holder book: program-owned owners are not holders -------------------------------------------------------------------------------------------------------------------
@@ -158,6 +237,10 @@ class ClusterQuota(RuntimeError):
     """The research RPC rate-limited a funder trace."""
 
 
+class ClusterTraceError(RuntimeError):
+    """Fixed reason for a failed history or transaction read."""
+
+
 def decide_cluster(owners, *, trace_fn, known=frozenset(), workers=8, deadline_s=12., clock=time.monotonic):
     """-> (allowed, reason, metrics). `owners` = [(owner, atomic balance)]. Port of the source's supply-weighted cluster admission with its desk settings (thin-book rule, early allow on the exact
     bound of the unresolved supply, shared-infrastructure funders excluded). Limits are exact integer ratios. Allowed only on a full or provably sufficient resolution; every other end is
@@ -167,6 +250,7 @@ def decide_cluster(owners, *, trace_fn, known=frozenset(), workers=8, deadline_s
         if bal > 0:
             balances[owner] = balances.get(owner, 0) + bal
     attempted, funders = sum(balances.values()), {}
+    unresolved = {}
     thin = len(balances) < MIN_ELIGIBLE_OWNERS
 
     def metrics():
@@ -178,7 +262,8 @@ def decide_cluster(owners, *, trace_fn, known=frozenset(), workers=8, deadline_s
             found = {f: g for f, g in found.items() if len(g) >= 2}
         return dict(attempted_supply=attempted, eligible=len(balances), resolved=len(funders), resolved_supply=sum(balances[o] for o in funders),
                     clustered_supply=sum(balances[o] for g in found.values() if len(g) >= 2 for o in g), largest_funder_supply=max((sum(balances[o] for o in g) for g in found.values()), default=0),
-                    excluded_known_funders=sum(1 for f in funders.values() if f in known))
+                    excluded_known_funders=sum(1 for f in funders.values() if f in known),
+                    trace_unresolved_reasons=dict(unresolved))
 
     def final(reason, allowed=False):
         return allowed, reason, metrics()
@@ -232,11 +317,18 @@ def decide_cluster(owners, *, trace_fn, known=frozenset(), workers=8, deadline_s
                 try:
                     funder, status = future.result()
                 except ClusterQuota:
+                    unresolved['rpc_rate_limited'] = 1
                     return final('cluster_unknown_quota')
+                except ClusterTraceError as exc:
+                    unresolved[str(exc)] = 1
+                    return final('cluster_unknown_trace_error')
                 except Exception:
+                    unresolved['trace_error'] = 1
                     return final('cluster_unknown_trace_error')
                 if status == 'resolved' and funder:
                     funders[futures[future]] = funder
+                else:
+                    unresolved[status] = unresolved.get(status, 0) + 1
             done = block() or early()
             if done:
                 return done
@@ -266,54 +358,75 @@ def wrap_close_funder(instructions, owner):
 
 
 def trace_first_funder(net, owner, should_stop=None, max_pages=MAX_PAGES):
-    """(funder or None, status): the source of the owner's FIRST transaction, read from at most `max_pages` signature pages. A failed first transaction or a deep history is unresolved/deep.
-    An rpc failure raises (ClusterQuota when rate limited): half a history must never read as the first transaction."""
-    def call(method, params):
+    """Return the first funder and the legacy trace status used by the watcher."""
+    funder, status = _trace_first_funder(net, owner, should_stop, max_pages)
+    return funder, {'resolved': 'resolved', 'depth_cap': 'deep', 'aborted': 'aborted'}.get(status, 'unresolved')
+
+
+def _trace_first_funder(net, owner, should_stop=None, max_pages=MAX_PAGES):
+    """Read the same bounded first-transaction proof and retain the unresolved reason."""
+    def call(method, params, unavailable):
         res, why = net.rpc(method, params)
         if why == 'rate_limited':
             raise ClusterQuota(why)
         if why:
-            raise RuntimeError(why)
+            raise ClusterTraceError(unavailable)
         return res
     before, earliest, candidate, err = None, None, None, None
     for _ in range(max_pages):
         if should_stop is not None and should_stop():
             return None, 'aborted'
-        rows = call('getSignaturesForAddress', [owner, dict(limit=1000, **(dict(before=before) if before else {}))]) or []
+        params = [owner, dict(limit=1000, **(dict(before=before) if before else {}))]
+        rows = call('getSignaturesForAddress', params, 'history_rpc_unavailable')
+        if not isinstance(rows, list):
+            raise ClusterTraceError('history_unparseable')
         if not rows:
             earliest = candidate
             break
-        candidate, err = rows[-1].get('signature'), rows[-1].get('err')
+        oldest = rows[-1]
+        if not isinstance(oldest, dict) or not isinstance(oldest.get('signature'), str) or not oldest['signature']:
+            raise ClusterTraceError('history_unparseable')
+        candidate, err = oldest['signature'], oldest.get('err')
         if len(rows) < 1000:
             earliest = candidate
             break
         before = candidate
     else:
-        return None, 'deep'
-    if not earliest or err is not None or (should_stop is not None and should_stop()):
-        return None, 'unresolved'
-    tx = call('getTransaction', [earliest, dict(encoding='jsonParsed', maxSupportedTransactionVersion=1)])
+        return None, 'depth_cap'
+    if not earliest:
+        return None, 'history_empty'
+    if err is not None:
+        return None, 'first_tx_failed'
+    if should_stop is not None and should_stop():
+        return None, 'interrupted'
+    tx = call('getTransaction', [earliest, dict(encoding='jsonParsed', maxSupportedTransactionVersion=1)],
+              'first_tx_rpc_unavailable')
     meta = tx.get('meta') if isinstance(tx, dict) else None
-    if not isinstance(meta, dict) or meta.get('err') is not None:      # cannot verify success, or it failed: fail closed
-        return None, 'unresolved'
-    instructions = list(tx['transaction']['message'].get('instructions') or [])
-    for group in meta.get('innerInstructions') or []:
-        instructions.extend(group.get('instructions') or [])
-    for ix in instructions:
-        parsed = ix.get('parsed')
-        info = (parsed.get('info') or {}) if isinstance(parsed, dict) else {}
-        if isinstance(parsed, dict) and parsed.get('type') in ('transfer', 'createAccount') and (info.get('destination') if parsed['type'] == 'transfer' else info.get('newAccount')) == owner:
-            if _decode(info.get('source')) is None or info['source'] == owner:
-                break       # not a funder identity: fall through to the wrap rule
-            return info['source'], 'resolved'
-    wrapped = wrap_close_funder(instructions, owner)
-    return (wrapped, 'resolved') if wrapped else (None, 'unresolved')
+    if not isinstance(meta, dict):
+        return None, 'first_tx_unproven'
+    if meta.get('err') is not None:
+        return None, 'first_tx_failed'
+    try:
+        instructions = list(tx['transaction']['message'].get('instructions') or [])
+        for group in meta.get('innerInstructions') or []:
+            instructions.extend(group.get('instructions') or [])
+        for ix in instructions:
+            parsed = ix.get('parsed')
+            info = (parsed.get('info') or {}) if isinstance(parsed, dict) else {}
+            if isinstance(parsed, dict) and parsed.get('type') in ('transfer', 'createAccount') and (info.get('destination') if parsed['type'] == 'transfer' else info.get('newAccount')) == owner:
+                if _decode(info.get('source')) is None or info['source'] == owner:
+                    break       # not a funder identity: fall through to the wrap rule
+                return info['source'], 'resolved'
+        wrapped = wrap_close_funder(instructions, owner)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ClusterTraceError('first_tx_unparseable') from exc
+    return (wrapped, 'resolved') if wrapped else (None, 'first_tx_funding_unproven')
 
 
 def cluster_check(net, clock, book, cfg):
     """The cluster check from `book` = {owner wallet: atomic balance} (program-owned and burned owners already removed). kill on a shared-funder share or a top funder over the limits; pass on a
     full or provably sufficient resolution; unknown otherwise. Hard deadline cfg['cluster_deadline_s'], a pool of cfg['cluster_workers'] threads."""
-    allowed, reason, metrics = decide_cluster(list(book.items()), trace_fn=lambda o, stop: trace_first_funder(net, o, stop), known=known_funders(),
+    allowed, reason, metrics = decide_cluster(list(book.items()), trace_fn=lambda o, stop: _trace_first_funder(net, o, stop), known=known_funders(),
                                               workers=cfg['cluster_workers'], deadline_s=cfg['cluster_deadline_s'])
     attempted = metrics['attempted_supply'] or 1
     shares = dict(clustered_pct=round(metrics['clustered_supply'] / attempted * 100., 4), top_funder_pct=round(metrics['largest_funder_supply'] / attempted * 100., 4))

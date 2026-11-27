@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from test_feed import CREATOR, HOLDER, LP_ACCT, LP_MINT, MINT, POOL, addr, rig, rows  # noqa: F401  (rig is a fixture)
+from test_feed import CREATOR, HOLDER, LP_MINT, MINT, POOL, SOL_VAULT, TOKEN_VAULT, addr, rig, rows  # noqa: F401  (rig is a fixture)
 
 from sniper_office.desk import feed as F
 from sniper_office.desk import rugcheck as RC
@@ -29,20 +29,70 @@ class Net:
         return (out, None) if out is not None else (None, 'rpc_error')
 
 
-def pool_acct(mint, creator=CREATOR, owner=RC.PUMP_AMM, quote=F.WSOL):
-    raw = bytes(11) + RC._decode(creator) + RC._decode(mint) + RC._decode(quote) + RC._decode(LP_MINT) + bytes(64) + bytes(8)
-    return dict(owner=owner, data=[base64.b64encode(raw).decode(), 'base64'])
-
-
-def lp_net(mint, supply, lp_owner=None, **kw):
-    owned = lambda o: dict(value=dict(owner='Tokenkeg', data=dict(parsed=dict(info=dict(owner=o)))))
-    return Net(getAccountInfo=lambda p: dict(value=pool_acct(mint, **kw)) if p[0] == POOL else owned(lp_owner),
-               getTokenSupply=lambda p: dict(context=dict(slot=5), value=dict(amount=str(supply))),
-               getTokenLargestAccounts=lambda p: dict(value=[dict(address=LP_ACCT, amount=str(supply))]))
-
-
 PAIR = dict(dexId='pumpswap')
 LP = lambda net, mint=MINT: RC.lp_check(net, lambda: 1., PAIR, mint, POOL)
+TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
+
+
+def parsed_token(kind, **info):
+    return dict(owner=TOKEN_PROGRAM, data=dict(parsed=dict(type=kind, info=info)))
+
+
+def custody_net(*, mint=MINT, reversed=False, supply=100, tracked=None, sol=20_000_000_000,
+                balances=((CREATOR, 100),), disc='f19a6d0411b16dbc', batch_slot=6,
+                pool_owner=RC.PUMP_AMM, mint_extensions=None):
+    tracked = max(supply, 100) if tracked is None else tracked
+    base, quote = (F.WSOL, mint) if reversed else (mint, F.WSOL)
+    base_vault, quote_vault = (SOL_VAULT, TOKEN_VAULT) if reversed else (TOKEN_VAULT, SOL_VAULT)
+    raw = bytes.fromhex(disc) + bytes(3) + b''.join(RC._decode(key) for key in
+        (CREATOR, base, quote, LP_MINT, base_vault, quote_vault)) + tracked.to_bytes(8, 'little')
+    pool = dict(owner=pool_owner, data=[base64.b64encode(raw).decode(), 'base64'])
+    lp_accounts = {addr(i): parsed_token('account', mint=LP_MINT, owner=owner, state='initialized',
+                    tokenAmount=dict(amount=str(balance)), **(rest[0] if rest else {}))
+                   for i, (owner, balance, *rest) in enumerate(balances, start=40)}
+    largest = [dict(address=key, amount=account['data']['parsed']['info']['tokenAmount']['amount'])
+               for key, account in lp_accounts.items()]
+    accounts = {POOL: pool, LP_MINT: parsed_token('mint', supply=str(supply), extensions=mint_extensions or []),
+                TOKEN_VAULT: parsed_token('account', mint=mint, owner=POOL, state='initialized', tokenAmount=dict(amount='123000')),
+                SOL_VAULT: parsed_token('account', mint=F.WSOL, owner=POOL, state='initialized', tokenAmount=dict(amount=str(sol))),
+                **lp_accounts}
+    return Net(getAccountInfo=lambda p: dict(context=dict(slot=5), value=accounts.get(p[0])),
+               getTokenLargestAccounts=lambda p: dict(context=dict(slot=6), value=largest),
+               getMultipleAccounts=lambda p: dict(context=dict(slot=batch_slot), value=[accounts.get(key) for key in p[0]]))
+
+
+def test_inverse_wsol_pool_aggregates_creator_accounts():
+    balances = ((CREATOR, 35), (addr(77), 40), (CREATOR, 25))
+    row = LP(custody_net(reversed=True, supply=100, tracked=150, balances=balances))
+    assert (row['status'], row['reason'], row['custody']) == ('kill', 'lp_held_by_creator', 'unlocked')
+    assert row['creator_lp_atomic'] == 60 and row['creator_lp_pct'] == 60
+    assert row['creator_reserve_pct'] == 40 and row['creator_lp_pct_is_lower_bound'] is False
+
+
+def test_partial_largest_accounts_make_creator_share_a_lower_bound():
+    row = LP(custody_net(balances=((CREATOR, 13), (addr(77), 40))))
+    assert row['status'] == 'kill' and row['creator_lp_pct'] == 13 and row['creator_lp_pct_is_lower_bound'] is True
+
+
+def test_zero_supply_distinguishes_burned_liquidity_from_drained_reserves():
+    burned = LP(custody_net(supply=0, tracked=1_000_000, balances=()))
+    drained = LP(custody_net(reversed=True, supply=0, tracked=100, sol=1, balances=()))
+    assert (burned['status'], burned['reason'], burned['slot']) == ('pass', 'lp_burned', 6)
+    assert (drained['status'], drained['reason'], drained['custody']) == ('unknown', 'lp_reserves_depleted', 'no_outstanding')
+
+
+def test_lock_requires_all_outstanding_supply_in_verified_sink_without_delegate():
+    locked = LP(custody_net(balances=((RC.INCINERATOR, 100),)))
+    partial = LP(custody_net(balances=((RC.INCINERATOR, 80), (addr(77), 20))))
+    delegated = LP(custody_net(balances=((RC.INCINERATOR, 100, dict(delegate=CREATOR)),)))
+    permanent_delegate = LP(custody_net(balances=((RC.INCINERATOR, 100),), mint_extensions=[dict(extension='permanentDelegate')]))
+    assert (locked['status'], locked['reason'], locked['custody']) == ('pass', 'lp_locked_in_incinerator', 'locked')
+    assert partial['status'] == delegated['status'] == permanent_delegate['status'] == 'unknown'
+
+
+def test_pool_discriminator_and_slot_are_required():
+    assert LP(custody_net(disc='0000000000000000'))['reason'] == 'lp_pool_unreadable'
+    assert LP(custody_net(batch_slot=4))['reason'] == 'lp_snapshot_unusable'
 
 
 def test_on_curve_matches_the_reference_library_vectors():
@@ -57,43 +107,33 @@ def test_lp_not_read_for_other_dexes():
     assert (row['status'], row['reason']) == ('unknown', 'lp_reader_not_available')
 
 
-def test_lp_burned_passes_at_supply_zero():
-    row = LP(lp_net(MINT, 0))
-    assert (row['status'], row['reason'], row['slot']) == ('pass', 'lp_burned', 5)
-
-
-def test_lp_held_by_the_creator_kills_even_on_a_launchpad_mint():
+def test_creator_held_lp_kills_even_with_launchpad_suffix():
     mint = pump_address(7)
-    row = LP(lp_net(mint, 100, lp_owner=CREATOR), mint)
-    assert (row['status'], row['reason'], row['largest_holder_owner']) == ('kill', 'lp_held_by_creator', CREATOR)
+    row = LP(custody_net(mint=mint), mint)
+    assert (row['status'], row['reason'], row['creator_lp_pct']) == ('kill', 'lp_held_by_creator', 100)
 
 
-def test_lp_outstanding_on_a_mint_that_is_not_a_launchpad_migration_kills():
-    row = LP(lp_net(MINT, 100, lp_owner=addr(77)))
-    assert (row['status'], row['reason'], row['launchpad_migrated']) == ('kill', 'lp_held_by_creator', False)
-
-
-def test_lp_outstanding_on_a_launchpad_mint_held_by_someone_else_is_unknown_not_pass():
-    mint = pump_address(7)
-    row = LP(lp_net(mint, 100, lp_owner=addr(77)), mint)
+@pytest.mark.parametrize('mint', [MINT, pump_address(7)])
+def test_lp_under_other_custody_requires_proof_of_lock(mint):
+    row = LP(custody_net(mint=mint, balances=((addr(77), 100),)), mint)
     assert (row['status'], row['reason']) == ('unknown', 'lp_outstanding_holder_unproven')
 
 
 @pytest.mark.parametrize('net,reason', [
-    (Net(), 'rpc_error'),                                                                                  # pool unreadable
-    (lp_net(MINT, 0, owner='SomeProgram'), 'lp_pool_not_pumpswap'),
-    (lp_net(MINT, 0, quote=addr(3)), 'lp_pool_mismatch'),
-    (Net(getAccountInfo=lambda p: dict(value=pool_acct(MINT))), 'rpc_error'),                              # supply unreadable
-    (Net(getAccountInfo=lambda p: dict(value=pool_acct(MINT)), getTokenSupply=lambda p: dict(context=dict(slot=0), value=dict(amount='0'))), 'lp_supply_unusable')])
+    (Net(), 'rpc_error'),
+    (custody_net(pool_owner='SomeProgram'), 'lp_pool_not_pumpswap'),
+    (custody_net(mint=addr(3)), 'lp_pool_mismatch'),
+    (custody_net(supply=100, tracked=90), 'lp_supply_unusable'),
+    (custody_net(batch_slot=0), 'lp_snapshot_unusable')])
 def test_lp_unreadable_is_unknown(net, reason):
     row = LP(net)
     assert (row['status'], row['reason']) == ('unknown', reason)
 
 
-def test_lp_burned_needs_two_calls_and_an_outstanding_lp_five():
-    burned, held = lp_net(MINT, 0), lp_net(MINT, 5, lp_owner=CREATOR)
+def test_lp_burned_and_outstanding_both_stay_within_three_calls():
+    burned, held = custody_net(supply=0, balances=()), custody_net()
     LP(burned), LP(held)
-    assert len(burned.calls) == 2 and len(held.calls) == 4
+    assert burned.calls == held.calls == ['getAccountInfo', 'getTokenLargestAccounts', 'getMultipleAccounts']
 
 
 def test_owner_exclusions_remove_program_accounts_and_the_incinerator_and_refuse_to_guess():
