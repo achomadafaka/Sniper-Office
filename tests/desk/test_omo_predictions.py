@@ -192,3 +192,4 @@ def test_prompt_reserves_new_numeric_values_for_structured_forecasts():
     # decision-first reply: compact verdicts only, no narrative sections the host never reads
     assert 'THREE TO FOUR checks' in SYSTEM and 'at most 2 other verdicts' in SYSTEM
     assert '"thoughts"' not in SYSTEM and '"watchlist"' not in SYSTEM and '"theses"' not in SYSTEM
+    assert 'Nothing else' not in SYSTEM and 'position_reviews, close_reviews and decision_shadow sections below are REQUIRED' in SYSTEM

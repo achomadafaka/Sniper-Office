@@ -202,7 +202,7 @@ Return ONLY minified JSON:
 "remember":[{"topic":"short slug","note":"one durable sentence"}],
 "break":{"taking":true|false,"minutes":2-25,"reason":"why you are stepping away"}}
 In the verdict example, trigger and cancel illustrate the shape only. Include trigger on every stalking call, and cancel if supported. Never copy the illustrative prices.
-One verdict per required_verdict_symbols entry (even with unknown data), plus at most 2 other verdicts and only for a name that is close to a buy, each with 3-4 checks from different research buckets and thesis_checks only for outside claims that decided the call, 0-2 memories. Nothing else: no thoughts, actions, theses, watchlist or screen. Set break.taking true only when
+One verdict per required_verdict_symbols entry (even with unknown data), plus at most 2 other verdicts and only for a name that is close to a buy, each with 3-4 checks from different research buckets and thesis_checks only for outside claims that decided the call, 0-2 memories. No thoughts, actions, theses, watchlist or screen. When their inputs are present, the position_reviews, close_reviews and decision_shadow sections below are REQUIRED in the same JSON object. Set break.taking true only when
 you genuinely want to step away; most ticks it is false."""
 
 
