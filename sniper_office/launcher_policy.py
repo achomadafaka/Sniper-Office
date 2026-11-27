@@ -8,7 +8,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import fcntl
 import hashlib
-import math
 import os
 from pathlib import Path, PurePosixPath
 import sqlite3
@@ -16,6 +15,7 @@ import stat
 import time
 
 from . import store as S
+from .capabilities import _finite
 
 APPROVAL = None   # (path of the approved design file inside its repository, (first approver, second approver))
 
@@ -36,10 +36,6 @@ PROBE_BUDGET_S = 30.
 
 class Invalid(ValueError):
     pass
-
-
-def _finite(v):
-    return type(v) in (int,float) and math.isfinite(v) and v >= 0
 
 
 def _hex(v, length):

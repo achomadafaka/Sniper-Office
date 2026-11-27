@@ -4,7 +4,6 @@
 .tok { display: inline-flex; align-items: baseline; gap: 4px; flex-wrap: wrap; max-width: 100%; }
 .tok-name { font-weight: 600; overflow-wrap: anywhere; }
 .tok-ca { font-size: 11px; color: #9db3b0; }
-.tok-copy { font-size: 10px; padding: 0 4px; line-height: 1.5; min-height: 0; }
 
 .ol-bookhead { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; margin: 4px 0; }
 .ol-fig { white-space: nowrap; }
@@ -51,12 +50,4 @@
 #office-desk .od-floor-stations .vo-station { flex: 0 1 min(84px, calc((100% - 6px) / var(--ol-cols, 4))); width: auto; min-width: 0; }
 #office-desk .od-floor-stations .vo-agent, #office-desk .od-floor-stations .vo-agent-name, #office-desk .od-floor-stations .vo-agent-status { max-width: 100%; min-width: 0; }
 #office-desk .od-floor-stations :is(.vo-agent-name, .vo-agent-status) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
-.ol-more { flex: 0 0 auto; align-self: center; padding: 1px 6px; border: 1px solid #4d6979; border-radius: 9px; font-size: 12px; background: #1b3a43; color: #e4eeea; }
-/* a crowded room (more than four seats): one compact row, name only (state is the dot and the hover title) */
-#office-desk .od-floor-stations.ol-dense { flex-wrap: nowrap; justify-content: space-evenly; }
-#office-desk .od-floor-stations.ol-dense .vo-station { flex: 1 1 0; width: auto; max-width: 66px; height: 62px; }
-#office-desk .od-floor-stations.ol-dense .vo-agent-status { display: none; }
-#office-desk .od-floor-stations.ol-dense .vo-agent { width: 100%; }
-#office-desk .od-floor-stations.ol-dense .vo-agent-name { font-size: 11px; }
 #office-desk .tok .tok-copy { font-size: 10px; padding: 0 5px; min-height: 0; height: auto; line-height: 1.6; margin: 0; }
-#office-desk .tok .tok-ca { font-size: 11px; }

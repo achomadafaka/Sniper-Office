@@ -28,7 +28,6 @@ def tick(cfg, now):
     for coin in cfg['coins']:
         if feed.execute("SELECT 1 FROM mk_perp_candles WHERE coin=? AND interval='1h' AND start_ts=?", (coin, start)).fetchone() or phase < cfg['delay_s']:
             continue
-        bar = None
         try:
             bar = valid_bar(C.get_json(HL, {'type': 'candleSnapshot', 'req': dict(coin=coin, interval='1h', startTime=start * 1000, endTime=(start + HOUR) * 1000 - 1)}), coin, start)
         except Exception:

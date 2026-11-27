@@ -187,15 +187,3 @@ def call(provider, model, system, user, *, deadline_s, schema_obj=None, clock=No
                     error_reason=error if outcome!='success' and isinstance(error,str) else None,
                     provider_error_kind=diagnostics.kind(raw.get('provider_error_kind')) if outcome!='success' else None,
                     provider_error_detail=diagnostics.detail(raw.get('provider_error_detail'),prompts=(system,user)) if outcome!='success' else None)
-
-
-def independent_families(a: Envelope, b: Envelope) -> bool | None:
-    if a.outcome != 'success' or b.outcome != 'success':
-        return None
-    def family(model):
-        if isinstance(model,str):
-            if model.startswith('claude-'): return 'claude'
-            if model.startswith(('gpt-','o1','o3','o4')): return 'gpt'
-        return None
-    left,right = family(a.served_model),family(b.served_model)
-    return None if left is None or right is None else left != right

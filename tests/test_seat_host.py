@@ -160,32 +160,10 @@ def test_calibration_wake_with_unknown_usage_gives_no_cap(db):
     assert H.calibrated_cap(db,**SCOPE,pinned_sdk='0.2.118',wake_types=DONE+['mail']) is None
 
 
-def test_breach_rate_reads_post_calibration_only(db):
-    wake(db,'c1',used=9999,calibration=True,per_wake_max=None)
-    for i in range(49):wake(db,'w%d'%i,ended=NOW+i)
-    wake(db,'b1',used=101,ended=NOW+60)
-    report=H.proof_report(db,**SCOPE,window_start=NOW,window_end=NOW+86400)
-    assert (report['cohort_wakes'],report['breaches'],report['breach_fail'])==(50,1,False) and report['breach_rate']==.02
-    wake(db,'b2',used=101,ended=NOW+61)
-    assert H.proof_report(db,**SCOPE,window_start=NOW,window_end=NOW+86400)['breach_fail'] is True
-
-
-def test_result_id_none_is_reported(db):
-    wake(db,'w1',result_id=None);assert H.proof_report(db,**SCOPE,window_start=NOW-10,window_end=NOW)['result_id_none']==1
-
-
 def test_no_cap_before_calibration_is_done(db):
     _calibrate(db)
     assert H.calibrated_cap(db,**SCOPE,pinned_sdk='0.2.118',wake_types=['mail'])is None
     assert H.calibrated_cap(db,**SCOPE,pinned_sdk='0.2.118',wake_types=['mail']*12) is None
-
-
-def test_any_unknown_wake_fails_the_proof(db):
-    for i in range(60):wake(db,'w%d'%i,ended=NOW+i*1800)
-    assert H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)['fail'] is False
-    wake(db,'u',counters=None,outcome='timeout',ended=NOW+70)
-    report=H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)
-    assert report['fail'] is True and report['breach_fail'] is False and report['unknown']==1
 
 
 def test_old_proof_rows_stay_out(db):
@@ -199,47 +177,7 @@ def test_capped_read_is_no_verdict(db,monkeypatch):
     class Many:
         def execute(self,*a):return self
         def fetchall(self):return [('{}',)]*10001
-    assert H.proof_report(Many(),**SCOPE)['state']=='unknown' and H.calibrated_cap(Many(),**SCOPE,pinned_sdk='0.2.118',wake_types=DONE) is None
-
-
-def test_an_empty_or_unfinished_proof_never_passes(db):
-    assert H.proof_report(db,**SCOPE,window_closed=True)['fail'] is True
-    for i in range(24):wake(db,'w%d'%i,ended=NOW+i*3600)
-    assert H.proof_report(db,**SCOPE,window_start=NOW,window_end=NOW+86400)['fail'] is True
-    assert H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)['fail'] is False
-
-
-@pytest.mark.parametrize('closed',['false',1,None])
-def test_unverified_window_flag_cannot_complete_a_proof(db,closed):
-    for i in range(24):wake(db,'w%d'%i,ended=NOW+i)
-    result=H.proof_report(db,**SCOPE,window_closed=closed)
-    assert result['complete'] is False and result['fail'] is True
-
-
-def test_24_wakes_in_one_hour_is_not_a_24_hour_proof(db):
-    for i in range(24):wake(db,'w%d'%i,ended=NOW+i)
-    report=H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)
-    assert report['fail'] is True and report['reason']=='incomplete_window' and report['hours_occupied']==1
-
-
-@pytest.mark.parametrize('hours,fail',[(17,True),(18,False)])
-def test_occupancy_boundary(db,hours,fail):
-    for i in range(24):wake(db,'w%d'%i,ended=NOW+(i%hours)*3600+i)
-    assert H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)['fail'] is fail
-
-
-def test_missing_window_is_a_failure(db):
-    for i in range(24):wake(db,'w%d'%i,ended=NOW+i*3600)
-    assert H.proof_report(db,**SCOPE,window_closed=True)['fail'] is True
-
-
-def test_wakes_outside_the_window_do_not_complete_it(db):
-    for i in range(18):wake(db,'w%d'%i,ended=NOW+i*3600)
-    for i in range(6):wake(db,'after%d'%i,ended=NOW+90000+i)
-    report=H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)
-    assert (report['cohort_wakes'],report['outside_wakes'],report['complete'])==(18,6,False)
-    for i in range(6):wake(db,'more%d'%i,ended=NOW+i*3600+1)
-    assert H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)['complete'] is True
+    assert H.calibrated_cap(Many(),**SCOPE,pinned_sdk='0.2.118',wake_types=DONE) is None
 
 
 def test_park_clear_is_logged_and_only_for_operator_or_head(db):
@@ -420,57 +358,6 @@ def test_single_version_must_be_the_pinned_one(db):
     _calibrate(db)
     assert H.calibrated_cap(db,**SCOPE,pinned_sdk='0.2.999',wake_types=DONE) is None
     assert H.calibrated_cap(db,**SCOPE,pinned_sdk='0.2.118',wake_types=DONE) is not None
-
-
-def test_clean_wakes_after_the_window_cannot_reverse_a_failure(db):
-    for i in range(23):wake(db,'w%d'%i,ended=NOW+i*3600)
-    wake(db,'b',used=101,ended=NOW+23*3600)
-    first=H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)
-    assert first['fail'] is True and first['known']==24
-    for i in range(100):wake(db,'later%d'%i,ended=NOW+90000+i)
-    again=H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)
-    assert again['fail'] is True and again['breach_rate']==first['breach_rate'] and again['outside_wakes']==100
-
-
-def test_bounds_are_start_inclusive_end_exclusive(db):
-    wake(db,'start',ended=NOW);wake(db,'end',ended=NOW+3600)
-    report=H.proof_report(db,**SCOPE,window_start=NOW,window_end=NOW+3600)
-    assert (report['cohort_wakes'],report['outside_wakes'])==(1,1)
-
-
-@pytest.mark.parametrize('kw',[dict(),dict(window_start=NOW),dict(window_end=NOW),dict(window_start=NOW,window_end=NOW),dict(window_start=NOW,window_end=float('nan')),
-                                dict(window_start=NOW,window_end=float('inf')),dict(window_start=float('-inf'),window_end=NOW),dict(window_start=0,window_end=1e300),dict(window_start=NOW,window_end=10**400)])
-def test_report_without_both_bounds_is_unknown(db,kw):
-    report=H.proof_report(db,**SCOPE,**kw)
-    assert report['state']=='unknown' and report['fail'] is True
-
-
-def test_unknown_or_ceiling_outside_the_window_still_fails(db):
-    for i in range(24):wake(db,'w%d'%i,ended=NOW+i*3600)
-    assert H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)['fail'] is False
-    wake(db,'late',counters=None,outcome='timeout',ended=NOW+90000)
-    report=H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)
-    assert report['fail'] is True and report['outside_unknown']==1
-
-
-def test_cap_breach_outside_is_shown_but_not_in_the_rate(db):
-    for i in range(24):wake(db,'w%d'%i,ended=NOW+i*3600)
-    wake(db,'late',used=101,ended=NOW+90000)
-    report=H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)
-    assert report['outside_breaches']==['late'] and report['breach_rate']==0 and report['fail'] is False
-
-
-@pytest.mark.parametrize('kw,field',[(dict(used=200001),'calibration_over_ceiling'),(dict(counters=None,outcome='timeout'),'calibration_unknown')])
-def test_a_bad_calibration_wake_fails_the_report(db,kw,field):
-    for i in range(24):wake(db,'w%d'%i,ended=NOW+i*3600)
-    wake(db,'c',calibration=True,per_wake_max=None,ended=NOW-500,**kw)
-    report=H.proof_report(db,**SCOPE,window_closed=True,window_start=NOW,window_end=NOW+86400)
-    assert report['fail'] is True and report[field]==1 and report['cohort_wakes']==24
-
-
-def test_window_span_limit_is_31_days(db):
-    assert H.proof_report(db,**SCOPE,window_start=NOW,window_end=NOW+31*86400)['state']=='known'
-    assert H.proof_report(db,**SCOPE,window_start=NOW,window_end=NOW+31*86400+1)['state']=='unknown'
 
 
 def test_manifest_budget_counts_escaping():

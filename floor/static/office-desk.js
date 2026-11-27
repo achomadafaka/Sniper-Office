@@ -61,8 +61,7 @@
   window.OfficeRooms = {
     get: id => rooms.get(id),
     register(room) {
-      if (!/^[a-z][a-z0-9-]*$/.test(room.id) || !Number.isFinite(room.order)
-          || typeof room.summary !== 'function' || typeof room.detail !== 'function') {
+      if (!/^[a-z][a-z0-9-]*$/.test(room.id) || !Number.isFinite(room.order) || typeof room.detail !== 'function') {
         throw new TypeError('Invalid Office room');
       }
       rooms.set(room.id, room);
@@ -71,8 +70,8 @@
   };
   const activeRoles = () => new Set((data.desk_now?.seats ?? []).map(row => row.role));
   const hasOmoDesk = () => activeRoles().has('omo') || Boolean(data.floor?.capital?.some(row => row.book_id === 'omo-1' && row.kind === 'initial'));
-  const hasRoom = room => room.id !== 'debate' && (room.id === 'newsroom'
-    || (room.id === 'memes' && hasOmoDesk()) || room.seats?.some(seat => activeRoles().has(seat)));
+  const hasRoom = room => room.id === 'newsroom'
+    || (room.id === 'memes' && hasOmoDesk()) || room.seats?.some(seat => activeRoles().has(seat));
   const canOpen = id => id === 'control' || Boolean(rooms.has(id) && hasRoom(rooms.get(id)));
   const seatName = role => role === 'omo' ? 'omo' : window.OfficeFloor.seatName(role);
   const clean = input => typeof input === 'string' ? window.OfficeNames.scrub(input.replace(/\s+/g, ' ').trim()) : '';
@@ -1370,9 +1369,8 @@
     wrap.append(seatBadges(row));
     const target = seatTarget(row);
     if (target) wrap.append(target);
-    const station = window.OfficeFloor.station(row.role, data.seats?.[row.role], index, null, live, data.health?.seats?.[row.role]);
+    const station = window.OfficeFloor.station(row.role, data.seats?.[row.role], index, live, data.health?.seats?.[row.role]);
     if (row.role === 'omo') station.querySelector('.vo-agent').style.setProperty('--vo-color', '#c99bf5');
-    station.querySelector('.vo-seat-bubble')?.remove();
     const figureName = station.querySelector('.vo-agent-name');
     figureName.textContent = {head: 'Head', perps_trader: 'Perps'}[row.role] ?? seatName(row.role);
     const state = station.querySelector('.vo-agent-status');
@@ -1477,10 +1475,7 @@
     const eastern = at => new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
     }).format(new Date(at * 1000));
-    const day = Number.isFinite(board?.as_of) ? new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/New_York', weekday: 'short', month: 'numeric', day: 'numeric',
-    }).format(new Date(board.as_of * 1000)) : '';
-    const reason = session?.reason === 'holiday' && /^Thu, 11\/2[2-8]$/.test(day) ? 'Thanksgiving' : humanValue(session?.reason);
+    const reason = humanValue(session?.reason);
     prices.push(floorLine('US stocks', session?.state === 'open' ? 'Open' : session?.state === 'closed' ? 'Closed' : 'Session unavailable',
       reason, Number.isFinite(session?.next_open) ? 'Opens ' + eastern(session.next_open) : '',
       Number.isFinite(session?.next_close) ? (session.early_close ? 'Early close ' : 'Closes ') + eastern(session.next_close) : '',
@@ -1693,15 +1688,14 @@
       bar.setAttribute('aria-label', 'Absolute unrealized return, percent, scaled to 25');
       meta.append(bar);
     }
-    const quoteLabel = chartPrice;
-    if (Number.isFinite(markPrice)) meta.append(el('span', 'Mark ' + quoteLabel(markPrice)));
+    if (Number.isFinite(markPrice)) meta.append(el('span', 'Mark ' + chartPrice(markPrice)));
     if (Number.isFinite(unpricedAt) && (!Number.isFinite(markAt) || unpricedAt > markAt)) {
       meta.append(floorTime(unpricedAt, 'Unpriced update'));
     }
     const legend = el('div', null, 'od-position-legend');
     for (const [label, price, kind] of rails) {
       const approximate = payload?.kind === 'paper' && kind !== 'entry' ? ' ≈' : ' ';
-      legend.append(el('span', label + approximate + quoteLabel(price), 'od-rail-key od-rail-' + kind));
+      legend.append(el('span', label + approximate + chartPrice(price), 'od-rail-key od-rail-' + kind));
     }
     if (fills.length) legend.append(el('span', '● Fill', 'od-fill-key'));
     const group = el('div', null, 'od-chart-timeframes');
@@ -1898,7 +1892,6 @@
       button.dataset.room = room.id;
       button.addEventListener('click', () => open(room.id, button));
       const boards = liveRoomBoards(room.id) ?? window.OfficeFloor.boards(room.id, data);
-      const preferred = {decision: 'Head directions', memes: 'Candidates'};
       const panels = boards.classList.contains('vo-board-wall') ? [...boards.children] : [];
       for (const panel of panels) {
         for (const line of panel.querySelectorAll('.vo-board-lines p')) {
@@ -1911,7 +1904,7 @@
         }
       }
       const populated = panels.filter(panel => panel.querySelector('.od-figure, .vo-board-lines p'));
-      const selected = populated.find(panel => panel.dataset.furniture === preferred[room.id]) ?? populated[0];
+      const selected = populated[0];
       if (panels.length) boards.replaceChildren(...(selected ? [selected] : []));
       const stations = el('div', null, 'od-floor-stations');
       const everyone = locations.get(room.id);
@@ -1969,12 +1962,7 @@
     if (focused) grid.querySelector(`[data-room="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
     if (focusedBoard) grid.querySelector(`[data-desk-board="${CSS.escape(focusedBoard)}"]`)?.focus({preventScroll: true});
   }
-  const feedLabels = {
-    headline: 'Headline', headline_matched: 'Headline', headline_unmatched: 'Headline',
-    call_opened: 'Call', call_refused: 'Refusal',
-    thesis_review: 'Review', review_raised: 'Review', trade_opened: 'Trade', trade_closed: 'Trade',
-    skill_changed: 'Skill', seat_reset: 'Reset', story: 'Story', j7: 'J7', mail: 'Mail',
-  };
+  const feedLabels = {story: 'Story', j7: 'J7', mail: 'Mail'};
   function renderFeed() {
     const scroll = feed.scrollTop;
     feed.replaceChildren();
@@ -2159,19 +2147,6 @@
   }
   async function adaptDesk(response) {
     const raw = await response.json();
-    if (!raw.desk_now && raw.seats) {
-      // The running server may still be on the previous API during a rolling UI update.
-      const layout = await fetch('/rooms.json', {cache: 'no-store'});
-      if (layout.ok) {
-        raw.rooms = (await layout.json()).rooms;
-        const paused = raw.rooms?.control ?? [];
-        const roles = new Set(Object.values(raw.rooms ?? {}).flat().filter(role => !paused.includes(role)));
-        raw.desk_now = {as_of: raw.as_of, state: 'limited', paused, seats: [...roles].map(role => ({
-          role, status: raw.seats[role]?.status, sleep_until: raw.seats[role]?.sleep_until, parked_reason: raw.seats[role]?.parked_reason,
-          current_tool: raw.seats[role]?.status === 'working' ? raw.seats[role]?.last_tool : null,
-        }))};
-      }
-    }
     if (Array.isArray(raw.desk_now?.seats)) {
       raw.desk_now.seats = raw.desk_now.seats.filter(row => row.role !== 'newsdesk');
     }
@@ -2243,8 +2218,7 @@
     if (event.key === 'Escape' && active) close();
   });
   window.addEventListener('hashchange', followHash);
-  new ResizeObserver(() => window.OfficeFloor.fitBoards(grid)).observe(grid);
-  new ResizeObserver(fitActions).observe(grid);
+  new ResizeObserver(() => { window.OfficeFloor.fitBoards(grid); fitActions(); }).observe(grid);
   document.fonts.ready.then(() => { window.OfficeFloor.fitBoards(grid); fitActions(); });
   render();
   followHash();

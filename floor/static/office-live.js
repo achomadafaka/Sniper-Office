@@ -5,7 +5,7 @@
   // whatever a source does not hold is said to be unknown. All text from feeds and seats goes in with textContent (the helpers below), never as markup.
   const D = window.OfficeDetail, {table, section, block, line, time, text} = D;
   const N = window.OfficeNames;
-  const fin = v => typeof v === 'number' && Number.isFinite(v);
+  const fin = Number.isFinite;
   const el = (tag, content, cls) => { const n = document.createElement(tag); if (content != null) n.textContent = content; if (cls) n.className = cls; return n; };
   const short = (value, n = 80) => { const c = N.scrub(String(value ?? '')).replace(/\s+/g, ' ').trim(); return c.length > n ? c.slice(0, n - 1).trimEnd() + '…' : c; };
   const usd = (n, d = 2) => fin(n) ? (n < 0 ? '-$' : '+$') + Math.abs(n).toFixed(d) : null;
@@ -43,7 +43,7 @@
       S.ok = true;
       S.lastOk = Date.now() / 1000;
       S.books = doc.books; S.positions = doc.positions; S.signals = doc.signals; S.resolution = doc.resolution ?? S.resolution; S.as_of = doc.as_of; S.state = doc.state; S.tickAt = doc.ticks_last_at ?? null;
-      let newest = S.since ?? 0, full = false;
+      let newest = S.since ?? 0;
       for (const [key, rows] of Object.entries(doc.ticks ?? {})) {
         const have = S.since ? S.ticks.get(key) : null;
         const merged = have ? have.concat(rows.filter(r => r[0] > (have.at(-1)?.[0] ?? 0))) : rows;
@@ -51,7 +51,6 @@
         if (rows.length) newest = Math.max(newest, rows.at(-1)[0]);
       }
       const wanted = [...(S.positions ?? []).map(posKey), ...(S.signals ?? []).filter(s => s.side === 'buy').slice(0, 10).map(sigKey)];
-      full = wanted.some(k => !S.ticks.has(k)) && !S.since;
       S.since = newest ? newest - 1 : null;
       if (wanted.some(k => !S.ticks.has(k))) S.since = null;       // a coin we have no history for: the next read is a full one
       await N.ensure([...(S.positions ?? []).map(p => [p.chain, p.mint]), ...(S.signals ?? []).map(s => [s.chain, s.token])], 400);
@@ -64,7 +63,7 @@
       busy = false;
     }
   }
-  // New signals: ping the copy desk, and put them at the top of the live feed.
+  // New signals: ping the copy desk and tell the copy board.
   function announce() {
     const list = S.signals ?? [];
     if (!S.seen) {
@@ -78,7 +77,7 @@
       if (S.seen.has(s.signal_id)) continue;
       S.seen.add(s.signal_id);
       changed = true;
-      if (s.side === 'buy') { ping(s); feedItem(s); }      // a buy is the signal the copy desk is asked about; a sell is only stored
+      if (s.side === 'buy') ping(s);      // a buy is the signal the copy desk is asked about; a sell is only stored
     }
     if (changed) document.dispatchEvent(new Event('office:copy-signals'));
   }
@@ -93,18 +92,6 @@
       station.append(bubble);
       setTimeout(() => { bubble.remove(); station.classList.remove('ol-ping'); }, 6500);
     }
-  }
-  function feedItem(s) {
-    const feed = document.querySelector('.od-feed');
-    if (!feed) return;
-    const item = el('button', null, 'od-feed-item od-new-feed');
-    item.type = 'button';
-    const meta = el('span', null, 'od-feed-meta');
-    meta.append(el('strong', 'J7', 'od-feed-type type-j7'), el('time', 'just now'));
-    item.append(meta, el('span', sigLine(s)));
-    item.addEventListener('click', () => { location.hash = 'room=trading'; });
-    feed.querySelector('h2')?.after(item);
-    for (const extra of [...feed.querySelectorAll('.od-feed-item')].slice(60)) extra.remove();
   }
 
   const hasSeat = (d, role) => Array.isArray(d.desk_now?.seats)
@@ -250,7 +237,6 @@
     if (!rows.length) return section(title, el('p', empty ?? 'Nothing recorded yet.'));
     return table(title, cols.map(c => c[0]), rows, r => cols.map(c => c[1](r)), id ?? undefined);
   }
-  const cell = v => v == null || v === '' ? null : v;
   const when = at => fin(at) ? time(at) : null;
   const json = v => { try { return typeof v === 'string' ? JSON.parse(v) : v; } catch { return null; } };
   const flat = v => Array.isArray(v) ? v.filter(item => typeof item === 'string').join(', ')
@@ -390,26 +376,6 @@
     ].filter(Boolean);
   }
   const rowsOf = (d, name) => d.sources?.[name]?.state === 'known' ? d.sources[name].rows : null;
-  const xhandle = a => a ? '@' + String(a).replace(/^@/, '').slice(0, 30) : null;
-  function memeWhy(row) {
-    if (!row.why_full || row.why_full === row.why) return row.why;
-    const details = el('details');
-    details.append(el('summary', row.why), el('p', row.why_full));
-    return details;
-  }
-  function memes(d) {
-    const m = d.mk?.memes;
-    const guesses = rowsOf(d, 'narrative_guesses');
-    return [
-      m ? T('Top 5 meme candidates', m, [['When', r => ageOf(r.age_s)], ['Name', r => r.name], ['Ticker', r => r.ticker ? '$' + r.ticker : null], ['Score', r => r.score], ['Story', r => short(r.title, 140)], ['Why', memeWhy], ['Basis', r => r.proposed_by?.startsWith('seat:') ? 'Seat reviewed' : 'Headline rule']], 'No story has been proposed as a meme.', r => r.news_id) : noMarkets(d, 'memes'),
-      T('Story leads (no coin yet)', d.mk?.meme_story_leads,
-        [['When', r => ageOf(r.age_s)], ['Entity', r => r.entity], ['Feed sources', r => r.source_count], ['Score', r => r.score], ['Headline', r => short(r.title, 200)]],
-        'No recent named-entity story leads.', r => r.news_id, d.mkUnknown?.meme_story_leads),
-      hasSeat(d, 'narrative') ? T('Narrative guesses', guesses, [['Known', r => when(r.known_at)], ['Cohort', r => r.cohort], ['Source', r => r.source], ['Theme', r => r.theme_id], ['Confidence', r => r.confidence], ['Tickers', r => (json(r.ticker_candidates_json) ?? []).slice(0, 5).join(', ')], ['Names', r => (json(r.name_candidates_json) ?? []).slice(0, 4).join(', ')], ['Rationale', r => short(r.rationale, 200)]], 'No narrative guess recorded.', null, 'no narrative database.') : null,
-      hasSeat(d, 'narrative') ? T('Launch matches', rowsOf(d, 'narrative_matches'), [['Matched', r => when(r.matched_at)], ['Coin', r => N.node(r.network_id, r.mint, r.symbol)], ['Kind', r => r.match_kind], ['Source', r => r.source], ['Guess', r => short(r.guess_id, 14)]], 'No launch has been matched against a guess.', null, 'no narrative database.') : null,
-      T('X mentions', rowsOf(d, 'x_mentions'), [['Seen', r => when(r.seen_at)], ['Author', r => xhandle(r.author)], ['Coin', r => r.mint ? N.node(r.network_id, r.mint, r.ticker) : r.ticker ? '$' + r.ticker : null], ['How', r => r.method], ['Post', r => short(r.text, 260)]], 'No X mention recorded.', null, 'no X database (start office-ui with --x-db).'),
-    ];
-  }
   function coach(d) {
     const c = d.mk?.coach;
     if (!c) return [noMarkets(d, 'coach')];
@@ -632,7 +598,7 @@
   }
 
   // ---- wiring into the rooms: our sections come first, the room's own after them
-  const add = {newsroom, sports, strategies, 'paper-labs': paperLabs, explorer, memes, coach, lab, control, trading};
+  const add = {newsroom, sports, strategies, 'paper-labs': paperLabs, explorer, coach, lab, control, trading};
   function wire() {
     for (const [id, build] of Object.entries(add)) {
       const base = window.OfficeRooms.get(id);
@@ -656,20 +622,6 @@
   const laneLine = (k, v) => [k, fin(v?.settled_n) ? v.settled_n + ' settled' : null, fin(v?.wins) ? v.wins + ' won' : null, fin(v?.open_n) ? v.open_n + ' open' : null].filter(Boolean).join(' · ');
   const lines = (d, make) => d.mk ? make(d.mk) : [];
   Object.assign(F, {
-    trading: d => [
-      ['All books', 'screen', () => { const t = totals(d); return {figure: figure(t.total == null ? null : usd(t.total), 'PnL, realized and unrealized', t.total), lines: t.rows.slice(0, 4).map(r => [r.book, usd((r.realized ?? 0) + (r.unrealized ?? 0)), r.open != null ? r.open + ' open' : null].filter(Boolean).join(' · '))}; }],
-      ...(hasSeat(d, 'copy_desk') ? [['Copy desk', 'screen', () => {
-        const b = S.books?.[0];
-        return b ? {figure: figure(usd(b.total_usd), 'total, ' + b.open_n + ' open', b.total_usd),
-          lines: (S.signals ?? []).filter(s => s.side === 'buy').slice(0, 2).map(sigLine)} : [];
-      }]] : []),
-      ['Markets books', 'paper', () => staffedBooks(d).map(b => [b.lane, usd((b.realized_total ?? 0) + (b.unrealized_total ?? 0)), (b.open ?? []).length + ' open'].join(' · '))],
-    ],
-    newsroom: [
-      ['Latest stories', 'paper', d => (Array.isArray(d.mk?.newsroom?.wire) ? d.mk.newsroom.wire.slice(0, 4) : []).map(w => short(w.title, 52) + ' · ' + (ageOf(w.age_s) ?? ''))],
-      ['Routed, 24 h', 'screen', d => { const c = d.mk?.newsroom?.room_counts; return c ? {figure: figure(String(Object.values(c).reduce((a, b) => a + b, 0)), 'routes to rooms'), lines: Object.entries(c).slice(0, 4).map(([k, v]) => k + ' ' + v)} : []; }],
-      F.newsroom?.[0],
-    ].filter(Boolean),
     strategies: [['Strategies', 'gold', d => lines(d, mk => (mk.strategies?.strategies ?? []).slice(0, 4).map(s => [short(s.name ?? s.strategy_id, 26), s.status, s.settled_n + ' settled'].join(' · ')))],
       ['By lane', 'screen', d => lines(d, mk => Object.entries(mk.strategies?.totals_by_lane ?? {}).slice(0, 4).map(([k, v]) => laneLine(k, v)))]],
     'paper-labs': [['Rule markets', 'screen', d => lines(d, mk => { const r = mk.paper_labs?.rule_markets; return r ? {figure: figure(String(r.temperature + r.posts), 'temperature and post-count markets'), lines: (r.trackers ?? []).filter(t => t.total).slice(0, 3).map(t => short(t.title, 40) + ' · ' + t.total + ' so far, pace ' + t.pace)} : []; })],
@@ -678,15 +630,7 @@
     sports: [['Games', 'screen', d => lines(d, mk => { const g = mk.sports?.games ?? []; return {figure: figure(String(g.length), 'games, last hour'), lines: g.slice(0, 3).map(x => x.away + ' at ' + x.home + (fin(x.fair_home) ? ' · fair ' + Math.round(100 * x.fair_home) + '%' : ''))}; })],
       ['Edges', 'gold', d => lines(d, mk => (mk.sports?.edges ?? []).slice(0, 3).map(e => [e.side ?? e.team, fin(e.gap_pp) ? e.gap_pp.toFixed(1) + ' pp' : null].filter(Boolean).join(' · ')))]],
     explorer: [['Newest brief', 'notebook', d => lines(d, mk => (mk.explorer?.notes ?? []).slice(0, 1).flatMap(n => [n.topic, ageText(n.at)]))], ['Wallet findings', 'paper', d => (walletRows(d) ?? []).slice(0, 3).map(w => human(w.finding_type) + ' · ' + w.severity)]],
-    memes: [['Candidates', 'screen', d => lines(d, mk => { const m = mk.memes ?? []; return {figure: figure(String(m.length), 'meme candidates'), lines: m.slice(0, 3).map(x => [x.name, x.ticker ? '$' + x.ticker : null].filter(Boolean).join(' '))}; })],
-      ['Narrative matches', 'paper', d => (rowsOf(d, 'narrative_matches') ?? []).slice(0, 3).map(m => [m.match_kind, m.symbol ?? N.text(m.network_id, m.mint)].join(' · '))],
-      ['X mentions', 'cabinet', d => (rowsOf(d, 'x_mentions') ?? []).slice(0, 3).map(m => [xhandle(m.author), m.ticker ? '$' + m.ticker : null].filter(Boolean).join(' · '))]],
-    coach: [['Lessons', 'notebook', d => lines(d, mk => { const l = mk.coach?.lessons ?? []; return {figure: figure(String(l.filter(x => x.pos_id).length), 'losses reviewed'), lines: l.slice(0, 2).map(x => short(x.change || x.lesson, 70)).concat((mk.coach?.retired ?? []).length ? [(mk.coach.retired.length) + ' strategies retired'] : [])}; })], ['Skills', 'gold', d => lines(d, mk => [...new Set((mk.coach?.skills ?? []).map(s => s.skill))].slice(0, 3))]],
     lab: [['Video rules', 'cabinet', d => lines(d, mk => (mk.lab?.rules ?? []).slice(0, 3).map(r => short(r.title ?? r.rule_text, 50) + ' · ' + r.status))]],
-    control: [['Problems', 'screen', d => { const feeds = d.mk?.control?.feeds ?? [], bad = feeds.filter(f => feedState(f) === 'down'), external = feeds.filter(f => feedState(f) === 'external'), units = Object.entries(d.svc?.units ?? {}).filter(([, v]) => !v.ok); const g = d.svc?.guard;
-        const count = bad.length + units.length + (g?.state === 'paused' ? 1 : 0);
-        return {figure: figure(d.mk || d.svc ? String(count) : null, 'feeds or units down', count ? -1 : 0), lines: [...bad.map(f => f.feed + ' failing'), ...units.slice(0, 2).map(([k, v]) => k + ' ' + v.active), ...external.map(feedLabel), g ? 'guard ' + g.state : null].filter(Boolean)}; }],
-      ['Wakes', 'screen', d => (d.floor?.wakes ?? []).slice(0, 3).map(w => nameOf(w.role) + ' ' + (w.outcome ?? '') + ' ' + (ageText(w.at) ?? ''))]],
   });
 
   // ---- situation: the map reads stories in the shape the original page used
@@ -698,7 +642,6 @@
   }
 
   // ---- animations driven by the 15 s read
-  const feedKinds = {story: 'Story', j7: 'J7'};
   function events(mk, now, mail) {
     const out = [], once = new Set();
     const wire = liveHeadlines(mk?.newsroom?.wire);

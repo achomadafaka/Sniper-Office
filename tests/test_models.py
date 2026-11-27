@@ -58,17 +58,6 @@ def test_actual_identity_usage_and_cash_basis_survive(monkeypatch):
     with pytest.raises(dataclasses.FrozenInstanceError): r.text='changed'
 
 
-def test_unknown_served_identity_is_not_two_family_proof(monkeypatch):
-    a,_=invoke(monkeypatch,'claude')
-    b,_=invoke(monkeypatch,'codex')
-    assert M.independent_families(a,b) is None
-    a=dataclasses.replace(a,served_model='claude-opus-5-5')
-    b=dataclasses.replace(b,served_model='gpt-6-luna')
-    assert M.independent_families(a,b) is True
-    assert M.independent_families(a,dataclasses.replace(b,served_model='claude-sonnet-5-5')) is False
-    assert M.independent_families(a,dataclasses.replace(b,served_model='unrecognized')) is None
-
-
 def test_fallback_is_explicit_new_attempt_with_parent(monkeypatch):
     a,_=invoke(monkeypatch,'claude',{'call_error':'rate_limited'})
     b,_=invoke(monkeypatch,'codex',parent_attempt_id=a.attempt_id)
@@ -88,14 +77,6 @@ def test_regressing_clock_is_stale_even_if_model_answers(monkeypatch):
     samples=iter([10.,9.])
     r=M.call('claude','claude-opus-5-5','s','u',deadline_s=1,clock=lambda:next(samples))
     assert r.outcome=='stale' and r.text is None
-
-
-
-
-def test_failed_calls_do_not_establish_independent_decisions(monkeypatch):
-    a,_=invoke(monkeypatch,'claude',{'call_error':'timeout','model_echo':'claude-opus-5-5'})
-    b,_=invoke(monkeypatch,'codex',{'text':'{"answer":"ok"}','model_echo':'gpt-6-luna'})
-    assert M.independent_families(a,b) is None
 
 
 @pytest.mark.parametrize('deadline',[0,-1,float('nan'),True])

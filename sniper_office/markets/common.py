@@ -13,8 +13,6 @@ import urllib.request
 
 MAX_BODY = 8 * 1024 * 1024   # Gamma NFL event pages run past 2 MB
 UA = 'research-reader/1.0'     # some public hosts answer 403 to urllib's default
-API_HOSTS = frozenset({'gamma-api.polymarket.com', 'clob.polymarket.com', 'api.hyperliquid.xyz', 'fapi.binance.com', 'query1.finance.yahoo.com',
-                       'scanner.tradingview.com', 'site.api.espn.com', 'api.gemini.com'})
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -48,12 +46,12 @@ class BodyTooLarge(ValueError):
 
 
 
-def http(url, body=None, headers=None, timeout=15.0, allow=None):
+def http(url, body=None, timeout=15.0, allow=None):
     """GET, or POST of a JSON body. Bytes, capped. Raises on a refused url, an HTTP error or an oversize body."""
     if not public_url(url, allow):
         raise ValueError('url_refused')
     data = json.dumps(body).encode() if body is not None else None
-    head = {'User-Agent': UA, 'Accept': '*/*', **({'Content-Type': 'application/json'} if data is not None else {}), **(headers or {})}
+    head = {'User-Agent': UA, 'Accept': '*/*', **({'Content-Type': 'application/json'} if data is not None else {})}
     with _OPENER.open(urllib.request.Request(url, data=data, headers=head), timeout=timeout) as r:
         raw = r.read(MAX_BODY + 1)
         content_length = r.headers.get('Content-Length')

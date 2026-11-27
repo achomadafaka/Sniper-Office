@@ -15,6 +15,7 @@ import json
 import math
 
 from . import store as S, tickets as T
+from .host_guard import finite as _finite
 
 DESIGN_KEYS = frozenset({'estimand', 'unit', 'delta0', 'delta1', 'cluster_key', 'min_clusters', 'min_cases', 'max_censored_share', 'min_positive_clusters',
                          'top3_share_limit', 'family_alpha', 'k_max', 'looks', 'counters', 'require_readonly_config', 'release_fields'})
@@ -28,10 +29,6 @@ class DesignInvalid(ValueError):
 
 class LookRefused(ValueError):
     """Nothing was read and nothing was spent."""
-
-
-def _finite(v):
-    return type(v) in (int, float) and math.isfinite(v)
 
 
 def check_design(d):
@@ -49,13 +46,6 @@ def check_design(d):
             or not isinstance(d['release_fields'], list) or set(d['release_fields']) - set(CORE_FIELDS)):
         raise DesignInvalid('design_values')
     return d
-
-
-def load_design(path, expected_sha256):
-    raw = open(path, 'rb').read()
-    if hashlib.sha256(raw).hexdigest() != expected_sha256:
-        raise DesignInvalid('design_sha256')
-    return check_design(json.loads(raw))
 
 
 def alpha_k(design, k):
@@ -80,13 +70,6 @@ def log_case(conn, *, epoch_id, case_id, eligible_at, cluster, source, now):
         if conn.execute('SELECT 1 FROM evaluation_cases WHERE epoch_id=? AND case_id=?', (epoch_id, case_id)).fetchone():
             return None
         return S.append(conn, 'evaluation_cases', dict(epoch_id=epoch_id, case_id=case_id, eligible_at=eligible_at, cluster=cluster, source=source, logged_at=now))
-
-
-def record_gap(conn, *, epoch_id, source, from_at, to_at, now):
-    """The logger was down or blind for this span. A recorded gap is honest; an unrecorded one makes the denominator a guess."""
-    if not all(isinstance(x, str) and x for x in (epoch_id, source)) or not all(_finite(x) for x in (from_at, to_at, now)) or not from_at < to_at <= now:
-        raise ValueError('gap_invalid')
-    return S.append(conn, 'evaluation_gaps', dict(epoch_id=epoch_id, source=source, from_at=from_at, to_at=to_at, recorded_at=now))
 
 
 def cases(conn, epoch_id):

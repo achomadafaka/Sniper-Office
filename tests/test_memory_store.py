@@ -107,10 +107,10 @@ def test_sealed_snapshots_persist_once_load_by_trusted_id_and_serve_the_quaranti
     clk.t = 3000.0
     M.write(m, clk, lesson("later lesson"))
     assert MS.seal(m, epoch_id="e1", cut=2000.0) == sid                                                                                      # later writes cannot change it
-    got = MS.retrieve_sealed(m, "lesson", snapshot_id=sid, decision_cut=2000.0, candidate=CAND, viewer_role="Head")
+    got = M.retrieve(m, "lesson", decision_cut=2000.0, candidate=CAND, viewer_role="Head", snapshot=m.get_snapshot(sid), trusted_snapshot_id=sid)
     assert [e["text"] for e in got] == ["plain lesson"]
     with pytest.raises(M.Refused):
-        MS.retrieve_sealed(m, "lesson", snapshot_id="0" * 64, decision_cut=2000.0, candidate=CAND, viewer_role="Head")                      # unknown snapshot id
+        M.retrieve(m, "lesson", decision_cut=2000.0, candidate=CAND, viewer_role="Head", snapshot=m.get_snapshot("0" * 64), trusted_snapshot_id="0" * 64)                      # unknown snapshot id
     with pytest.raises(M.Refused):
         get(m, "lesson", 2000.0, role="Head")                                                                                              # live memory stays closed to the Head
 
@@ -122,10 +122,10 @@ def test_the_read_queries_use_indexes_never_a_table_scan(mem):
     conn.set_trace_callback(lambda s: seen.append(s) if "memory_entries" in s and s.lstrip().upper().startswith(("SELECT", "WITH")) else None)
     get(m, "fault", 2000.0)
     m.get(["0" * 64])
-    m.entries(section="office/lessons", cut=2000.0)
+    m.entries(cut=2000.0)
     conn.set_trace_callback(None)
     plans = [" | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + s)) for s in dict.fromkeys(seen)]
-    assert len(plans) >= 4
+    assert len(plans) >= 3
     for plan in plans:
         assert re.search(r"SCAN memory_entries(?!_)", plan) is None, plan                          # SCAN of the FTS virtual table is its own lookup; a table SCAN is the defect
     assert any("memory_entries_known_at_seq" in p and "known_at<" in p for p in plans), plans          # the decision cut is an index range
@@ -189,5 +189,3 @@ def test_a_corrupted_snapshot_row_is_refused_on_load(mem):
     conn.commit()
     with pytest.raises(M.Refused):
         m.get_snapshot(sid)
-    with pytest.raises(M.Refused):
-        MS.retrieve_sealed(m, "fault", snapshot_id=sid, decision_cut=2000.0, candidate=CAND, viewer_role="Head")

@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .seat_tools import MAX_OUTPUT, result
+from .seat_tools import MAX_OUTPUT, out
 
 KEY_NAME = 'TWELVE_DATA_API_KEY'
 BASE = 'https://api.twelvedata.com'
@@ -23,11 +23,6 @@ SPAN_S = {'1min': 60, '5min': 300, '15min': 900, '30min': 1800, '45min': 2700, '
 COLUMNS = ['datetime', 'open', 'high', 'low', 'close', 'volume']
 MAX_BYTES = 1 << 20
 S = {'type': 'string'}
-
-
-def out(doc, error=False):
-    text = json.dumps(doc, default=str)
-    return result(text if len(text) <= MAX_OUTPUT else json.dumps(dict(state='partial', reason='output_truncated', head=text[:MAX_OUTPUT - 300])), error)
 
 
 def read_key(cfg):

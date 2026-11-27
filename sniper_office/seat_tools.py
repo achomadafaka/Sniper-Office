@@ -10,7 +10,6 @@ import os
 import shlex
 import socket
 import sqlite3
-from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -65,6 +64,12 @@ TOOLS={
 def result(text,error=False):
     return dict(content=[dict(type='text',text=text)],isError=error)
 _result=result   # older name
+
+
+def out(doc,error=False):
+    """A JSON-able value as a tool result, cut with a marker when over MAX_OUTPUT. For plug-in handlers."""
+    text=json.dumps(doc,default=str)
+    return result(text if len(text)<=MAX_OUTPUT else json.dumps(dict(state='partial',reason='output_truncated',head=text[:MAX_OUTPUT-300])),error)
 
 
 def stop_tool_units(actor,office_uid):

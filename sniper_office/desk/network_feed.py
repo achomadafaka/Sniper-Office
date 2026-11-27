@@ -15,16 +15,15 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request
 
-from .. import clock as K
 from ..services import common
 from ..services.creator import _proofs
 from ..services.creator._proofs import _Response, _quantity
 from ..services.creator.rpc import ResearchRpc
 from . import chains, cluster_watch as CW, evm_sell, feed, market, rugrails
-from .bsc_feed import HOLDER_SPAN, holder_snapshot
+from .bsc_feed import HOLDER_SPAN, corrected_clock, holder_snapshot
 
 LOG = logging.getLogger(__name__)
-EVM_ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}\Z')
+EVM_ADDRESS = chains.EVM_ADDRESS
 EVM_POOL = re.compile(r'0x(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z')
 READS = frozenset({'eth_chainId', 'eth_blockNumber', 'eth_getCode', 'eth_getLogs', 'eth_call'})
 RECHECK_S = 45
@@ -239,12 +238,7 @@ def main():
     clock_file = cfg.get('clock_file') or desk.with_name('clock_offset.json')
     _proofs.CLOCK_FILE = clock_file
     policy = common.load_config(cfg['book_policy'])['policy']['rug_rails']
-
-    def clock():
-        now = K.corrected_now(clock_file, host_now=time.time())
-        if now is None:
-            raise ValueError('clock_unknown')
-        return now
+    clock = corrected_clock(clock_file)
 
     with Path(str(desk) + '.networks.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

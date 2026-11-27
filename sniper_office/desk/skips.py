@@ -1,7 +1,6 @@
 """A seat's structured skip: the decision not to order a ticket or copy a signal, with its reason, so the floor can show it beside the ticket or signal.
 Orders and refusals are recorded by the order path already; this covers the decisions that leave no order. One row per seat and item, a later call replaces it."""
 import re
-import time
 from contextlib import closing
 
 from . import paper as P
@@ -24,7 +23,7 @@ def decision_record(tools, decision, reason, ticket_id=None, signal_id=None):
         return P.refused('ticket_or_signal_required')
     if not isinstance(reason, str) or not reason.strip():
         return P.refused('reason_required')
-    at = tools.clock() if callable(getattr(tools, 'clock', None)) else time.time()
+    at = tools.clock()
     item = 'ticket:' + ticket_id if ticket_id else 'signal:' + signal_id
     with closing(P.own(tools)) as conn, conn:
         conn.execute(SCHEMA)

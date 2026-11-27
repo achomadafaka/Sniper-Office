@@ -5,7 +5,6 @@ the live roster and the stored snapshot are compared to what the nominee states.
 rule or a proof file says what the nominee claims): it receives the parsed JSON documents and raises Invalid."""
 import hashlib
 import json
-import math
 import os
 from pathlib import Path, PurePosixPath
 import stat
@@ -19,10 +18,6 @@ MAX_AGENTS = 64
 
 class Invalid(ValueError):
     pass
-
-
-def _finite(v):
-    return type(v) in (int, float) and math.isfinite(v)
 
 
 def _check_time(deadline):

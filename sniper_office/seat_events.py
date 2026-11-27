@@ -37,12 +37,16 @@ def ensure_schema(conn):
                  'from_incarnation INTEGER,to_incarnation INTEGER NOT NULL)')   # from_incarnation NULL: the operator
 
 
-def operator_dm(conn,*,to_actor_id,client_id,text,now):
-    """Sender and generation are set here, never by the caller. The caller has no open transaction; route auth is the caller's job."""
-    if not isinstance(client_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,128}',client_id):raise OperatorDmRefused('client_id_invalid')
+def _checked(text):
     try:
         if not isinstance(text,str) or not text.strip() or len(text.encode('utf-8'))>4096:raise OperatorDmRefused('text_invalid')
     except UnicodeError:raise OperatorDmRefused('text_invalid') from None
+
+
+def operator_dm(conn,*,to_actor_id,client_id,text,now):
+    """Sender and generation are set here, never by the caller. The caller has no open transaction; route auth is the caller's job."""
+    if not isinstance(client_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,128}',client_id):raise OperatorDmRefused('client_id_invalid')
+    _checked(text)
     message_id='op_'+hashlib.sha256(client_id.encode()).hexdigest()
     try:
         with S.write_transaction(conn):
@@ -79,9 +83,7 @@ def record_event(conn,*,epoch_id,actor_id,generation,incarnation,at,kind,state='
 
 def seat_dm(conn,*,from_actor,from_generation,from_incarnation,to_actor_id,text,now,sender_tainted=False,message_id=None):
     """Seat-to-seat mail. Sender identity is the caller's bound socket identity. A caller-given message_id makes the send idempotent: a repeat is state 'duplicate' and mails nothing."""
-    try:
-        if not isinstance(text,str) or not text.strip() or len(text.encode('utf-8'))>4096:raise OperatorDmRefused('text_invalid')
-    except UnicodeError:raise OperatorDmRefused('text_invalid') from None
+    _checked(text)
     message_id=message_id or 'seat_'+uuid.uuid4().hex
     with S.write_transaction(conn):
         if conn.execute('SELECT 1 FROM office_dm_events WHERE message_id=?',(message_id,)).fetchone():return dict(state='duplicate',message_id=message_id)
@@ -124,9 +126,7 @@ def crew_dm(conn,*,role,to_role,text,now,message_key=None):
 
 def seat_to_operator(conn,*,from_actor,from_generation,from_incarnation,text,now,refs=()):
     """A seat's reply to the operator. Nothing is pending, so it wakes nobody; the sender is the caller's bound socket identity."""
-    try:
-        if not isinstance(text,str) or not text.strip() or len(text.encode('utf-8'))>4096:raise OperatorDmRefused('text_invalid')
-    except UnicodeError:raise OperatorDmRefused('text_invalid') from None
+    _checked(text)
     message_id='seat_'+uuid.uuid4().hex
     with S.write_transaction(conn):
         seat=conn.execute('SELECT epoch_id,sealed,generation,incarnation FROM office_v2_roster WHERE actor_id=?',(from_actor,)).fetchone()
@@ -147,11 +147,6 @@ def _notifications(conn):
             try:conn.execute('ALTER TABLE office_v2_notifications ADD COLUMN %s %s'%(column,kind))
             except sqlite3.OperationalError as exc:   # another seat's first use won the race
                 if 'duplicate column' not in str(exc):raise
-
-
-def notifications_paged(conn,*,actor_id,since):
-    _notifications(conn)
-    return conn.execute("SELECT count(*) FROM office_v2_notifications WHERE actor_id=? AND state='telegram_delivered' AND sent_at>?",(actor_id,since)).fetchone()[0]
 
 
 def repeat_notification(conn,*,actor_id,case_sha256,since):

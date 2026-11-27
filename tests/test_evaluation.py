@@ -142,8 +142,6 @@ def test_cases_keep_their_first_time_and_cannot_come_from_the_future_or_another_
     assert EV.cases(office, eid)[0]['cluster'] == 'day0'
     for bad in (dict(eligible_at=clock() + 1), dict(epoch_id='e999'), dict(eligible_at=1.), dict(case_id='')):
         with pytest.raises(ValueError):EV.log_case(office, **{**dict(epoch_id=eid, case_id='late', eligible_at=clock(), cluster='d', source='feed', now=clock()), **bad})
-    EV.record_gap(office, epoch_id=eid, source='feed', from_at=clock() - 5, to_at=clock(), now=clock())
-    with pytest.raises(ValueError):EV.record_gap(office, epoch_id=eid, source='feed', from_at=clock(), to_at=clock() - 1, now=clock())
 
 
 def test_release_publishes_aggregates_only_closes_the_epoch_and_only_a_pass_can_ask_for_promotion(env):
@@ -163,8 +161,6 @@ def test_a_design_must_state_every_threshold_sanely(change, tmp_path):
     with pytest.raises(EV.DesignInvalid):EV.check_design({**DESIGN, **change})
     missing = dict(DESIGN);missing.pop('delta0')
     with pytest.raises(EV.DesignInvalid):EV.check_design(missing)
-    path = tmp_path / 'd.json';path.write_text(json.dumps(DESIGN))
-    with pytest.raises(EV.DesignInvalid):EV.load_design(path, '0' * 64)
 
 
 def test_a_freeze_without_a_readonly_mount_can_never_look_proven(env):

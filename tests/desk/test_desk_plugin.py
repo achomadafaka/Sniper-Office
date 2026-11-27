@@ -246,7 +246,11 @@ def test_network_read_needs_its_db_and_reads_edges_with_proof_state(tmp_path, mo
     assert call(t, 'network_read', seed=SOL)[1] == dict(state='unknown', reason='network_db_missing')
     assert not path.exists()
     net = N.WalletNetwork(path)
-    assert net.add_edge(src=SOL, dst='So11111111111111111111111111111111111111112', edge_type='funded_by', actor='x')['state'] != 'refused'
+    conn = net._conn()
+    with conn:
+        net._insert(conn, src=SOL, dst='So11111111111111111111111111111111111111112', edge_type='funded_by', source='seat', actor='x', observed_at=None, known_at=time.time(),
+                    proof_kind=None, proof_ref=None, proof_state='none', method='seat-v1')
+    conn.close()
     error, doc = call(t, 'network_read', seed=SOL)
     assert not error and doc['state'] in ('known', 'partial') and doc['edges'] and doc['edges'][0]['proof_state'] == 'none'   # a seat's edge is never verified
 

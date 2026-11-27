@@ -24,7 +24,9 @@ import urllib.parse
 import urllib.request
 
 from .. import clock as K
+from ..markets.common import _NoRedirect
 from . import chains as CH, cluster_watch as CW, omo as OMO, rugrails as RR, seals as SL, ticks as TK
+from .feed import finite
 
 log = logging.getLogger('desk.filler')
 HOST = 'api.dexscreener.com'
@@ -48,10 +50,6 @@ CREATE INDEX IF NOT EXISTS fill_attempts_request ON fill_attempts(request_id, id
 '''
 
 
-def finite(v):
-    return type(v) in (int, float) and math.isfinite(v)
-
-
 def open_ledger(path):
     conn = sqlite3.connect(path, timeout=10, isolation_level=None)
     conn.execute('PRAGMA journal_mode=WAL')
@@ -60,11 +58,6 @@ def open_ledger(path):
 
 
 # ---- price source -------------------------------------------------------------------------------------------------------------------------------------------------------
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):
-        return None
-
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
@@ -175,6 +168,12 @@ def exit_value(pol, qty, quote):
     return gross, fee, gross - fee, slip
 
 
+def book_cash(conn, book):
+    """A book's cash: its capital plus every cashflow of its orders."""
+    cap = conn.execute('SELECT COALESCE(SUM(usd),0) FROM capital_flows WHERE book_id=?', (book,)).fetchone()[0]
+    return cap + conn.execute('SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=?', (book,)).fetchone()[0]
+
+
 # ---- the engine ---------------------------------------------------------------------------------------------------------------------------------------------------------
 
 class Filler:
@@ -217,7 +216,7 @@ class Filler:
 
     def requests(self):
         try:
-            with closing(sqlite3.connect(Path(self.cfg['office_db']).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as conn:
+            with closing(SL.readonly(self.cfg['office_db'])) as conn:
                 rows = conn.execute('SELECT request_id,kind,epoch_id,actor_id,at,ticket_id,network_id,mint,pool,order_id,reason,detail_json FROM desk_paper_requests ORDER BY at,rowid').fetchall()
                 halts = {r[0]: r[1] for r in conn.execute('SELECT epoch_id,action FROM desk_halts WHERE seq IN (SELECT MAX(seq) FROM desk_halts GROUP BY epoch_id)')}
         except sqlite3.Error:
@@ -235,8 +234,7 @@ class Filler:
         self.ledger.execute('INSERT INTO fill_attempts(request_id,at,outcome,reason) VALUES(?,?,?,?)', (req['request_id'], now, outcome, reason))
 
     def cash(self, book):
-        cap = self.ledger.execute('SELECT COALESCE(SUM(usd),0) FROM capital_flows WHERE book_id=?', (book,)).fetchone()[0]
-        return cap + self.ledger.execute('SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=?', (book,)).fetchone()[0]
+        return book_cash(self.ledger, book)
 
     def realized_today(self, book, now):
         return self.ledger.execute("SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=? AND o.state='closed' AND o.closed_at>=?", (book, now - now % 86400)).fetchone()[0]
@@ -335,7 +333,7 @@ class Filler:
         else:
             try:
                 with closing(SL.readonly(path)) as conn:
-                    status = SL.verify_request(conn, {k: req[k] for k in ('request_id', 'kind', 'epoch_id', 'actor_id', 'at', 'ticket_id', 'network_id', 'mint', 'pool', 'order_id', 'reason', 'detail_json')}, required=required)
+                    status = SL.verify_request(conn, req, required=required)
             except sqlite3.Error:
                 status = dict(state='unavailable', reason='seal_store_unavailable')
         if status['state'] in ('verified', 'not_required'):
@@ -402,10 +400,9 @@ class Filler:
             self.ledger.execute('UPDATE orders SET peak_value_usd=? WHERE order_id=?', (peak, row['order_id']))
             return 'marked'
         proof = dict(quote, exit_host_at=now_host, exit_at=now, slippage_bps=slip, fee_bps=pol['fee_bps'], fee_usd=fee, rail=reason, note='priced from the same provider lookup that triggered the exit; no landing proof')
-        kind = 'priced_at_trigger_fetch'
         self.ledger.execute('BEGIN IMMEDIATE')
         cur = self.ledger.execute("UPDATE orders SET state='closed',closed_at=?,exit_usd=?,costs_usd=costs_usd+?,exit_reason=COALESCE(exit_reason,?),exit_fill_kind=?,exit_proof=?,peak_value_usd=? WHERE order_id=? AND state='open'",
-                                  (now, gross, fee, reason, kind, json.dumps(proof, sort_keys=True), peak, row['order_id']))
+                                  (now, gross, fee, reason, 'priced_at_trigger_fetch', json.dumps(proof, sort_keys=True), peak, row['order_id']))
         if cur.rowcount == 1:
             self.ledger.execute("INSERT INTO cashflows(order_id,kind,at,usd) VALUES(?,'exit',?,?)", (row['order_id'], now, net))
         self.ledger.execute('COMMIT')

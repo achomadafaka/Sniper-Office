@@ -1,11 +1,9 @@
 """Host-only, keyless exact-pair sell viability and tax estimate for supported EVM pools."""
-import re
 from urllib.parse import urlencode
 
 from . import chains as CH, feed as F
 
 CHAIN_IDS = {'ethereum': 1, 'bsc': 56, 'base': 8453}
-ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}\Z')
 SOURCE = 'honeypot.is:simulation'
 URL = 'https://api.honeypot.is/v2/IsHoneypot'
 
@@ -17,7 +15,7 @@ def probe(net, network, mint, pool, at):
     chain_id = CHAIN_IDS.get(network)
     if chain_id is None:
         return unknown('unsupported_network')
-    if not all(isinstance(value, str) and ADDRESS.fullmatch(value) for value in (mint, pool)):
+    if not all(isinstance(value, str) and CH.EVM_ADDRESS.fullmatch(value) for value in (mint, pool)):
         return unknown('unsupported_pair_identity')
     doc, why = net.get(URL + '?' + urlencode(dict(chainID=chain_id, address=mint, pair=pool)))
     if not isinstance(doc, dict):

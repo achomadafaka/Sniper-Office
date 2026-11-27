@@ -23,7 +23,7 @@ class Tool:
 
 class Host:
     def __init__(self,cfg):
-        self.cfg=cfg;self.tools={};self.wake_sources=[];self.deny_host_sources=[];self.label_sources=[];self.busy_checks=[];self.retention_rules=[];self.panels={};self.handover_hooks=[];self.boot_sources=[];self.tick_hooks=[]
+        self.cfg=cfg;self.tools={};self.wake_sources=[];self.deny_host_sources=[];self.label_sources=[];self.panels={};self.handover_hooks=[];self.boot_sources=[];self.tick_hooks=[]
         self.notifier=None;self.pager=None;self.operator_note_source=None
 
     def add_tool(self,name,description,properties,required,handler,*,group=None,call_refs=None,result_refs=None):
@@ -38,11 +38,6 @@ class Host:
         hourly wake reserve) and once with False: answer only the call that matches. Keep it cheap and bounded; keep your own "seen" marks in seat.state."""
         if not callable(fn):raise ValueError('plugin_wake_source')
         self.wake_sources.append(fn)
-
-    def add_busy_check(self,fn):
-        """fn(seat) -> True while work is in flight that a session rotation must not interrupt. Raising reads as busy."""
-        if not callable(fn):raise ValueError('plugin_busy_check')
-        self.busy_checks.append(fn)
 
     def add_panel(self,name,title,read):
         """A view of the project's own data on the operator page. read(now) returns one of three shapes, which the page renders itself:
@@ -67,11 +62,6 @@ class Host:
         """fn(seat) -> text or None, shown to a seat's first wake in a new session as host data. Keep it bounded. Raising is logged and the text is left out."""
         if not callable(fn):raise ValueError('plugin_boot_source')
         self.boot_sources.append(fn)
-
-    def add_retention(self,fn):
-        """fn(cfg, office_conn, now) -> one log line. Runs hourly with the built-in rules; delete in bounded batches."""
-        if not callable(fn):raise ValueError('plugin_retention')
-        self.retention_rules.append(fn)
 
     def add_deny_hosts(self,fn):
         """fn() -> iterable of host names the egress proxy must refuse, re-read on the host's refresh timer. Raising means unknown: the host parks wakes after its grace period."""

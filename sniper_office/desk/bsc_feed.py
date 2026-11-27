@@ -306,6 +306,15 @@ class Scanner:
                     CW.record_evm_identity(watch, 'bsc', mint, pool, state, finished)
 
 
+def corrected_clock(clock_file):
+    def clock():
+        at = K.corrected_now(clock_file, host_now=time.time())
+        if at is None:
+            raise ValueError('clock_unknown')
+        return at
+    return clock
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--config', type=Path, required=True)
@@ -317,13 +326,7 @@ def main():
     desk = Path(cfg['desk_db'])
     clock_file = cfg.get('clock_file') or str(desk.with_name('clock_offset.json'))
     proofs.CLOCK_FILE = clock_file
-
-    def clock():
-        at = K.corrected_now(clock_file, host_now=time.time())
-        if at is None:
-            raise ValueError('clock_unknown')
-        return at
-
+    clock = corrected_clock(clock_file)
     rpc = PublicBsc(cfg['bsc_creator_env_file'])
     with Path(str(desk) + '.bsc.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

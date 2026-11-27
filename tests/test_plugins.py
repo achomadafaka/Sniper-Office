@@ -105,15 +105,6 @@ def test_wake_source_answers_only_its_urgency_and_a_broken_one_is_no_signal():
     assert seat(P.Host({}))._plugin_wake(False) is None
 
 
-def test_rotation_waits_while_a_plugin_is_busy_and_an_unreadable_check_reads_busy():
-    host=P.Host({});s=seat(host)
-    assert s._busy() is False
-    flag=[True];host.add_busy_check(lambda seat:flag[0])
-    assert s._busy() is True
-    flag[0]=False;assert s._busy() is False
-    host.add_busy_check(lambda seat:1/0);assert s._busy() is True
-
-
 def test_heartbeat_guard_is_off_without_a_path_and_parks_on_not_ok_unreadable_or_sustained_staleness(tmp_path):
     assert H.HeartbeatGuard().check(1.) is None
     path=tmp_path/'hb.json';guard=H.HeartbeatGuard(path,limit_s=5,samples=3,spacing_s=10)
@@ -139,12 +130,3 @@ def test_deny_hosts_grow_only_and_a_failing_source_parks_after_the_grace():
     hosts[0]=None;r.refresh();now[0]=74.;assert r.park_reason() is None and proxy.deny=={'base.example','a.example','b.example'}
     now[0]=75.;assert r.park_reason()=='deny_hosts_unknown'
     hosts[0]=set();r.refresh();assert r.park_reason() is None
-
-
-def test_plugin_retention_rule_runs_with_the_builtin_ones_and_a_failing_rule_is_reported(tmp_path,monkeypatch):
-    office=sqlite3.connect(':memory:',isolation_level=None);E.ensure_schema(office);quota=sqlite3.connect(':memory:')
-    monkeypatch.setattr(R,'prune_sessions',lambda *a,**k:True);monkeypatch.setattr(R.Q,'prune',lambda *a,**k:0)
-    policy=tmp_path/'p.json';policy.write_text('{"daily_budget":1}')
-    cfg=dict(office_db=str(tmp_path/'o.db'),search_policy=str(policy),proxy_log_dir=str(tmp_path),state_dir=str(tmp_path))
-    lines=R.run(cfg,office,quota,now=1e9,extra=[lambda cfg,office,now:'project_rows_deleted=4',lambda cfg,office,now:1/0])
-    assert 'project_rows_deleted=4' in lines and 'plugin_retention_failed=ZeroDivisionError' in lines and 'notifications_deleted=0' in lines

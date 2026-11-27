@@ -173,7 +173,7 @@ def main(argv=None):
     last=None;pruned=0
     while True:
         if time.time()-pruned>=RETENTION_EVERY_S:
-            for line in R.run(cfg,office,quota,now=time.time(),current=seat_host.state.get('session_id'),extra=host.retention_rules):LOG.warning('retention %s',line)
+            for line in R.run(cfg,office,quota,now=time.time(),current=seat_host.state.get('session_id')):LOG.warning('retention %s',line)
             pruned=time.time()
         try:outcome=seat_host.tick()
         except ValueError as exc:outcome='refused:'+str(exc)   # lifecycle_busy: a publish holds the lock

@@ -73,17 +73,6 @@ def receipt(led, role, lane, identifier, scope, min_n):
     return True
 
 
-def seat_registration(lane):
-    from . import common as C, tools as T
-
-    def register_seat(tools, _feed, ledger, _pol, role, now, **raw):
-        with C.txn(ledger):
-            doc = register(ledger, role, lane, raw, now, scope=(tools.actor, tools.epoch))
-        return T.out(doc, doc['state'] == 'refused')
-
-    return register_seat
-
-
 def usable(led, lane, sid):
     """None when an order may name `sid` in `lane`, else the refusal reason. Written strategies (strategies.json) are always active; an experiment must be registered for the lane and not retired or killed."""
     if sid in options(lane):
@@ -107,14 +96,6 @@ def retire_check(led, sid, now):
         led.execute("UPDATE bk_strategies SET status='retired',retired_at=?,stats_json=? WHERE strategy_id=?", (now, json.dumps(stats), sid))
         return stats
     return None
-
-
-def review(led, role, sid, status, now=None):
-    row = led.execute('SELECT owner_role FROM bk_strategies WHERE strategy_id=?', (sid,)).fetchone()
-    if not row or row[0] != role or status not in ('kept', 'killed'):
-        return dict(state='refused', reason='not_yours_or_bad_status')
-    led.execute('UPDATE bk_strategies SET status=? WHERE strategy_id=?', (status, sid))
-    return dict(state='known', strategy_id=sid, status=status)
 
 
 def verdict(n, mean):

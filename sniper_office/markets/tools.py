@@ -131,7 +131,8 @@ def strategy_results(tools, feed, led, pol, role, now, strategy_id):
 
 def lane_register(lane):
     def fn(tools, feed, led, pol, role, now, **raw):
-        res = ST.register(led, role, lane, raw, now)
+        with C.txn(led):
+            res = ST.register(led, role, lane, raw, now, scope=(tools.actor, tools.epoch))
         return out(res, res['state'] == 'refused')
     return guarded(fn)
 
@@ -739,7 +740,7 @@ def _lane_tools(lane, pfx, order_props, order_desc, lane_extra=()):
         (lane, pfx + '_book', 'Your %s paper book: cash, equity (unknown while a position has no fresh price), realized and unrealized PnL per position and in total, liquidation and rail prices, closed results.' % lane, {}, [], lane_book(lane)),
         (lane, pfx + '_strategies', 'The written strategies of this lane and the seat-registered experiments, with settled count, mean result in percent of margin and a computed verdict. Read before choosing a strategy.', {}, [], lane_strategies(lane)),
         (lane, pfx + '_strategy_register', 'Register an experiment strategy (hypothesis, entry_rule, exit_rule, kill_criterion, each 1-600 chars; at most 5 per UTC day). Orders must name a registered id. Optional min_n (default 10) and a machine kill field: kill_mean_lt (mean realized USD per trade) or kill_winrate_lt (0-1); once n >= min_n and the result is under it, the strategy is retired and refuses orders.',
-         dict(hypothesis=S, entry_rule=S, exit_rule=S, kill_criterion=S, expected_triggers_per_day=N, min_n=N, kill_mean_lt=N, kill_winrate_lt=N), ['hypothesis', 'entry_rule', 'exit_rule', 'kill_criterion'], lane_register(lane)),
+         dict(hypothesis=S, entry_rule=S, exit_rule=S, kill_criterion=S, expected_triggers_per_day=N, min_n=N, kill_mean_lt=N, kill_winrate_lt=N, backtest_id=S), ['hypothesis', 'entry_rule', 'exit_rule', 'kill_criterion'], lane_register(lane)),
     ] + list(lane_extra)
 
 

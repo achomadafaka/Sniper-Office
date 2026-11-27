@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from .seat_tools import MAX_OUTPUT, result
+from .seat_tools import MAX_OUTPUT, out
 
 LOG = logging.getLogger(__name__)
 SERVER = 'sniper'
@@ -145,11 +145,6 @@ def session(cfg, requests):
         except OSError:
             pass
         proc.wait()
-
-
-def out(doc, error=False):
-    text = json.dumps(doc, default=str)
-    return result(text if len(text) <= MAX_OUTPUT else json.dumps(dict(state='partial', reason='output_truncated', head=text[:MAX_OUTPUT - 300])), error)
 
 
 def make_handler(cfg, name, props):

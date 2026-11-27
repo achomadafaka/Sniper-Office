@@ -84,7 +84,7 @@ def parse(raw):
     return items[:60]
 
 
-def ingest(feed, source, items, now, hook=None):
+def ingest(feed, source, items, now):
     """Store new items, classify the first of each story. Returns (seen, new)."""
     markets = feed.execute('SELECT condition_id,question FROM mk_pm_markets WHERE closed=0 OR closed IS NULL').fetchall()
     new = 0
@@ -97,11 +97,11 @@ def ingest(feed, source, items, now, hook=None):
         feed.execute('INSERT INTO mk_news VALUES(?,?,?,?,?,?,?,?,?)', (nid, source, url, title, summary, published, now, key, dup[0] if dup else None))
         new += 1
         if not dup:
-            R.store(feed, nid, dict(source=source, title=title), R.classify(dict(source=source, title=title, summary=summary), markets, hook), now)
+            R.store(feed, nid, dict(source=source, title=title), R.classify(dict(source=source, title=title, summary=summary), markets), now)
     return len(items), new
 
 
-def tick(cfg, now, fetch=None):
+def tick(cfg, now):
     feed = C.connect(cfg['markets_db'], C.FEED_SCHEMA)
     feeds = [tuple(f) for f in cfg.get('feeds') or FEEDS]
     done = bad = new_total = 0
@@ -112,7 +112,7 @@ def tick(cfg, now, fetch=None):
         try:
             if not C.public_url(url):
                 raise ValueError('url_refused')
-            seen, new = ingest(feed, name, parse(C.FETCH(url)), now, cfg.get('classifier_hook'))
+            seen, new = ingest(feed, name, parse(C.FETCH(url)), now)
             feed.execute('INSERT INTO mk_news_polls VALUES(?,?,?,?,?,?,?)', (name, url, now, 'ok', seen, new, None))
             done, new_total = done + 1, new_total + new
         except Exception as exc:

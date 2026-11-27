@@ -8,8 +8,7 @@ import json
 import sqlite3
 import statistics
 
-from . import paper as P, ticks as TK
-from .. import clock as K
+from . import paper as P, ticks as TK, wakes as WK
 
 READ_ROLES = P.ORDER_ROLES + ('head',)
 LIST_MAX, HISTORY_MAX, HIT_MIN_TICKS = 40, 200, 20
@@ -184,12 +183,12 @@ def signal_wake(seat, urgent):
             rows = c.execute("SELECT ticket_id,handle,chain,symbol,side,usd,recv_at FROM j7_signals WHERE ticket_id IS NOT NULL AND recv_at>=? ORDER BY recv_at", (now - seat.cfg.get('signal_wake_lookback_s', 900),)).fetchall()
     except (OSError, sqlite3.Error):
         return None
-    seat.office.execute('CREATE TABLE IF NOT EXISTS desk_wakes(actor_id TEXT NOT NULL,kind TEXT NOT NULL,key TEXT NOT NULL,at REAL NOT NULL,PRIMARY KEY(actor_id,kind,key))')
-    fresh = [r for r in rows if seat.office.execute('SELECT 1 FROM desk_wakes WHERE actor_id=? AND kind=? AND key=?', (seat.actor, 'signal', r[0])).fetchone() is None]
+    seat.office.execute(WK.SCHEMA)
+    fresh = [r for r in rows if not WK._done(seat, 'signal', r[0])]
     if not fresh:
         return None
     for r in fresh:
-        seat.office.execute('INSERT OR IGNORE INTO desk_wakes VALUES(?,?,?,?)', (seat.actor, 'signal', r[0], now))
+        WK._mark(seat, 'signal', r[0], now)
     first = fresh[0]
     what = lambda r: '%s %s $%s of %s on %s (%d s old, ticket %s)' % (''.join(ch for ch in str(r[1]) if ch.isalnum() or ch in '_.-')[:32], r[4], 'n/a' if r[5] is None else round(r[5]), r[3] or 'a coin', r[2], round(now - r[6]), r[0])
     return dict(type='j7_signal', urgent=True, prompt='New J7 pro-trader signal: %s.%s Read it with signal_read ticket_id=%s, then chart_read and decide now: the price moves while you wait.' % (

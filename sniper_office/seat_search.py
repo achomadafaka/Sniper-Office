@@ -5,7 +5,6 @@ import base64
 from html.parser import HTMLParser
 import json
 import sys
-import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,7 +16,7 @@ MAX_BYTES=1024*1024
 
 class Results(HTMLParser):
     def __init__(self):
-        super().__init__();self.items=[];self.field=None;self.depth=0;self.empty=False
+        super().__init__();self.items=[];self.field=None;self.empty=False
 
     def handle_starttag(self,tag,attrs):
         attrs=dict(attrs);classes=(attrs.get('class') or '').split()
@@ -115,10 +114,7 @@ ENGINES=(('tavily',TAVILY,parse_tavily,'good_on_two_controls'),('duckduckgo',URL
 def _fetch(prefix,query):
     if prefix==TAVILY:
         request=urllib.request.Request(TAVILY,data=json.dumps(dict(query=query,max_results=MAX_RESULTS)).encode(),headers={'Content-Type':'application/json','X-Tavily-Access-Mode':'keyless'})
-        with urllib.request.urlopen(request,timeout=20) as response:
-            body=response.read(MAX_BYTES+1)
-        return None if len(body)>MAX_BYTES else body.decode('utf-8','replace')
-    request=urllib.request.Request(prefix+urllib.parse.quote_plus(query),headers={'User-Agent':'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0','Accept-Language':'en-US,en;q=0.9'})
+    else:request=urllib.request.Request(prefix+urllib.parse.quote_plus(query),headers={'User-Agent':'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0','Accept-Language':'en-US,en;q=0.9'})
     with urllib.request.urlopen(request,timeout=20) as response:
         body=response.read(MAX_BYTES+1)
     return None if len(body)>MAX_BYTES else body.decode('utf-8','replace')
@@ -137,8 +133,8 @@ def search(query):
             if refusal in ('budget_exhausted','search_paced','search_config_unknown','search_store_unknown','search_clock_unknown'):
                 return dict(state='unknown',reason=refusal,failed=dict(tried,**{name:refusal}),**({'retry_after_s':5} if refusal=='search_paced' else {}))
             out=dict(state='unknown',reason='rate_limited' if exc.code==429 else 'http_%d'%exc.code)
-        except (OSError,urllib.error.URLError) as exc:
-            timeout=isinstance(exc,(TimeoutError,socket.timeout)) or isinstance(getattr(exc,'reason',None),(TimeoutError,socket.timeout))
+        except OSError as exc:   # URLError is an OSError
+            timeout=isinstance(exc,TimeoutError) or isinstance(getattr(exc,'reason',None),TimeoutError)
             out=dict(state='unknown',reason='timeout' if timeout else 'transport_unknown')
         if out['state']=='known':return dict(out,engine=name,engine_prior=quality,failed=tried)
         tried[name]=out['reason']

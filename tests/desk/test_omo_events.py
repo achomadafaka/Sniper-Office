@@ -10,8 +10,10 @@ def test_debounce_groups_new_events_across_restarts(tmp_path):
     with closing(sqlite3.connect(path)) as conn:
         q = E.Queue(conn, 1000)
         assert q.due(1050, None) == []
-        q.record('j7', 'signal-1', {'mint': 'first'}, 1060)
-        q.record('story', 'story-1', {'mint': 'second'}, 1090)
+        with q.conn:
+            q._insert('j7', 'signal-1', {'mint': 'first'}, 1060, 'pending')
+        with q.conn:
+            q._insert('story', 'story-1', {'mint': 'second'}, 1090, 'pending')
         assert q.due(1119, None) == []
     with closing(sqlite3.connect(path)) as conn:
         q = E.Queue(conn, 1120)
@@ -19,7 +21,8 @@ def test_debounce_groups_new_events_across_restarts(tmp_path):
         assert [t['kind'] for t in triggers] == ['j7', 'story']
         with conn:
             E.consume(conn, triggers, 1120)
-        q.record('j7', 'signal-1', {'mint': 'repeat'}, 1150)
+        with q.conn:
+            q._insert('j7', 'signal-1', {'mint': 'repeat'}, 1150, 'pending')
         assert q.due(1200, None) == []
         assert q.due(1300, 180) == [dict(kind='heartbeat')]
 
@@ -107,8 +110,10 @@ def test_restart_requeues_only_fresh_aborted_triggers_once(tmp_path):
     with closing(sqlite3.connect(tmp_path / 'events.db')) as conn:
         q = E.Queue(conn, 1000)
         conn.executescript(P.SCHEMA)
-        q.record('j7', 'fresh', {'at': 1490}, 1490)
-        q.record('j7', 'old', {'at': 1100}, 1100)
+        with q.conn:
+            q._insert('j7', 'fresh', {'at': 1490}, 1490, 'pending')
+        with q.conn:
+            q._insert('j7', 'old', {'at': 1100}, 1100, 'pending')
         triggers = q.due(1550, None)
         with conn:
             E.consume(conn, triggers, 1550)

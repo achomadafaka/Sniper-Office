@@ -251,15 +251,6 @@ def test_harness_refuses_wrong_sni(tmp_path,monkeypatch):
     assert seen==[]
 
 
-def test_effective_hosts_keep_only_the_hostname(tmp_path):
-    env=tmp_path/'e';env.write_text('A=https://user:pw@key123.rpc.example/v2/secret?x=1\nB="wss://ws.example.org/k"\nC=grpcs://g.example.net:443\nD=notaurl\nE=https://api.anthropic.com/x\n')
-    assert E.effective_hosts([env],keep={'anthropic.com'})=={'key123.rpc.example','ws.example.org','g.example.net'}
-
-
-def test_effective_hosts_fail_closed_when_unreadable(tmp_path):
-    with pytest.raises(ValueError,match='funded_config_unreadable'):E.effective_hosts([tmp_path/'none'])
-
-
 DOCS=frozenset({'docs.vendor.test'})
 
 

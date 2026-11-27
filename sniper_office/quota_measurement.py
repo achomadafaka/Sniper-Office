@@ -4,7 +4,7 @@ All four counters are stored; counted usage excludes cache reads, per the proof 
 verifies per-wake scope and owns admission serialization and crash receipts.
 Standalone observations retain 30 days; call prune off the wake path.
 """
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 import math
 import sqlite3

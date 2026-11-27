@@ -49,7 +49,7 @@ def wallet_analyze(tools, address, chain='polygon', refresh=False):
     now = _now(tools)
     if now is None:
         return unknown('clock_unknown')
-    if CHAIN_BAD(chain):
+    if WA.CHAINS.get(str(chain).lower()) != 'polygon':
         return refused('chain_unsupported', supported=['polygon'], note='the analyzer reads Polymarket, which lives on Polygon')
     if not WA.valid_address(address):
         return refused('bad_address', hint='0x followed by 40 hex characters')
@@ -70,10 +70,6 @@ def wallet_analyze(tools, address, chain='polygon', refresh=False):
     except (sqlite3.Error, OSError):
         return unknown('wallet_db_unreadable')
     return out(_summary(wallet, done['run_id'], done['report'], now, cached=False))
-
-
-def CHAIN_BAD(chain):
-    return WA.CHAINS.get(str(chain).lower()) != 'polygon'
 
 
 def _summary(wallet, run_id, report, at, cached):

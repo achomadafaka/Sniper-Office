@@ -24,13 +24,10 @@ HOT = {'spacex': ['spacex', 'starship', 'starlink'], 'musk': ['musk', 'elon', 'e
 VERSION = 'story-watch-v1: variant contained in normalised name or symbol; exact when equal'
 
 
-def _words(title):
-    return set(NR.normalise(w) for w in title.split()) | {NR.normalise(title)}
-
-
 def terms_in(title, terms):
     """The hot terms a headline names: a variant equal to a word, or (long variants) inside the joined title."""
-    words, joined = _words(title), NR.normalise(title)
+    joined = NR.normalise(title)
+    words = {NR.normalise(w) for w in title.split()} | {joined}
     return [t for t, vs in terms.items() if any(v in words or (len(v) >= 6 and v in joined) for v in vs)]
 
 

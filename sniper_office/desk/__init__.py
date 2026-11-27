@@ -5,11 +5,9 @@
 Each tool group is opt-in per seat (tool_groups), and one tool can be removed with denied_tools. Config keys are listed in docs/DESK.md. Every tool reads its paths from the seat config;
 a missing key or unreadable file is state 'unknown' with a reason. Paper only: no signing keys, no live path, no runner gating."""
 import json
-import os
 import re
 from pathlib import Path
 import subprocess
-import sys
 
 from ..seat_tools import MAX_OUTPUT, result
 from . import brain as BR, cluster_watch as CW, chain_data as C, copydesk as CD, market as M, paper as P, wakes as WK, wallet_network as N
@@ -131,11 +129,6 @@ def network_read(tools, seed, hops=1, limit=100, as_of=None, verified_only=False
     return result(text, doc['state'] in ('refused', 'unknown'))
 
 
-def _brain_run(tools, *args):
-    """The Office's own project brain (project-brain CLI) run in `brain_dir`, the folder holding `.brain/`. The seat's role is its brain role."""
-    return BR.run(tools.cfg, *args)
-
-
 # brain_note kinds: what a seat may store, and the brain kind each becomes. `lesson` is a finding.
 NOTE_KINDS = dict(observation='observation', lesson='finding', rule='rule', trap='trap', finding='finding', measurement='measurement', decision='decision')
 READ_KINDS = ('rule', 'trap', 'decision', 'settled', 'finding', 'measurement', 'task', 'observation')
@@ -161,7 +154,7 @@ def _read(tools, text, topic, kind):
         return P.refused('text_invalid')
     kind = 'finding' if kind == 'lesson' else kind
     try:
-        done = _brain_run(tools, 'entity', '--', *topic.split(':', 1)) if topic else _brain_run(tools, 'ask', '--', text)
+        done = BR.run(tools.cfg, 'entity', '--', *topic.split(':', 1)) if topic else BR.run(tools.cfg, 'ask', '--', text)
     except (OSError, subprocess.SubprocessError) as exc:
         return _down(exc=exc)
     if topic and done.returncode == 2 and 'no such entity' in done.stdout:
@@ -201,7 +194,7 @@ def _note(tools, text, kind, topics):
             return P.refused('text_too_short', min=NOTE_MIN)
     try:
         # A fact must cite an episode: the note's own text is recorded first as its provenance.
-        ep = _brain_run(tools, 'episode', '--role', role, '--kind', 'note', '--', text)
+        ep = BR.run(tools.cfg, 'episode', '--role', role, '--kind', 'note', '--', text)
         m = re.search(r'episode ([0-9a-f-]{36})', ep.stdout)
         if ep.returncode == 2:   # the brain answered and refused: say why, it is not an outage
             return P.refused('brain_refused', detail=(ep.stdout + ep.stderr).strip()[-300:])
@@ -213,7 +206,7 @@ def _note(tools, text, kind, topics):
         args += ['--episode', m.group(1)]
         if brain_kind != 'observation':   # only an observation may rest on its episode alone
             args += ['--evidence', 'episode:' + m.group(1)]
-        done = _brain_run(tools, *args, '--section', tools.cfg.get('brain_section', 'general'), '--', text)
+        done = BR.run(tools.cfg, *args, '--section', tools.cfg.get('brain_section', 'general'), '--', text)
     except (OSError, subprocess.SubprocessError) as exc:
         return _down(exc=exc)
     if done.returncode == 2:
@@ -225,18 +218,16 @@ def _note(tools, text, kind, topics):
     return result(done.stdout[-MAX_OUTPUT:])
 
 
-def _brain(tools, op, text, **more):
-    if not tools.cfg.get('brain_dir') or not tools.cfg.get('brain_package'):
-        return P.unknown('brain_config_unknown')
-    return _read(tools, text, more.get('topic'), more.get('kind')) if op == 'read' else _note(tools, text, more.get('kind'), more.get('topics'))
+def _unconfigured(tools):
+    return None if tools.cfg.get('brain_dir') and tools.cfg.get('brain_package') else P.unknown('brain_config_unknown')
 
 
 def brain_read(tools, query=None, topic=None, kind=None):
-    return _brain(tools, 'read', query, topic=topic, kind=kind)
+    return _unconfigured(tools) or _read(tools, query, topic, kind)
 
 
 def brain_note(tools, text, kind=None, topics=None):
-    return _brain(tools, 'note', text, kind=kind, topics=topics)
+    return _unconfigured(tools) or _note(tools, text, kind, topics)
 
 
 S = {'type': 'string'}

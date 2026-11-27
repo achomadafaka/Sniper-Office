@@ -10,7 +10,7 @@ import urllib.request
 import pytest
 
 from sniper_office import host_guard, plugins as P, seat_events as E, seat_tools as T, work as W
-from sniper_office.services import common, list_claims as LC, narrative as NR, wallet_analyzer as WA, xcap as XC, host_watchdog as HW
+from sniper_office.services import common, narrative as NR, wallet_analyzer as WA, xcap as XC, host_watchdog as HW
 from sniper_office.services.creator import _abi as A
 
 NOW = 1_800_000_000.
@@ -139,23 +139,6 @@ def test_real_proc_sample_reads_this_host():
 def fomo_row(**kw):
     row = dict(feed='fomo', raw_json=json.dumps(dict(item=dict(cells=['AB\n', '$1.2M', '▲12.5%', '$340K', '1,234\n5,000 total']))), host_received_at=1000., clock_offset_s=0., observed_at=1000.)
     return dict(row, **kw)
-
-
-def test_list_claims_known_values_and_every_failure_is_unknown_with_a_reason():
-    ok = LC.list_claims_for_row(fomo_row(), as_of=1100.)
-    assert ok['state'] == 'known' and (ok['vol_24h_usd'], ok['change_24h_pct'], ok['holders'], ok['holders_total'], ok['mcap_claim_usd']) == (340000., 12.5, 1234, 5000, 1200000.) and ok['label'] == 'provider_claim'
-    for row, as_of, reason in [(fomo_row(), 1400., 'stale'), (fomo_row(), 900., 'future_source'), (fomo_row(clock_offset_s=None), 1100., 'clock_unknown'), (fomo_row(observed_at=5.), 1100., 'source_mismatch'),
-                               (fomo_row(feed='other'), 1100., 'unsupported_source'), (fomo_row(raw_json='{}'), 1100., 'parse_failed'), (None, 1100., 'no_source'), (fomo_row(raw_json='not json'), 1100., 'source_unreadable')]:
-        assert LC.list_claims_for_row(row, as_of=as_of)['reason'] == reason, reason
-    assert LC.list_claims_for_row(fomo_row(), as_of=None)['reason'] == 'clock_unknown'
-
-
-def test_list_claims_a_bad_cell_is_null_and_named_not_dropped():
-    row = fomo_row(raw_json=json.dumps(dict(item=dict(cells=['AB', '$1.2M', 'n/a', '$340K', '12\n5 total']))))
-    got = LC.list_claims_for_row(row, as_of=1100.)
-    assert got['state'] == 'known' and got['change_24h_pct'] is None and got['field_unknown'] == {'change_24h_pct': 'parse_cell'} and got['parse_ok'] is False
-    with pytest.raises(ValueError):
-        LC.numeric('-5')                       # a negative USD claim is not a number
 
 
 # ---- x capture ---------------------------------------------------------------------------------------------------------------------------------------------------------------------

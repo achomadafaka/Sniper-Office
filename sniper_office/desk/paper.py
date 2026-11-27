@@ -116,8 +116,7 @@ def rule_hides(rule, checks):
     value = checks
     for part in rule['path'].split('.'):
         value = value.get(part) if isinstance(value, dict) else None
-    numeric = lambda v: type(v) in (int, float) and math.isfinite(v)
-    if value is None or not (numeric(value) and numeric(rule['value']) or type(value) is type(rule['value']) and type(value) in (str, bool)):
+    if value is None or not (F.finite(value) and F.finite(rule['value']) or type(value) is type(rule['value']) and type(value) in (str, bool)):
         return False
     return FILTER_OPS[rule['op']](value, rule['value'])
 
@@ -587,6 +586,7 @@ def omo_inputs(market, now):
 def _omo_book_rules(tools, mint, policy):
     """omo's cash_available and already_held against the live paper ledger: cash is the book's capital plus every cashflow of its orders (the filler's own sum),
     the ticket is the book's clip. An unreadable ledger reads as no cash (fails)."""
+    from .filler import book_cash
     clip = (policy or {}).get('clip_usd') if type((policy or {}).get('clip_usd')) in (int, float) else 25.
     cash, held = None, None
     ledger = path_of(tools, 'ledger_db')
@@ -594,9 +594,7 @@ def _omo_book_rules(tools, mint, policy):
         try:
             with closing(ro(ledger)) as conn:
                 book = book_id(tools)
-                capital = conn.execute('SELECT COALESCE(SUM(usd),0) FROM capital_flows WHERE book_id=?', (book,)).fetchone()[0]
-                flows = conn.execute('SELECT COALESCE(SUM(c.usd),0) FROM cashflows c JOIN orders o USING(order_id) WHERE o.book_id=?', (book,)).fetchone()[0]
-                cash = capital + flows
+                cash = book_cash(conn, book)
                 held = conn.execute("SELECT 1 FROM orders WHERE book_id=? AND mint=? AND state IN ('pending','open') LIMIT 1", (book, mint)).fetchone() is not None
         except (OSError, sqlite3.Error):
             pass
@@ -711,12 +709,12 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     if path is None:
         return unknown('desk_config_unknown')
     try:
-        with closing(ro(path)) as conn:
-            ticket = conn.execute("SELECT network_id,mint,pool,substr(inputs_json,1,65536) FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT 1", (ticket_id,)).fetchone()
         j7 = path_of(tools, 'j7_db')   # a seat with both dbs (scout) also orders J7 copy tickets
-        if ticket is None and j7 is not None and j7 != path:
-            with closing(ro(j7)) as conn:
+        for db in (path, j7) if j7 is not None and j7 != path else (path,):
+            with closing(ro(db)) as conn:
                 ticket = conn.execute("SELECT network_id,mint,pool,substr(inputs_json,1,65536) FROM desk_tickets WHERE ticket_id=? AND stage='hard_filter' AND verdict='PASS' ORDER BY id DESC LIMIT 1", (ticket_id,)).fetchone()
+            if ticket is not None:
+                break
     except (OSError, sqlite3.Error):
         return unknown('desk_unreadable')
     if ticket is None:

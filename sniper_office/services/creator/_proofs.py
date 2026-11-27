@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 
 from ...clock import corrected_now
+from ..common import _NoRedirect
 
 TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 CLOCK_FILE = os.environ.get('OFFICE_CLOCK_FILE')      # set by the entry points from the config's clock_file
@@ -103,11 +104,6 @@ class _Response:
         return _json.loads(self._body)
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 def _post(url, *, json, timeout, allow_redirects=False):
     request = urllib.request.Request(url, data=_json.dumps(json).encode(), headers={'Content-Type': 'application/json'}, method='POST')
     try:
@@ -119,10 +115,9 @@ def _post(url, *, json, timeout, allow_redirects=False):
 
 class ReadRpc:
     """Direct research transport: checked results, strict attempts, no hidden retries."""
-    def __init__(self, url, *, limit=160, post=None, pace=None, allowed=None):
+    def __init__(self, url, *, limit=160, post=None, allowed=None):
         self.url, self.limit, self.used = url, int(limit), 0
         self.post = post or _post
-        self.pace = pace or (lambda: None)
         self.allowed = frozenset() if allowed is None else allowed
         self.id = 0
         self.last_request_at = None
@@ -132,7 +127,6 @@ class ReadRpc:
             raise ValueError('read_method_refused')
         if self.used >= self.limit:
             raise ValueError('budget')
-        self.pace()
         self.used += 1
         self.id += 1
         self.last_request_at = real_utc_now_iso()

@@ -66,9 +66,6 @@
   }
   window.OfficeRooms.register({
     id: 'situation', title: 'Situation', order: 35, seats: [],
-    figures(data) {
-      return reading(data).stories ? [{label:'Placed stories', value:reading(data).stories.length}] : [];
-    },
     summary(data) {
       const wall = text('div', null, 'office-situation-wall');
       wall.append(map(data, null, true).box);

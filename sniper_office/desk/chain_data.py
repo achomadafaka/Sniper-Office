@@ -1,21 +1,17 @@
 """Host-side read-only Solana data for seats. A fixed method list on the research key only; one shared pace and stop across seats. No free text reaches a seat: token names, memos and logs are hostile, so results carry numbers, addresses and signatures."""
-from contextlib import contextmanager
 import hashlib
 import json
 import math
 from pathlib import Path
 import re
 import sqlite3
-import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
 
+from ..markets.common import _NoRedirect
 
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self,*a,**k):return None
 
 
 _OPENER=urllib.request.build_opener(_NoRedirect)   # a redirect is not the provider's answer; it reads as unavailable
@@ -25,7 +21,6 @@ TTL=60
 FINAL_TTL=86400
 STOP_429=900
 TIMEOUT=10
-STREAM_PROOF_MAX_BYTES=math.inf  # Operator removed local proof-store ceiling; provider policy is unchanged.
 READ_BOUND=5_000_000
 CREDITS_ESTIMATE=100   # pessimistic per call until per-method costs are verified; labelled estimate wherever it is shown
 PLAN_CREDITS=10_000_000
@@ -137,7 +132,6 @@ class ChainData:
 
     def __init__(self,path,url_of,*,clock=time.time,rpc=_rpc,page=None,sleep=time.sleep,monotonic=time.monotonic):
         self.path,self.url_of,self.clock,self.rpc,self.page,self.sleep,self.monotonic=Path(path),url_of,clock,rpc,page,sleep,monotonic
-        self._stream_connections=threading.local()
 
     def _conn(self):
         conn=sqlite3.connect(self.path,timeout=2,isolation_level=None)
@@ -154,25 +148,6 @@ class ChainData:
             conn.close()
             raise
         return conn
-
-    @contextmanager
-    def stream_store_lifetime(self):
-        # Reuse only this thread's FULL connection; every proof still commits independently.
-        existing=getattr(self._stream_connections,'connection',None)
-        if existing is not None:
-            assert not existing.in_transaction
-            yield
-            assert not existing.in_transaction
-            return
-        conn=self._conn()
-        self._stream_connections.connection=conn
-        try:
-            assert not conn.in_transaction
-            yield
-            assert not conn.in_transaction
-        finally:
-            del self._stream_connections.connection
-            conn.close()
 
     def _admit(self,conn,method):
         conn.execute('BEGIN IMMEDIATE')
@@ -289,46 +264,6 @@ class ChainData:
         except (OSError,sqlite3.Error):return dict(state='unknown',reason='chain_store_unknown',tool=tool)
         return out
 
-    def record_stream_fact(self,tool,asked,fact,*,commitment):
-        """Local proof receipt only: never populate the finalized RPC cache or spend credits."""
-        if commitment!='confirmed':raise ValueError('stream_commitment_unproven')
-        out=dict(fact,tool=tool,asked=asked,network_id='solana',provenance='research_stream',commitment=commitment)
-        identity=json.dumps([tool,asked],sort_keys=True,allow_nan=False)
-        out['fetch_id']='stream-'+hashlib.sha256(identity.encode()).hexdigest()
-        encoded=json.dumps(out,sort_keys=True,allow_nan=False)
-        if len(encoded.encode())>8192:return dict(state='unknown',reason='stream_proof_oversize')
-        borrowed=getattr(self._stream_connections,'connection',None)
-        conn=borrowed
-        try:
-            if conn is None:conn=self._conn()
-            conn.execute('PRAGMA busy_timeout=0');conn.execute('BEGIN IMMEDIATE')
-            old=conn.execute('SELECT result,shown_at FROM fetches WHERE fetch_id=?',(out['fetch_id'],)).fetchone()
-            if old is not None:
-                return dict(out,proof_stored_at=old[1]) if old[0]==encoded else dict(state='unknown',reason='stream_proof_identity_changed')
-            wal=Path(str(self.path)+'-wal')
-            wal_bytes=wal.stat().st_size if wal.exists() else 0
-            physical=self.path.stat().st_size+wal_bytes
-            # Reserve pages for this bounded <=8 KiB record and its index split before the commit.
-            if physical+65536>STREAM_PROOF_MAX_BYTES:
-                return dict(state='unknown',reason='stream_proof_store_cap')
-            stored_at=self.clock()
-            event_at=(out.get('asof') or {}).get('block_time_s')
-            if type(stored_at) not in (int,float) or not math.isfinite(stored_at) or stored_at<=0 or (type(event_at) in (int,float) and event_at>stored_at):
-                return dict(state='unknown',reason='stream_proof_clock_unknown')
-            conn.execute('INSERT INTO fetches VALUES(?,?,?,?,?,?,?,?)',(out['fetch_id'],stored_at,tool,json.dumps(asked),out['state'],out.get('reason'),json.dumps(out.get('asof')),encoded))
-            if conn.execute('PRAGMA page_count').fetchone()[0]*conn.execute('PRAGMA page_size').fetchone()[0]+wal_bytes+65536>STREAM_PROOF_MAX_BYTES:
-                conn.rollback()
-                return dict(state='unknown',reason='stream_proof_store_cap')
-            conn.commit()
-            return dict(out,proof_stored_at=stored_at)
-        except (OSError,sqlite3.Error):return dict(state='unknown',reason='stream_proof_store_unknown')
-        finally:
-            if conn is not None:
-                try:
-                    if conn.in_transaction:conn.rollback()
-                finally:
-                    if borrowed is None:conn.close()
-
     def transaction(self,signature):
         asked=dict(signature=signature)
         if not isinstance(signature,str) or not SIGNATURE.match(signature):return dict(state='unknown',reason='bad_arguments',tool='chain_transaction')
@@ -377,10 +312,9 @@ class ChainData:
                         truncated=truncated,cursor=_signature(rows[-1].get('signature')) if truncated and rows else None,malformed_fields=bad,dropped_unknown_time=unknown_time if as_of is not None else 0)
         return self._answer('chain_wallet_history',asked,fn)
 
-    def token_holders(self,mint,*,as_of=None):
-        asked=dict(mint=mint,as_of=as_of)
+    def token_holders(self,mint):
+        asked=dict(mint=mint,as_of=None)
         if not isinstance(mint,str) or not ADDRESS.match(mint):return dict(state='unknown',reason='bad_arguments',tool='chain_token_holders')
-        if as_of is not None:return dict(state='unknown',reason='as_of_unsupported',tool='chain_token_holders',asof=dict(kind='unknown'))   # the chain gives current holders only
         def fn():
             result,cached,at=self.call('getTokenLargestAccounts',[mint,dict(commitment='finalized')])
             value=_dict(result).get('value')
@@ -453,18 +387,6 @@ class ChainData:
             # Reaching the hop limit is not the start of the money: what lies beyond is unknown.
             return dict(state='partial',reason='loop' if steps and steps[-1].get('loop') else 'hop_limit' if len(steps)==hops and all(x['state']=='known' for x in steps) else 'trace_stopped',rule=TRACE_RULE,hops_requested=hops,hops_followed=sum(x['state']=='known' for x in steps),candidates_not_followed=sum(x.get('candidates_not_followed',0) for x in steps),dials=len(dials),credits_estimate=len(dials)*CREDITS_ESTIMATE,steps=steps,asof=dict(kind='now',at=self.clock()),note='candidate funding evidence: one payment by this rule, not proof of common control; exchanges and programs can mislead')
         return self._answer('chain_funding_trace',asked,fn)
-
-    def credits_by_day(self,start,end):
-        """Read-only report: the tool's own use. Estimate while credits_actual is NULL; the key's account total includes funded deposit proofs and is unknown here."""
-        try:conn=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=2)
-        except sqlite3.Error:return dict(state='unknown',reason='chain_db_missing')
-        try:
-            rows=conn.execute('SELECT cast(at/86400 as int),count(*),sum(credits_charged),sum(credits_actual) FROM calls WHERE at>=? AND at<? GROUP BY 1 ORDER BY 1 LIMIT 400',(start,end)).fetchall()
-            methods=conn.execute('SELECT cast(at/86400 as int),method,count(*),sum(credits_charged) FROM calls WHERE at>=? AND at<? GROUP BY 1,2 ORDER BY 1,2 LIMIT 4000',(start,end)).fetchall()
-            return dict(state='known',label='estimate, tool only; the account total includes funded deposit proofs and is unknown here',plan_credits=PLAN_CREDITS,days=[dict(utc_day=r[0],dials=r[1],credits_estimate=r[2],credits_actual=r[3]) for r in rows],by_method=[dict(utc_day=r[0],method=r[1],dials=r[2],credits_estimate=r[3]) for r in methods])
-        except sqlite3.Error:return dict(state='unknown',reason='chain_db_unreadable')
-        finally:conn.close()
-
 
 class _Refused(Exception):
     def __init__(self,reason,dialed=False):

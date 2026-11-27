@@ -14,8 +14,6 @@ def _revert(data, message):
         try:
             decode(['uint256' if selector == '0x4e487b71' else 'string'], body)
             return True
-        except (ValueError, TypeError, OverflowError):
-            return False
         except Exception:
             return False
     return len(body) % 32 == 0 and 'execution reverted' in message.lower()

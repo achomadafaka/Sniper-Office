@@ -62,4 +62,3 @@ form.action .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center
   .timeline li, .timeline.mail li { grid-template-columns: 1fr; }
   #status { margin-left: 0; width: 100%; }
 }
-@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }

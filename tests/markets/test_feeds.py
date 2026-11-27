@@ -99,16 +99,6 @@ def test_perps_parse_hl_and_tick(fake, dbs):
     assert feed.execute('SELECT COUNT(*) FROM mk_perp_ticks').fetchone()[0] == 3
 
 
-def test_perps_binance_venue(fake, dbs):
-    feed, _, tmp = dbs
-    base = 'https://fapi.binance.com/fapi/v1/'
-    fake.routes = {base + 'ticker/24hr': [dict(symbol='BTCUSDT', quoteVolume='9e9'), dict(symbol='BTCBUSD', quoteVolume='1')], base + 'premiumIndex': [dict(symbol='BTCUSDT', markPrice='100', indexPrice='99.9', lastFundingRate='0.0001')],
-                   base + 'ticker/bookTicker': [dict(symbol='BTCUSDT', bidPrice='99.9', askPrice='100.1')]}
-    PP.tick(dict(markets_db=str(tmp / 'feed.db'), venues=['binance'], coins=['BTC']), NOW)
-    r = feed.execute('SELECT * FROM mk_perp_ticks').fetchone()
-    assert (r['venue'], r['coin'], r['mid'], r['funding_h'], r['max_leverage']) == ('binance', 'BTCUSDT', 100.0, 8.0, None)
-
-
 def test_perps_tick_all_venues_down_raises(fake, dbs):
     _, _, tmp = dbs
     fake.routes = {'https://api.hyperliquid.xyz/info': OSError('x')}
@@ -236,7 +226,7 @@ def test_sports_moneyline_devig_and_edges(fake, dbs):
 def test_http_refuses_unsafe_urls():
     for bad in ('http://x.example/a', 'https://127.0.0.1/a', 'https://localhost/a', 'https://user:pw@x.example/a', 'ftp://x.example'):
         assert not C.public_url(bad)
-    assert C.public_url('https://x.example/a') and not C.public_url('https://x.example/a', C.API_HOSTS) and C.public_url('https://api.hyperliquid.xyz/info', C.API_HOSTS)
+    assert C.public_url('https://x.example/a') and not C.public_url('https://x.example/a', {'api.hyperliquid.xyz'}) and C.public_url('https://api.hyperliquid.xyz/info', {'api.hyperliquid.xyz'})
     with pytest.raises(ValueError):
         C.http('https://127.0.0.1/a')
 

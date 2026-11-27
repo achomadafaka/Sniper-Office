@@ -175,34 +175,3 @@ class Broker:
                        knowledge_cut=cut.get("knowledge_cut"), coverage=payload["coverage"],
                        definition_version=payload["definition_version"], continuation=payload["continuation"],
                        outcome=payload["outcome"], units=payload["units"], network_id=payload["network_id"])
-
-
-def check_claim(store, receipt_hash, field_path, value, unit, *, context, network_id):
-    """A value is claimable only from an intact, visible receipt at this frozen cut."""
-    import hashlib
-    import json
-    import sqlite3
-    from . import store as S
-    if not isinstance(unit, str) or not unit or not isinstance(field_path, str) or not field_path:
-        return False
-    try:
-        row = store.execute("SELECT payload_json,prev_hash,row_hash FROM receipts WHERE row_hash=?",
-                            (receipt_hash,)).fetchone()
-        if row is None:
-            return False
-        payload, prev_hash, row_hash = row
-        data = json.loads(payload)
-        if hashlib.sha256(S.canonical_json(data) + prev_hash.encode()).hexdigest() != row_hash:
-            return False
-        if (data["actor_id"] != context.actor_id or data["book_id"] != context.book_id
-                or data["decision_id"] != context.decision_id or data["cut"] != context.cut
-                or data["outcome"] != "success" or data["network_id"] != network_id
-                or data["units"].get(field_path) != unit):
-            return False
-        actual = data["result"]
-        for part in field_path.split("."):
-            actual = actual[int(part)] if isinstance(actual, list) else actual[part]
-        # JSON equality must not let True pass as the numeric value 1.
-        return S.canonical_json(actual) == S.canonical_json(value)
-    except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, OverflowError):
-        return False

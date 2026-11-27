@@ -1,19 +1,13 @@
 """Read API for the floor rooms: plain functions that take open (read-only is fine) connections to the feed db and the ledger and return JSON-able dicts. The UI wires them; nothing here serves HTTP.
 Shapes are in docs/MARKETS.md. `panels(host)` also adds three operator-page panels through host.add_panel when the host config names markets_db and markets_ledger_db.
-Write actions (for the UI's token-gated POST path): book_halt, operator_say."""
-import json
-
+Write actions (for the UI's token-gated POST path): book_halt, operator_notes.queue."""
 from .meme_leads import meme_candidates
 from . import gemini_sports as GS, operator_notes
 from . import books as B, common as C, router as R, sports as SP, strategies as ST, tools as T
 
 
-def _age(now, at):
-    return None if at is None else round(now - at)
-
-
 def feeds(feed, now):
-    return [dict(feed=r['feed'], age_s=_age(now, r['at']), ok=bool(r['ok']), detail=r['detail']) for r in feed.execute('SELECT * FROM mk_feed_status ORDER BY feed')]
+    return [dict(feed=r['feed'], age_s=T.age(now, r['at']), ok=bool(r['ok']), detail=r['detail']) for r in feed.execute('SELECT * FROM mk_feed_status ORDER BY feed')]
 
 
 def wire(feed, now, n=25, room=None, rooms=None):
@@ -26,7 +20,7 @@ def wire(feed, now, n=25, room=None, rooms=None):
     for r in feed.execute(sql + ' ORDER BY fetched_at DESC LIMIT ?', args + (n,)).fetchall():
         routes = [dict(room=x['room'], score=x['score'], why=x['reason'], classifier=x['classifier'], meme=x['meme_name'], ticker=x['meme_ticker']) for x in feed.execute("SELECT * FROM mk_routes WHERE news_id=? AND room!='other'", (r['news_id'],))
                   if not rooms or x['room'] in rooms]
-        out.append(dict(news_id=r['news_id'], source=r['source'], title=r['title'], url=r['url'], published=r['published'], fetched_at=r['fetched_at'], age_s=_age(now, r['fetched_at']), routes=routes,
+        out.append(dict(news_id=r['news_id'], source=r['source'], title=r['title'], url=r['url'], published=r['published'], fetched_at=r['fetched_at'], age_s=T.age(now, r['fetched_at']), routes=routes,
                         also_from=[x[0] for x in feed.execute('SELECT source FROM mk_news WHERE dup_of=?', (r['news_id'],))]))
     return out
 
@@ -43,7 +37,7 @@ def newsroom(feed, led, now, pol, wire_n=25):
     for d in led.execute('SELECT * FROM bk_debates ORDER BY id DESC LIMIT 200'):
         debates.setdefault(d['news_id'], []).append(dict(role=d['role'], stance=d['stance'], text=d['text'], at=d['at']))
     return dict(as_of=now, wire=wire(feed, now, wire_n, rooms=R.LIVE_ROOMS), calls=calls, news_calls=T.call_scores(feed, led, now)[:40], debates=debates, memes=meme_candidates(feed, now), feeds=feeds(feed, now),
-                sources=[dict(source=r[0], age_s=_age(now, r[1]), n_24h=r[2]) for r in feed.execute('SELECT source,MAX(fetched_at),SUM(fetched_at>?) FROM mk_news GROUP BY source ORDER BY MAX(fetched_at)', (now - 86400,))],
+                sources=[dict(source=r[0], age_s=T.age(now, r[1]), n_24h=r[2]) for r in feed.execute('SELECT source,MAX(fetched_at),SUM(fetched_at>?) FROM mk_news GROUP BY source ORDER BY MAX(fetched_at)', (now - 86400,))],
                 room_counts={r[0]: r[1] for r in feed.execute("SELECT room,COUNT(*) FROM mk_routes r JOIN mk_news n USING(news_id) WHERE n.fetched_at>? AND room!='other' GROUP BY room", (now - 86400,))})
 
 
@@ -53,7 +47,7 @@ def situation(feed, now, since_s=86400, n=150):
     stories = []
     for r in feed.execute('SELECT * FROM mk_news WHERE fetched_at>? AND dup_of IS NULL AND news_id IN (SELECT news_id FROM mk_story_places) ORDER BY fetched_at DESC LIMIT ?', (since, n)):
         pl = [dict(code=p['code'], name=p['name'], lat=p['lat'], lon=p['lon'], classifier=p['classifier']) for p in feed.execute('SELECT * FROM mk_story_places WHERE news_id=?', (r['news_id'],))]
-        stories.append(dict(news_id=r['news_id'], title=r['title'], source=r['source'], url=r['url'], age_s=_age(now, r['fetched_at']), places=pl,
+        stories.append(dict(news_id=r['news_id'], title=r['title'], source=r['source'], url=r['url'], age_s=T.age(now, r['fetched_at']), places=pl,
                             rooms=[x[0] for x in feed.execute("SELECT room FROM mk_routes WHERE news_id=? AND room!='other'", (r['news_id'],))]))
     placed = 'SELECT news_id FROM mk_news WHERE fetched_at>? AND dup_of IS NULL'
     places = [dict(code=p[0], name=p[1], lat=p[2], lon=p[3], n=p[4]) for p in feed.execute(
@@ -61,10 +55,6 @@ def situation(feed, now, since_s=86400, n=150):
     total = feed.execute('SELECT COUNT(DISTINCT news_id) FROM mk_story_places WHERE news_id IN (%s)' % placed, (since,)).fetchone()[0]
     return dict(as_of=now, stories=stories, places=places, placed_total=total,
                 note='newest %d of %d placed stories; places are display anchors for countries and regions named in the headline, not event locations' % (len(stories), total))
-
-
-def strategy_lab(led):
-    return ST.results(led)
 
 
 def sports(feed, now, *, internal=False):
@@ -121,16 +111,10 @@ def book_halt(led, book_id, halted, by, now, reason=''):
     return dict(state='known', book_id=book_id, halted=bool(halted))
 
 
-def operator_say(led, office_path, to_role, text, now):
-    """Queue authenticated operator direction for each matching active seat."""
-    return operator_notes.queue(led, office_path, to_role, text, now)
-
-
 def register_panels(host):
     cfg = host.cfg
     if not cfg.get('markets_db') or not cfg.get('markets_ledger_db'):
         return
-    import time
 
     def open_():
         return C.ro(cfg['markets_db']), C.ro(cfg['markets_ledger_db']), B.policy(cfg)

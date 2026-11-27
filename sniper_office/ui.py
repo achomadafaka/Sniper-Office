@@ -167,7 +167,7 @@ def make_handler(cfg):
                 if url.path == '/api/office/query':           # one named, parameterised read from the floor's sources.json
                     return self._send(200, V.query(queries, query.get('name', [''])[0], {k: v[0] for k, v in query.items()}, cfg['office_db'], cfg.get('quota_db'), cfg.get('ledgers') or (), extra=paths))
                 if url.path == '/api/office/operator-chat':   # the floor's chat panel: seat requests and the operator's mail, read only
-                    return self._send(200, V.operator_chat(cfg['office_db'], cfg.get('quota_db'), now=at, layout=layout))
+                    return self._send(200, V.operator_chat(cfg['office_db'], cfg.get('quota_db'), now=at))
                 if url.path == '/api/mail':
                     return self._api(V.mail(cfg['office_db'], now=at))
                 if url.path == '/api/requests':

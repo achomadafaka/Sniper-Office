@@ -112,10 +112,8 @@ the sandbox. `examples/demo_plugin.py` is a complete one.
 |---|---|
 | `host.add_tool(name, description, properties, required, handler, group=None)` | A tool for the seat. `handler(tools, **arguments)` returns text or a JSON-able value. A name equal to a built-in replaces it. |
 | `host.add_wake_source(fn)` | A reason to wake: `fn(seat, urgent)` returns `None` or `dict(type=..., prompt=..., urgent=bool)`. |
-| `host.add_busy_check(fn)` | `fn(seat)` true while work is in flight that a session rotation must not interrupt. |
 | `host.add_deny_hosts(fn)` | Hosts to refuse at the proxy, re-read every 30 s. If it keeps failing, seats park. |
 | `host.add_labels(fn)` | Extra facts saved with each wake. |
-| `host.add_retention(fn)` | Your own cleanup rule, run hourly. |
 | `host.set_notifier(fn)`, `host.set_pager(fn)` | Where low-priority notices and operator pages go. Without a pager, pages stay in the inbox. |
 
 Built-in tools: `shell`, `browse`, `web_search`, `db_read`, `mail_send`, `mail_read`, `sleep`, `request`,

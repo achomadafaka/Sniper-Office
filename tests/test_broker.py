@@ -204,18 +204,6 @@ def test_tool_error_is_durable_and_not_empty_or_secret(office):
     assert office.execute("SELECT COUNT(*) FROM receipts").fetchone()[0] == 1
 
 
-def test_claim_value_unit_chain_owner_and_cut_bound_to_immutable_receipt(office):
-    got = make_broker(office).execute(request(), context=context())
-    opts = dict(context=context(), network_id="main")
-    assert B.check_claim(office, got.receipt_hash, "price", 2.5, "USD/token", **opts)
-    assert not B.check_claim(office, got.receipt_hash, "price", 999, "USD/token", **opts)
-    assert not B.check_claim(office, got.receipt_hash, "price", 2.5, "SOL/token", **opts)
-    assert not B.check_claim(office, got.receipt_hash, "price", 2.5, "USD/token", context=context(), network_id="56")
-    assert not B.check_claim(office, got.receipt_hash, "price", 2.5, "USD/token", context=context(actor="bob"), network_id="main")
-    assert not B.check_claim(office, got.receipt_hash, "price", 2.5, "USD/token", context=context(decision="d2"), network_id="main")
-    assert not B.check_claim(office, got.receipt_hash, "missing", 2.5, "USD/token", **opts)
-
-
 def test_read_own_position_requires_row_authorization_not_just_book_tag(office):
     records = {7: {"actor_id": "alice"}, 8: {"actor_id": "bob"}}
     b = B.Broker(office, None, {"book.read_position": tool(
@@ -280,19 +268,6 @@ def test_generation_change_during_tool_does_not_return_result(office):
         return B.ToolResult({"price": 2.5}, {"price": "USD/token"}, "main", [], "observed")
     result = make_broker(office, changed, generation=lambda ctx: live[0]).execute(request(), context=context())
     assert result.outcome == "refused" and result.result == {"reason": "stale_generation"}
-
-
-def test_missing_unit_and_tampered_payload_never_validate(office):
-    got = make_broker(office).execute(request(), context=context())
-    assert not B.check_claim(office, got.receipt_hash, "price", 2.5, None, context=context(), network_id="main")
-    # Storage corruption bypassing append-only enforcement is detected by this receipt's hash.
-    for name, in office.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='receipts'").fetchall():
-        office.execute('DROP TRIGGER "' + name + '"')
-    row = json.loads(office.execute("SELECT payload_json FROM receipts WHERE row_hash=?", (got.receipt_hash,)).fetchone()[0])
-    row["result"]["price"] = 999
-    office.execute("UPDATE receipts SET payload_json=? WHERE row_hash=?", (json.dumps(row), got.receipt_hash))
-    office.commit()
-    assert not B.check_claim(office, got.receipt_hash, "price", 999, "USD/token", context=context(), network_id="main")
 
 
 @pytest.mark.parametrize("value,typ", [(float("nan"), float), (float("inf"), float),

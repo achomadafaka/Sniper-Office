@@ -2,7 +2,7 @@
 'use strict';
 (function () {
   var view = document.getElementById('view'), status = document.getElementById('status'), tokenInput = document.getElementById('token');
-  var inFlight = false, writable = false, lastOk = null, timer = null, draft = {}, lastChains = null;
+  var inFlight = false, writable = false, lastOk = null, draft = {}, lastChains = null;
 
   function el(tag, text, cls) {
     var node = document.createElement(tag);
@@ -177,7 +177,6 @@
     return section.limited ? add(el('div'), node, note('Older rows exist and are not shown.')) : node;
   }
   function percent(v) { return v === null || v === undefined ? value(null) : el('span', (Math.round(v * 10) / 10) + '%'); }
-  function fixed(v, digits) { return typeof v === 'number' ? el('span', v.toFixed(digits)) : value(v); }
   function seatLink(id, role) { if (!role) return el('span', id || 'unknown', 'id'); var a = el('a', role); a.href = '#/seat/' + encodeURIComponent(id); return a; }
 
   function renderRequests(data) {
@@ -337,12 +336,8 @@
       status.textContent = 'Server not reachable. Showing the last read' + (lastOk ? ' from ' + when(lastOk) : '') + '.';
     });
   }
-  function schedule() {
-    clearInterval(timer);
-    timer = setInterval(function () { if (!document.hidden) load(); }, 5000);
-  }
   window.addEventListener('hashchange', function () { draft = {}; lastChains = null; load(true); });
   document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });
   document.getElementById('refresh').addEventListener('click', function () { if (document.activeElement) document.activeElement.blur(); load(); });
-  load(); schedule();
+  load(); setInterval(function () { if (!document.hidden) load(); }, 5000);
 })();

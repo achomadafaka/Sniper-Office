@@ -8,8 +8,6 @@ Keys (all optional; a missing key leaves that module's fail-closed default):
   role_aliases       {stored role: context role}  supervisor
   deferrable_reasons [reason, ...]                supervisor
   memory             {roles, quarantined, source_keys}
-  tickets            {crew_ids, approver_role, queue_roles}
-  handoff_kinds      [[reference kind, receiving role, event kind], ...]
   tables             {append_only, private, columns, indexes}   store.extend_schema
   crew_roles         [role, ...]                  who may mail seats as 'crew:<role>' (seat_events)
   host               {bridge, home, user}         sandbox host layout (seat_sandbox)
@@ -17,9 +15,9 @@ Keys (all optional; a missing key leaves that module's fail-closed default):
 import hashlib
 import json
 
-from . import capabilities, memory, runtime_observations, seat_events, seat_sandbox, store, supervisor, tickets
+from . import capabilities, memory, seat_events, seat_sandbox, store, supervisor
 
-KEYS = frozenset({'roles', 'cut_free_tools', 'role_aliases', 'deferrable_reasons', 'memory', 'tickets', 'handoff_kinds', 'tables', 'crew_roles', 'host'})
+KEYS = frozenset({'roles', 'cut_free_tools', 'role_aliases', 'deferrable_reasons', 'memory', 'tables', 'crew_roles', 'host'})
 
 
 class ConfigMismatch(Exception):
@@ -37,14 +35,6 @@ def apply(cfg):
         supervisor.configure(role_aliases=cfg.get('role_aliases'), deferrable_reasons=cfg.get('deferrable_reasons'))
     if 'memory' in cfg:
         memory.configure(**cfg['memory'])
-    if 'tickets' in cfg:
-        tickets.configure(**cfg['tickets'])
-    if 'handoff_kinds' in cfg:
-        kinds = cfg['handoff_kinds']
-        if not all(isinstance(k, list) and len(k) == 3 and all(isinstance(x, str) and x for x in k) for k in kinds):
-            raise ValueError('config_handoff_kinds')
-        runtime_observations.HANDOFF_KINDS.clear()
-        runtime_observations.HANDOFF_KINDS.update({(a, b): c for a, b, c in kinds})
     if 'tables' in cfg:
         store.extend_schema(**cfg['tables'])
     if 'crew_roles' in cfg:

@@ -50,21 +50,6 @@ def test_router_market_overlap_and_places():
     assert rooms('Nothing common here at all', markets=docs)['markets'] == []
 
 
-def hook_ok(item, result):
-    result['rooms'] = {'crypto': dict(score=99.0, reason='hook says so')}
-    return result
-
-
-def test_router_hook_overrides_and_errors_are_recorded_not_raised():
-    mod = types.ModuleType('hookmod'); mod.ok = hook_ok; mod.bad = lambda i, r: 1 / 0; mod.junk = lambda i, r: dict(rooms={'nowhere': {}})
-    sys.modules['hookmod'] = mod
-    assert rooms.__call__('x') and R.classify(dict(title='Local council debates parking'), hook='hookmod:ok')['rooms'] == {'crypto': dict(score=99.0, reason='hook says so')}
-    bad = R.classify(dict(title='Bitcoin up'), hook='hookmod:bad')
-    assert 'crypto' in bad['rooms'] and bad['hook_error'].startswith('ZeroDivisionError')
-    assert 'crypto' in R.classify(dict(title='Bitcoin up'), hook='hookmod:junk')['rooms']             # an unknown room name from a hook is ignored
-    assert R.classify(dict(title='Bitcoin up'), hook='no.such:fn')['hook_error']
-
-
 class FakeTools:
     def __init__(self, tmp, role='pm_trader', **cfg):
         self.db_path, self.actor, self.epoch, self.incarnation = str(tmp / 'office.db'), 'ag_0123456789abcdef', 'ep', 1
@@ -303,7 +288,7 @@ def test_api_shapes_for_the_floor_rooms(dbs):
     assert [w['news_id'] for w in nr['wire']][0] == 'n0' and nr['wire'][0]['also_from'] == ['bbc'] and nr['calls'][0]['news_id'] == 'n1' and nr['debates']['n1'][0]['text'] == 'bear case' and nr['memes'][0]['ticker'] is None
     sit = api.situation(feed, NOW + 5)
     assert sit['places'][0]['code'] == 'US' and sit['stories'][0]['title'] == 'Fed cuts rates' and 'perps' in sit['stories'][0]['rooms']
-    assert api.strategy_lab(led)['strategies'] and api.paper_labs(feed, led, NOW + 5, pol)['books'][0]['book_id'] == 'pm-a'
+    assert api.ST.results(led)['strategies'] and api.paper_labs(feed, led, NOW + 5, pol)['books'][0]['book_id'] == 'pm-a'
     ctl = api.control(feed, led, NOW + 5, pol)
     assert ctl['books'][0]['halted'] is False and ctl['universe']['pm_markets'] == 1 and ctl['feeds'][0]['feed'] == 'news'
     assert api.book_halt(led, 'pm-a', True, 'operator', NOW)['halted'] is True and api.book_halt(led, 'nope', True, 'operator', NOW)['reason'] == 'book_unknown'

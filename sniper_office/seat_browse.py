@@ -17,18 +17,17 @@ def window(text,offset=0):
     return dict(text=part,offset=offset,text_length=len(text),next_offset=nxt if nxt<len(text) else None,truncated=nxt<len(text))
 
 
-def browse(url,screenshot=None,timeout_ms=30000,offset=0):
+def browse(url,offset=0):
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
         browser=p.chromium.launch(headless=True,proxy={'server':PROXY},
                                   args=['--ignore-certificate-errors','--no-sandbox','--disable-dev-shm-usage','--disable-quic','--no-first-run','--disable-background-networking'])
         try:
             page=browser.new_context(ignore_https_errors=True,accept_downloads=False).new_page()
-            response=page.goto(url,wait_until='domcontentloaded',timeout=timeout_ms)
+            response=page.goto(url,wait_until='domcontentloaded',timeout=30000)
             page.wait_for_timeout(1500)
             text=page.inner_text('body')
             links=page.eval_on_selector_all('a[href]','els=>els.map(e=>e.href)')[:MAX_LINKS]
-            if screenshot:page.screenshot(path=screenshot)
             return dict(state='known',url=page.url,status=response.status if response else None,title=page.title(),links=links,**window(text,offset))
         finally:browser.close()
 

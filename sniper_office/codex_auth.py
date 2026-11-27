@@ -49,7 +49,7 @@ def snapshot(*, real_home, parent, child_root, private_state, lock_path, complet
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
         raise AuthRefused('auth_private_state')
     try:
-        with checker.codex_slot(timeout_s=0, path=Path(lock_path)):
+        with checker.codex_slot(Path(lock_path)):
             prepared = Path(tempfile.mkdtemp(prefix='office-auth-', dir=private_state))
             directory = None
             clean = False
@@ -68,7 +68,7 @@ def snapshot(*, real_home, parent, child_root, private_state, lock_path, complet
                         alert('codex_cleanup_unproven', parent.name)
                         raise AuthRefused('codex_cleanup_unproven')
                     copy.write_bytes(_take_child(child_root, parent.name))
-                    status = checker.sync_auth_back(copy, real_home=real_home, page=lambda _:None)
+                    status = checker.sync_auth_back(copy, real_home=real_home)
                     if status.startswith('rejected:'):
                         alert('codex_auth_writeback_refused', parent.name)
                         raise AuthRefused('codex_auth_writeback_refused')

@@ -52,7 +52,7 @@ def _roster(conn):
     return [dict(zip(keys, r)) for r in rows[:MAX_SEATS] if not r[5]], len(rows) > MAX_SEATS
 
 
-def _status(conn, seat, now):
+def _status(conn, seat):
     """From the seat's own lifecycle events, newest first: what the host last said, not a process probe."""
     rows = conn.execute("SELECT text,refs_json,corrected_at FROM office_v2_events WHERE actor_id=? AND kind='lifecycle' AND epoch_id=? AND generation=? ORDER BY seq DESC LIMIT 40",
                         (seat['actor_id'], seat['epoch_id'], seat['generation'])).fetchall()
@@ -105,7 +105,7 @@ def overview(office_db, quota_db, *, now):
         with _ro(office_db) as conn, _quota(quota_db) as quota:
             seats, out['limited'] = _roster(conn)
             for seat in seats:
-                row = dict(seat, **_status(conn, seat, now), **_usage(quota, seat['actor_id'], now))
+                row = dict(seat, **_status(conn, seat), **_usage(quota, seat['actor_id'], now))
                 row['unread_mail'] = conn.execute('SELECT count(*) FROM office_dm_pending WHERE to_actor_id=? AND to_generation=?', (seat['actor_id'], seat['generation'])).fetchone()[0]
                 row['requests'] = conn.execute("SELECT count(*) FROM (SELECT 1 FROM office_v2_events WHERE actor_id=? AND kind='request' AND epoch_id=? ORDER BY seq DESC LIMIT 200)",
                                                (seat['actor_id'], seat['epoch_id'])).fetchone()[0]
@@ -148,7 +148,7 @@ def seat(office_db, quota_db, actor_id, *, now, before=None, limit=EVENTS):
                 for wake_id, ended, used, state, payload in quota.execute('SELECT wake_id,ended_at,used,state,payload_json FROM quota_wakes WHERE actor_id=? ORDER BY ended_at DESC LIMIT 20', (actor_id,)):
                     doc = _refs(payload)
                     out['wakes'].append(dict(wake_id=wake_id, ended_at=ended, used=used if state == 'known' else None, state=state, outcome=doc.get('outcome'), started_at=doc.get('started_at'), model=doc.get('model')))
-            out.update(state='partial' if out['limited'] else 'known', seat=dict(me, **_status(conn, me, now), **_usage(quota, actor_id, now)))
+            out.update(state='partial' if out['limited'] else 'known', seat=dict(me, **_status(conn, me), **_usage(quota, actor_id, now)))
     except sqlite3.Error as exc:
         return dict(out, events=[], mail=[], wakes=[], reason='store_unavailable:' + type(exc).__name__)
     return out
@@ -330,14 +330,6 @@ def _text(v, maximum=4096, *, empty=False):
     return isinstance(v, str) and (empty or bool(v)) and len(v.encode('utf-8')) <= maximum
 
 
-def _cursor(v):
-    if v is None:
-        return None
-    if not isinstance(v, str) or not v.isascii() or not v.isdecimal() or len(v) > 19 or int(v) > 9223372036854775807:
-        raise ValueError('cursor_invalid')
-    return int(v)
-
-
 def _floor_part(reason=None):
     return dict(state='unknown' if reason else 'known', items=[], limited=False, omitted=0, cursor=None, reason=reason)
 
@@ -476,14 +468,11 @@ def _floor_event(r, seat, now):
     return r
 
 
-def floor_feed(office_db, quota_db, *, now, after=None, mail_after=None, actor=None, limit=64, per_seat=None):
+def floor_feed(office_db, quota_db, *, now, limit=64, per_seat=None):
     """Roster, newest events, mail, tasks, per-seat activity, open requests: the validated base of `newsroom`.
-    Raises ValueError for a bad cursor, limit or actor. Sealed seats are withheld, not unknown."""
-    after, mail_after = _cursor(after), _cursor(mail_after)
+    Raises ValueError for a bad limit. Sealed seats are withheld, not unknown."""
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError('limit_invalid')
-    if actor is not None and not _text(actor, 256):
-        raise ValueError('actor_invalid')
     result = dict(state='unknown', as_of=now if _finite(now) else None, **{k: _floor_part('source_unavailable') for k in FLOOR_PARTS})
     if not _finite(now):
         return result
@@ -506,8 +495,8 @@ def floor_feed(office_db, quota_db, *, now, after=None, mail_after=None, actor=N
             result['roster'] = roster
             current = {r['actor_id']: r for r in roster['items']}
 
-            def tail(table, cursor, *, by_actor=False):
-                if per_seat and cursor is None and actor is None:    # newest N per seat, so a chatty seat cannot push a quiet one out of the window
+            def tail(table):
+                if per_seat:    # newest N per seat, so a chatty seat cannot push a quiet one out of the window
                     who = 'actor_id=?' if table == 'office_v2_events' else '(from_actor_id=? OR to_actor_id=?)'
                     rows = {}
                     for a in current:
@@ -516,18 +505,14 @@ def floor_feed(office_db, quota_db, *, now, after=None, mail_after=None, actor=N
                     part = _floor_part();rows = sorted(rows.values(), key=lambda r: r['seq'], reverse=True)
                     part['cursor'] = str(rows[0]['seq']) if rows else None
                     return rows, part
-                part = _floor_part();where = [];args = []
-                if cursor is not None:
-                    where.append('seq>?');args.append(cursor)
-                if by_actor and actor is not None:
-                    where.append('actor_id=?');args.append(actor)
-                rows = conn.execute('SELECT * FROM ' + table + (' WHERE ' + ' AND '.join(where) if where else '') + ' ORDER BY seq ' + ('ASC' if cursor is not None else 'DESC') + ' LIMIT ?', (*args, limit + 1)).fetchall()
+                part = _floor_part()
+                rows = conn.execute('SELECT * FROM ' + table + ' ORDER BY seq DESC LIMIT ?', (limit + 1,)).fetchall()
                 part['limited'] = len(rows) > limit
                 rows = rows[:limit]
-                part['cursor'] = str(max(r['seq'] for r in rows)) if rows else str(cursor) if cursor is not None else None
+                part['cursor'] = str(max(r['seq'] for r in rows)) if rows else None
                 return rows, part
 
-            rows, part = tail('office_v2_events', after, by_actor=True)
+            rows, part = tail('office_v2_events')
             heads = {}
             for row in rows:
                 if row['kind'] == 'workspace' and row['actor_id'] in current and all(row[k] == current[row['actor_id']][k] for k in ('epoch_id', 'generation', 'incarnation')):
@@ -543,7 +528,7 @@ def floor_feed(office_db, quota_db, *, now, after=None, mail_after=None, actor=N
                 part['state'] = 'partial'
             result['events'] = part
 
-            rows, part = tail('office_dm_events', mail_after)
+            rows, part = tail('office_dm_events')
             for row in rows:
                 r = dict(row);sender = current.get(r['from_actor_id']);target = sender if r['to_actor_id'] == 'operator' else current.get(r['to_actor_id'])   # a reply to the operator binds to the replying seat
                 host_sender = E.is_host_sender(r['from_actor_id'])
@@ -554,8 +539,6 @@ def floor_feed(office_db, quota_db, *, now, after=None, mail_after=None, actor=N
                 if not (bind and bind['epoch_id'] == target['epoch_id'] and bind['to_incarnation'] == target['incarnation']
                         and (host_sender or sender['epoch_id'] == target['epoch_id'] and bind['from_incarnation'] == sender['incarnation'])):
                     part['omitted'] += 1;continue
-                if actor is not None and actor not in (r['from_actor_id'], r['to_actor_id']):
-                    continue
                 try:
                     listed = json.loads(r.pop('refs_json', None) or 'null')
                 except (ValueError, TypeError, RecursionError):
@@ -581,7 +564,7 @@ def floor_feed(office_db, quota_db, *, now, after=None, mail_after=None, actor=N
                             or t.get('note') is not None and not _text(t['note'], 2048, empty=True)):
                         tasks['omitted'] += 1;continue
                     tasks['items'].append(dict(actor_id=event['actor_id'], **{k: t.get(k) for k in ('task_id', 'status', 'title', 'note')}))
-            if ({actor} if actor in current else set(current) if actor is None else set()) - seen:
+            if set(current) - seen:
                 tasks['state'] = 'unknown'
             if tasks['limited'] or tasks['omitted']:
                 tasks['state'] = 'partial'
@@ -720,7 +703,7 @@ def query(queries, name, values, office_db, quota_db, ledgers, extra=None):
     return dict(state='known' if rows is not None else 'unknown', name=name, rows=rows or [])
 
 
-def operator_chat(office_db, quota_db, *, now, layout=NO_ROOMS):
+def operator_chat(office_db, quota_db, *, now):
     """What the floor's operator-chat panel shows: the seats' requests and the operator's mail to them. Read only; a reply does not close a request here, so every ask is informational."""
     feed = floor_feed(office_db, quota_db, now=now, limit=200)
     if feed['roster']['state'] == 'unknown':
@@ -765,13 +748,13 @@ def _per_seat(items, n, cap, key='seat'):
 
 PROSE_TARGET_RE = re.compile(r"\btarget is\s+(\d+)\s+(.+?)\s+by\s+(\d{1,2}:\d{2}\s*UTC)\b", re.I)
 TARGET_RE = re.compile(r'\bTARGET\s+([a-z_]+)\s*:\s*(\d+)\s+(.+?)\s+by\s+(\d{1,2}:\d{2}\s*UTC)\b', re.I)   # Head writes 'TARGET <role>: <count> <what> by <HH:MM UTC>'
-PRODUCTS = (     # (kind, role column, time column, text, table, where): a seat's real products in the markets ledger
-    ('strategy', 'owner_role', 'created_at', "lane || ': ' || COALESCE(hypothesis,strategy_id)", 'bk_strategies', ''),
-    ('news_call', 'role', 'at', "COALESCE(question,condition_id) || ' ' || side", 'bk_calls', ''),
-    ('brief', 'role', 'at', 'topic', 'bk_explorer', ''),
-    ('review', 'by_role', 'at', 'review', 'bk_reviews', ''),
-    ('loss_review', 'by_role', 'at', "COALESCE(cause,'') || ' -> ' || COALESCE(change,'')", 'bk_lessons', ''),
-    ('order', 'b.role', 'p.entry_at', "p.lane || ' ' || p.side || ' ' || COALESCE(p.label,p.instrument)", 'bk_positions p JOIN bk_books b USING(book_id)', ''),
+PRODUCTS = (     # (kind, role column, time column, text, table): a seat's real products in the markets ledger
+    ('strategy', 'owner_role', 'created_at', "lane || ': ' || COALESCE(hypothesis,strategy_id)", 'bk_strategies'),
+    ('news_call', 'role', 'at', "COALESCE(question,condition_id) || ' ' || side", 'bk_calls'),
+    ('brief', 'role', 'at', 'topic', 'bk_explorer'),
+    ('review', 'by_role', 'at', 'review', 'bk_reviews'),
+    ('loss_review', 'by_role', 'at', "COALESCE(cause,'') || ' -> ' || COALESCE(change,'')", 'bk_lessons'),
+    ('order', 'b.role', 'p.entry_at', "p.lane || ' ' || p.side || ' ' || COALESCE(p.label,p.instrument)", 'bk_positions p JOIN bk_books b USING(book_id)'),
 )
 
 
@@ -782,7 +765,7 @@ def _ledger_products(path, day):
     try:
         with _ro(path) as conn:
             out, counts = {}, {}
-            for kind, who, at, text, table, _ in PRODUCTS:
+            for kind, who, at, text, table in PRODUCTS:
                 if not _has(conn, table.split()[0]):
                     continue
                 for role, t, body in conn.execute('SELECT %s,%s,%s FROM %s WHERE %s IS NOT NULL ORDER BY %s DESC LIMIT 20' % (who, at, text, table, at, at)):    # latest only; counts below are exact
@@ -864,7 +847,7 @@ def _seat_trail(conn, actor):
         end = next((at for n, at in marks if n >= stop), marks[-1][1] if marks else None)
     mail = conn.execute('SELECT created_at,text FROM office_dm_events WHERE from_actor_id=? ORDER BY seq DESC LIMIT 1', (actor,)).fetchone()
     ask = conn.execute("SELECT corrected_at,text FROM office_v2_events WHERE actor_id=? AND kind='request' ORDER BY seq DESC LIMIT 1", (actor,)).fetchone()
-    ev = max([dict(kind='mail', at=mail[0], text=_title(mail[1], 600))] if mail else [] + [] or [], key=lambda e: e['at'], default=None)
+    ev = dict(kind='mail', at=mail[0], text=_title(mail[1], 600)) if mail else None
     if ask and (ev is None or ask[0] > ev['at']):
         ev = dict(kind='request', at=ask[0], text=_title(ask[1] or '', 600))
     ws = conn.execute("SELECT corrected_at,refs_json FROM office_v2_events WHERE actor_id=? AND kind='workspace' AND refs_json IS NOT NULL ORDER BY seq DESC LIMIT 1", (actor,)).fetchone()
@@ -875,7 +858,7 @@ def _seat_trail(conn, actor):
     return dict(last_activity_at=last, thought=thought, thought_at=end, last_evidence=ev, workspace=workspace)
 
 
-def desk_now(office_db, seats, roles, mail, requests, layout, *, now, ledgers=(), extra=None):
+def desk_now(office_db, seats, roles, layout, *, now, ledgers=(), extra=None):
     """One row per working seat: state, Head's newest assignment and newest TARGET, the seat's newest real product, newest mail/request evidence, and today's counts.
     A count is None when its source is not readable or the seat has no such book; the page says unknown."""
     day = now - now % DAY
@@ -988,7 +971,7 @@ def newsroom(office_db, quota_db, *, now, ledgers=(), layout=NO_ROOMS, queries=N
     activity.sort(key=lambda e: e['at'], reverse=True)
     requests = [dict(seat=named(q['actor_id']), at=q['corrected_at'], text=_title(q['text'], 600)) for q in feed['questions']['items']]
     grouped = _grouped_mail(mail)
-    out['desk_now'] = desk_now(office_db, seats, roles, grouped, requests, layout, now=now, ledgers=ledgers, extra=extra)
+    out['desk_now'] = desk_now(office_db, seats, roles, layout, now=now, ledgers=ledgers, extra=extra)
     out.update(tasks=[dict(seat=named(t['actor_id']), **{k: t[k] for k in ('task_id', 'status', 'title', 'note')}) for t in feed['tasks']['items']] if feed['tasks']['state'] != 'unknown' else None,
                seats=seats, activity=_per_seat(activity, 10, 80), mail=_per_seat(grouped, 10, MAIL, key='from'), requests=requests[:40],
                stats=dict(requests=len(requests), tool_calls_1h=_tool_calls(office_db, now)),
@@ -1070,4 +1053,3 @@ def clear_park(office_db, quota_db, *, actor_id, reason, now):
     except sqlite3.Error as exc:
         return dict(state='refused', reason='store_unavailable:' + type(exc).__name__)
     return dict(state='cleared', actor_id=actor_id)
-

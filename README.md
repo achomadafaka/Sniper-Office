@@ -47,10 +47,10 @@ python3 -m pytest
 | `supervisor` | `Lease` (one holder, fenced by generation), `Supervisor.run_turn`, `apply_action` (each action runs at most once), `reconcile`. |
 | `broker` | `Broker.execute`: checks the request against the caller's role, runs the host's handler, writes a `Receipt` before returning. `check_claim` verifies a value against a receipt. |
 | `capabilities` | The role-to-tool table and the cut checks. Empty until configured. |
-| `tickets` | Requests from agents to humans: propose, approve, queue, acknowledge, resolve, with an outbox. |
-| `work` | Messages and tasks between agents, recorded as receipts. |
+| `tickets` | Requests from agents to humans, filed once with their evidence. |
+| `work` | Tables for messages and tasks between agents. |
 | `memory`, `memory_store` | Entries stamped with the time they became known, supersession, sealed snapshots, full-text ranking. |
-| `runtime_observations` | Model-call and hand-off rows for reporting. Never a source of authority. |
+| `runtime_observations` | Model-call and hand-off tables and typed receipt references. Never a source of authority. |
 | `loops` | Stable turn ids per agent, generation and time slot; a runaway cap. |
 | `clock` | `corrected_now(path, host_now=...)`: returns `None` when the correction sample is missing or stale. |
 | `launcher_diagnostics` | Redaction of credentials from captured child output. |
@@ -83,12 +83,11 @@ process started by a launcher that owns the credentials.
 |---|---|
 | `supervisor_main` | Entry point for the supervisor process: `python3 -m sniper_office.supervisor_main --runtime-factory yourmodule:build`. |
 | `models` | `call()`: one attempt, one typed result envelope (outcome, usage, served model, billing basis). No transport configured means refused. Needs `jsonschema`. |
-| `scheduler` | Bounded admission of model calls per provider. |
-| `launcher_main`, `child_launcher`, `launcher_runtime`, `launcher_bindings`, `launcher_client`, `supervisor_client` | A no-network launcher on a Unix socket. Only the pinned supervisor may ask it for a child; it checks caps, guard and clock first. |
+| `launcher_main`, `child_launcher`, `launcher_runtime`, `launcher_bindings`, `launcher_client` | A no-network launcher on a Unix socket. Only the pinned supervisor may ask it for a child; it checks caps, guard and clock first. |
 | `host_guard` | The two checks before any child: resource caps really applied, and a fresh "ready" from an outside guard file. |
 | `model_child`, `claude_compat`, `codex_cli` | What runs as the child: one Claude Agent SDK call or one Codex CLI call, no tools. |
 | `model_auth`, `host_auth`, `codex_auth` | Credential snapshots for a child; a rotated Codex token is written back only for the same account. |
-| `org`, `roster`, `shifts` | Seats from an org file, hire and fire with epochs, shift boundaries and handover notes. Examples in `config/`. |
+| `org`, `roster` | Seats from an org file, hire and fire with epochs. Examples in `config/`. |
 
 Evaluation and promotion (stage 4). `docs/EVALUATION.md` explains the procedure.
 
@@ -150,8 +149,6 @@ conn = store.open_store('data/office.db')
 | `role_aliases` | stored role name to the name used in a turn | the stored name, lower-cased |
 | `deferrable_reasons` | reasons that let a first step defer the turn | `work_unknown` |
 | `memory` | `roles`, `quarantined`, `source_keys` | every retrieval is refused |
-| `tickets` | `crew_ids`, `approver_role`, `queue_roles` | nobody can acknowledge a ticket |
-| `handoff_kinds` | `[reference kind, receiving role, event kind]` triples | `<reference kind>_response` |
 | `tables` | `append_only`, `private`, `columns`, `indexes` | the built-in tables only |
 | `crew_roles` | who may mail seats as `crew:<role>` | nobody |
 | `host` | `bridge`, `home`, `user` for the sandbox | `/srv/sniper-office`, `/var/lib/sniper-office`, `office` |

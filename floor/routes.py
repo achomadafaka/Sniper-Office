@@ -2,12 +2,12 @@
 file, systemd units, creator collector), token names, and the two token-gated writes. Everything is read only except `halt_book` and `say` (the markets plug-in's own functions on a read-write connection)
 and the names cache table (this process's own file). `databases()` names the project databases `sources.json` may query; `routes()` returns the extra GET and POST routes."""
 import json
-import math
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 import re
 import ipaddress
 import sqlite3
+import statistics
 import time
 
 from sniper_office import views as V
@@ -41,7 +41,7 @@ def markets(markets_db, ledger_db, *, now, cfg=None, internal=False, epoch=None)
     pol = MB.policy(cfg)
     rooms = {}
     try:   # each room is gated on the databases it reads, and a failed room says why instead of looking empty
-        for name, needs, call in (('newsroom', 'fl', lambda: MA.newsroom(feed, led, now, pol)), ('situation', 'f', lambda: MA.situation(feed, now)), ('strategies', 'l', lambda: dict(MA.strategy_lab(led), backtests=recent(led, epoch))),
+        for name, needs, call in (('newsroom', 'fl', lambda: MA.newsroom(feed, led, now, pol)), ('situation', 'f', lambda: MA.situation(feed, now)), ('strategies', 'l', lambda: dict(MA.ST.results(led), backtests=recent(led, epoch))),
                                   ('paper_labs', 'fl', lambda: MA.paper_labs(feed, led, now, pol)), ('sports', 'f', lambda: MA.sports(feed, now, internal=internal)), ('explorer', 'fl', lambda: MA.explorer(feed, led, now)),
                                   ('memes', 'f', lambda: MA.meme_candidates(feed, now)), ('meme_story_leads', 'f', lambda: story_leads(feed, now)), ('coach', 'l', lambda: MA.coach(led)), ('lab', 'l', lambda: MA.video_lab(led)), ('control', 'fl', lambda: MA.control(feed, led, now, pol)), ('board', 'fl', lambda: FB.board(feed, led, now))):
             missing = ('f' in needs and feed is None and feed_bad) or ('l' in needs and led is None and led_bad)
@@ -76,7 +76,7 @@ def say(ledger_db, office_db, to_role, text, *, now):
         return dict(state='refused', reason='ledger_missing')
     led = MC.connect(ledger_db, MC.LEDGER_SCHEMA)
     try:
-        return MA.operator_say(led, office_db, to_role, text, now)
+        return MA.operator_notes.queue(led, office_db, to_role, text, now)
     finally:
         led.close()
 
@@ -87,8 +87,7 @@ LIVE_ROWS = 4000
 
 
 def _median(values):
-    values = sorted(values)
-    return values[len(values) // 2] if values else None
+    return statistics.median_high(values) if values else None
 
 
 def live(office_db, j7_db, ledgers=(), *, now, since=None):
@@ -200,12 +199,12 @@ TIMED = ('office-clock',)          # oneshot units run by a timer of the same na
 CLOCK_MAX_AGE_S = 600
 
 
-def unit_states(units=UNITS, runner=None):
+def unit_states(runner=None):
     """systemd user-unit state for a fixed allowlist of names ({unit: {active, sub, enabled, type}}; timers as 'name.timer'), or None when systemctl cannot answer. Runs `systemctl --user show` only."""
     import subprocess
     run = runner or (lambda argv: subprocess.run(argv, capture_output=True, text=True, timeout=3).stdout)
     out = {}
-    names = [u + '.service' for u in units] + [u + '.timer' for u in units if u in TIMED]
+    names = [u + '.service' for u in UNITS] + [u + '.timer' for u in UNITS if u in TIMED]
     try:
         text = run(['systemctl', '--user', 'show', '-p', 'Id,ActiveState,SubState,LoadState,UnitFileState,Type', '--', *names])
     except (OSError, subprocess.SubprocessError):
@@ -335,7 +334,7 @@ class TokenNames:
         if start and cache_db:
             threading.Thread(target=self._worker, daemon=True).start()
 
-    def _cached(self, ids, now):
+    def _cached(self, ids):
         if not self.cache_db:
             return {}
         with sqlite3.connect('file:%s?mode=ro' % self.cache_db, uri=True, timeout=2) as c:
@@ -344,7 +343,7 @@ class TokenNames:
     def lookup(self, ids, now):
         """{'chain:mint': {name, symbol, source}} for what is known; unknown coins are queued for the worker and come back on a later call."""
         got = self.local(ids) if self.local else {}
-        cached = self._cached(ids, now)
+        cached = self._cached(ids)
         out = {}
         for key in ids:
             local, c = got.get(key, {}), cached.get(key)
@@ -379,7 +378,7 @@ class TokenNames:
             time.sleep(NAMES_GAP_S)
 
 
-def local_names(j7_db, narrative_db, office_db=None):
+def local_names(j7_db, narrative_db):
     """A `local` reader for TokenNames: symbols from J7 signals, names and symbols from the narrative launch table. Read only; an unreadable file contributes nothing."""
     def read(ids):
         out = {}
@@ -636,8 +635,8 @@ def routes(cfg, dbs):
             if not (path and Path(path).is_file()):
                 return dict(state='unknown', reason='markets_ledger_missing')
             feed_path = dbs.get('markets')
-            with closing(MC.ro(path)) as led, closing(MC.ro(feed_path) if feed_path and Path(feed_path).is_file() else sqlite3.connect(':memory:')) as feed:
-                return FB.receipt(led, query['pos_id'][0], feed=feed if feed_path and Path(feed_path).is_file() else None)
+            with closing(MC.ro(path)) as led, (closing(MC.ro(feed_path)) if feed_path and Path(feed_path).is_file() else nullcontext()) as feed:
+                return FB.receipt(led, query['pos_id'][0], feed=feed)
         try:
             with closing(sqlite3.connect(Path(cfg['office_db']).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as conn:
                 roles = dict(conn.execute('SELECT actor_id,role FROM office_v2_roster'))

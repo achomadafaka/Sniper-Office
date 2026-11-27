@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 
 from . import chains as CH
+from .seals import readonly
 
 LIMIT = 200
 
@@ -15,7 +16,7 @@ LIMIT = 200
 def _ro(path):
     if not path or not Path(path).is_file():
         raise FileNotFoundError(path)
-    return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
+    return readonly(path)
 
 
 def _sealed(path, limit):

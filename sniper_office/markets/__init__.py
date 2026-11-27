@@ -9,12 +9,8 @@ Paper only: no venue key, no order to any venue, no signing."""
 def register(host):
     from . import api, operator_notes, tools as T, wakes as WK      # imported here so `python3 -m sniper_office.markets.<process>` does not import its own module first
     from ..services import replay_tools
-    from . import strategies
 
     for group, name, description, properties, required, handler in T.TOOLS:
-        if name.endswith("_strategy_register"):
-            properties = dict(properties, backtest_id={"type": "string"})
-            handler = T.guarded(strategies.seat_registration(group))
         host.add_tool(name, description, properties, required, handler, group=group)
     for name, description, properties, required, handler in replay_tools.TOOLS:
         host.add_tool(name, description, properties, required, handler, group="office")

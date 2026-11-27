@@ -1,7 +1,6 @@
 """News story router: classify one story into rooms (stocks, crypto, memes, polymarket, perps, sports, other) by keyword rules, source priors and overlap with open prediction-market questions.
 Sniper's desk did this with seat model calls (the scout mapped a story to markets by BM25 over question and rules text, the headline_instruments seat named instruments, the memes seat named stories likely to be memed).
-Here the rules run first and are crude on purpose; `classifier_hook` ("package.module:function") may override the result, and seats can overrule through the story_route tool. A hook error is recorded, never raised."""
-import importlib
+Here the rules run first and are crude on purpose; seats can overrule through the story_route tool."""
 import json
 import math
 import re
@@ -92,8 +91,8 @@ def overlap(title, market_rows):
     return [cid for _, cid in sorted(out, reverse=True)[:5]]
 
 
-def classify(item, market_rows=(), hook=None):
-    """item: dict(source, title, summary). Returns dict(rooms={room: dict(score, reason)}, meme=None|dict, markets=[condition ids], places=[...], hook_error=None|str)."""
+def classify(item, market_rows=()):
+    """item: dict(source, title, summary). Returns dict(rooms={room: dict(score, reason)}, meme=None|dict, markets=[condition ids], places=[...])."""
     text = ' '.join(filter(None, (item.get('title'), item.get('summary'))))
     rooms = {}
     for room, pat in KEYWORDS.items():
@@ -114,16 +113,7 @@ def classify(item, market_rows=(), hook=None):
     if meme:
         rooms['memes'] = dict(score=meme['score'], reason=meme['why'])
     rooms = {r: v for r, v in rooms.items() if v['score'] >= MIN_ROUTE}
-    out = dict(rooms=rooms or {'other': dict(score=10.0, reason='no rule matched')}, meme=meme if 'memes' in rooms else None, markets=matched, places=places(text), hook_error=None)
-    if hook:
-        try:
-            mod, _, fn = hook.partition(':')
-            replaced = getattr(importlib.import_module(mod), fn)(dict(item), json.loads(json.dumps(out)))
-            if isinstance(replaced, dict) and isinstance(replaced.get('rooms'), dict) and all(r in ROOMS for r in replaced['rooms']):
-                out = {**out, **replaced, 'hook_error': None}
-        except Exception as exc:
-            out['hook_error'] = '%s: %s' % (type(exc).__name__, str(exc)[:120])
-    return out
+    return dict(rooms=rooms or {'other': dict(score=10.0, reason='no rule matched')}, meme=meme if 'memes' in rooms else None, markets=matched, places=places(text))
 
 
 def store(feed, news_id, item, result, now, classifier='rules'):
@@ -133,7 +123,7 @@ def store(feed, news_id, item, result, now, classifier='rules'):
     rooms = live or {'other': dict(score=10.0, reason='no live room: ' + (', '.join(sorted(result['rooms'])) or 'no rule matched'))}
     for room, v in rooms.items():
         feed.execute('INSERT OR IGNORE INTO mk_routes(news_id,room,score,reason,classifier,markets_json,meme_name,meme_ticker,routed_at) VALUES(?,?,?,?,?,?,?,?,?)',
-                     (news_id, room, v['score'], v['reason'] + (' | hook ' + result['hook_error'] if result.get('hook_error') else ''), classifier,
+                     (news_id, room, v['score'], v['reason'], classifier,
                       json.dumps(result.get('markets') or []) if room == 'polymarket' else None, meme.get('name') if room == 'memes' else None, meme.get('ticker') if room == 'memes' else None, now))
     for code, name, lat, lon in result.get('places') or ():
         feed.execute('INSERT OR IGNORE INTO mk_story_places VALUES(?,?,?,?,?,?,?)', (news_id, code, name, lat, lon, classifier, now))

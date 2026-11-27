@@ -10,9 +10,9 @@ from .linked import (
     _abi, _atomic, _bytes, analyze_capture,
 )
 from ._proofs import _hex, _mined, _quantity
+from .watch import ZERO
 
 VERSION = 'creator-flow-capture-v1'
-ZERO = '0x' + '0' * 40
 LIMITS = [
     'Successful Portal events from supplied provider responses only; failed and other-venue coverage unknown.',
     'Outside the frozen seed set does not prove independent ownership.',

@@ -39,8 +39,9 @@ from threading import Lock
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
+from urllib.request import build_opener, ProxyHandler, Request
 
+from ..markets.common import _NoRedirect as NoRedirect
 from . import seals
 
 NAME = 'fomo_theses'
@@ -58,11 +59,6 @@ EVM_ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}\Z')
 MINT = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}\Z')
 SECRET = re.compile(r'[A-Za-z0-9._~+/=-]{1,4096}\Z')
 MAX_AGE_S = 120
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
 
 
 def fetch(url, headers, body=None):
@@ -296,15 +292,7 @@ class Reader:
             return dict(state='unknown', reason='rug_evidence_unavailable')
         return self._read_budgeted_board(mint, network)
 
-    def theses_for_order(self, mint, now, *, network='solana'):
-        """Host order path only: call after the current network rug gate passes."""
-        return self._validated_board(mint, now, network)
-
-    def theses_for_evidence(self, mint, now, *, network='solana'):
-        """Host model input only. No seat tool or order admission consumes this result."""
-        return self._validated_board(mint, now, network)
-
-    def _validated_board(self, mint, now, network):
+    def _validated_board(self, mint, now, *, network='solana'):
         network = network_slug(network)
         if network not in NETWORKS:
             return dict(state='unknown', reason='unsupported_network')
@@ -314,6 +302,9 @@ class Reader:
         if numeric(now) is None:
             return dict(state='unknown', reason='clock_unavailable')
         return self._read_budgeted_board(mint, network)
+
+    theses_for_order = _validated_board      # host order path only: call after the current network rug gate passes
+    theses_for_evidence = _validated_board   # host model input only: no seat tool or order admission consumes it
 
     def score_for_order(self, mint, now, *, network='solana'):
         data = self.theses_for_order(mint, now, network=network)

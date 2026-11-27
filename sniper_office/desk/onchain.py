@@ -26,7 +26,6 @@ from . import ws as WS
 
 log = logging.getLogger('desk.onchain')
 WSOL = 'So11111111111111111111111111111111111111112'
-STABLES = {'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNyFDQpFbRC3KCQLr'}   # USDC, USDT on Solana (only a fallback when the provider gives no quote price)
 PROG = {'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA': 'pumpswap', '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8': 'raydium_v4', 'CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C': 'raydium_cpmm',
         'CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK': 'clmm', 'HpNfyc2Saw7RKkQd8nEL4khUcuPhQ7WwY1B2qjx8jxFq': 'clmm', 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc': 'whirlpool',
         'LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo': 'dlmm', '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P': 'pumpfun'}
@@ -292,7 +291,7 @@ class OnChain:
         if chain == 'solana':
             e = self._resolve_sol(token, pair['pairAddress'], quote, usd / nat, _f((pair.get('liquidity') or {}).get('usd')))
         else:
-            e = self._resolve_evm(chain, token, pair['pairAddress'], quote, usd / nat, _f((pair.get('liquidity') or {}).get('usd')))
+            e = self._evm_pool(chain, token, pair['pairAddress'], quote, usd / nat, _f((pair.get('liquidity') or {}).get('usd')))
         if e is None:
             return False
         p = self.price(e)
@@ -467,12 +466,6 @@ class OnChain:
                     self._update_sol(e)
 
     # EVM
-    def _resolve_evm(self, chain, token, pk, quote, quote_usd, liq):
-        url = self.cfg['evm_rpc'].get(chain) or RPC_DEFAULT.get(chain)
-        if not url or not (pk.startswith('0x') and len(pk) == 42):
-            return None
-        return self._evm_pool(chain, token, pk, quote, quote_usd, liq, url)
-
     def _evm_multicall(self, url, calls):
         """[block, timestamp, *results] from one aggregate3 eth_call (block and timestamp first, same state), or None."""
         self.count('evm_rpc')
@@ -483,11 +476,12 @@ class OnChain:
             return None
         return out
 
-    def _evm_pool(self, chain, token, pk, quote, quote_usd, liq, url):
+    def _evm_pool(self, chain, token, pk, quote, quote_usd, liq):
+        url = self.cfg['evm_rpc'].get(chain) or RPC_DEFAULT.get(chain)
+        if not url or not (pk.startswith('0x') and len(pk) == 42):
+            return None
         res = self._evm_multicall(url, [(pk, SEL['token0']), (pk, SEL['token1']), (pk, SEL['reserves']), (pk, SEL['slot0'])])
         if not res or not (res[2][0] and res[3][0]):
-            return None
-        if not (res[2][0] and res[3][0]):
             return None
         t0, t1 = '0x' + res[2][1][12:32].hex(), '0x' + res[3][1][12:32].hex()
         kind = 'v2' if res[4][0] and len(res[4][1]) >= 64 else 'v3' if res[5][0] and len(res[5][1]) >= 32 else None

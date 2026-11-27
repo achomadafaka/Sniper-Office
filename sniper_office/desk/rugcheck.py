@@ -10,9 +10,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 
-from .onchain import b58
+from .onchain import B58 as B58_ALPHABET, WSOL, b58
 
-WSOL = 'So11111111111111111111111111111111111111112'
 PUMP_AMM = 'pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA'
 SYSTEM_PROGRAM = '11111111111111111111111111111111'
 INCINERATOR = '1nc1nerator11111111111111111111111111111111'
@@ -32,7 +31,6 @@ POOL_PROGRAMS = frozenset({
 POOL_KEYS_AT = 11      # discriminator 8, bump 1, index 2; then creator, base mint, quote mint, lp mint, two vaults, lp_supply u64
 MAX_PAGES = 2          # signature pages per funder trace: an owner with more than 1000 * MAX_PAGES signatures is 'deep', unresolved
 KNOWN_FUNDERS_PATH = Path(__file__).with_name('cluster_known_funders.json')
-B58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 P25519 = 2 ** 255 - 19
 D25519 = -121665 * pow(121666, -1, P25519) % P25519
 

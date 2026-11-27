@@ -7,7 +7,7 @@ from ._abi import decode, encode
 from ._abi import DecodingError
 from ._abi import keccak
 
-from ._proofs import _hex, _mined, _quantity
+from ._proofs import TRANSFER_TOPIC as TRANSFER, _hex, _mined, _quantity
 
 
 VERSION = 'creator-linked-capture-v1'
@@ -17,7 +17,6 @@ PORTAL = '0xe2ce6ab80874fa9fa2aae65d277dd6b8e65c9de0'
 CREATED = '0x504e7f360b2e5fe33cbaaae4c593bc55305328341bf79009e43e0e3b7f699603'
 TRADES = {'0x' + keccak(text=f'{name}(uint256,address,address,uint256,uint256,uint256,uint256)').hex(): side
           for name, side in (('TokenBought', 'buy'), ('TokenSold', 'sell'))}
-TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 CREATED_TYPES = ['uint256', 'address', 'uint256', 'address', 'string', 'string', 'string']
 TRADE_TYPES = ['uint256', 'address', 'address', 'uint256', 'uint256', 'uint256', 'uint256']
 SWAP_TYPES = ['(address,address,uint256,uint256,bytes)']

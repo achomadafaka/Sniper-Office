@@ -24,14 +24,6 @@ DIST_INFO='claude_agent_sdk-'+SDK_VERSION+'.dist-info'
 CLI_REL='claude_agent_sdk/_bundled/claude'
 
 
-def runtime_pins(release):
-    return dict(root=str(Path(release)/VENDOR_REL),version=SDK_VERSION,wheel_sha256=WHEEL_SHA256,cli_sha256=CLI_SHA256)
-
-
-def artifact_manifest():
-    return dict(wheel_file=WHEEL_FILE,version=SDK_VERSION,wheel_sha256=WHEEL_SHA256,cli_sha256=CLI_SHA256)
-
-
 @contextmanager
 def _regular(path,maximum):
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -56,12 +48,6 @@ def _wheel(path):
                         or stat.S_ISLNK(item.external_attr>>16)):raise ValueError('claude_sdk_wheel_path_invalid')
             if CLI_REL not in names or archive.getinfo(CLI_REL).file_size!=CLI_BYTES:raise ValueError('claude_cli_hash_mismatch')
             yield archive
-
-
-def wheel_refusal(path):
-    try:
-        with _wheel(path):return None
-    except (OSError,ValueError,zipfile.BadZipFile):return 'claude_sdk_wheel_invalid'
 
 
 def verify_vendor(root=None):
@@ -112,13 +98,6 @@ def install_wheel(wheel,root):
         if reason:raise ValueError(reason)
         if os.path.lexists(root):raise ValueError('claude_sdk_vendor_already_exists')
         os.rename(stage,root)
-
-
-def remove_vendor(root):
-    if not os.path.lexists(root):return
-    reason=verify_vendor(root)
-    if reason:raise ValueError(reason)
-    shutil.rmtree(root)
 
 
 def bundled_cli():return VENDOR_ROOT/CLI_REL

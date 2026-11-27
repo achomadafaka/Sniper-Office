@@ -18,10 +18,10 @@ def test_direct_and_broadcast_notes_track_each_active_recipient(dbs):
             ('retired', 'epoch', 'retired', 1, 1, 1, NOW),
         ])
     ledger.execute("INSERT INTO bk_operator_chat(at,sender,text) VALUES(?,'operator','legacy')", (NOW,))
-    assert api.operator_say(ledger, office_path, 'retired', 'skip', NOW)['reason'] == 'role_unknown'
-    assert api.operator_say(ledger, office_path, 'coach', '  ', NOW)['reason'] == 'text_required'
-    directed = api.operator_say(ledger, office_path, 'coach', 'Review this', NOW)['note_id']
-    broadcast = api.operator_say(ledger, office_path, 'all', 'Read this', NOW)['note_id']
+    assert api.operator_notes.queue(ledger, office_path, 'retired', 'skip', NOW)['reason'] == 'role_unknown'
+    assert api.operator_notes.queue(ledger, office_path, 'coach', '  ', NOW)['reason'] == 'text_required'
+    directed = api.operator_notes.queue(ledger, office_path, 'coach', 'Review this', NOW)['note_id']
+    broadcast = api.operator_notes.queue(ledger, office_path, 'all', 'Read this', NOW)['note_id']
     pending = lambda actor, epoch='epoch', generation=1: operator_notes.pending(ledger, actor, epoch, generation)
     assert [r['id'] for r in pending('coach')] == [directed, broadcast]
     assert [r['id'] for r in pending('desk')] == [broadcast]
@@ -41,7 +41,7 @@ def test_receipt_source_follows_current_incarnation_and_acknowledges_that_batch(
     with sqlite3.connect(path) as office:
         seat_events.ensure_schema(office)
         office.execute("INSERT INTO office_v2_roster VALUES('desk','epoch','newsdesk',1,2,0,?)", (NOW,))
-    note = api.operator_say(ledger, path, '', 'Before the wake', NOW)['note_id']
+    note = api.operator_notes.queue(ledger, path, '', 'Before the wake', NOW)['note_id']
     with sqlite3.connect(path) as office:
         seat = SimpleNamespace(actor='desk', office=office, clock=lambda: NOW + 5, state=dict(incarnation=1),
                                cfg=dict(epoch='epoch', generation=1, markets_ledger_db=folder / 'ledger.db'))
@@ -49,7 +49,7 @@ def test_receipt_source_follows_current_incarnation_and_acknowledges_that_batch(
         seat.state['incarnation'] = 2
         batch, acknowledge = operator_notes.for_wake(seat)
         assert [entry['text'] for entry in batch] == ['Before the wake']
-        later = api.operator_say(ledger, path, 'newsdesk', 'After the wake started', NOW + 1)['note_id']
+        later = api.operator_notes.queue(ledger, path, 'newsdesk', 'After the wake started', NOW + 1)['note_id']
         acknowledge()
         assert [r['id'] for r in operator_notes.pending(ledger, 'desk', 'epoch', 1)] == [later]
         assert [r['delivery'] for r in operator_notes.recent(ledger) if r['id'] == note] == ['delivered']
@@ -63,9 +63,9 @@ def test_all_hands_reads_only_current_recipient_broadcasts_without_acknowledging
         seat_events.ensure_schema(office)
         office.execute("INSERT INTO office_v2_roster VALUES('desk','epoch','omo',1,2,0,?)", (NOW,))
     ledger.execute("INSERT INTO bk_operator_chat(at,sender,text) VALUES(?,'operator','legacy')", (NOW,))
-    first = api.operator_say(ledger, office_path, 'all', 'First', NOW)['note_id']
-    latest = api.operator_say(ledger, office_path, 'all', 'Latest', NOW)['note_id']
-    api.operator_say(ledger, office_path, 'omo', 'Direct', NOW)
+    first = api.operator_notes.queue(ledger, office_path, 'all', 'First', NOW)['note_id']
+    latest = api.operator_notes.queue(ledger, office_path, 'all', 'Latest', NOW)['note_id']
+    api.operator_notes.queue(ledger, office_path, 'omo', 'Direct', NOW)
     saved = []
     tools = SimpleNamespace(actor='desk', epoch='epoch', generation=1, incarnation=2,
                             db_path=office_path, cfg=dict(markets_ledger_db=folder / 'ledger.db'),

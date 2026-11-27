@@ -8,7 +8,7 @@ import time
 
 from ..services import common
 from ..services.creator import _proofs
-from . import chains as CH, cluster_watch as CW, feed, market, network_feed
+from . import chains as CH, cluster_watch as CW, feed, market, network_feed, seals
 from .feed import Feed
 
 SOURCES = frozenset({'omo_screen', 'j7'})
@@ -27,7 +27,7 @@ class TicketWriter:
         path = self.cfg.get('j7_db')
         if not path or not isinstance(signal_id, str) or not 1 <= len(signal_id) <= 256:
             return None
-        with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as conn:
+        with closing(seals.readonly(path)) as conn:
             row = conn.execute("""SELECT s.token,t.inputs_json FROM j7_signals s JOIN desk_tickets t ON t.ticket_id=s.ticket_id
                                   WHERE s.signal_id=? AND s.chain=? AND s.side='buy' AND s.recv_at<=? AND s.watch_until>=?
                                     AND t.stage='hard_filter' AND t.verdict='PASS'""",

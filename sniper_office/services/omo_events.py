@@ -37,10 +37,6 @@ class Queue:
         self.conn.execute('INSERT OR IGNORE INTO omo_events VALUES(?,?,?,?,?)',
                           (kind, key, now, json.dumps(payload), status))
 
-    def record(self, kind, key, payload, now):
-        with self.conn:
-            self._insert(kind, key, payload, now, 'pending')
-
     def due(self, now, heartbeat):
         rows = self.conn.execute('''SELECT kind,event_key,seen_at,payload FROM omo_events
                                   WHERE status='pending' ORDER BY seen_at,rowid LIMIT ?''', (EVENT_BATCH,)).fetchall()

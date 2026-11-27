@@ -6,6 +6,7 @@ import sqlite3
 
 from ..desk import chains as CH
 from ..markets import common as C
+from .omo_misses import _finite_positive as _positive
 
 RETENTION = 90 * 86400
 KEEP = 5
@@ -85,10 +86,6 @@ def sync(conn, now):
             last = cycle_id
         conn.execute('DELETE FROM omo_dossier_cursor')
         conn.execute('INSERT INTO omo_dossier_cursor VALUES(?)', (last,))
-
-
-def _positive(value):
-    return type(value) in (int, float) and math.isfinite(value) and value > 0
 
 
 def _later(entry, current, pool, now):

@@ -11,15 +11,7 @@ MAX_CANDLES = 300
 
 def candles(rows, tf):
     """OHLC buckets aligned to tf from (t, price) samples: [{t, o, h, l, c, n}], oldest first; the newest MAX_CANDLES."""
-    out = {}
-    for t, p in rows:
-        k = int(t // tf * tf)
-        b = out.get(k)
-        if b is None:
-            out[k] = dict(t=k, o=p, h=p, l=p, c=p, n=1)
-        else:
-            b.update(h=max(b['h'], p), l=min(b['l'], p), c=p, n=b['n'] + 1)
-    return [out[k] for k in sorted(out)][-MAX_CANDLES:]
+    return minute_candles(((t, p, p, p, p) for t, p in rows), tf)
 
 
 def minute_candles(rows, tf):
@@ -72,7 +64,6 @@ def lane(feed, led, pos_id, *, now, points=300, pol=None, tf=300, before_s=None)
         return dict(state='unknown', reason='lane_has_no_price_series')
     raw = [(t, p) for t, p in raw if p]
     if pos['lane'] == 'perps':
-        venue, _, coin = pos['instrument'].partition(':')
         hist = feed.execute('SELECT fetched_at,COALESCE(mid,mark) FROM mk_perp_ticks WHERE venue=? AND coin=? AND fetched_at>=? AND fetched_at<=? ORDER BY fetched_at LIMIT ?',
                             (venue, coin, start, until, MAX_SOURCE_ROWS)).fetchall()
         bars, bar_source = candles([(t, p) for t, p in hist if p], tf), 'mk_perp_ticks (about every 30 s)'

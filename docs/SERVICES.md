@@ -19,8 +19,6 @@ A tool whose config key is missing or whose file cannot be read answers `{"state
 | `services.scalp` | `office-scalp` | `scalp.example.json` + `book_policy_scalp.example.json` | `scalp_db` (cursor, one receipt per PASS ticket read); paper orders on book `scalp-1` through `paper_order` as roster role `scalp` | none. Rules-only, no model. Ships `enabled:false`; TP/SL/hold in the book policy are placeholders until measured |
 | (none, on demand) | | | `wallet_db` | `wallet_analyze`, `wallet_findings` |
 
-`services.list_claims` is a library (pure parser of provider list claims); nothing runs it.
-
 ## Host watchdog
 
 Replaces the source's host monitor, resource watchdog and supervisor wake timer. Each second it reads CPU and IO pressure, MemAvailable, the age of the heartbeat files in `heartbeat_files` and, if `office_cgroup` is set, the cgroup caps, and writes the guard file `host_guard.external_guard()` expects. A pressure or heartbeat pause lifts after `resume_after_s` (900) of continuous health; a pause for caps or lost telemetry stays until the operator restarts it with `--initialize`. `kill_file` (an `office.slice/cgroup.kill`) is off by default; set it to have a new pause kill the slice, as the source did. Point the supervisor's `--guard` and the launcher at `guard_file`. Not ported: the funded-runner heartbeat check (the source's reason for the pause), the pinned pilot manifest hash, and the wake timer (the supervisor already pauses on an unready guard and resumes by itself).

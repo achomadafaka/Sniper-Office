@@ -11,7 +11,6 @@ Verdict, ported from the source project's hard filter (hf2 + intake bounds): a k
 mcap) or an unknown required-collected check (chart, holders) => SKIP; otherwise PASS. Unknown soft checks (lp, dump_group) never refuse; a kill from any of them does. Once the cluster check has run, a top funder over top_funder_kill_pct (25) is a kill (an unresolved cluster too, only with cluster_unresolved_kills, off by default); top10 kills at holders_top10_kill_pct (50). lp and cluster are ported in rugcheck.py (cluster runs last, only when every other check passes).
 Dropped, because they need the source project's private tape: dump_group, mayhem flag, 60 s chart prints, pumpswap pool-math sell probe (replaced by a public route quote round trip)."""
 import argparse
-from contextlib import closing
 import fcntl
 import hashlib
 import json
@@ -26,13 +25,13 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
+from ..markets.common import _NoRedirect
 from . import chains as CH
 from . import omo as OMO
 from . import rugcheck as RC
-from .rugcheck import check
+from .rugcheck import WSOL, check
 
 log = logging.getLogger('desk.feed')
-WSOL = 'So11111111111111111111111111111111111111112'
 TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
 B58 = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')
 HOSTS = {'api.dexscreener.com': 'dexscreener', 'api.geckoterminal.com': 'geckoterminal',
@@ -64,11 +63,6 @@ def num(v):
 
 
 # ---- http ---------------------------------------------------------------------------------------------------------------------------------------------------------------
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):
-        return None
-
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
 

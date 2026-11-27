@@ -67,15 +67,6 @@ def resolve(url):
         raise Denied("url_denied") from None
 
 
-def allowed(url):
-    """Preflight only; callers must resolve again at the actual connection boundary."""
-    try:
-        resolve(url)
-        return True
-    except (Denied, OSError):
-        return False
-
-
 def connect(target, deadline):
     """Dial the validated numeric sockaddr directly; TLS verifies the original hostname."""
     remaining = deadline - time.monotonic()

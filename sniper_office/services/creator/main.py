@@ -21,15 +21,7 @@ from .collect import run_collection
 from .flow import _header
 from .rpc import ResearchRpc
 from .venue_watch import READ_METHODS as VENUE_READ, _read_json, run_venue_watch
-from .watch import MAX_BYTES, READ_METHODS
-
-
-def _read(path):
-    with Path(path).open('rb') as handle:
-        raw = handle.read(MAX_BYTES + 1)
-    if len(raw) > MAX_BYTES:
-        raise ValueError('input_too_large')
-    return json.loads(raw)
+from .watch import READ_METHODS
 
 
 def _endpoint(cfg):
@@ -69,11 +61,11 @@ def run(cfg, mode, *, rpc_factory=ResearchRpc):
             common.write_atomic(cfg['anchor'], dict(version='creator-next20-start-anchor-v1', head=hex(head), header=header))
             print(json.dumps(dict(status='anchor_written', head=head)))
             return 0
-        saved = _read(cfg['anchor'])
+        saved = _read_json(cfg['anchor'])
         anchor = saved.get('header', saved)
         _header(anchor)
         if mode == 'collect':
-            seed = _read(cfg['seed'])
+            seed = _read_json(cfg['seed'])
             boot = Path('/proc/sys/kernel/random/boot_id')
             session = boot.read_text().strip() if boot.is_file() else str(uuid.uuid4())
             rpc = rpc_factory(url, allowed=READ_METHODS, limit=1_000_000_000)

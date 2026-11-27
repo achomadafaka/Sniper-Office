@@ -26,6 +26,7 @@ FOMO = dict(solana='solana', bsc='bnb', base='base', ethereum='ethereum', monad=
             robinhood='robinhood', arc='arc', elysium='elysium')
 CHAIN = re.compile(r'[a-z0-9][a-z0-9_-]{1,31}\Z')
 ADDRESS = re.compile(r'(?:0x[0-9a-fA-F]{40}|[A-Za-z0-9]{20,70})\Z')
+EVM_ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}\Z')
 MOVE_TYPE = re.compile(r'(0x[0-9a-fA-F]{1,64})(::[A-Za-z_][A-Za-z0-9_]{0,63}::[A-Za-z_][A-Za-z0-9_]{0,63})\Z')
 DEFAULT_MIN_USD = 200.   # the source project's absolute source-buy floor (MEMECOIN_REAL_MIN_SOURCE_BUY_USD, $200), the same on every chain
 

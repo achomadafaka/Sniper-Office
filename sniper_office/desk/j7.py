@@ -32,7 +32,10 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
+from ..markets.common import _NoRedirect
 from . import chains as CH, feed as F, ws as WS
+from .market import _ts as _iso
+from .ticks import norm as CH_norm
 
 log = logging.getLogger('desk.j7')
 HOST, PATH, REFRESH_URL = 'https://nj.j7tracker.io', '/wallets/socket.io/', 'https://core.j7tracker.io/api/auth/refresh'
@@ -84,11 +87,6 @@ def claims(token):
 def token_exp(token):
     exp = (claims(token) or {}).get('exp')
     return float(exp) if isinstance(exp, (int, float)) and math.isfinite(exp) and exp > 0 else None
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):
-        return None
 
 
 def _post_refresh(access, refresh):
@@ -152,16 +150,7 @@ def refresh_token(env_path, key='J7_TOKEN', now=None, force=False, post=_post_re
 
 # ---- events -> signals --------------------------------------------------------------------------------------------------------------------------------------------------
 
-def _num(v):
-    f = F.num(v)
-    return f
-
-
-def _iso(text):
-    try:
-        return datetime.fromisoformat(str(text).replace('Z', '+00:00')).timestamp()
-    except ValueError:
-        return None
+_num = F.num
 
 
 def normalize(name, evt, recv_at):
@@ -200,10 +189,6 @@ def normalize(name, evt, recv_at):
     if side == 'thesis':
         sig.update(usd=None, holding_usd=_num(d.get('holdingUsd')), pnl_usd=_num(d.get('pnlUsd')), pnl_pct=_num(d.get('pnlPercent')), text=str(d.get('thesis') or '')[:2000])
     return sig, None
-
-
-def CH_norm(a):
-    return a.lower() if isinstance(a, str) and a[:2].lower() == '0x' else a
 
 
 class Roster:

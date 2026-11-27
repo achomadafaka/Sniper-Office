@@ -19,9 +19,9 @@ import math
 from pathlib import Path
 import sqlite3
 import time
-from datetime import datetime, timezone
 
 from . import chains as CH, feed as F, onchain as OC
+from .seals import readonly as ro
 
 log = logging.getLogger('desk.ticks')
 HOST = 'api.dexscreener.com'
@@ -54,10 +54,6 @@ def open_db(path):
         if col not in have:
             conn.execute('ALTER TABLE ticks ADD COLUMN %s %s' % (col, typ))
     return conn
-
-
-def ro(path):
-    return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
 
 
 def latest(conn, chain, token, now, max_age):

@@ -2,14 +2,12 @@
 A project adds wake reasons, tools and notifications through sniper_office.plugins."""
 from contextlib import contextmanager
 import hashlib
-from math import ceil
 import fcntl
 import json
 import logging
 import os
 from pathlib import Path
 import re
-import shutil
 import sqlite3
 import subprocess
 import threading
@@ -36,8 +34,6 @@ ROTATE_BACKOFF_S=3600
 FAILURE_BACKOFF_MAX_S=3600
 CALIBRATION_MIN=10
 CALIBRATION_MAX=20
-PROOF_MAX_WINDOW_S=31*86400
-PROOF_MIN_HOUR_SHARE=.75   # 18 of 24; a shorter interval scales
 CALIBRATION_TYPES=frozenset({'mail','standup','sleep_until'})   # wake types a calibration must have seen
 
 
@@ -156,42 +152,6 @@ def calibrated_cap(conn,*,actor_id,epoch_id,generation,wake_types,pinned_sdk,sin
     proof=scope_proof(rows)
     if proof is None:return None
     return dict(per_wake_max=1.5*max(r['used'] for r in rows),inputs=[r['wake_id'] for r in rows],scope_proof=proof)
-
-
-def proof_report(conn,*,actor_id,epoch_id,generation,window_start=None,window_end=None,window_closed=False):
-    """A wake belongs to [start, end) by its ended_at. The 2% rate and hour coverage read that cohort only, so wakes
-    outside it can neither dilute nor cause a rate failure. Unknown and over-ceiling are absolute: any one, anywhere in the epoch, fails."""
-    closed=window_closed is True
-    if (type(window_start) not in (int,float) or type(window_end) not in (int,float) or not 0<=window_start<=1e11 or not 0<=window_end<=1e11   # also refuses NaN, infinities and huge ints
-            or window_end<=window_start or window_end-window_start>PROOF_MAX_WINDOW_S):
-        return dict(state='unknown',fail=True,complete=False,reason='window_bounds_unknown')
-    rows=_rows(conn,actor_id,epoch_id,generation)
-    if rows is None:return dict(state='unknown',fail=True,complete=False,reason='wake_rows_unreadable_or_capped')
-    everything=rows
-    rows=[r for r in rows if not r.get('calibration')]
-    cohort=[r for r in rows if window_start<=r['ended_at']<window_end]
-    outside=[r for r in rows if not window_start<=r['ended_at']<window_end]
-    known=[r for r in cohort if r.get('state')=='known']
-    breaches=sum(bool(r.get('over_cap')) for r in known)
-    breach_rate=breaches/len(known) if known else None
-    breach_fail=breach_rate is not None and breach_rate>.02
-    # Absolute counts include calibration: the ceiling and the unknown park are the only guards there.
-    unknown=sum(r.get('state')!='known' for r in everything)
-    over_ceiling=sum(bool(r.get('over_ceiling')) for r in everything)
-    calibration=[r for r in everything if r.get('calibration')]
-    hours=max(1,ceil((window_end-window_start)/3600))
-    buckets=[0]*hours
-    for r in cohort:buckets[int((r['ended_at']-window_start)//3600)]+=1
-    occupied=sum(n>0 for n in buckets)
-    complete=closed and len(cohort)>=hours and occupied>=PROOF_MIN_HOUR_SHARE*hours
-    return dict(state='known',window_start=window_start,window_end=window_end,cohort_wakes=len(cohort),known=len(known),breaches=breaches,
-                breach_rate=breach_rate,breach_fail=breach_fail,complete=complete,reason=None if complete else 'incomplete_window',
-                hour_buckets=buckets,hours_occupied=occupied,unknown=unknown,over_ceiling=over_ceiling,calibration_wakes=len(calibration),
-                calibration_unknown=sum(r.get('state')!='known' for r in calibration),calibration_over_ceiling=sum(bool(r.get('over_ceiling')) for r in calibration),
-                calibration_result_id_none=sum(r.get('result_id') is None for r in calibration),
-                outside_wakes=len(outside),outside_breaches=[r.get('wake_id') for r in outside if r.get('over_cap')],outside_unknown=sum(r.get('state')!='known' for r in outside),
-                fail=breach_fail or unknown>0 or over_ceiling>0 or not complete,
-                result_id_none=sum(r.get('result_id') is None for r in everything))
 
 
 @contextmanager
@@ -516,7 +476,6 @@ class Seat:
             self._save_operator_read()
             tools.operator_mail=True
         tools.operator_prior=bool(self.state.get('operator_influence'));tools.on_operator_read=self._save_operator_read
-        codex=self.cfg.get('family')=='codex'
         tools.start()
         request=dict(model=self.cfg['model'],system=K.system_prompt(self.cfg),session_id=self.state.get('session_id'),
                      prompt=extra or self._prompt(wake_type,note,new_session),deadline_s=self.cfg['wake_deadline_s'],max_turns=self.cfg['max_turns'],effort=self.cfg.get('effort','medium'))
@@ -677,34 +636,19 @@ class Seat:
         self._event('lifecycle','session_reset',state='known' if note else 'unknown',refs=dict(note_found=bool(note)))
         return note
 
-    def _busy(self):
-        """Never rotate over work a plug-in says is in flight. Unknown reads as busy: the rotation waits, nothing is lost."""
-        for check in self.plugins.busy_checks:
-            try:
-                if check(self):return True
-            except Exception:return True
-        return False
-
     def rotate(self):
         """A new session once the old one has had rotate_after_wakes wakes or (safety net) a wake's cache read passes the size knob, between wakes only. The seat writes its note first; with no fresh note the old session stays, and the next large wake asks again. Mail, notebook and label state live outside the session and are untouched."""
         self.state['rotate_due']=False
-        note=None
-        if self.state.pop('rotate_note_ready',None):
-            fresh=True;note=self._read_note()
-        else:
-            before=self._read_note()
-            doc=self.wake('swap',extra='Host: your session is due to be replaced, so a fresh one starts next wake. Write your handover to /opt/workspace/HANDOVER.md using the shell tool now, then call sleep. It must let a fresh session continue your work.')
+        before=self._read_note()
+        doc=self.wake('swap',extra='Host: your session is due to be replaced, so a fresh one starts next wake. Write your handover to /opt/workspace/HANDOVER.md using the shell tool now, then call sleep. It must let a fresh session continue your work.')
+        note=self._read_note()
+        if (size:=self._note_bytes()) is not None and size>HANDOVER_BYTES:
+            doc=self.wake('swap',extra='Host: refused: your handover is %d bytes and the cap is %d, so the end would be lost. Shorten /opt/workspace/HANDOVER.md to fit, then call sleep.'%(size,HANDOVER_BYTES))
             note=self._read_note()
-            if (size:=self._note_bytes()) is not None and size>HANDOVER_BYTES:
-                doc=self.wake('swap',extra='Host: refused: your handover is %d bytes and the cap is %d, so the end would be lost. Shorten /opt/workspace/HANDOVER.md to fit, then call sleep.'%(size,HANDOVER_BYTES))
-                note=self._read_note()
-                if (self._note_bytes() or 0)>HANDOVER_BYTES:note=None   # still too long: the old session stays, and the next large wake asks again
-            # Only a clean wake may end a session: a failed or cut-off one can leave a partial note, and the old session is the better copy.
-            clean=(doc is None or doc.get('outcome')=='ok') and not self.state.get('failures') and not self.state.get('cleanup_unknown')
-            fresh=bool(note) and note!=before and clean
-            if fresh and self._busy():   # work may have started during the swap wake: the note stands, the bump waits
-                self.state.update(rotate_note_ready=True,rotate_due=True);self._save()
-                return 'waiting_busy'
+            if (self._note_bytes() or 0)>HANDOVER_BYTES:note=None   # still too long: the old session stays, and the next large wake asks again
+        # Only a clean wake may end a session: a failed or cut-off one can leave a partial note, and the old session is the better copy.
+        clean=(doc is None or doc.get('outcome')=='ok') and not self.state.get('failures') and not self.state.get('cleanup_unknown')
+        fresh=bool(note) and note!=before and clean
         self._event('lifecycle','swap',state='known' if fresh else 'unknown',refs=dict(note_found=fresh,rotation=True))
         if not fresh:
             asks=self.state.get('swap_asks_without_note',0)+1
@@ -757,7 +701,7 @@ class Seat:
             return self._park(reason)
         if self.state.get('parked_reason'):   # say so when the park clears, even with no wake due: state means now
             was=self.state['parked_reason'];self.state['parked_reason']=None;self._save();self._event('lifecycle','unparked',refs=dict(was=was,sleep_until=self.state.get('sleep_until')))
-        if self.state.get('rotate_due') and self.clock()>=self.state.get('not_before',0) and not self._busy():
+        if self.state.get('rotate_due') and self.clock()>=self.state.get('not_before',0):
             with lifecycle(self.bridge,shared=True):return 'rotate:'+self.rotate()
         for hook in self.plugins.tick_hooks:
             try:hook(self)

@@ -2,8 +2,7 @@
 
 The CLI may rotate the refresh token while it runs. Each call therefore works on a private copy of auth.json, and the copy is written
 back to the real file only when it is the same account with only the rotating fields changed. `W` in codex_json_locked is the object
-that supplies isolation(tmp, codex, home), prepare_codex_home(tmp), sync_auth_back(copy) and minimal_env(home): this module itself
-works for the last three; isolation is the caller's, because what must be hidden depends on the host."""
+that supplies prepare_codex_home(tmp), sync_auth_back(copy) and minimal_env(home); the caller owns the jail the call runs in."""
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -12,7 +11,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -20,17 +18,6 @@ DEADLINE_S = 60.0
 ALLOWED_ITEMS = ("agent_message", "reasoning")          # any other JSON item type is a tool event
 _ROTATING_TOKENS = ("id_token", "access_token", "refresh_token")
 _INITIAL_SHA = {}          # copy path -> sha256 of the real auth.json when the copy was made
-
-
-def _page(text, page=None):
-    """A page failure never breaks the call. With no pager the text goes to stderr."""
-    try:
-        if page is not None:
-            page(text)
-            return
-    except Exception:
-        pass
-    print("[codex-cli] " + text, file=sys.stderr)
 
 
 def minimal_env(codex_home=None):
@@ -48,25 +35,17 @@ class CodexBusy(Exception):
 
 
 @contextmanager
-def codex_slot(timeout_s=120.0, path=None, poll_s=0.5):
+def codex_slot(path):
     """ONE CLI call at a time across every caller that shares the login (one account, one auth file): an exclusive flock held for the duration
-    of a single call. A second caller WAITS (polling) up to `timeout_s`, then raises CodexBusy. `path` is required: the lock file every caller agrees on."""
-    if path is None:
-        raise ValueError("codex_lock_path_required")
+    of a single call. A second caller gets CodexBusy at once. `path` is the lock file every caller agrees on."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(path, "w")
-    waited = 0.0
     try:
-        while True:
-            try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if waited >= timeout_s:
-                    raise CodexBusy()
-                time.sleep(poll_s)
-                waited += poll_s
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise CodexBusy()
         yield
     finally:
         fh.close()                                             # closing the descriptor releases the flock
@@ -128,11 +107,11 @@ def auth_writeback_refusal(old, new):
     return None
 
 
-def sync_auth_back(copy, real_home=None, page=None):
+def sync_auth_back(copy, real_home=None):
     """codex may rotate the refresh token inside the copy; a rotated token that is lost would log the real
     ~/.codex out. Returns 'unchanged', 'written', 'skipped:real_rotated_meanwhile' (the real file changed while the jail ran: keep it) or 'rejected:<why>'. A write needs the SAME account and
     only rotating fields changed (auth_writeback_refusal); the previous file is kept as auth.json.pre-checker
-    (0600) before an atomic rename. A mismatch leaves the real login alone and pages a defect."""
+    (0600) before an atomic rename. A mismatch leaves the real login alone."""
     real = Path(real_home or Path.home() / ".codex") / "auth.json"
     initial = _INITIAL_SHA.get(str(copy))
     try:
@@ -152,7 +131,6 @@ def sync_auth_back(copy, real_home=None, page=None):
     except ValueError:
         why = "not_json"
     if why is not None:
-        _page("codex auth write-back REFUSED (%s); real login untouched" % why, page)
         return "rejected:" + why
     try:
         backup = real.with_name("auth.json.pre-checker")
@@ -176,13 +154,12 @@ def sync_auth_back(copy, real_home=None, page=None):
         return "rejected:write_failed"
 
 
-def codex_json_locked(W, prompt, *, timeout_s=DEADLINE_S, page=None, schema_obj=None,
+def codex_json_locked(W, prompt, *, timeout_s=DEADLINE_S, schema_obj=None,
                        model=None, effort=None, started=None, codex_path=None):
     """One isolated, bounded CLI process group. No tool event can become an accepted answer.
 
     Stream IDs and any model echo are observed evidence; a requested model is never an echo.
     """
-    import os
     import selectors
     import signal
     started = time.monotonic() if started is None else started
@@ -203,7 +180,7 @@ def codex_json_locked(W, prompt, *, timeout_s=DEADLINE_S, page=None, schema_obj=
         home, auth = W.prepare_codex_home(tmp)
         if home is None:
             return None, "no_codex_login", wall(), meta
-        cmd = W.isolation(tmp, codex, home) + [codex, "exec", "--json", "--sandbox", "read-only", "--ephemeral",
+        cmd = [codex, "exec", "--json", "--sandbox", "read-only", "--ephemeral",
                "--ignore-rules", "--skip-git-repo-check", "-C", tmp, "-m", model,
                "--output-schema", str(schema), "-o", str(out)]
         if effort is not None:
@@ -294,8 +271,6 @@ def codex_json_locked(W, prompt, *, timeout_s=DEADLINE_S, page=None, schema_obj=
                     proc.stdout.close()
                 if tool is None:
                     meta["auth"] = W.sync_auth_back(auth)
-        if tool is not None:
-            _page("codex call: tool event %r; isolated call aborted" % tool, page)
         if error is None and proc.returncode != 0:
             error = "exit_%d" % proc.returncode
         if error is None and time.monotonic() - started >= timeout_s:
@@ -303,6 +278,3 @@ def codex_json_locked(W, prompt, *, timeout_s=DEADLINE_S, page=None, schema_obj=
         if error:
             return None, error, wall(), meta
         return (out.read_text() if out.exists() else None), None, wall(), meta
-
-
-_codex_json_locked = codex_json_locked   # older name

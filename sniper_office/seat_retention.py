@@ -91,8 +91,8 @@ def prune_notifications(office,*,now):
     return office.execute('DELETE FROM office_v2_notifications WHERE rowid IN (SELECT rowid FROM office_v2_notifications WHERE sent_at<? LIMIT ?)',(now-NOTIFICATION_DAYS*DAY,BATCH)).rowcount
 
 
-def run(cfg,office,quota,*,now,current=None,extra=()):
-    """Every writer the seat runtime has. extra: a plug-in's own rules, callables (cfg, office, now) -> one log line; a failing one is reported and the rest still run."""
+def run(cfg,office,quota,*,now,current=None):
+    """Every writer the seat runtime has."""
     lines=[]
     try:S.from_config(cfg).prune(now);lines.append('search_pruned=True')
     except (OSError,ValueError,S.sqlite3.Error):lines.append('search_pruned=False')
@@ -101,7 +101,4 @@ def run(cfg,office,quota,*,now,current=None,extra=()):
     lines.append('logs_deleted=%d'%prune_logs(cfg['proxy_log_dir'],now=now))
     lines.append('sessions_ok=%s'%prune_sessions(cfg['state_dir'],current=current))
     lines.append('quota_deleted=%s'%Q.prune(quota,now=now))
-    for rule in extra:
-        try:lines.append(str(rule(cfg,office,now))[:200])
-        except Exception as exc:lines.append('plugin_retention_failed=%s'%type(exc).__name__)
     return lines

@@ -8,11 +8,10 @@ import unicodedata
 import sys
 import time
 from pathlib import Path
-import stat
 from types import SimpleNamespace
 
-from sniper_office import codex_cli as transport
 from sniper_office import codex_cli as checker
+from sniper_office.launcher_client import read_regular
 from sniper_office import model_diagnostics as diagnostics,claude_compat
 
 MAX_BYTES = 1_048_576
@@ -66,14 +65,13 @@ def codex(doc):
             pinned=config.read_text()==payload and config.stat().st_mode & 0o222==0
         return home,copy
     direct = SimpleNamespace(
-        isolation=lambda *a: [],
         prepare_codex_home=prepare,
-        sync_auth_back=lambda copy: checker.sync_auth_back(copy, real_home=auth_home, page=lambda _: None),
+        sync_auth_back=lambda copy: checker.sync_auth_back(copy, real_home=auth_home),
         minimal_env=checker.minimal_env)
     prompt = doc['system'] + '\n\nReturn only a JSON object matching the supplied schema. Do not use tools.\n' + doc['user']
-    text, error, _, meta = transport._codex_json_locked(
+    text, error, _, meta = checker.codex_json_locked(
         direct, prompt, timeout_s=doc['deadline_s'], schema_obj=doc['schema'], model=doc['model'],
-        effort='low', codex_path='/opt/codex/codex', page=lambda _: None)
+        effort='low', codex_path='/opt/codex/codex')
     return dict(text=text, call_error=error, usage=meta.get('usage'), model_echo=meta.get('model_echo'),
                 served_model_basis='requested_pinned' if pinned and error is None and meta.get('model_echo') is None else 'unknown',
                 session_id=meta.get('session_id'), result_id=meta.get('result_id'), billing_basis='subscription_flat',
@@ -210,17 +208,11 @@ def main(argv=None):
         return 2
     if sandbox_refusal(Path('/proc/self/status').read_text()) is not None:
         return 2
-    fd = os.open(args.request, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return 2
-        with os.fdopen(fd, 'rb', closefd=False) as source:
-            raw = source.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
-            return 2
-        doc = json.loads(raw)
-    finally:
-        os.close(fd)
+        raw = read_regular(args.request)   # regular file, no symlink, at most MAX_BYTES
+    except ValueError:
+        return 2
+    doc = json.loads(raw)
     result = execute(args.adapter, doc)
     encoded = json.dumps(result, allow_nan=False).encode()
     if len(encoded) > MAX_BYTES:

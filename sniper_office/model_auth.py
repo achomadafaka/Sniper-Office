@@ -1,10 +1,10 @@
 """Host-side subscription snapshots. Claude credentials are never written back."""
 from contextlib import contextmanager
 import json
-import math
 import os
 from pathlib import Path
 
+from sniper_office.host_guard import finite as _number
 from sniper_office.launcher_client import read_regular
 
 
@@ -12,10 +12,6 @@ class AuthRefused(ValueError):
     def __init__(self, reason):
         self.reason = reason
         super().__init__(reason)
-
-
-def _number(value):
-    return type(value) in (int, float) and math.isfinite(value)
 
 
 def _discard_child(child_root, rid, original):

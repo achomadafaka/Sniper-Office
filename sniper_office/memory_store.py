@@ -92,16 +92,12 @@ class OfficeMemory:
         _verified(self.conn, "memory_entries", seq, payload_json, prev_hash, row_hash)
         return _from_row(seq, payload_json, row_hash)
 
-    def entries(self, section=None, cut=None):
-        sql, args = "SELECT seq, payload_json, prev_hash, row_hash FROM memory_entries WHERE 1=1", []
+    def entries(self, cut=None):
+        sql, args = "SELECT seq, payload_json, prev_hash, row_hash FROM memory_entries", []
         if cut is not None:
-            sql += " AND known_at <= ?"
+            sql += " WHERE known_at <= ?"
             args.append(float(cut))
-        if section is not None:
-            sql += " AND namespace = ?"
-            args.append(section)
-        order = " ORDER BY known_at, seq" if section is None else " ORDER BY namespace, known_at, seq"          # matches the (known_at, seq) / (namespace, known_at, seq) indexes: a range SEARCH, never a table SCAN
-        return [self._row(r) for r in self.conn.execute(sql + order, args)]
+        return [self._row(r) for r in self.conn.execute(sql + " ORDER BY known_at, seq", args)]          # matches the (known_at, seq) index: a range SEARCH, never a table SCAN
 
     def get(self, ids):
         ids = list(dict.fromkeys(ids))
@@ -158,11 +154,3 @@ class OfficeMemory:
 def seal(mem, *, epoch_id, cut):
     """Seal and persist (idempotent for the same epoch/cut/membership). -> snapshot_id"""
     return mem.put_snapshot(M.seal_snapshot(mem, epoch_id=epoch_id, cut=cut))
-
-
-def retrieve_sealed(mem, query, *, snapshot_id, decision_cut, candidate, viewer_role, **kw):
-    """Retrieve from a persisted snapshot: the snapshot dict is loaded from the chain by its trusted id, never taken from the caller."""
-    snap = mem.get_snapshot(snapshot_id)
-    if snap is None:
-        raise M.Refused("unknown sealed snapshot %s" % snapshot_id)
-    return M.retrieve(mem, query, decision_cut=decision_cut, candidate=candidate, viewer_role=viewer_role, snapshot=snap, trusted_snapshot_id=snapshot_id, **kw)

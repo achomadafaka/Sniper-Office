@@ -7,12 +7,9 @@ from pathlib import Path
 import sqlite3
 
 from sniper_office.markets.position_series import TIMEFRAMES, candles, downsample
+from .seals import readonly as _ro
 
 MAX_SOURCE_ROWS = 50000
-
-
-def _ro(path):
-    return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
 
 
 def coin(ledgers, order_id, *, now, points=300, tf=300):

@@ -3,9 +3,8 @@
 Nothing here can arm a wallet. This is a separate file under data/office; the funded runner, the Wallet Map and trial arming never open it (tests/office/test_wallet_network.py fails if one does), and it feeds no sheet or gate.
 An edge is evidence, not control: an exchange can fund a wallet. proof_state is verified only when the proof names a stored chain fetch whose result contains both addresses; a seat's word stays claimed. Null observed_at means unknown.
 A missing edge is not "no link": coverage rows say looked_nothing or unknown.
-The operator removed default research admission/storage ceilings on 2026-11-01; usage is still accounted. Explicit finite limits remain supported."""
+The operator removed the research admission/storage ceilings on 2026-11-01; usage is still accounted."""
 import json
-import os
 import math
 import re
 import sqlite3
@@ -15,16 +14,10 @@ from .chain_data import CREDITS_ESTIMATE, MAX_ROWS, TRACE_TXS
 
 EDGE_TYPES = ('funded_by', 'created_mint', 'traded_with', 'co_buy_slot', 'slot_follower', 'follows', 'dumps_on', 'shared_funder', 'holds')
 SOURCES = ('host', 'seat', 'import')
-MAX_BYTES = math.inf
-MAX_ROWS_PER_DAY = math.inf
-CREDITS_PER_DAY = None
-CLAIMED_DAYS = OTHER_DAYS = math.inf
 MAX_HOPS = 2
 EXPAND_MAX_HOPS = 3    # chain_data.TRACE_HOPS; the credit reservation scales with it
 MAX_LIMIT = 500
-MAX_TEXT = 200
 ADDRESS = re.compile(r'^[1-9A-HJ-NP-Za-km-z]{32,44}$')
-PRUNE_EVERY_S = 3600.0
 READ_STEP = 1000
 READ_MAX_VM_OPS = 5_000_000   # a web poll cannot run away on a full store: past this the read is a typed unknown
 EXPAND_MAX_ROWS = max(2 * EXPAND_MAX_HOPS, MAX_ROWS + 1)    # a trace writes an edge and a coverage row per hop; holders write up to chain_data.MAX_ROWS edges, clamped below, and one coverage row
@@ -65,15 +58,14 @@ def _day(at):
 
 
 class WalletNetwork:
-    def __init__(self, path, *, chain_db=None, chain=None, clock=None, max_bytes=MAX_BYTES, busy_timeout=2):
+    def __init__(self, path, *, chain_db=None, chain=None, clock=None):
         import time
         self.path, self.chain_db, self.chain = Path(path), chain_db, chain
-        self.clock, self.max_bytes = clock or time.time, max_bytes
-        self.busy_timeout=busy_timeout
+        self.clock = clock or time.time
 
     def _conn(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(self.path, timeout=self.busy_timeout)
+        conn = sqlite3.connect(self.path, timeout=2)
         try:
             conn.row_factory = sqlite3.Row
             conn.execute('PRAGMA journal_mode=WAL')
@@ -82,18 +74,6 @@ class WalletNetwork:
         except BaseException:
             conn.close()
             raise
-
-    def _size(self):
-        return sum(os.path.getsize(p) for p in (self.path, Path(str(self.path) + '-wal')) if p.exists())
-
-    def _refusal(self, conn, now, *, rows=0):
-        if self._size() >= self.max_bytes:
-            return 'disk_cap'
-        if rows:
-            got = conn.execute('SELECT rows_added FROM daily WHERE day=?', (_day(now),)).fetchone()
-            if (got[0] if got else 0) + rows > MAX_ROWS_PER_DAY:
-                return 'daily_row_cap'
-        return None
 
     def _count(self, conn, now, rows=0, credits=0):
         conn.execute('INSERT INTO daily VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET rows_added=rows_added+excluded.rows_added,credits=credits+excluded.credits', (_day(now), rows, credits))
@@ -123,48 +103,6 @@ class WalletNetwork:
                            (network, src, dst, edge_type, source, actor, observed_at, known_at, proof_kind, proof_ref, proof_state, method, stale))
         return got.rowcount
 
-    def add_edge(self, *, src, dst, edge_type, actor, observed_at=None, fetch_id=None, note_ref=None):
-        """A seat's edge: labelled seat. Verified needs a matching stored fetch; anything else is claimed."""
-        ok_time = observed_at is None or (type(observed_at) in (int, float) and 0 < observed_at <= self.clock())
-        if not (isinstance(src, str) and ADDRESS.match(src) and isinstance(dst, str) and ADDRESS.match(dst)) or edge_type not in EDGE_TYPES or not ok_time or src == dst:
-            return dict(state='refused', reason='bad_arguments')
-        if note_ref is not None and (not isinstance(note_ref, str) or len(note_ref) > MAX_TEXT):
-            return dict(state='refused', reason='bad_arguments')
-        verified = self._fetch_proves(fetch_id, src, dst)
-        now = self.clock()
-        conn = self._conn()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            why = self._refusal(conn, now, rows=1)
-            if why:
-                return dict(state='refused', reason=why)
-            kind, ref = ('chain_fetch', fetch_id) if fetch_id else ('seat_note', note_ref)
-            with conn:
-                n = self._insert(conn, src=src, dst=dst, edge_type=edge_type, source='seat', actor=actor, observed_at=observed_at, known_at=now, proof_kind=kind, proof_ref=ref,
-                                 proof_state='verified' if verified else 'claimed' if ref else 'none', method='seat-v1')
-                self._count(conn, now, rows=n)
-            self._prune_due(conn, now)
-            return dict(state='added' if n else 'duplicate', proof_state='verified' if verified else 'claimed' if ref else 'none')
-        finally:
-            conn.close()
-
-    def add_wallet(self, *, address, label, actor):
-        if not (isinstance(address, str) and ADDRESS.match(address)) or not isinstance(label, str) or not label.strip() or len(label) > MAX_TEXT:
-            return dict(state='refused', reason='bad_arguments')
-        now = self.clock()
-        conn = self._conn()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            why = self._refusal(conn, now, rows=1)
-            if why:
-                return dict(state='refused', reason=why)
-            with conn:
-                n = conn.execute('INSERT OR IGNORE INTO labels VALUES(?,?,?,?,?,?)', ('solana', address, label, 'seat', actor, now)).rowcount
-                self._count(conn, now, rows=n)
-            return dict(state='added' if n else 'duplicate', source='seat')
-        finally:
-            conn.close()
-
     def _credits_since(self, start):
         conn = self.chain._conn()
         try:
@@ -184,12 +122,6 @@ class WalletNetwork:
         conn = self._conn()
         try:
             conn.execute('BEGIN IMMEDIATE')
-            got = conn.execute('SELECT credits FROM daily WHERE day=?', (_day(now),)).fetchone()
-            if CREDITS_PER_DAY is not None and (got[0] if got else 0) + hold_credits > CREDITS_PER_DAY:
-                return dict(state='refused', reason='credit_cap', credits_per_day=CREDITS_PER_DAY, credits_needed=hold_credits)
-            why = self._refusal(conn, now, rows=EXPAND_MAX_ROWS)
-            if why:
-                return dict(state='refused', reason=why)
             self._count(conn, now, rows=EXPAND_MAX_ROWS, credits=hold_credits)
             conn.commit()
         finally:
@@ -225,16 +157,13 @@ class WalletNetwork:
                 for address, check, state, reason in cover:
                     covered += conn.execute('INSERT OR IGNORE INTO coverage VALUES(?,?,?,?,?,?,?)', ('solana', address, check, state, reason, at, fetch_id)).rowcount
                 self._count(conn, now, rows=added + covered - EXPAND_MAX_ROWS, credits=spent - hold_credits)      # the reservation's own day, even across midnight
-            self._prune_due(conn, at)
         finally:
             conn.close()
         return dict(state=out.get('state', 'unknown'), reason=out.get('reason'), edges_added=added, fetch_id=fetch_id, credits_estimated=spent, source='host')
 
-    def read(self, *, seed=None, hops=1, limit=200, types=None, as_of=None, verified_only=False):
+    def read(self, *, seed=None, hops=1, limit=200, as_of=None, verified_only=False):
         """Around a seed, or with no seed the newest edges, seat and host before import. An overview is a bounded sample: truncated says more exist, and it says nothing about the coins not shown."""
         if not (seed is None or (isinstance(seed, str) and ADDRESS.match(seed))) or type(hops) is not int or not 1 <= hops <= MAX_HOPS or type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
-            return dict(state='refused', reason='bad_arguments')
-        if types is not None and (not isinstance(types, (list, tuple)) or any(t not in EDGE_TYPES for t in types)):
             return dict(state='refused', reason='bad_arguments')
         clock_now = self.clock()
         now = clock_now if as_of is None else as_of
@@ -257,8 +186,7 @@ class WalletNetwork:
         try:
             seen, frontier, edges, truncated = ({seed}, [seed], {}, False) if seed else (set(), [], {}, False)
             if seed is None:
-                marks = ','.join('?' * len(types)) if types else None
-                rows = conn.execute("SELECT * FROM edges WHERE network_id='solana' AND " + predicate + "%s ORDER BY source='import',edge_id DESC LIMIT ?" % (' AND type IN (%s)' % marks if types else ''), (*causal, *(types or ()), limit + 1)).fetchall()
+                rows = conn.execute("SELECT * FROM edges WHERE network_id='solana' AND " + predicate + " ORDER BY source='import',edge_id DESC LIMIT ?", (*causal, limit + 1)).fetchall()
                 truncated = len(rows) > limit
                 for r in rows[:limit]:
                     edges[r['edge_id']] = dict(r)
@@ -268,8 +196,6 @@ class WalletNetwork:
                 for address in frontier:
                     rows = conn.execute('SELECT * FROM edges WHERE network_id=? AND (src=? OR dst=?) AND ' + predicate + ' ORDER BY known_at DESC LIMIT ?', ('solana', address, address, *causal, limit + 1)).fetchall()
                     for r in rows:
-                        if types and r['type'] not in types:
-                            continue
                         if r['edge_id'] not in edges:
                             if len(edges) >= limit:
                                 truncated = True
@@ -292,15 +218,3 @@ class WalletNetwork:
             by.setdefault(r['address'], []).append(dict(label=r['label'], source=r['source'], known_at=r['known_at']))
         return dict(state='partial' if truncated else 'known', as_of=now, truncated=truncated, note='Evidence, not control. No edge is not no link; read coverage.',
                     nodes=[dict(address=a, labels=by.get(a, [])) for a in sorted(seen)], edges=list(edges.values()), coverage=[dict(r) for r in cover])
-
-    def _prune_due(self, conn, now):
-        got = conn.execute("SELECT value FROM meta WHERE key='pruned_at'").fetchone()
-        if got is None or now - got[0] >= PRUNE_EVERY_S:
-            self.prune(conn, now)
-
-    def prune(self, conn, now):
-        with conn:
-            conn.execute("DELETE FROM edges WHERE (proof_state!='verified' AND source='seat' AND known_at<?) OR known_at<?", (now - CLAIMED_DAYS * 86400, now - OTHER_DAYS * 86400))
-            conn.execute('DELETE FROM coverage WHERE at<?', (now - OTHER_DAYS * 86400,))
-            conn.execute("DELETE FROM labels WHERE source='seat' AND known_at<?", (now - CLAIMED_DAYS * 86400,))
-            conn.execute("INSERT INTO meta VALUES('pruned_at',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (now,))

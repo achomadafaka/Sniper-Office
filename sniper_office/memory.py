@@ -1,5 +1,5 @@
 """Memory core. Known-time retrieval, supersession as of the decision cut, and sealed snapshots. PURE over a small backend
-(`entries(section=None, cut=None)`, `get(ids)`, `add(row) -> entry_id`, `rank(query, pool)`); memory_store.py implements it over the store (memory_entries + FTS5), with entry_id = the row_hash.
+(`entries(cut=None)`, `get(ids)`, `add(row) -> entry_id`, `rank(query, pool)`); memory_store.py implements it over the store (memory_entries + FTS5), with entry_id = the row_hash.
 Rules: (1) known_at is stamped HERE from a trusted corrected clock at write time; an author-supplied known_at or an unknown/non-finite clock is REFUSED (no backdating).
 (2) retrieve filters FIRST (known_at <= decision cut, supersession as of the cut, entries sharing a source key with the candidate excluded, uncommitted pitches hidden from other viewers) and only then ranks and
 takes k, so a filtered top-k can never come back short while visible entries exist. (3) A sealed snapshot stores exact membership with content sha256 and the supersession history; retrieval from a snapshot reads only that

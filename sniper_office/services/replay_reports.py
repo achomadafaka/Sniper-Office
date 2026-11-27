@@ -11,7 +11,7 @@ from sniper_office.backtest.metrics import eligible, metrics, windows
 from sniper_office.markets import common as C
 from . import bar_book, replay_history as H
 from .replay_jail import Jail, ReplayFailed
-from .replay_workspace import REPORT_LIMIT, LocalWorkspace, source
+from .replay_workspace import REPORT_LIMIT, source
 
 REPORT_SCHEMA = """CREATE TABLE IF NOT EXISTS bk_backtests (
     id TEXT PRIMARY KEY, role TEXT NOT NULL, actor TEXT NOT NULL, epoch TEXT NOT NULL,
@@ -127,7 +127,7 @@ def one(db, bars, symbols, code, params, span, pol, deadline):
     return result
 
 
-def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io=None):
+def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io):
     identifier = "bt_" + uuid.uuid4().hex
     report_text = json.dumps(doc, allow_nan=False)
     if len(report_text) > REPORT_LIMIT:
@@ -137,7 +137,7 @@ def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io=None):
     )}
     digest["equity_curve"] = curve_points(doc)
     files = [(identifier + ".json", report_text), (identifier + ".svg", svg(doc))]
-    io = artifact_io or LocalWorkspace(workspace)
+    io = artifact_io
     created = io.write(files)
     try:
         ledger.execute(REPORT_SCHEMA)

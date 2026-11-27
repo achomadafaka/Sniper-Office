@@ -139,21 +139,6 @@ def parse_request(raw,host):
     return parts[0],parts[1],[(n,v) for n,v in headers if n not in HOP],int(length)
 
 
-def effective_hosts(paths,*,environ_texts=(),keep=frozenset()):
-    """Hostnames only, from every URL in the funded config. Credentials, paths and queries are dropped. A keyed subdomain is
-    itself a secret, so this set stays in memory: never logged, never published. `keep` is what the seat must still reach."""
-    texts=list(environ_texts)
-    for path in paths:
-        try:texts.append(open(path,errors='ignore').read())
-        except OSError as exc:raise ValueError('funded_config_unreadable') from exc
-    hosts=set()
-    for text in texts:
-        for match in re.finditer(r'\b(?:https?|wss?|grpcs?)://(?:[^\s/@"\']*@)?([A-Za-z0-9.-]+\.[A-Za-z]{2,})',text):
-            host=match.group(1).lower().rstrip('.')
-            if not on_list(host,keep):hosts.add(host)
-    return frozenset(hosts)
-
-
 def on_list(host,domains):
     host=host.lower().rstrip('.')
     return any(host==d or host.endswith('.'+d) for d in domains)
@@ -177,13 +162,11 @@ def parse_connect(head):
 class Proxy:
     """`allow` set means model-harness mode: only those domains. `deny` always applies first."""
 
-    ignore_empty_close = False
-    def __init__(self,path,*,peer_uid,deny,allow=None,ca=None,rate_per_min=120,log=None,clock=time.monotonic,search_broker=None,read_only_hosts=frozenset(),resolver=None):
+    def __init__(self,path,*,peer_uid,deny,allow=None,ca=None,rate_per_min=120,log=None,clock=time.monotonic,search_broker=None,read_only_hosts=frozenset()):
         if (ca is None)==(allow is None):raise ValueError('egress_mode')
         self.path,self.peer_uid,self.deny,self.allow,self.rate=path,peer_uid,deny,allow,rate_per_min
         self.log,self.clock,self.ca=log,clock,ca
         self.search_broker=search_broker
-        self.resolver=resolver
         self.read_only_hosts=read_only_hosts if ca is not None else frozenset()   # a tunnel cannot see the method
         self.hits=defaultdict(deque);self.lock=threading.Lock();self.slots=threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.sock=None
@@ -229,8 +212,6 @@ class Proxy:
             head=b''
             while b'\r\n\r\n' not in head:
                 part=client.recv(1024)
-                if not part and not head and self.ignore_empty_close:
-                    return
                 if not part or len(head)+len(part)>MAX_HEADER:raise netguard.Denied('request_denied')
                 head+=part
             host=parse_connect(head)
@@ -239,7 +220,7 @@ class Proxy:
             refusal=self.decide(host,count=self.ca is None)   # with TLS ended here, requests count, not tunnels
             if refusal:raise netguard.Denied(refusal)
             # Resolve once here and dial that address: no second lookup, so no rebinding. The seat does its own TLS.
-            target=replace((self.resolver or netguard.resolve)('https://%s/'%(('[%s]'%host) if ':' in host else host)),tls=False)
+            target=replace(netguard.resolve('https://%s/'%(('[%s]'%host) if ':' in host else host)),tls=False)
             client.sendall(b'HTTP/1.1 200 OK\r\n\r\n')
             if self.ca is not None:
                 client=self._terminate(client,host)
@@ -248,7 +229,6 @@ class Proxy:
             if client_hello_sni(client.recv(16384,socket.MSG_PEEK))!=host:raise netguard.Denied('denied_sni_mismatch')
             upstream=netguard.connect(target,time.monotonic()+10)
             upstream.settimeout(IDLE_S)
-            self._opened_tunnel()
             sent,received=self._pump(client,upstream)
             self._record(host,'ok',sent,received)
         except netguard.Denied as exc:
@@ -259,9 +239,6 @@ class Proxy:
             for s in (client,upstream):
                 if s is not None:s.close()
             self.slots.release()
-
-    def _opened_tunnel(self):
-        """Hook for subclasses that account for accepted upstream tunnels."""
 
     def _terminate(self,client,host):
         seen=[]

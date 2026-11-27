@@ -8,7 +8,6 @@ Lanes
 Unknown price, stale quote or closed market: no fill and no mark. An open position without a fresh price stays open and unpriced; it is never closed at an invented price.
 Not modelled (each makes a result optimistic): queue and landing delay, depth beyond the best level (an order larger than the level's size is refused), intrabar stop walks (rails fire on the tick that sees them and exit at that tick's price),
 stock borrow cost and halts, funding between ticks at a different rate, the venue's partial liquidation."""
-import hashlib
 import json
 import math
 import time
@@ -24,7 +23,6 @@ POLICY = dict(
     stock_max_leverage=5.0, stock_cost_bps=2.0, stock_quote_max_age_s=180.0, stock_no_new_s=1800.0, stock_flat_before_s=300.0, stock_sl_pct=(0.1, 10.0), stock_tp_pct=(0.1, 30.0),
     max_loss_on_margin_pct=50.0, stock_liq_loss_pct=90.0,
 )
-LANES = ('polymarket', 'perps', 'stocks')
 PLAN_FIELDS = ('thesis', 'disproof', 'exit_plan')
 
 
@@ -92,24 +90,20 @@ def event(led, book_id, pos_id, now, kind, detail):
     led.execute('INSERT INTO bk_events(book_id,pos_id,at,kind,detail_json) VALUES(?,?,?,?,?)', (book_id, pos_id, now, kind, json.dumps(detail, default=str)))
 
 
-def _latest(feed, sql, args):
-    return feed.execute(sql, args).fetchone()
-
-
 def quote(feed, lane, instrument, now, pol):
     """The newest usable price row for a position's instrument as a dict, or None. pm: bid/ask/sizes; perps: mid/mark/funding; stocks: price with session times."""
     if lane == 'polymarket':
-        r = _latest(feed, 'SELECT * FROM mk_pm_quotes WHERE token_id=? ORDER BY fetched_at DESC LIMIT 1', (instrument,))
+        r = feed.execute('SELECT * FROM mk_pm_quotes WHERE token_id=? ORDER BY fetched_at DESC LIMIT 1', (instrument,)).fetchone()
         if r and now - r['fetched_at'] <= pol['quote_max_age_s']:
             return dict(bid=r['bid'], ask=r['ask'], bid_size=r['bid_size'], ask_size=r['ask_size'], at=r['fetched_at'], source=r['source'])
     elif lane == 'perps':
         venue, _, coin = instrument.partition(':')
-        r = _latest(feed, 'SELECT * FROM mk_perp_ticks WHERE venue=? AND coin=? ORDER BY fetched_at DESC LIMIT 1', (venue, coin))
+        r = feed.execute('SELECT * FROM mk_perp_ticks WHERE venue=? AND coin=? ORDER BY fetched_at DESC LIMIT 1', (venue, coin)).fetchone()
         px = r and (r['mid'] or r['mark'])
         if r and px and now - r['fetched_at'] <= pol['quote_max_age_s']:
             return dict(price=px, mark=r['mark'], funding=r['funding'], funding_h=r['funding_h'] or 1.0, max_leverage=r['max_leverage'], at=r['fetched_at'], source=r['source'])
     elif lane == 'stocks':
-        r = _latest(feed, 'SELECT * FROM mk_stock_quotes WHERE symbol=? ORDER BY fetched_at DESC LIMIT 1', (instrument,))
+        r = feed.execute('SELECT * FROM mk_stock_quotes WHERE symbol=? ORDER BY fetched_at DESC LIMIT 1', (instrument,)).fetchone()
         if r and r['price'] and r['quote_ts'] and now - r['quote_ts'] <= pol['stock_quote_max_age_s'] and now - r['fetched_at'] <= pol['stock_quote_max_age_s']:
             return dict(price=r['price'], at=r['quote_ts'], fetched_at=r['fetched_at'], start=r['regular_start'], end=r['regular_end'], source=r['source'])
     return None
@@ -137,7 +131,7 @@ def _strategy(led, lane, args):
     if bad:
         raise Refused(bad, strategy=sid, available=sorted(S.options(lane)),
                       rule='name a strategy from this lane\'s strategies tool; to test an idea, register it first (hypothesis, entry_rule, exit_rule, kill_criterion, min_n) with the lane\'s strategy_register tool')
-    return sid, None
+    return sid
 
 
 def unreviewed(led, b, role):
@@ -147,7 +141,7 @@ def unreviewed(led, b, role):
         "(SELECT 1 FROM bk_lessons l WHERE l.pos_id=p.pos_id AND l.by_role=? AND IFNULL(l.cause,'')<>'' AND IFNULL(l.change,'')<>'') ORDER BY exit_at LIMIT 10", (b['book_id'], role or b['role']))]
 
 
-def _gate(led, b, pol, margin, lane):
+def _gate(led, b, pol, margin):
     if b['halted']:
         raise Refused('book_halted')
     if led.execute("SELECT COUNT(*) FROM bk_positions WHERE book_id=? AND status='open'", (b['book_id'],)).fetchone()[0] >= pol['max_open']:
@@ -171,7 +165,7 @@ def _insert(led, b, now, **p):
 # ---- orders ----------------------------------------------------------------------------------------------------------------
 
 def open_polymarket(led, feed, b, now, args, pol):
-    plan, (sid, sreason) = _plan(args), _strategy(led, 'polymarket', args)
+    plan, sid = _plan(args), _strategy(led, 'polymarket', args)
     m = feed.execute('SELECT * FROM mk_pm_markets WHERE condition_id=?', (args.get('condition_id'),)).fetchone()
     if not m:
         raise Refused('market_unknown')
@@ -198,15 +192,15 @@ def open_polymarket(led, feed, b, now, args, pol):
     if q['ask_size'] is not None and shares > q['ask_size']:
         raise Refused('insufficient_depth_at_best_ask', ask_size=q['ask_size'], shares=shares)
     cost = shares * ask
-    _gate(led, b, pol, cost + shares * fee1, 'polymarket')
+    _gate(led, b, pol, cost + shares * fee1)
     meta = dict(condition_id=m['condition_id'], outcome=side, question=m['question'], end_ts=m['end_ts'], fee_rate=m['fee_rate'], fee_exp=m['fee_exp'], fee_source=m['fee_source'])
     proof = dict(model='pm-ask-v1', ask=ask, bid=bid, ask_size=q['ask_size'], quote_at=q['at'], source=q['source'], filled_at=now)
     return _insert(led, b, now, instrument=token, label='%s %s' % (side, m['question'][:80]), side=side, qty=shares, entry_price=ask, leverage=1.0, margin=cost, notional=cost, liq_price=None, tp_price=tp, sl_price=sl,
-                   strategy_id=sid, strategy_reason=sreason, news_id=args.get('news_id'), entry_fee=shares * fee1, meta_json=json.dumps(meta), proof_json=json.dumps(proof), **plan)
+                   strategy_id=sid, news_id=args.get('news_id'), entry_fee=shares * fee1, meta_json=json.dumps(meta), proof_json=json.dumps(proof), **plan)
 
 
 def open_perps(led, feed, b, now, args, pol):
-    plan, (sid, sreason) = _plan(args), _strategy(led, 'perps', args)
+    plan, sid = _plan(args), _strategy(led, 'perps', args)
     coin, venue = str(args.get('coin') or '').strip(), str(args.get('venue') or 'hyperliquid')
     side = str(args.get('side') or '').lower()
     if side not in ('long', 'short'):
@@ -223,17 +217,17 @@ def open_perps(led, feed, b, now, args, pol):
     notional = margin * lev_applied
     qty = notional / fill
     fee = perp_entry_fee(margin, lev_applied, pol)
-    _gate(led, b, pol, margin + fee, 'perps')
+    _gate(led, b, pol, margin + fee)
     liq = perp_liq_price(fill, side, lev_applied, q['max_leverage'] or 20.0)
     proof = dict(model='perp-mid-v1', mid=q['price'], mark=q['mark'], slip_bps=pol['perp_slip_bps'], fee_bps=pol['perp_fee_bps'], quote_at=q['at'], source=q['source'], filled_at=now, leverage_asked=lev,
                  funding=q['funding'], funding_h=q['funding_h'])
     return _insert(led, b, now, instrument='%s:%s' % (venue, coin), label='%s %s x%g' % (side, coin, lev_applied), side=side, qty=qty, entry_price=fill, leverage=lev_applied, margin=margin, notional=notional,
-                   liq_price=liq, tp_price=fill * (1 + s * tp / 100.0), sl_price=fill * (1 - s * sl / 100.0), strategy_id=sid, strategy_reason=sreason, news_id=args.get('news_id'), entry_fee=fee,
+                   liq_price=liq, tp_price=fill * (1 + s * tp / 100.0), sl_price=fill * (1 - s * sl / 100.0), strategy_id=sid, news_id=args.get('news_id'), entry_fee=fee,
                    meta_json=json.dumps(dict(venue=venue, coin=coin, max_leverage=q['max_leverage'], max_hold_s=pol['perp_max_hold_s'], leverage_asked=lev)), proof_json=json.dumps(proof), **plan)
 
 
 def open_stocks(led, feed, b, now, args, pol):
-    plan, (sid, sreason) = _plan(args), _strategy(led, 'stocks', args)
+    plan, sid = _plan(args), _strategy(led, 'stocks', args)
     sym = str(args.get('symbol') or '').upper().strip()
     side = str(args.get('side') or '').lower()
     if side not in ('long', 'short'):
@@ -252,11 +246,11 @@ def open_stocks(led, feed, b, now, args, pol):
     s = 1.0 if side == 'long' else -1.0
     fill = q['price'] * (1.0 + s * pol['stock_cost_bps'] / 1e4)
     notional = margin * lev_applied
-    _gate(led, b, pol, margin, 'stocks')
+    _gate(led, b, pol, margin)
     proof = dict(model='stock-last-v1', last=q['price'], cost_bps=pol['stock_cost_bps'], quote_ts=q['at'], fetched_at=q['fetched_at'], source=q['source'], filled_at=now, leverage_asked=lev)
     return _insert(led, b, now, instrument=sym, label='%s %s x%g' % (side, sym, lev_applied), side=side, qty=notional / fill, entry_price=fill, leverage=lev_applied, margin=margin, notional=notional,
                    liq_price=stock_liq_price(fill, side, lev_applied, pol['stock_liq_loss_pct']), tp_price=fill * (1 + s * tp / 100.0), sl_price=fill * (1 - s * sl / 100.0), strategy_id=sid,
-                   strategy_reason=sreason, news_id=args.get('news_id'), entry_fee=0.0, meta_json=json.dumps(dict(regular_end=q['end'])), proof_json=json.dumps(proof), **plan)
+                   news_id=args.get('news_id'), entry_fee=0.0, meta_json=json.dumps(dict(regular_end=q['end'])), proof_json=json.dumps(proof), **plan)
 
 
 OPEN = dict(polymarket=open_polymarket, perps=open_perps, stocks=open_stocks)
@@ -328,7 +322,7 @@ def live(pos, q, pol):
                 value=value, pnl_pct_of_margin=100.0 * (value - pos['margin'] - pos['entry_fee'] - (pos['funding_paid'] if pos['lane'] != 'polymarket' else 0.0)) / pos['margin'])
 
 
-def close(led, pos, price, now, reason, pol, *, proof=None, fee=None, payout_per_share=None):
+def close(led, pos, price, now, reason, pol, *, proof=None, payout_per_share=None):
     """Close at `price` (or settle at payout_per_share). Cash back = margin (or proceeds) + pnl - exit fee; realized adds the entry fee and the funding already paid. Idempotent on status."""
     if pos['status'] != 'open':
         return None
@@ -338,7 +332,7 @@ def close(led, pos, price, now, reason, pol, *, proof=None, fee=None, payout_per
         back, realized = proceeds, proceeds - pos['margin'] - pos['entry_fee']
         price = payout_per_share if payout_per_share is not None else price
     else:
-        fee = _exit_fee(pos, price, pol) if fee is None else fee
+        fee = _exit_fee(pos, price, pol)
         gross = pnl(pos['side'], pos['entry_price'], price, pos['qty'])
         back = 0.0 if reason == 'liquidated' and pos['lane'] == 'perps' else max(0.0, pos['margin'] + gross - fee)
         realized = back - pos['margin'] - pos['entry_fee'] - pos['funding_paid']

@@ -6,6 +6,7 @@ import pytest
 from sniper_office.backtest import Bar
 from sniper_office.markets import common as C, strategies as S
 from sniper_office.services import replay_history as H, replay_reports as R
+from sniper_office.services.replay_workspace import LocalWorkspace
 
 
 def test_receipt_scope_and_one_strategy_per_backtest():
@@ -61,7 +62,7 @@ def test_store_keeps_compact_epoch_scoped_receipt_and_workspace_artifacts(tmp_pa
            "out_of_sample": {"n": 10, "mean_return": 0.15, "mean_cost_return": 0.01},
            "verdict": "Passed", "equity_curve": [{"at": 1, "equity": 100}], "folds": []}
     with closing(C.connect(":memory:", C.LEDGER_SCHEMA)) as led:
-        identifier, files = R.store(led, "pilot", "a1", "e1", 1, doc, tmp_path)
+        identifier, files = R.store(led, "pilot", "a1", "e1", 1, doc, tmp_path, artifact_io=LocalWorkspace(tmp_path))
         assert R.recent(led, "e2") == {"state": "known", "rows": []}
         [visible] = R.recent(led, "e1")["rows"]
         assert visible["id"] == identifier and visible["equity_curve"] == doc["equity_curve"]

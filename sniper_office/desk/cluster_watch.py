@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from . import chain_data as C, rugcheck as RC
 from .chains import MOVE_TYPE
 from .onchain import b58
+from .seals import readonly as _ro
 
 TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
 TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
@@ -87,10 +88,6 @@ CREATE TABLE IF NOT EXISTS network_clusters(
 
 def config_path(cfg, desk_path):
     return Path(cfg.get('cluster_watch_db') or Path(desk_path).with_name('cluster_watch.db'))
-
-
-def _ro(path):
-    return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
 
 
 def connect(path):

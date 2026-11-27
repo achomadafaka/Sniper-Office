@@ -65,7 +65,7 @@ def _check_persona(p):
         raise BadPersona("persona carries a performance claim; only the stored career record may")
 
 
-def _record(conn, lim, now, *, kind, by, reason, extra, epoch_kind="discovery", epoch_extra=None):
+def _record(conn, now, *, kind, by, reason, extra, epoch_kind="discovery", epoch_extra=None):
     """Append the org change, close the open epoch, open the new one. Caller holds the write transaction. -> epoch_id.
     A material change inside an EVALUATED epoch BREAKS it: the epoch is marked broken, a BROKEN row is appended to the trial registry (alpha stays spent; rows are only ever appended) and the next epoch is a
     discovery epoch until the crew freezes a new nominee (prereg: a changed rule is a new epoch)."""
@@ -139,7 +139,7 @@ def _open_evaluated(conn, lim, *, clock, hypothesis_id, by, reason, nominee, nom
                 raise OrgRefused('nominee_hash_mismatch')
             now = _now(clock)
             policy_receipt = authority.consume(conn, now)
-            eid = _record(conn, lim, now, kind="nominee_freeze", by=by, reason=reason, extra={"op": "open_evaluated", "hypothesis_id": hypothesis_id, "k": derived_k},
+            eid = _record(conn, now, kind="nominee_freeze", by=by, reason=reason, extra={"op": "open_evaluated", "hypothesis_id": hypothesis_id, "k": derived_k},
                           epoch_kind="evaluated", epoch_extra={"hypothesis_id": hypothesis_id, "k": derived_k, "alpha_k": derived_alpha,
                               "nominee_config_hash": digest, "nominee": resolved, "nominee_refs": refs, "launcher_policy_receipt_hash":policy_receipt,
                               "config_custody": "proven" if authority.readonly else "unproven"})
@@ -224,7 +224,7 @@ def hire(conn, lim, *, clock, role, pod, provider, model, family, idempotency_ke
             return aid
         if len(_active(conn)) + 1 > lim["org_size_ceiling"]:
             raise OrgRefused("org_size_over_ceiling")
-        epoch_id = _record(conn, lim, now, kind="org", by=by, reason=reason, extra={"op": "hire", "agent_id": aid, "role": role, "pod": pod})
+        epoch_id = _record(conn, now, kind="org", by=by, reason=reason, extra={"op": "hire", "agent_id": aid, "role": role, "pod": pod})
         _put_agent(conn, {"agent_id": aid, "role": role, "pod": pod, "provider": provider, "family": family, "model": model, "state": "active", "generation": 1,
                           "policy_hash": policy_hash, "prompt_hash": prompt_hash, "persona_hash": hashlib.sha256(S.canonical_json(persona)).hexdigest(), "persona": persona,
                           "lane": lane, "lens": lens, "hired_epoch": epoch_id, "archived_epoch": None, "created_at": now, "idempotency_key": idempotency_key}, new=True)
@@ -242,7 +242,7 @@ def fire(conn, lim, *, clock, agent_id, reason, by):
         rest = [x for x in _active(conn) if x["agent_id"] != agent_id]
         if a["role"] in lim["fixed_seats"] and not any(x["role"] == a["role"] for x in rest):
             raise OrgRefused("missing_fixed_seat:%s" % a["role"])         # restaff first: the seat is never left empty
-        epoch_id = _record(conn, lim, now, kind="org", by=by, reason=reason, extra={"op": "fire", "agent_id": agent_id, "role": a["role"]})
+        epoch_id = _record(conn, now, kind="org", by=by, reason=reason, extra={"op": "fire", "agent_id": agent_id, "role": a["role"]})
         a.update(state="archived", generation=a["generation"] + 1, archived_epoch=epoch_id)
         _put_agent(conn, a)
     return epoch_id
@@ -271,7 +271,7 @@ def update_agent(conn, lim, *, clock, agent_id, changes, by, reason):
             if k in changes:
                 a[k] = changes[k]
         a["generation"] += 1
-        epoch_id = _record(conn, lim, now, kind=kinds[0], by=by, reason=reason, extra={"op": "update", "agent_id": agent_id, "fields": sorted(changes), "generation": a["generation"]})
+        epoch_id = _record(conn, now, kind=kinds[0], by=by, reason=reason, extra={"op": "update", "agent_id": agent_id, "fields": sorted(changes), "generation": a["generation"]})
         _put_agent(conn, a)
     return epoch_id
 
@@ -285,7 +285,7 @@ def change_org(conn, lim, *, clock, change, by, reason):
     with S.write_transaction(conn):
         now = _now(clock)
         if opens:
-            return _record(conn, lim, now, kind=change["kind"], by=by, reason=reason, extra={"op": "change", "detail": change.get("detail")})
+            return _record(conn, now, kind=change["kind"], by=by, reason=reason, extra={"op": "change", "detail": change.get("detail")})
         S.append(conn, "org_changes", {"kind": change["kind"], "by": by, "reason": reason, "at": now, "epoch_id": None, "op": "change", "detail": change.get("detail")})
         return None
 

@@ -15,7 +15,7 @@ def request(**kw):
 
 @pytest.mark.parametrize('kind',['model_unavailable','schema','local_setup','other','Bearer SECRET'])
 def test_codex_preserves_only_typed_provider_error_category(monkeypatch,kind):
-    monkeypatch.setattr(C.transport,'_codex_json_locked',lambda *a,**kw:
+    monkeypatch.setattr(C.checker,'codex_json_locked',lambda *a,**kw:
         (None,'provider_error',1.,{'provider_error_kind':kind}))
     result=C.codex(request())
     assert result['provider_error_kind']==(kind if kind!='Bearer SECRET' else None)
@@ -72,11 +72,11 @@ def test_invalid_request_never_dispatches(bad):
 def test_direct_codex_has_no_nested_isolation_and_keeps_unknown_identity(monkeypatch):
     seen={}
     def call(w,prompt,**kw):
-        seen['jail']=w.isolation('tmp','codex','home');seen['prompt']=prompt
+        seen['prompt']=prompt
         return '{}',None,12.,dict(usage={'input_tokens':3},model_echo=None)
-    monkeypatch.setattr(C.transport,'_codex_json_locked',call)
+    monkeypatch.setattr(C.checker,'codex_json_locked',call)
     result=C.codex(request())
-    assert seen['jail']==[] and result['model_echo'] is None and result['text']=='{}'
+    assert result['model_echo'] is None and result['text']=='{}'
     assert result['usage']=={'input_tokens':3}
 
 
@@ -99,7 +99,7 @@ def test_sdk_options_disable_tools_and_external_settings():
 
 
 def test_codex_error_receipt_preserves_refusal_and_never_invents_echo(monkeypatch):
-    monkeypatch.setattr(C.transport,'_codex_json_locked',lambda *a,**kw:(None,'timeout',2000.,{}))
+    monkeypatch.setattr(C.checker,'codex_json_locked',lambda *a,**kw:(None,'timeout',2000.,{}))
     result=C.codex(request())
     assert result['call_error']=='timeout' and result['text'] is None and result['model_echo'] is None
 
@@ -144,14 +144,14 @@ def test_codex_requested_basis_requires_private_locked_config(monkeypatch,tmp_pa
         assert config.stat().st_mode & 0o222==0
         assert kw['model']=='gpt-6-luna'
         return '{}',None,1.,dict(model_echo=None)
-    monkeypatch.setattr(C.transport,'_codex_json_locked',call)
+    monkeypatch.setattr(C.checker,'codex_json_locked',call)
     result=C.codex(request())
     assert result['model_echo'] is None
     assert result['served_model_basis']=='requested_pinned'
 
 
 def test_codex_never_claims_pin_without_home_preparation(monkeypatch):
-    monkeypatch.setattr(C.transport,'_codex_json_locked',lambda *a,**k:('{}',None,1.,dict(model_echo=None)))
+    monkeypatch.setattr(C.checker,'codex_json_locked',lambda *a,**k:('{}',None,1.,dict(model_echo=None)))
     assert C.codex(request())['served_model_basis']=='unknown'
 
 

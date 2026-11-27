@@ -36,16 +36,6 @@
    "limit": 30,
    "sql": "SELECT seq,epoch_id,action,actor_id,reason,at FROM desk_halts ORDER BY seq DESC"
   },
-  "candidates": {
-   "db": "office",
-   "limit": 100,
-   "sql": "SELECT epoch_id,network_id,mint,pool,actor_id,known_at,corrected_known_at FROM desk_candidates ORDER BY known_at DESC"
-  },
-  "feed_filters": {
-   "db": "office",
-   "limit": 30,
-   "sql": "SELECT seq,epoch_id,actor_id,at,rules_json,reason FROM desk_feed_filters ORDER BY seq DESC"
-  },
   "results_reads": {
    "db": "office",
    "limit": 30,
