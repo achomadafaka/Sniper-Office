@@ -536,7 +536,8 @@ class Runtime:
         self.rotation += 1
         candidates = []
         seen = set()
-        for trigger in triggers:
+        # A scanner PASS carries the ticket binding the shadow needs, so it wins a same-mint dedup.
+        for trigger in sorted(triggers, key=lambda t: not (t.get('kind') == 'scanner' and t.get('ticket_id'))):
             if omo_events.j7_expired(trigger, now):
                 continue
             network, mint = trigger.get('network'), trigger.get('mint')

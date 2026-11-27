@@ -119,3 +119,4 @@ def test_office_snapshot_bars_do_not_stop_the_native_backfill(tmp_path):
                    (now - 3600, now))
         Fake(get_json=None).collect(db, now, 0)
     assert ("1h", 0) in calls
+    assert any(interval == "1d" for interval, _ in calls)   # daily bars are backfilled too

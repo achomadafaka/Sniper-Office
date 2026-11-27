@@ -11,7 +11,8 @@ from ..markets import common as C
 from . import omo_screen as S
 
 DEBOUNCE_S = 60
-SCANNER_DEBOUNCE_S = 5   # a scanner PASS is time-critical: fast movers run in the first minute
+SCANNER_TICKETS = ('office:feed:', 'office:bsc:', 'office:gecko:')   # the collector's own hard-filter tickets
+SCANNER_DEBOUNCE_S = 5  # a scanner PASS is time-critical: fast movers run in the first minute
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS omo_event_state(key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS omo_events(
@@ -186,13 +187,16 @@ def _scanner_passes(conn, cut, now):
                            ORDER BY id DESC LIMIT 200""", (iso(cut), iso(now))).fetchall()
     out = []
     for ticket, network, mint, pool, ts, source, discovery in rows:
-        if source in ('omo_screen', 'j7') or discovery in ('omo_screen', 'j7') or not (CH.valid_address(mint) and CH.valid_address(pool)):
+        chain = CH.chain_of(network, network)
+        if (not isinstance(ticket, str) or not ticket.startswith(SCANNER_TICKETS) or chain not in CH.GECKO
+                or source in ('omo_screen', 'j7') or discovery in ('omo_screen', 'j7')
+                or not (CH.valid_address(mint) and CH.valid_address(pool))):
             continue
         try:
             at = datetime.fromisoformat(ts).timestamp()
         except (TypeError, ValueError):
             continue
-        out.append((ticket, dict(network=CH.chain_of(network, network), mint=mint, pool=pool, ticket_id=ticket, ticket_at=at, at=at)))
+        out.append((ticket, dict(network=chain, mint=mint, pool=pool, ticket_id=ticket, ticket_at=at, at=at)))
     return out
 
 

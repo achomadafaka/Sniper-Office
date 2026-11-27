@@ -211,8 +211,6 @@ class PublicHistory:
             db.execute("INSERT OR IGNORE INTO market_terms VALUES (?,?,?)",
                        (symbol, now, float(asset["maxLeverage"])))
             for timeframe, step in INTERVALS.items():
-                if timeframe == "1d":
-                    continue
                 previous = db.execute(
                     "SELECT max(end) FROM bars WHERE venue='hyperliquid' AND symbol=? AND timeframe=? "
                     "AND source='hyperliquid:candleSnapshot'",
