@@ -31,6 +31,8 @@ Write at most 10 short lessons, one per line, each under 180 characters, plain t
 what worked, what you got wrong (cite the number: count, % move, rule name), and token symbols to avoid or watch.
 Use my_thesis and thesis_grade to compare what you expected with the recorded marks at the stated horizon.
 A price move alone does not verify a catalyst, and a gate refusal is separate from price performance.
+When omo_heat_advisory is true, historical hard crowd-heat limits and refusals marked
+current_gate_status=obsolete are retired. Draw lessons from the trade evidence and current rules.
 Only state what the data shows. If the data is thin, say so in one line."""
 
 

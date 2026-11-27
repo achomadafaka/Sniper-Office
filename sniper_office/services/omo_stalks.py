@@ -26,9 +26,16 @@ RECEIPT_KEEP_S = 7 * 86400
 # Reads: one exact-pool DexScreener read per armed stalk per loop, so at most CAP per loop, paced per host by feed.Net.
 
 SYSTEM = """Recheck one exact paper coin. Use only the supplied current sheet and prior verdict.
+When omo_heat_advisory is true, disregard retired hard crowd-heat limits in historical entry,
+invalidation, refusals and lessons. Judge the trade from current evidence. A refusal marked
+current_gate_status=obsolete is historical. Other unresolved blocking refusals still count.
 If the stated invalidation hit or the thesis is broken, return pass and say why.
 If fresh evidence confirms the entry condition and the thesis still holds, return buying.
-Otherwise return stalking. Unknown market evidence cannot confirm a buy.
+Return stalking only with a valid trigger for an entry condition that is still pending. Supply
+trigger.kind, trigger.value and trigger.within_min (1–60). Use price_below or price_above (USD),
+buyers_lead_5m (buys/sells multiple 1–10), or volume_up_1h (USD). Supply cancel in the same shape
+if the invalidation is machine-checkable. If no valid trigger is supported, return pass and say why.
+Unknown market evidence cannot confirm a buy.
 If a chart is attached for the required label, cite the 1m/5m shape, base or breakout, and volume
 in your checks. Exact prices, levels and volume must come from supplied text fields, not the image.
 Use market.crowd_heat.score as advisory context. Unknown or out-of-range heat alone does not
@@ -40,19 +47,20 @@ status (verified, refuted, or uncheckable), and evidence (supplied field or numb
 Use [] when there are no outside claims. Check claims only against supplied evidence.
 Return exactly one complete JSON object. No Markdown or explanation outside it:
 {"verdicts":[{"symbol":"exact required label","call":"buying|stalking|pass",
-"checks":["observed evidence"],"my_thesis":{"claim":"why it runs or stalls","catalyst":null,"horizon_min":15,"proves_wrong":"observable falsifier"},"thesis_checks":[],"reason":"why","entry":"entry condition","invalidation":"condition that kills it"}],
+"checks":["observed evidence"],"my_thesis":{"claim":"why it runs or stalls","catalyst":null,"horizon_min":15,"proves_wrong":"observable falsifier"},"thesis_checks":[],"reason":"why","entry":"entry condition","invalidation":"condition that kills it","trigger":null,"cancel":null}],
 "fomo":0}. Use the supplied label exactly. Fomo, 0 to 100, is commentary."""
 
 
 def valid_trigger(raw):
     """A machine-checkable stalk condition (trigger or cancel), normalized, or None when absent or invalid."""
-    if not isinstance(raw, dict) or raw.get('kind') not in TRIGGER_BOUNDS:
+    kind = raw.get('kind') if isinstance(raw, dict) else None
+    if not isinstance(kind, str) or kind not in TRIGGER_BOUNDS:
         return None
-    low, high = TRIGGER_BOUNDS[raw['kind']]
+    low, high = TRIGGER_BOUNDS[kind]
     value, within = raw.get('value'), raw.get('within_min', 60)
     if type(value) not in (int, float) or not low <= value <= high or type(within) not in (int, float) or not 1 <= within <= 60:
         return None
-    return dict(kind=raw['kind'], value=float(value), within_min=float(within))
+    return dict(kind=kind, value=float(value), within_min=float(within))
 
 
 def observe(condition, snap):
@@ -150,7 +158,10 @@ def _new(conn, verdict, at, now):
     identity = json.dumps(_identity(base['network'], base['mint']))
     existing = conn.execute("SELECT id,payload FROM omo_stalks WHERE identity=? AND state='active'", (identity,)).fetchone()
     if existing:
-        return _decode(existing)
+        stalk = _decode(existing)
+        if CH.same_address(stalk['pool'], verdict['pool']) and _arm(stalk, verdict, at):
+            _save(conn, stalk)
+        return stalk
     count = conn.execute("SELECT count(*) FROM omo_stalks WHERE state='active'").fetchone()[0]
     if count >= CAP:
         return dict(base, state='refused', last_reason='stalk_capacity')
@@ -187,8 +198,19 @@ def _close_refused(stalk, receipt):
 
 
 def _save(conn, stalk):
-    conn.execute('UPDATE omo_stalks SET state=?,next_at=?,payload=? WHERE id=?',
-                 (stalk['state'], stalk['next_check_at'], json.dumps(stalk), stalk['id']))
+    conn.execute('UPDATE omo_stalks SET state=?,next_at=?,expires_at=?,payload=? WHERE id=?',
+                 (stalk['state'], stalk['next_check_at'], stalk['expires_at'], json.dumps(stalk), stalk['id']))
+
+
+def _arm(stalk, verdict, at):
+    """Switch a legacy prose stalk on the same pool to host checks without extending it."""
+    if stalk.get('trigger') or not (trigger := valid_trigger(verdict.get('trigger'))) or at >= stalk['expires_at']:
+        return False
+    stalk.update(trigger=trigger, cancel=valid_trigger(verdict.get('cancel')), baseline=None,
+                 expires_at=min(stalk['expires_at'], at + trigger['within_min'] * 60), next_check_at=at,
+                 prior_verdict=verdict, entry=verdict.get('entry') or stalk['entry'],
+                 invalidation=verdict.get('invalidation') or stalk['invalidation'])
+    return True
 
 
 def _restore_refusals(conn, now, last_cycle):
@@ -239,6 +261,8 @@ def _update(conn, id, cycle):
                  last_cost_usd=cycle.get('cost_usd'))
     if newest and status in ('buying', 'stalking', 'pass'):
         stalk['prior_verdict'] = newest
+    if newest and status == 'stalking' and CH.same_address(stalk['pool'], newest.get('pool')):
+        _arm(stalk, newest, cycle.get('completed_at') or at)
     receipt = _refusal(order, cycle['id'], stalk.setdefault('gate_refusals', {}))
     if receipt:
         stalk['last_gate_refusal'] = receipt

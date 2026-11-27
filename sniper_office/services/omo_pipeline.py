@@ -140,16 +140,21 @@ def _parse(raw, candidates, *, stalk=False):
         if not candidate or label in seen or call not in CALLS:
             continue
         seen.add(label)
+        reason = _text(row.get('reason'))
+        trigger = omo_stalks.valid_trigger(row.get('trigger')) if call == 'stalking' else None
+        if call == 'stalking' and trigger is None:
+            call = 'pass'
+            reason = _text('stalk_requires_valid_machine_trigger' + (f': {reason}' if reason else ''))
         verdicts.append(dict(symbol=candidate['symbol'], model_symbol=label,
                              network=candidate['network'], mint=candidate['mint'], pool=candidate['pool'],
                              ticket_id=candidate.get('ticket_id'), status=call, fomo=fomo,
                              checks=[t for item in _rows(row, 'checks', 8) if (t := _text(item))],
-                             reason=_text(row.get('reason')), entry=_text(row.get('entry')),
+                             reason=reason, entry=_text(row.get('entry')),
                              invalidation=_text(row.get('invalidation')), model=MODEL,
                              required_verdict=bool(candidate.get('required_verdict')),
                              **_thesis_fields(row),
                              **({'trigger': trigger, 'cancel': omo_stalks.valid_trigger(row.get('cancel'))}
-                                if call == 'stalking' and (trigger := omo_stalks.valid_trigger(row.get('trigger'))) else {})))
+                                if trigger else {})))
     if single and not verdicts:
         raise ValueError('stalk_verdict_unbound')
     verdicts.extend(_ungraded(candidates, seen, 'model_omitted_required_verdict'))

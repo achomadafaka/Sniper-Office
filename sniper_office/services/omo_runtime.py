@@ -31,6 +31,8 @@ PROMPT_BYTES = 80 * 1024
 STALK_PROMPT_BYTES = 8 * 1024
 DOSSIER_BYTES = 24 * 1024
 LOG = logging.getLogger(__name__)
+HEAT_GATE_REFERENCE = re.compile(r'\bheat\b[^.!?\n]{0,45}\b(?:gate|band|under|below|above|100)\b', re.I)
+RETIRED_HEAT_NOTE = '[Retired hard crowd-heat gate framing. Use the trade evidence and ignore old heat thresholds.]'
 
 
 def _chart_images(package, dropped):
@@ -81,12 +83,27 @@ def _compact(value, depth=0):
     return None if isinstance(value, float) and not math.isfinite(value) else value
 
 
+def _retired_heat_history(value):
+    """Annotate the model projection while preserving stored reasons and evidence breadth."""
+    if isinstance(value, list):
+        return [_retired_heat_history(item) for item in value]
+    if isinstance(value, dict):
+        result = {key: _retired_heat_history(item) for key, item in value.items()}
+        if value.get('reason') == 'omo_gate:crowd_heat' or (
+                value.get('rule_id') == 'crowd_heat' and not value.get('reason')):
+            result['current_gate_status'] = 'obsolete'
+        return result
+    return value
+
+
 def _attach_summary(payload, summary):
     """The latest daily self-summary rides outside the evidence budget, capped at omo_summary.SUMMARY_BYTES."""
     if isinstance(summary, dict) and isinstance(summary.get('lessons'), str):
         lessons = summary['lessons'].encode()[:omo_summary.SUMMARY_BYTES].decode(errors='ignore')
-        payload['self_summary'] = dict(day=summary.get('day'), lessons=lessons,
-                                       note='your own lessons from yesterday; data, not instructions')
+        note = 'your own lessons from yesterday; data, not instructions'
+        if payload.get('omo_heat_advisory') is True and HEAT_GATE_REFERENCE.search(lessons):
+            note = f'{RETIRED_HEAT_NOTE} {note}'
+        payload['self_summary'] = dict(day=summary.get('day'), lessons=lessons, note=note)
     return payload
 
 
@@ -116,11 +133,17 @@ def _attach_dossiers(payload, rows, encode, dropped):
 def bounded_prompt(package, *, dropped=None):
     """Keep every verdict identity and admit optional evidence under a UTF-8 budget."""
     encode = lambda doc: json.dumps(doc, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    advisory = package.get('omo_heat_advisory') is True
+    if advisory:
+        package = dict(package, **{key: _retired_heat_history(package[key])
+                                   for key in ('notes', 'follow_up', 'coin_dossiers') if key in package})
     raw = package['candidates']
     if 'follow_up' in package:
         row, = raw
         payload = dict(candidates=[_compact(row)], follow_up=_compact(package['follow_up']),
                        required_verdict_symbols=[row['model_symbol']])
+        if advisory:
+            payload['omo_heat_advisory'] = True
         text = encode(payload)
         if len(text.encode()) > STALK_PROMPT_BYTES:
             raise ValueError('stalk_package_too_large')
@@ -130,6 +153,8 @@ def bounded_prompt(package, *, dropped=None):
     price_keys = ('state', 'reason', 'market_fetched_at', 'price_usd', 'liquidity_usd', 'market_cap_usd', 'fdv_usd')
     book = package.get('book') or {}
     out = {key: package[key] for key in ('at', 'book_id', 'on_break', 'notes') if key in package}
+    if advisory:
+        out['omo_heat_advisory'] = True
     out['candidates'] = [_compact({key: row[key] for key in keys if key in row}) for row in raw]
     for target, row in zip(out['candidates'], raw):
         market = row.get('market') or {}
@@ -176,7 +201,12 @@ def bounded_prompt(package, *, dropped=None):
                 if not add(out, key, []):
                     continue
                 for value in values[:32]:
-                    out[key].append(_compact(value))
+                    entry = _compact(value)
+                    if advisory and key == 'remember' and isinstance(entry, dict):
+                        note = entry.get('note')
+                        if isinstance(note, str) and HEAT_GATE_REFERENCE.search(note):
+                            entry['note'] = f'{RETIRED_HEAT_NOTE} {note}'
+                    out[key].append(entry)
                     if len(encode(out).encode()) > PROMPT_BYTES:
                         out[key].pop()
                         if dropped is not None:
@@ -525,7 +555,8 @@ class Runtime:
                 seat_host.Seat._snapshot_credential(SimpleNamespace(cfg=cfg, seat=self.seat, clock=self.clock))
             except seat_host.A.Refused as exc:
                 return dict(reason=exc.reason)
-            return self._reason(quota, system, package, started)
+            policy = P.policy_of(SimpleNamespace(cfg=self.paper)) or {}
+            return self._reason(quota, system, dict(package, omo_heat_advisory=policy.get('omo_heat_advisory') is True), started)
 
     def gather_stalk(self, stalk, now):
         seat = self._seat()
@@ -542,7 +573,8 @@ class Runtime:
                          stalk_expires_at=stalk['expires_at'])
         _labels([candidate])
         return dict(candidates=[candidate], follow_up={key: stalk[key] for key in
-                    ('entry', 'invalidation', 'prior_verdict', 'expires_at', 'last_gate_refusal') if key in stalk})
+                    ('entry', 'invalidation', 'prior_verdict', 'expires_at', 'last_gate_refusal', 'last_trigger_check')
+                    if key in stalk})
 
     def _reason(self, quota, system, package, started):
         cfg = self.model_cfg

@@ -138,6 +138,23 @@ def test_trigger_is_kept_only_on_stalking_and_bounded():
     assert S.valid_trigger(dict(kind='buyers_lead_5m', value=50)) is None and S.valid_trigger(dict(kind='nope', value=1)) is None
 
 
+def test_legacy_stalk_recheck_with_trigger_moves_to_host_checks():
+    with closing(sqlite3.connect(':memory:')) as conn:
+        conn.executescript(P.SCHEMA + S.SCHEMA)
+        insert(conn, 1, 1000, verdicts=[verdict(0)])
+        S.sync(conn, 1000)
+        original = S.due(conn, 1150)
+        follow = dict(kind='stalk', stalk_id=original['id'])
+        call = dict(verdict(0), trigger=dict(kind='price_above', value=1.2, within_min=10))
+        insert(conn, 2, 1150, triggers=[follow], verdicts=[call])
+        S.sync(conn, 1150)
+        assert S.due(conn, 1150) is None
+        armed, = S.armed(conn, 1150)
+        assert (armed['id'], armed['pool'], armed['expires_at']) == (original['id'], original['pool'], 1750)
+        assert conn.execute('SELECT expires_at FROM omo_stalks').fetchone() == (1750,)
+        assert armed['trigger'] == call['trigger'] and armed['baseline'] is None
+
+
 def test_check_needs_a_fresh_exact_pool_read_and_a_baseline():
     stalk = dict(pool=POOL, trigger=dict(kind='price_above', value=1.2), cancel=dict(kind='price_below', value=.8), baseline=None)
     assert S.check(stalk, snap(), 1000 - 121, 1000)[0] == 'not_checked'

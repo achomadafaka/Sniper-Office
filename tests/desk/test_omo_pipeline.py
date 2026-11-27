@@ -289,9 +289,73 @@ def test_trigger_on_unconfigured_chain_survives_missing_market_and_budget(tmp_pa
 
 def test_stalk_accepts_fenced_single_verdict_without_optional_fomo():
     c = dict(symbol='A', model_symbol='A', network='base', mint='a', pool='p', required_verdict=True)
-    raw = '```json\n{"verdict":{"status":"stalking","reason":"waiting"}}\n```'
+    raw = ('```json\n{"verdict":{"status":"stalking","reason":"waiting",'
+           '"trigger":{"kind":"price_above","value":0.01}}}\n```')
     verdict, = P._parse(raw, [c], stalk=True)['verdicts']
     assert verdict['status'] == 'stalking' and verdict['fomo'] is None
+
+
+@pytest.mark.parametrize('stalk', [False, True])
+@pytest.mark.parametrize('trigger', [None, {'kind': 'crowd_heat', 'value': 90},
+                                     {'kind': 'buyers_lead_5m', 'value': 50}, {'kind': [], 'value': 1}])
+def test_unwatchable_stalking_is_a_pass_without_a_model_retry(stalk, trigger):
+    row = dict(symbol='A', model_symbol='A', network='base', mint='0x' + 'a' * 40, pool='0x' + 'b' * 40)
+    call = dict(symbol='A', call='stalking', reason='waiting for heat', entry='under 90')
+    if trigger is not None:
+        call['trigger'] = trigger
+    response = json.dumps(dict(verdicts=[call], fomo=10))
+    with closing(sqlite3.connect(':memory:')) as conn:
+        report = P.cycle(conn, gather=lambda _: dict(candidates=[row]), charts=False, stalk=stalk,
+                         reason=lambda *_: dict(text=response), place=None, clock=lambda: 1000)
+    verdict, = report['verdicts']
+    assert (report['state'], len(report['model_attempts']), verdict['status']) == ('completed', 1, 'pass')
+    assert verdict['reason'] == 'stalk_requires_valid_machine_trigger: waiting for heat'
+    assert 'trigger' not in verdict and report['orders'] == []
+
+
+def test_prompt_marks_old_heat_notes_and_summary_without_changing_evidence():
+    from sniper_office.services.omo_runtime import bounded_prompt
+
+    notes = [dict(topic='mihao-absorption', note='Wait for heat under 90.'),
+             dict(topic='elyt-volume-died', note='Hourly volume collapsed at heat 100.'),
+             dict(topic='flow', note='Buyers led while the base held.')]
+    summary = dict(day='2026-11-26', lessons='Stop re-sending until heat is back inside the 25–90 band.')
+    package = dict(candidates=[], remember=notes, self_summary=summary)
+    normal = json.loads(bounded_prompt(package))
+    advisory = json.loads(bounded_prompt(dict(package, omo_heat_advisory=True)))
+    assert normal['remember'] == notes
+    assert advisory['omo_heat_advisory'] is True
+    for original, projected in zip(notes[:2], advisory['remember'][:2]):
+        assert projected['topic'] == original['topic']
+        assert projected['note'].startswith('[Retired hard crowd-heat gate framing.')
+        assert projected['note'].endswith(original['note'])
+    assert advisory['remember'][2] == notes[2]
+    assert advisory['self_summary']['lessons'] == summary['lessons']
+    assert 'Retired hard crowd-heat gate' in advisory['self_summary']['note']
+    assert notes[0]['note'] == 'Wait for heat under 90.'
+
+
+@pytest.mark.parametrize('advisory', [True, False, 'true'])
+def test_outdated_heat_refusal_is_annotated_only_under_current_advisory_policy(advisory):
+    from sniper_office.services.omo_runtime import bounded_prompt
+
+    row = dict(model_symbol='A')
+    refusal = dict(rule_id='crowd_heat', reason='omo_gate:crowd_heat', count=2)
+    package = dict(candidates=[row], omo_heat_advisory=advisory, follow_up=dict(last_gate_refusal=refusal),
+                   coin_dossiers=[dict(network='base', mint='a', calls=[dict(order=dict(
+                       state='refused', reason='omo_gate:crowd_heat'))])])
+    prompt = json.loads(bounded_prompt(package))
+    projected = prompt['follow_up']['last_gate_refusal']
+    dossier_order = prompt['coin_dossiers'][0]['calls'][0]['order']
+    if advisory is True:
+        assert prompt['omo_heat_advisory'] is True
+        assert projected['current_gate_status'] == dossier_order['current_gate_status'] == 'obsolete'
+    else:
+        assert projected == refusal and 'current_gate_status' not in dossier_order
+    assert 'current_gate_status' not in refusal
+    safety = dict(rule_id='liquidity_usd', reason='rug_rail:liquidity_usd', count=2)
+    package['follow_up']['last_gate_refusal'] = safety
+    assert json.loads(bounded_prompt(package))['follow_up']['last_gate_refusal'] == safety
 
 
 def test_invalid_output_retries_once_and_keeps_redacted_receipts(tmp_path):
