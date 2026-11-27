@@ -211,8 +211,9 @@ class Scanner:
             if notes:
                 evidence['would_block'] = notes
             reason = hit[0] if hit else None
-            if (evidence['checks'].get('sell_probe') or {}).get('status') == 'kill':
-                reason = 'kill:sell_probe:simulated_sell_blocked'
+            probe = evidence['checks'].get('sell_probe') or {}
+            if probe.get('status') == 'kill':
+                reason = 'kill:sell_probe:' + probe['reason']
         if reason is None and not refresh:
             market_cut.update(feed.public_presence(market_cut, mint, spec.id, net=self.metadata_net))
         return dict(network_id=spec.id, mint=mint, pool=pool, verdict='SKIP' if reason else 'PASS',

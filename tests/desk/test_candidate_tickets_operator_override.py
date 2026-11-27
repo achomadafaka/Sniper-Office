@@ -63,7 +63,7 @@ def test_operator_ticket_waives_only_unknown_and_preserves_original_receipt(scen
 
 @pytest.mark.parametrize(('probe_change', 'market_change', 'reason'), [
     ({'status': None}, {}, 'rug_check_unknown:round_trip_loss_pct'),
-    ({'status': 'kill'}, {}, 'kill:sell_probe:simulated_sell_blocked'),
+    ({'status': 'kill', 'reason': 'simulated_sell_blocked'}, {}, 'kill:sell_probe:simulated_sell_blocked'),
     ({'status': 'pass', 'round_trip_loss_pct': 10}, {}, 'rug_rail:round_trip_loss_pct'),
     ({}, {'volume_usd': {}}, 'rug_check_unknown:vol24h_mcap'),
     ({}, {'liquidity_usd': 14000}, 'rug_rail:liquidity_usd'),

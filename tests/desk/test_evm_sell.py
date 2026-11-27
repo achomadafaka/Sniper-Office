@@ -17,6 +17,74 @@ class Provider:
         return self.response, None
 
 
+class FallbackProvider(Provider):
+    def __init__(self, primary_reason='http_404'):
+        super().__init__()
+        self.primary_reason = primary_reason
+        self.security = dict(code=1, result={MINT: dict(is_honeypot='0', cannot_buy='0', cannot_sell_all='0',
+                             is_in_dex='1', transfer_pausable='0', trading_cooldown='0', is_blacklisted='0',
+                             buy_tax='0.02', sell_tax='0.01', transfer_tax='0', dex=[dict(pair=POOL, pool_fee='0.0025')])})
+
+    def get(self, url):
+        self.calls.append(url)
+        if 'honeypot.is' in url:
+            return (None, self.primary_reason) if self.primary_reason else (self.response, None)
+        return self.security, None
+
+
+def test_fallback_checks_the_exact_chain_token_and_pool_and_retains_both_sources():
+    from sniper_office.desk import evm_sell as E
+
+    net = FallbackProvider()
+    row = E.probe(net, 'base', MINT, POOL, 100)
+    assert row['status'] == 'pass' and row['round_trip_loss_pct'] == pytest.approx(2.98)
+    assert [entry['reason'] for entry in row['sources']] == ['http_404', 'token_security_both_legs']
+    assert net.calls[1] == f'https://api.gopluslabs.io/api/v1/token_security/8453?contract_addresses={MINT}'
+
+
+@pytest.mark.parametrize('changes,expected', [
+    (dict(is_honeypot='1'), ('kill', 'token_security_honeypot')),
+    (dict(cannot_sell_all='1'), ('kill', 'token_security_cannot_sell_all')),
+    (dict(transfer_pausable='1'), ('unknown', 'token_security_transfer_restrictions')),
+    (dict(transfer_pausable='1', sell_tax='1'), ('kill', 'token_security_prohibitive_tax')),
+    (dict(trading_cooldown=None), ('unknown', 'token_security_flags_unknown')),
+    (dict(sell_tax=''), ('unknown', 'token_security_tax_unknown')),
+    (dict(dex=[dict(pair='0x' + '3' * 40)]), ('unknown', 'token_security_pair_unverified')),
+    (dict(dex=[dict(pair=POOL), dict(pair='0x' + '3' * 40)]), ('unknown', 'token_security_tax_pair_unverified')),
+])
+def test_fallback_distinguishes_evidenced_failures_and_unknowns(changes, expected):
+    from sniper_office.desk import evm_sell as E
+
+    net = FallbackProvider()
+    net.security['result'][MINT].update(changes)
+    row = E.probe(net, 'base', MINT, POOL, 100)
+    assert (row['status'], row['reason']) == expected
+    if 'pair' not in row or row['status'] == 'kill':
+        assert 'round_trip_loss_pct' not in row
+
+
+@pytest.mark.parametrize(('sell_tax', 'reason'), [('0.01', 'rug_check_unknown:round_trip_loss_pct'), ('0.09', 'rug_rail:round_trip_loss_pct')])
+def test_partial_fallback_tax_cannot_clear_the_rail_or_hide_a_known_loss(sell_tax, reason):
+    from sniper_office.desk import evm_sell as E, rugrails as R
+
+    net = FallbackProvider()
+    net.security['result'][MINT].update(transfer_pausable='1', sell_tax=sell_tax)
+    row = E.probe(net, 'base', MINT, POOL, 100)
+    n = dict(R.rug_numbers(dict(checks=dict(sell_probe=row)), None, 100), network='base')
+    rails = dict(round_trip_loss_pct_max=8., round_trip_unknown_refuses=['base'])
+    assert row['status'] == 'unknown' and R.rug_refusal(rails, n)[0] == reason
+
+
+@pytest.mark.parametrize('primary_reason', [None, 'rate_limited', 'http_503'])
+def test_fallback_runs_only_for_missing_primary_record(primary_reason):
+    from sniper_office.desk import evm_sell as E
+
+    net = FallbackProvider(primary_reason)
+    net.response['honeypotResult']['isHoneypot'] = True
+    row = E.probe(net, 'base', MINT, POOL, 100)
+    assert row['status'] == ('kill' if primary_reason is None else 'unknown') and len(net.calls) == 1
+
+
 def test_exact_pair_sell_probe_combines_simulated_buy_and_sell_tax():
     from sniper_office.desk import evm_sell as E
 
@@ -69,3 +137,10 @@ def test_network_ticket_records_simulation_result_and_applies_rails(tmp_path):
         provider.response['simulationSuccess'] = False
         ticket = scanner.evaluate(spec, MINT, POOL)
         assert ticket['reason'] == 'rug_check_unknown:round_trip_loss_pct'
+        fallback = scanner.metadata_net = FallbackProvider()
+        ticket = scanner.evaluate(spec, MINT, POOL, source='omo_screen')
+        assert ticket['verdict'] == 'PASS'
+        probe = json.loads(ticket['inputs_json'])['evidence']['checks']['sell_probe']
+        assert [entry['reason'] for entry in probe['sources']] == ['http_404', 'token_security_both_legs']
+        fallback.security['result'][MINT]['cannot_sell_all'] = '1'
+        assert scanner.evaluate(spec, MINT, POOL)['reason'] == 'kill:sell_probe:token_security_cannot_sell_all'

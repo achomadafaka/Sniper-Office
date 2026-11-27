@@ -35,7 +35,7 @@ log = logging.getLogger('desk.feed')
 TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
 B58 = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')
 HOSTS = {'api.dexscreener.com': 'dexscreener', 'api.geckoterminal.com': 'geckoterminal',
-         'lite-api.jup.ag': 'jupiter', 'api.honeypot.is': 'honeypot', 'four.meme': 'four_meme'}
+         'lite-api.jup.ag': 'jupiter', 'api.honeypot.is': 'honeypot', 'api.gopluslabs.io': 'goplus', 'four.meme': 'four_meme'}
 RPC_METHODS = ('getAccountInfo', 'getMultipleAccounts', 'getTokenLargestAccounts', 'getTokenSupply', 'getSignaturesForAddress', 'getTransaction')
 MAX_BODY = 2_000_000
 DEFAULTS = dict(desk_db='desk.db', interval_s=60., max_new_per_cycle=15, retry_unknown_s=300., retention_days=7., max_rows=20000, probe_sol=0.1,
@@ -73,7 +73,7 @@ def http_fetch(url, body=None):
         return None, None, None
     req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), headers={'User-Agent': 'sniper-office-desk/1', 'Content-Type': 'application/json', 'Accept': 'application/json'})
     try:
-        timeout = 3 if req.host in ('api.honeypot.is', 'four.meme') or (
+        timeout = 3 if req.host in ('api.honeypot.is', 'api.gopluslabs.io', 'four.meme') or (
             req.host == 'api.geckoterminal.com' and req.selector.endswith('/info')) else 10
         with _OPENER.open(req, timeout=timeout) as r:
             raw = r.read(MAX_BODY + 1)

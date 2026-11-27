@@ -213,7 +213,7 @@ class Filler:
                 hit = TK.latest(self.ticks, chain, mint, self.clock(), self.cfg.get('tick_max_age_s', 5.))
             except sqlite3.Error:
                 self.ticks, hit = None, None
-            if hit:
+            if hit and (pool is None or CH.same_address(hit.get('pair'), pool)):
                 return hit
         return self.prices.read(mint, pool, chain)
 
@@ -279,8 +279,6 @@ class Filler:
             return self.defer(req, why, now)
         clip = pol['clip_usd']
         quote = self.quote(req['mint'], req['pool'], req['network_id'])
-        if override is not None and quote['state'] == 'known' and not CH.same_address(quote.get('pair'), req['pool']):
-            quote = self.prices.read(req['mint'], req['pool'], req['network_id'])
         if quote['state'] != 'known':
             return self.defer(req, quote['reason'], now)
         if not finite(quote['liquidity_usd']):

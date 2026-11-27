@@ -80,6 +80,17 @@ def test_unknown_price_never_fills_and_the_reason_is_recorded_then_censored(tmp_
     assert r.q('SELECT COUNT(*) FROM orders')[0][0] == 0 and r.q('SELECT outcome,reason FROM request_outcomes') == [('censored', 'liquidity_unknown')]
 
 
+@pytest.mark.parametrize('same_pool', [True, False])
+def test_bound_quote_uses_a_tick_only_for_its_exact_pool(tmp_path, monkeypatch, same_pool):
+    r = Rig(tmp_path)
+    r.f.cfg['ticks_db'] = 'fixture'
+    r.f.ticks = object()
+    tick = dict(state='known', price_usd=20., pair=POOL if same_pool else 'OtherPool')
+    monkeypatch.setattr(F.TK, 'latest', lambda *_: tick)
+    quote = r.f.quote(MINT, POOL, 'solana')
+    assert quote['pair'] == POOL and quote['price_usd'] == (20. if same_pool else r.market.price)
+
+
 def test_a_request_never_tried_before_its_timeout_says_so(tmp_path):
     # Scout's 04c7b3 order: the filler only learned Scout's book on a restart 330 s later, so the entry was never priced.
     # "entry_timeout" read like a market problem; the outcome now says no attempt was made.

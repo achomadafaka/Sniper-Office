@@ -74,7 +74,9 @@ def rug_refusal(rails, n, advisory=(), notes=None, *, allow_sell_probe_unknown=F
         return 'rug_rail:round_trip_loss_pct', dict(value=None, limit=r.get('round_trip_loss_pct_max'))
     if r.get('round_trip_loss_pct_max') is not None:   # unknown on covered chains refuses unless the exact operator entry carries an explicit unknown probe
         rt = n.get('round_trip_loss_pct')
-        if rt is None:
+        if rt is not None and rt > r['round_trip_loss_pct_max']:
+            return 'rug_rail:round_trip_loss_pct', dict(value=None if rt == float('inf') else round(rt, 4), limit=r['round_trip_loss_pct_max'])
+        if rt is None or n.get('sell_probe_status') == 'unknown':
             strict = r.get('round_trip_unknown_refuses')   # True: every network; a list: only those networks (the ones a sell simulation covers)
             if strict is True or isinstance(strict, list) and n.get('network') in strict:
                 if not allow_sell_probe_unknown or n.get('sell_probe_status') != 'unknown':
@@ -83,8 +85,6 @@ def rug_refusal(rails, n, advisory=(), notes=None, *, allow_sell_probe_unknown=F
                     notes.append(dict(reason='operator_override:sell_probe_unknown'))
             elif notes is not None:
                 notes.append(dict(reason='would_block:rug_check_unknown:round_trip_loss_pct'))
-        elif rt > r['round_trip_loss_pct_max']:
-            return 'rug_rail:round_trip_loss_pct', dict(value=None if rt == float('inf') else round(rt, 4), limit=r['round_trip_loss_pct_max'])
     for field, rail, bad, limit in (('top10_pct', 'top10_pct_max', lambda v: v > r['top10_pct_max'], r['top10_pct_max']), ('holders', 'holders_min', lambda v: v < r['holders_min'], r['holders_min']),
                                     ('liquidity_usd', 'liquidity_usd_min', lambda v: v < r['liquidity_usd_min'], r['liquidity_usd_min']), ('vol24h_mcap', 'vol24h_mcap_max', lambda v: v > r['vol24h_mcap_max'], r['vol24h_mcap_max']),
                                     ('pool_age_s', None, lambda v: False, None)):
