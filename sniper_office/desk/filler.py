@@ -36,7 +36,7 @@ HOST = 'api.dexscreener.com'
 SOURCE = 'dexscreener:provider_claim'
 # Used only when book_policy does not carry the key; every fill records the values it used and where they came from.
 DEFAULTS = dict(fill_model_version='desk-paper-v1', slippage_bps=50., fee_bps=100., max_impact_bps=1000., mark_max_age_s=120., entry_timeout_s=60., max_hold_s=3600.,
-                unpriced_writeoff_s=1800., catastrophe_pct=60., sl_pct=30., tp_pct=100., trail_pct=20., trail_arm_pct=15., partial_pct=0., partial_fraction=0.5)
+                unpriced_writeoff_s=1800., catastrophe_pct=60., sl_pct=30., tp_pct=100., trail_pct=20.)
 MAX_SLIP_BPS = 9500.
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS orders(order_id TEXT PRIMARY KEY, book_id TEXT NOT NULL, epoch_id TEXT NOT NULL, network_id TEXT, mint TEXT NOT NULL, pool TEXT, state TEXT NOT NULL,
@@ -157,15 +157,13 @@ def rail(pol, filled_at, spend, peak, value, now):
         return 'stop'
     if pol['tp_pct'] > 0 and pnl >= pol['tp_pct']:
         return 'tp'
-    arm = pol.get('trail_arm_pct', 0.)   # the trail only arms once the peak cleared +arm% (source desk replay: arming at once lost $46.1, at +15% $17.4)
-    if pol['trail_pct'] > 0 and peak > spend * (1 + arm / 100.) and value <= peak * (1 - pol['trail_pct'] / 100.):
+    if pol['trail_pct'] > 0 and peak > spend and value <= peak * (1 - pol['trail_pct'] / 100.):
         return 'trail'
     return None
 
 
 SPIKE_UP_X = 10.      # from the source desk's losses: a ~5000x phantom take-profit (a 10x jump in one 15 s sweep is not a market)
-SPIKE_DOWN_X = 20.
-SPIKE_CONFIRM = 3     # the same out-of-band level on 3 consecutive sweeps (~45 s) is accepted as the new price    # and a 397x false collapse that fired a catastrophe exit; looser, so a real rug still walks the reference down
+SPIKE_DOWN_X = 20.    # and a 397x false collapse that fired a catastrophe exit; looser, so a real rug still walks the reference down
 
 
 def implausible_tick(reference, price):
@@ -415,15 +413,8 @@ class Filler:
         self.ledger.execute('COMMIT')
 
     def last_accepted_price(self, row):
-        mark = self.ledger.execute("SELECT price_usd FROM marks WHERE order_id=? AND price_usd>0 AND value_usd IS NOT NULL ORDER BY at DESC,id DESC LIMIT 1", (row['order_id'],)).fetchone()
+        mark = self.ledger.execute('SELECT price_usd FROM marks WHERE order_id=? AND price_usd>0 ORDER BY at DESC,id DESC LIMIT 1', (row['order_id'],)).fetchone()
         return mark[0] if mark else row['entry_price_usd']
-
-    def spike_held(self, row, price):
-        """True when the last SPIKE_CONFIRM-1 marks were all quarantined at a level within 2x of this price: a real gap (a genuine pump, or a rug
-        that drains the pool in one sweep) must not be quarantined forever just because the reference cannot move."""
-        prior = self.ledger.execute('SELECT price_usd,reason FROM marks WHERE order_id=? ORDER BY at DESC,id DESC LIMIT ?', (row['order_id'], SPIKE_CONFIRM - 1)).fetchall()
-        levels = [p for p, why in prior if p and str(why or '').startswith('quarantined_spike:')]
-        return len(prior) == SPIKE_CONFIRM - 1 and len(levels) == len(prior) and max(levels + [price]) <= 2 * min(levels + [price])
 
     def manage(self, row, now, now_host):
         pol = json.loads(row['policy_json'])
@@ -434,8 +425,8 @@ class Filler:
             self.ledger.execute('INSERT INTO marks(order_id,at,source,reason) VALUES(?,?,?,?)', (row['order_id'], now, SOURCE, reason))
             return self.write_off_if_due(row, pol, now, now_host, reason)
         spike = implausible_tick(self.last_accepted_price(row), quote['price_usd'])
-        if spike and not self.spike_held(row, quote['price_usd']):   # one corrupted tick never fires a rail; a level that holds SPIKE_CONFIRM sweeps is real and re-anchors
-            self.ledger.execute('INSERT INTO marks(order_id,at,price_usd,source,reason) VALUES(?,?,?,?,?)', (row['order_id'], now, quote['price_usd'], SOURCE, spike))
+        if spike:   # never let one corrupted tick fire a take-profit or a catastrophe exit; the evidence stays in the marks
+            self.ledger.execute('INSERT INTO marks(order_id,at,source,reason) VALUES(?,?,?,?)', (row['order_id'], now, SOURCE, spike))
             return self.write_off_if_due(row, pol, now, now_host, spike)
         _, fee, net, slip = ev
         peak = max(row['peak_value_usd'] or 0., net)
@@ -447,9 +438,6 @@ class Filler:
                                                                         buys=quote.get('buys'), sells=quote.get('sells'), chg6h=quote.get('chg6h')))
             if fraction == 1 and fired:
                 reason = 'omo:' + fired[0]
-        if reason is None and pol.get('partial_pct', 0.) > 0 and not pol.get('partial_done_at') and row['spend_usd'] > 0 \
-                and (net / row['spend_usd'] - 1.) * 100. >= pol['partial_pct']:
-            return self.take_partial(row, pol, quote, now, peak)
         if reason is None:
             self.ledger.execute('UPDATE orders SET peak_value_usd=? WHERE order_id=?', (peak, row['order_id']))
             return 'marked'
@@ -472,43 +460,6 @@ class Filler:
                      unpriced_since=unpriced_since, unpriced_writeoff_s=interval, last_priced_mark=last_priced_mark,
                      note='zero-proceeds paper write-off; no executable exit value observed')
         return self.close_order(row, now, reason, proof, (0., 0., 0., None), row['peak_value_usd'], kind='write_off')
-
-    def take_partial(self, row, pol, quote, now, peak):
-        """One-shot partial take-profit (source desk combo_f): sell partial_fraction of the position at this quote as its own
-        closed child order (spend, costs and peak split pro rata, so every P&L reader stays per-order correct), keep the rest
-        open on the same frozen rails, and stamp partial_done_at so it never fires twice."""
-        f = float(pol.get('partial_fraction', .5))
-        if not 0 < f < 1:
-            return 'marked'
-        sell_qty = row['qty'] * f
-        ev = exit_value(pol, sell_qty, quote)
-        if not ev:
-            return 'marked'
-        gross, fee, net, slip = ev
-        child = row['order_id'] + '_p1'
-        parent_pol = dict(pol, partial_done_at=now, partial_child=child)
-        proof = dict(quote, exit_at=now, slippage_bps=slip, fee_bps=pol['fee_bps'], fee_usd=fee, rail='partial_tp', fraction=f, parent_order_id=row['order_id'],
-                     note='partial take-profit leg, priced from the same provider lookup; the rest stays open')
-        try:
-            self.ledger.execute('BEGIN IMMEDIATE')
-            cur = self.ledger.execute("UPDATE orders SET qty=?,spend_usd=?,costs_usd=?,peak_value_usd=?,policy_json=? WHERE order_id=? AND state='open'",
-                                      (row['qty'] - sell_qty, row['spend_usd'] * (1 - f), (row['costs_usd'] or 0.) * (1 - f), peak * (1 - f),
-                                       json.dumps(parent_pol, sort_keys=True), row['order_id']))
-            if cur.rowcount == 1:
-                self.ledger.execute("""INSERT INTO orders(order_id,book_id,epoch_id,network_id,mint,pool,state,reason,requested_at,filled_at,closed_at,spend_usd,exit_usd,costs_usd,
-                                       exit_reason,exit_fill_kind,qty,entry_price_usd,peak_value_usd,policy_json,fill_proof,exit_proof)
-                                       SELECT ?,book_id,epoch_id,network_id,mint,pool,'closed',reason,requested_at,filled_at,?,?,?,?,'partial_tp','priced_at_trigger_fetch',?,entry_price_usd,?,?,?,?
-                                       FROM orders WHERE order_id=?""",
-                                    (child, now, row['spend_usd'] * f, gross, (row['costs_usd'] or 0.) * f + fee, sell_qty, peak * f,
-                                     json.dumps(dict(pol, parent_order_id=row['order_id']), sort_keys=True), json.dumps(dict(parent_order_id=row['order_id'], fraction=f), sort_keys=True),
-                                     json.dumps(proof, sort_keys=True), row['order_id']))
-                self.ledger.execute("INSERT INTO cashflows(order_id,kind,at,usd) VALUES(?,'exit',?,?)", (child, now, net))
-            self.ledger.execute('COMMIT')
-        except sqlite3.Error:
-            if self.ledger.in_transaction:
-                self.ledger.execute('ROLLBACK')
-            raise
-        return 'partial:' + child
 
     def close_order(self, row, now, reason, proof, ev, peak, *, kind='priced_at_trigger_fetch'):
         gross, fee, net, _ = ev
