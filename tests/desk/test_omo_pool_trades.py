@@ -2,6 +2,8 @@ from datetime import datetime, timezone
 import json
 import sqlite3
 
+import pytest
+
 from sniper_office.desk import gt_shared as GS
 
 
@@ -133,10 +135,48 @@ def test_tape_never_falls_back_to_unshared_read_and_labels_stale_cache_on_429(tm
     assert (unavailable['state'], unavailable['reason']) == ('unavailable', 'shared_cache_unavailable')
 
 
+def test_cached_tape_reports_the_unobserved_tail_of_the_current_window(tmp_path):
+    from sniper_office.services import omo_pool_trades as T
+
+    db = tmp_path / 'gt.db'
+    fresh = T.read('bsc', POOL, MINT, NOW, get=lambda _: ({'data': [trade('a', 20, 3)]}, None), cache_path=db)
+    assert fresh['state'] == 'fresh' and not fresh['sample_limited']
+    cached = T.read('bsc', POOL, MINT, NOW + 75, get=lambda _: (None, 'rate_limited'), cache_path=db)
+    assert (cached['state'], cached['age_s'], cached['reason']) == ('cached', 75, 'rate_limited')
+    assert cached['sample_limited'] and cached['missing_tail_s'] == 75
+    assert cached['largest_buys'] == [dict(usd=20., age_s=78)]
+
+
 def candidate(symbol, mint, required, *, pool=POOL):
     return dict(symbol=symbol, model_symbol=symbol, network='bsc', mint=mint, pool=pool,
                 source='j7', required_verdict=required, market=dict(state='observed', price_usd=1.,
                     fomo_theses=dict(state='known', fetched_at=NOW, theses=[dict(author='example', pnl_pct=27)])))
+
+
+@pytest.mark.parametrize('bad_deadline', ['bad-allowance', float('inf'), float('-inf')])
+def test_invalid_shared_pace_keeps_optional_tape_out_of_ordinary_order_path(tmp_path, monkeypatch, bad_deadline):
+    from sniper_office.services import omo_pipeline as P
+
+    db = tmp_path / 'gt.db'
+    monkeypatch.setattr(GS, 'PATH', db)
+    chart = URL.removesuffix('/trades') + '/ohlcv/minute'
+    assert GS.get(chart, lambda _: ({'data': []}, None), now=NOW - 5) == ({'data': []}, None)
+    with sqlite3.connect(db) as conn:
+        conn.execute('UPDATE pace SET next_ok=?', (bad_deadline,))
+
+    def forbidden(_):
+        raise AssertionError('an invalid shared allowance cannot authorize a tape request')
+
+    verdicts = [dict(symbol='BASE', call='buying', reason='observed entry evidence')]
+    with sqlite3.connect(':memory:') as conn:
+        cycle = P.cycle(conn, gather=lambda _: dict(candidates=[candidate('BASE', MINT, True)]),
+                        reason=lambda *_: dict(text=json.dumps(dict(verdicts=verdicts))),
+                        place=lambda *_: dict(state='queued'), clock=lambda: NOW, charts=False, pool_trade_get=forbidden)
+    assert cycle['state'] == 'completed'
+    assert cycle['orders'][0]['state'] == 'queued'
+    assert cycle['evidence_receipts'][0]['pool_trades_60m']['reason'] == 'shared_cache_unavailable'
+    assert GS.get(chart, lambda _: ({'data': 'legacy-fallback'}, None), now=NOW + GS.FRESH_S) == (
+        {'data': 'legacy-fallback'}, None)
 
 
 def test_a_failed_pool_read_is_shared_by_exact_pool_aliases(monkeypatch):

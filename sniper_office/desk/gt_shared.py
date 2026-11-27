@@ -55,6 +55,8 @@ def read(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, i
                 return cached, None, row[1], True
             conn.execute('BEGIN IMMEDIATE')
             nxt = conn.execute('SELECT next_ok FROM pace WHERE host=?', (host,)).fetchone()
+            if nxt and (type(nxt[0]) not in (int, float) or not math.isfinite(nxt[0])):
+                raise ValueError('invalid shared pacing deadline')
             if nxt and now < nxt[0]:
                 conn.execute('COMMIT')
                 if cached is not None and age < stale_s:

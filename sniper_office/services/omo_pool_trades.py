@@ -122,8 +122,12 @@ def read(network, pool, mint, now, *, get, cache_path=None, per_pool=None):
     tape, sample_reason = _summarize(rows, mint, now)
     if tape is None:
         return dict(unavailable, reason=sample_reason)
+    age = now - fetched_at
+    if cached and age > 0:
+        tape.update(sample_limited=True, missing_tail_s=age)
+        sample_reason = sample_reason or 'cached_window_missing_tail'
     return dict(tape, source=SOURCE, state='cached' if cached else 'fresh',
-                fetched_at=fetched_at, age_s=round(now - fetched_at), reason=reason or sample_reason)
+                fetched_at=fetched_at, age_s=round(age), reason=reason or sample_reason)
 
 
 def collect(candidates, get, clock):
