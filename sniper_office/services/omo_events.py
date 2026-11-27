@@ -12,7 +12,8 @@ from . import omo_screen as S
 
 DEBOUNCE_S = 60
 SCANNER_TICKETS = ('office:feed:', 'office:bsc:', 'office:gecko:')   # the collector's own hard-filter tickets
-SCANNER_DEBOUNCE_S = 5  # a scanner PASS is time-critical: fast movers run in the first minute
+FAST_KINDS = ('scanner', 'j7')
+SCANNER_DEBOUNCE_S = 5 # a scanner PASS is time-critical: fast movers run in the first minute
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS omo_event_state(key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS omo_events(
@@ -79,7 +80,8 @@ class Queue:
         last = self._state('last_cycle')
         if rows:
             earliest = max(rows[0][2], last if last is not None else rows[0][2])
-            settle = SCANNER_DEBOUNCE_S if any(row[0] == 'scanner' for row in rows) else DEBOUNCE_S
+            # A scanner PASS or a followed trader's buy is time-critical; stories and DEX lists can settle a minute.
+            settle = SCANNER_DEBOUNCE_S if any(row[0] in FAST_KINDS for row in rows) else DEBOUNCE_S
             if now - earliest < settle:
                 return []
             return [dict(json.loads(payload), kind=kind, event_key=key, seen_at=seen)

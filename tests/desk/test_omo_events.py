@@ -11,20 +11,30 @@ def test_debounce_groups_new_events_across_restarts(tmp_path):
         q = E.Queue(conn, 1000)
         assert q.due(1050, None) == []
         with q.conn:
-            q._insert('j7', 'signal-1', {'mint': 'first', 'watch_until': 1600}, 1060, 'pending')
+            q._insert('dex', 'signal-1', {'mint': 'first'}, 1060, 'pending')
         with q.conn:
             q._insert('story', 'story-1', {'mint': 'second'}, 1090, 'pending')
         assert q.due(1119, None) == []
     with closing(sqlite3.connect(path)) as conn:
         q = E.Queue(conn, 1120)
         triggers = q.due(1120, None)
-        assert [t['kind'] for t in triggers] == ['j7', 'story']
+        assert [t['kind'] for t in triggers] == ['dex', 'story']
         with conn:
             E.consume(conn, triggers, 1120)
         with q.conn:
-            q._insert('j7', 'signal-1', {'mint': 'repeat'}, 1150, 'pending')
+            q._insert('dex', 'signal-1', {'mint': 'repeat'}, 1150, 'pending')
         assert q.due(1200, None) == []
         assert q.due(1300, 180) == [dict(kind='heartbeat')]
+
+
+
+def test_a_followed_traders_buy_settles_like_a_scanner_pass(tmp_path):
+    with closing(sqlite3.connect(tmp_path / 'journal.db')) as conn:
+        q = E.Queue(conn, 1000)
+        with q.conn:
+            q._insert('j7', 'signal-1', {'mint': 'first', 'watch_until': 1600}, 1060, 'pending')
+        assert q.due(1060 + E.SCANNER_DEBOUNCE_S - 1, None) == []
+        assert [t['kind'] for t in q.due(1060 + E.SCANNER_DEBOUNCE_S, None)] == ['j7']   # not the 60 s story settle
 
 
 def test_dex_baseline_transient_read_and_filter(tmp_path):
