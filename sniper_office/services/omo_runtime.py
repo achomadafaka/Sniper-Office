@@ -18,7 +18,7 @@ from ..desk import chains as CH, copydesk, market, omo as OMO, paper as P, watch
 from ..ledger_voids import active_orders
 from ..markets import common as C
 from ..supervisor import run_child
-from . import omo_close_reviews, omo_events, omo_hold_reviews, omo_misses, omo_screen, omo_stalks, omo_summary, omo_theses
+from . import omo_close_reviews, omo_events, omo_hold_reviews, omo_misses, omo_pool_trades, omo_screen, omo_stalks, omo_summary, omo_theses
 from .omo_pipeline import BOOK, MODEL, shadow_candidate, shadow_triggers
 
 SYMBOL = re.compile(r'[^\w$.-]', re.UNICODE)
@@ -151,7 +151,24 @@ def _finish_prompt(payload, package, encode, cap, dropped):
             del payload[omo_hold_reviews.INPUT_FIELD]
             if dropped is not None:
                 dropped.append(omo_hold_reviews.INPUT_FIELD)
-    return _attach_dossiers(_attach_summary(payload, package.get('self_summary')), package.get('coin_dossiers'), encode, dropped)
+    baseline = _attach_dossiers(_attach_summary(payload, package.get('self_summary')),
+                                package.get('coin_dossiers'), encode, dropped)
+    tape_key = omo_pool_trades.FIELD
+    tapes = [(index, (row.get('market') or {}).get(tape_key)) for index, row in enumerate(package['candidates'])
+             if row.get('required_verdict')]
+    if not any(tape is not None for _, tape in tapes):
+        return baseline
+    if not positions or omo_hold_reviews.INPUT_FIELD in payload:
+        enriched = json.loads(baseline)
+        for index, tape in tapes:
+            if tape is not None:
+                enriched['candidates'][index]['market'][tape_key] = tape
+        text = encode(enriched)
+        if len(text.encode()) <= cap:
+            return text
+    if dropped is not None:
+        dropped.append(tape_key)
+    return baseline
 
 
 def _market_projection(market, keys):
@@ -194,7 +211,7 @@ def bounded_prompt(package, *, dropped=None):
             market = row['market']
             row = dict(row, **_candidate_facts(row, market))
             row['market'] = _market_projection(market, (key for key in market
-                       if key not in ('fomo_theses', 'crowd_heat', 'listed_links')))
+                       if key not in ('fomo_theses', 'crowd_heat', 'listed_links', omo_pool_trades.FIELD)))
         payload = dict(candidates=[_compact(row)], follow_up=_compact(package['follow_up']),
                        required_verdict_symbols=[row['model_symbol']])
         text = encode(payload)

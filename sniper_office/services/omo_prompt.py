@@ -82,6 +82,9 @@ expected if the evidence supports it. Call "buying" now when the setup is alread
 is optional. Judge the trader and tape evidence. Read market.thesis_facts as sampled observations.
 Compare the 15m and 60m counts with the all-time count. "At least" marks incomplete coverage.
 Direction is a text estimate. Author positions and P&L describe the observed sample.
+Read market.pool_trades_60m alongside that P&L. Retail, mid and whale describe individual swap
+sizes. Wallet identity remains unknown. Read the age of cached responses and use capped or partial
+samples as observed totals only. An unavailable tape leaves trade-size flow unknown.
 The provider_total_hint, when present, is a pagination estimate.
 A confirmed empty board shows state, fetched_at and sample_size 0. Raw thesis excerpts are a subset.
 Use trade evidence from old verdicts and lessons. Apply current unresolved blocking refusals.

@@ -17,7 +17,10 @@ import time
 
 from ..desk import chains as CH, fomo_reader as FR
 from .omo_prompt import CLOSE_REVIEWS, DECISION_SHADOW, HELD_REVIEWS, SYSTEM
-from . import omo_chart, omo_close_reviews, omo_dossiers, omo_events, omo_hold_reviews, omo_misses, omo_stalks, omo_summary, omo_theses
+from . import (
+    omo_chart, omo_close_reviews, omo_dossiers, omo_events, omo_hold_reviews, omo_misses,
+    omo_pool_trades, omo_stalks, omo_summary, omo_theses,
+)
 
 BOOK = 'omo-1'
 MODEL = 'claude-opus-5-5'
@@ -447,7 +450,8 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
     with_dossier = {(d['network'], d['mint']) for d in dossiers}
     receipts = []
     for index, row in enumerate(candidates):
-        theses = (row.get('market') or {}).get('fomo_theses')
+        market_fields = row.get('market') or {}
+        theses = market_fields.get('fomo_theses')
         theses = theses if isinstance(theses, dict) else {}
         facts = omo_theses.facts(theses, now)
         fomo_read = None
@@ -470,10 +474,12 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
                     flow_60m.update({usd_key: None, 'reason': 'j7_usd_total_unavailable'})
                 elif block[side + 's'] and not block[usd_key + '_n']:
                     flow_60m[usd_key] = None
+        tape = market_fields.get(omo_pool_trades.FIELD) if row.get('required_verdict') else None
         receipts.append(dict(
             symbol=row.get('symbol'), network=row['network'], mint=row['mint'],
             fomo_theses=dict(state=facts['state'], count=facts.get('sample_size'), reason=facts['reason']),
             thesis_facts=facts, flow_60m=flow_60m,
+            **({omo_pool_trades.FIELD: tape} if tape is not None else {}),
             **({'fomo_read': fomo_read} if fomo_read is not None else {}),
             traders=len(traders) if isinstance(traders, list) else None,
             story_matches=_known_count(row.get('story_matches'), 'items'),
@@ -484,7 +490,8 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
 
 
 def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, charts=True, j7_db=None,
-          ledger_db=None, shadow_check=None, close_review_seat=None, hold_review_seat=None, held_context=None):
+          ledger_db=None, shadow_check=None, close_review_seat=None, hold_review_seat=None, held_context=None,
+          pool_trade_get=None):
     now = clock()
     conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_dossiers.SCHEMA)
     triggers, expired = omo_events.reviewable(conn, triggers, now)
@@ -538,6 +545,8 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
                  **omo_dossiers.observation(row.get('market') or {}))
             for row in candidates
         ]
+        if pool_trade_get is not None:
+            omo_pool_trades.collect(candidates, pool_trade_get, clock)
         if hold_review_seat is not None:
             held_seat, held_facts, doc['held_reviews'] = omo_hold_reviews.prepare(
                 conn, hold_review_seat, clock(), candidates=candidates)
@@ -745,14 +754,16 @@ def main():
                                    reason=runtime.reason, place=runtime.place, triggers=triggers,
                                    j7_db=runtime.paper.get('j7_db'), ledger_db=runtime.paper.get('ledger_db'),
                                    shadow_check=runtime.shadow_refusal, close_review_seat=runtime._seat,
-                                   hold_review_seat=runtime._seat, held_context=runtime.held_context)
+                                   hold_review_seat=runtime._seat, held_context=runtime.held_context,
+                                   pool_trade_get=market.net().get)
                 elif stalk_row:
                     trigger = dict(kind='stalk', stalk_id=stalk_row['id'], network=stalk_row['network'],
                                    mint=stalk_row['mint'], pool=stalk_row['pool'], symbol=stalk_row['symbol'])
                     report = cycle(conn, gather=lambda at: runtime.gather_stalk(stalk_row, at),
                                    reason=runtime.reason, place=runtime.place, triggers=[trigger],
                                    system=omo_stalks.SYSTEM, stalk=True, ledger_db=runtime.paper.get('ledger_db'),
-                                   hold_review_seat=runtime._seat, held_context=runtime.held_context)
+                                   hold_review_seat=runtime._seat, held_context=runtime.held_context,
+                                   pool_trade_get=market.net().get)
                 if report:
                     omo_stalks.sync(conn, time.time())
                     print(_json({key: report[key] for key in ('id', 'state', 'screen_count', 'screen_counts_by_chain', 'model')}), flush=True)

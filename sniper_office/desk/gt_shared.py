@@ -8,6 +8,7 @@ read is refused the last good body is served for up to STALE_S. Read-only data o
 """
 from contextlib import closing
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -33,20 +34,32 @@ def _conn(path):
 
 def get(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, interval_s=MIN_INTERVAL_S):
     """(doc or None, why or None), the same contract as desk.market.net().get."""
+    doc, why, _, cached = read(url, fetch, now=now, path=path, fresh_s=fresh_s, stale_s=stale_s,
+                               interval_s=interval_s, allow_unshared=True)
+    return doc, None if cached else why
+
+
+def read(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, interval_s=MIN_INTERVAL_S,
+         allow_unshared=False):
+    """Return (body, provider reason, fetched_at, cached), using the shared host allowance."""
     now = time.time() if now is None else now
     host = urlsplit(url).hostname or ''
     try:
         with closing(_conn(Path(path or PATH))) as conn:
             row = conn.execute('SELECT body, fetched_at FROM bodies WHERE url=?', (url,)).fetchone()
+            if row and (type(row[1]) not in (int, float) or not math.isfinite(row[1])):
+                raise ValueError('invalid cached observation time')
             cached = json.loads(row[0]) if row else None
             age = now - row[1] if row else None
             if cached is not None and 0 <= age < fresh_s:
-                return cached, None
+                return cached, None, row[1], True
             conn.execute('BEGIN IMMEDIATE')
             nxt = conn.execute('SELECT next_ok FROM pace WHERE host=?', (host,)).fetchone()
             if nxt and now < nxt[0]:
                 conn.execute('COMMIT')
-                return (cached, None) if cached is not None and age < stale_s else (None, 'rate_limited')
+                if cached is not None and age < stale_s:
+                    return cached, 'rate_limited', row[1], True
+                return None, 'rate_limited', None, False
             conn.execute('INSERT INTO pace VALUES(?,?) ON CONFLICT(host) DO UPDATE SET next_ok=excluded.next_ok', (host, now + interval_s))
             conn.execute('COMMIT')
             doc, why = fetch(url)
@@ -56,9 +69,14 @@ def get(url, fetch, *, now=None, path=None, fresh_s=FRESH_S, stale_s=STALE_S, in
                     conn.execute('INSERT INTO bodies VALUES(?,?,?) ON CONFLICT(url) DO UPDATE SET body=excluded.body,fetched_at=excluded.fetched_at',
                                  (url, body, now))
                     conn.execute('DELETE FROM bodies WHERE fetched_at < ?', (now - 6 * 3600,))
-                return doc, why
+                return doc, why, now, False
             if why == 'rate_limited':
                 conn.execute('UPDATE pace SET next_ok=? WHERE host=?', (now + BACKOFF_S, host))
-            return (cached, None) if cached is not None and age < stale_s else (None, why)
+            if cached is not None and age < stale_s:
+                return cached, why, row[1], True
+            return None, why, None, False
     except (OSError, sqlite3.Error, ValueError):
-        return fetch(url)   # the cache is an optimisation; an unusable file falls back to the process's own paced client
+        if allow_unshared:   # preserve the chart reader's process-paced fallback
+            doc, why = fetch(url)
+            return doc, why, now, False
+        return None, 'shared_cache_unavailable', None, False
