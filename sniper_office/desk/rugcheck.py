@@ -241,7 +241,8 @@ class ClusterTraceError(RuntimeError):
     """Fixed reason for a failed history or transaction read."""
 
 
-def decide_cluster(owners, *, trace_fn, known=frozenset(), workers=8, deadline_s=12., clock=time.monotonic):
+def decide_cluster(owners, *, trace_fn, known=frozenset(), workers=8, deadline_s=12., clock=time.monotonic,
+                   top_funder_limit=TOP_FUNDER_LIMIT, top_funder_strict=False):
     """-> (allowed, reason, metrics). `owners` = [(owner, atomic balance)]. Port of the source's supply-weighted cluster admission with its desk settings (thin-book rule, early allow on the exact
     bound of the unresolved supply, shared-infrastructure funders excluded). Limits are exact integer ratios. Allowed only on a full or provably sufficient resolution; every other end is
     unknown (deadline, quota, trace error, unresolved owner) except the two blocks, cluster_share_high and cluster_top_funder_high."""
@@ -270,11 +271,15 @@ def decide_cluster(owners, *, trace_fn, known=frozenset(), workers=8, deadline_s
 
     over = lambda part, limit: part * limit[1] >= attempted * limit[0]
 
+    def top_over(part):
+        share, limit = part * top_funder_limit[1], attempted * top_funder_limit[0]
+        return share > limit if top_funder_strict else share >= limit
+
     def block():
         m = metrics()
         if over(m['clustered_supply'], CLUSTERED_LIMIT):
             return final('cluster_share_high')
-        if over(m['largest_funder_supply'], TOP_FUNDER_LIMIT):
+        if top_over(m['largest_funder_supply']):
             return final('cluster_top_funder_high')
 
     def bound_allows():
@@ -289,7 +294,7 @@ def decide_cluster(owners, *, trace_fn, known=frozenset(), workers=8, deadline_s
         shared_top = max((v for f, v in sums.items() if sizes[f] >= 2), default=0)
         top = max(shared_top if thin else max(sums.values(), default=0), singles[0] if singles else 0) + joinable
         clustered = sum(v for f, v in sums.items() if sizes[f] >= 2) + joinable + (sum(singles[:len(open_owners)]) if joinable else 0)
-        return clustered * CLUSTERED_LIMIT[1] < attempted * CLUSTERED_LIMIT[0] and top * TOP_FUNDER_LIMIT[1] < attempted * TOP_FUNDER_LIMIT[0]
+        return not over(clustered, CLUSTERED_LIMIT) and not top_over(top)
 
     def early():
         if len(funders) < len(balances) and bound_allows():

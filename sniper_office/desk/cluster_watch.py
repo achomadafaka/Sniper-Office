@@ -338,7 +338,7 @@ class PublicChain(C.ChainData):
         super().__init__(path, lambda: PUBLIC_RPC, rpc=fetch)
 
 
-def public_reader(path, *, budget=14, deadline_s=36):
+def public_reader(path, *, budget=14, deadline_s=36, stats=None):
     deadline = time.monotonic() + deadline_s
     client = PublicChain(Path(path).with_name('cluster_public_rpc.db'), deadline)
     def rpc(method, params):
@@ -346,11 +346,17 @@ def public_reader(path, *, budget=14, deadline_s=36):
         if not budget:
             return None, 'cluster_rpc_budget'
         budget -= 1
+        dials = []
         try:
-            data, _, _ = client._paced_call(method, params, deadline, [], ttl=C.FINAL_TTL if method == 'getTransaction' else 60 if method == 'getProgramAccounts' else 0)
+            data, cached, _ = client._paced_call(method, params, deadline, dials, ttl=C.FINAL_TTL if method == 'getTransaction' else 60 if method == 'getProgramAccounts' else 0)
+            if stats is not None and cached:
+                stats['rpc_cache_hits'] = stats.get('rpc_cache_hits', 0) + 1
             return data, None
         except (C._Refused, sqlite3.Error, OSError) as exc:
             return None, exc.reason if isinstance(exc,C._Refused) else 'cluster_rpc_cache_unavailable'
+        finally:
+            if stats is not None:
+                stats['wire_calls'] = stats.get('wire_calls', 0) + len(dials)
     return rpc
 
 
