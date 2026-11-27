@@ -237,7 +237,7 @@ def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
 
 def shadow_triggers(triggers):
     kinds = dict.fromkeys(t.get('kind') for t in triggers)
-    return [kind for kind in kinds if kind in ('heartbeat', 'j7', 'story', 'dex')] if 'stalk' not in kinds else []
+    return [kind for kind in kinds if kind in ('heartbeat', 'j7', 'story', 'dex', 'scanner')] if 'stalk' not in kinds else []
 
 
 def shadow_candidate(row):

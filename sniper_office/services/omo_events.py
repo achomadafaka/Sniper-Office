@@ -1,5 +1,6 @@
 """Durable input detection for the paper Omo reasoning cycle."""
 from contextlib import closing
+from datetime import datetime, timezone
 import json
 import math
 import sqlite3
@@ -10,6 +11,7 @@ from ..markets import common as C
 from . import omo_screen as S
 
 DEBOUNCE_S = 60
+SCANNER_DEBOUNCE_S = 5   # a scanner PASS is time-critical: fast movers run in the first minute
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS omo_event_state(key TEXT PRIMARY KEY, value REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS omo_events(
@@ -76,7 +78,8 @@ class Queue:
         last = self._state('last_cycle')
         if rows:
             earliest = max(rows[0][2], last if last is not None else rows[0][2])
-            if now - earliest < DEBOUNCE_S:
+            settle = SCANNER_DEBOUNCE_S if any(row[0] == 'scanner' for row in rows) else DEBOUNCE_S
+            if now - earliest < settle:
                 return []
             return [dict(json.loads(payload), kind=kind, event_key=key, seen_at=seen)
                     for kind, key, seen, payload in rows]
@@ -86,7 +89,8 @@ class Queue:
 
     def local(self, cfg, paper, now):
         cut = max(self.started, now - 3600)
-        for key, path, read in (('j7', paper.get('j7_db'), _buys), ('story', cfg.get('narrative_db'), _stories)):
+        for key, path, read in (('j7', paper.get('j7_db'), _buys), ('story', cfg.get('narrative_db'), _stories),
+                                ('scanner', paper.get('desk_db'), _scanner_passes)):
             if not path:
                 continue
             try:
@@ -169,6 +173,27 @@ def _buys(conn, cut, now):
                             ORDER BY s.recv_at LIMIT 1000""", (cut, now)).fetchall()
     return [(sid, dict(network=chain, mint=mint, symbol=symbol, at=at, watch_until=until))
             for sid, chain, mint, symbol, at, until in rows]
+
+
+def _scanner_passes(conn, cut, now):
+    """The collector's own hard-filter PASS tickets (not omo's screen or J7 tickets), newest first in the window."""
+    def iso(t):
+        return datetime.fromtimestamp(t, timezone.utc).isoformat()
+    rows = conn.execute("""SELECT ticket_id,network_id,mint,pool,ts,
+                                  json_extract(CASE WHEN json_valid(inputs_json) THEN inputs_json END,'$.evidence.source'),
+                                  json_extract(CASE WHEN json_valid(inputs_json) THEN inputs_json END,'$.evidence.discovery.source')
+                           FROM desk_tickets WHERE stage='hard_filter' AND verdict='PASS' AND pool IS NOT NULL AND ts BETWEEN ? AND ?
+                           ORDER BY id DESC LIMIT 200""", (iso(cut), iso(now))).fetchall()
+    out = []
+    for ticket, network, mint, pool, ts, source, discovery in rows:
+        if source in ('omo_screen', 'j7') or discovery in ('omo_screen', 'j7') or not (CH.valid_address(mint) and CH.valid_address(pool)):
+            continue
+        try:
+            at = datetime.fromisoformat(ts).timestamp()
+        except (TypeError, ValueError):
+            continue
+        out.append((ticket, dict(network=CH.chain_of(network, network), mint=mint, pool=pool, ticket_id=ticket, ticket_at=at, at=at)))
+    return out
 
 
 def _stories(conn, cut, now):

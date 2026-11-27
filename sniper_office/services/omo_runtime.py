@@ -554,7 +554,9 @@ class Runtime:
             else:
                 snap = None
             is_copy = trigger.get('kind') == 'j7'
-            candidates.append(dict(required_verdict=True, source='j7' if is_copy else 'omo_screen',
+            is_scanner = trigger.get('kind') == 'scanner' and trigger.get('ticket_id')
+            candidates.append(dict(required_verdict=True, source='j7' if is_copy else 'scanner' if is_scanner else 'omo_screen',
+                                   **(dict(ticket_id=trigger['ticket_id'], ticket_at=trigger.get('ticket_at'), scanner_verdict='PASS') if is_scanner else {}),
                                    signal_id=trigger.get('event_key') if is_copy else None,
                                    network=network, mint=mint, pool=pool,
                                    symbol=str(trigger.get('symbol') or mint[:8])[:30],
