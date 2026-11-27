@@ -24,29 +24,41 @@ def _finite(*values):
     return all(type(v) in (int, float) and math.isfinite(v) for v in values)
 
 
-def ohlcv(network, pool, now, *, get=None):
-    """(candles oldest first as (ts, o, h, l, c, v), fetched_at, reason). Cached per (network, pool) for CACHE_S."""
+def ohlcv(network, pool, mint, now, *, get=None):
+    """Return (closed candles oldest first, cutoff, reason), cached by pool and token."""
     gecko = CH.gecko_network(network)
     if gecko is None:
         return None, None, 'chart_not_available_on_chain'
     if not CH.valid_address(pool) or '::' in pool:
         return None, None, 'bad_pool'
-    hit = _CACHE.get((network, pool))
+    if not CH.valid_address(mint):
+        return None, None, 'bad_mint'
+    key = (network, pool, mint)
+    hit = _CACHE.get(key)
     if hit and 0 <= now - hit[1] < CACHE_S:
         return hit
     get = get or market.net().get
-    doc, why = get('https://api.geckoterminal.com/api/v2/networks/%s/pools/%s/ohlcv/minute?aggregate=1&limit=%d'
-                   % (gecko, pool, MAX_CANDLES))
-    rows = (((doc or {}).get('data') or {}).get('attributes') or {}).get('ohlcv_list') if isinstance(doc, dict) else None
+    doc, why = get(f'https://api.geckoterminal.com/api/v2/networks/{gecko}/pools/{pool}/ohlcv/minute'
+                   f'?aggregate=1&limit={MAX_CANDLES}&currency=usd&token=base')
+    data = doc.get('data') if isinstance(doc, dict) else None
+    attributes = data.get('attributes') if isinstance(data, dict) else None
+    rows = attributes.get('ohlcv_list') if isinstance(attributes, dict) else None
     if not isinstance(rows, list):
         return None, None, why or 'ohlcv_unreadable'
+    meta = doc.get('meta')
+    base = meta.get('base') if isinstance(meta, dict) else None
+    address = base.get('address') if isinstance(base, dict) else None
+    if not CH.valid_address(address):
+        return None, None, 'ohlcv_token_unknown'
+    if not CH.same_address(address, mint):
+        return None, None, 'ohlcv_token_mismatch'
     candles = sorted({int(r[0]): tuple(float(x) for x in r[:6]) for r in rows[:MAX_CANDLES * 2]
                       if isinstance(r, list) and len(r) >= 6 and _finite(*r[:6]) and r[2] >= r[3] >= 0
-                      and r[0] <= now}.values())   # never a candle stamped after the decision time
+                      and r[0] + 60 <= now}.values())   # provider timestamps mark the start of the minute
     if len(candles) < 5:
         return None, None, 'ohlcv_too_few_candles'
     result = (candles, now, None)
-    _CACHE[(network, pool)] = result
+    _CACHE[key] = result
     if len(_CACHE) > 256:   # ponytail: drop the oldest entry, a real LRU only if the candidate set grows
         _CACHE.pop(min(_CACHE, key=lambda k: _CACHE[k][1]))
     return result
@@ -65,11 +77,8 @@ def resample(candles, seconds):
     return [tuple(bar) for _, bar in sorted(out.items())]
 
 
-def render(candles, *, price=None, levels=None, title=''):
+def render(candles, *, plt, price=None, levels=None, title=''):
     """PNG bytes: 1m/60m panel left, 5m/4h panel right, volume under each."""
-    import matplotlib
-    matplotlib.use('Agg')
-    from matplotlib import pyplot as plt
     newest = candles[-1][0]
     panels = [('1m · 60m', [c for c in candles if c[0] > newest - 3600], 60),
               ('5m · 4h', [c for c in resample(candles, 300) if c[0] > newest - 4 * 3600], 300)]
@@ -115,13 +124,19 @@ def chart_for(candidate, now, *, get=None):
     """(chart dict for the package or None, receipt dict)."""
     network, pool = candidate.get('network'), candidate.get('pool') or (candidate.get('market') or {}).get('pool')
     try:
-        candles, fetched, why = ohlcv(network, pool, now, get=get)
+        import matplotlib
+        matplotlib.use('Agg')
+        from matplotlib import pyplot as plt
+
+        candles, _, why = ohlcv(network, pool, candidate.get('mint'), now, get=get)
         if candles is None:
             return None, dict(state='unavailable', reason=why)
         price = (candidate.get('market') or {}).get('price_usd')
-        png = render(candles, price=price if _finite(price) else candles[-1][4], levels=_levels(candidate),
-                     title=f"{candidate.get('symbol')} {network}")
-    except (ImportError, OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        png = render(candles, plt=plt, price=price if _finite(price) else candles[-1][4],
+                     levels=_levels(candidate), title=f"{candidate.get('symbol')} {network}")
+    except ImportError:
+        return None, dict(state='unavailable', reason='matplotlib_unavailable')
+    except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
         return None, dict(state='unavailable', reason='render_' + type(exc).__name__)
     if len(png) > MAX_PNG_BYTES:
         return None, dict(state='unavailable', reason='png_too_large', bytes=len(png))
