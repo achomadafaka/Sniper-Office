@@ -671,6 +671,26 @@ def _rug_gate(tools, rails, inputs_json, chain, mint, pool, advisory=()):
 NOT_FILLED = 'recorded as a paper request only: there is no fill, position or result until the desk filler process (python3 -m sniper_office.desk.filler) picks it up; it may never fill if the price is unknown'
 
 
+def _scalp_origin_lp_refusal(inputs_json):
+    """Assess the LP proof recorded on the exact scanner ticket."""
+    try:
+        checks = json.loads(inputs_json).get('evidence', {}).get('checks', {})
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if not isinstance(checks, dict):
+        return None
+    origin = checks.get('pool_origin')
+    if not isinstance(origin, dict) or origin.get('reason') != 'creator_pool':
+        return None
+    lp = checks.get('lp')
+    lp = lp if isinstance(lp, dict) else {}
+    status, reason = lp.get('status'), lp.get('reason')
+    if status == 'pass':
+        return None
+    return dict(pool_origin='creator_pool', lp_status=status if status in ('kill', 'unknown') else 'unknown',
+                lp_reason=reason[:120] if isinstance(reason, str) else None)
+
+
 def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=None, sl_pct=None, tp_pct=None, trail_pct=None, max_entry_price_usd=None):
     if not isinstance(ticket_id, str) or not ticket_id or len(ticket_id) > 256:
         raise ValueError('bad_arguments')
@@ -720,6 +740,8 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     if ticket is None:
         return refused('ticket_unknown')
     network_id, mint, pool, inputs_json = ticket
+    if book_id(tools) == 'scalp-1' and (lp_refusal := _scalp_origin_lp_refusal(inputs_json)):
+        return refused('scalp_gate:creator_pool_lp_unproven', **lp_refusal)
     policy = policy_of(tools) if path_of(tools, 'book_policy') else None
     rug, rug_seen = (policy or {}).get('rug_rails'), None
     if path_of(tools, 'book_policy') and policy is None:

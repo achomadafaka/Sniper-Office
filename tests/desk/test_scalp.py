@@ -3,6 +3,8 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 
+import pytest
+
 from sniper_office.desk import paper as P
 from sniper_office.services import scalp as S
 
@@ -30,10 +32,13 @@ def _setup(tmp_path, roster=True):
     return cfg, desk
 
 
-def _ticket(desk, ticket, at, mint=MINT, source='scanner', verdict='PASS', network='solana'):
+def _ticket(desk, ticket, at, mint=MINT, source='scanner', verdict='PASS', network='solana', checks=None):
+    evidence = dict(source=source)
+    if checks is not None:
+        evidence['checks'] = checks
     with closing(sqlite3.connect(desk)) as conn:
         conn.execute("INSERT INTO desk_tickets(ticket_id,network_id,mint,pool,stage,verdict,reason,ts,inputs_json) VALUES(?,?,?,?,?,?,?,?,?)",
-                     (ticket, network, mint, 'Po' + 'b' * 40, 'hard_filter', verdict, 'ok', _ts(at), json.dumps(dict(evidence=dict(source=source)))))
+                     (ticket, network, mint, 'Po' + 'b' * 40, 'hard_filter', verdict, 'ok', _ts(at), json.dumps(dict(evidence=evidence))))
         conn.commit()
 
 
@@ -46,6 +51,36 @@ def _order(calls):
 
 def test_scalp_is_an_order_role():
     assert 'scalp' in P.ORDER_ROLES and 'scalp' not in P.TPSL_ROLES
+
+
+@pytest.mark.parametrize('book,origin,lp_status,blocked', [
+    ('scalp-1', 'creator_pool', 'unknown', True),
+    ('scalp-1', 'creator_pool', None, True),
+    ('scalp-1', 'creator_pool', 'kill', True),
+    ('scalp-1', 'creator_pool', 'pass', False),
+    ('scalp-1', 'launchpad_migrated', 'unknown', False),
+    ('other-book', 'creator_pool', 'unknown', False),
+])
+def test_creator_without_proven_lp_is_refused_only_in_scalp_book(tmp_path, book, origin, lp_status, blocked):
+    cfg, desk = _setup(tmp_path)
+    cfg['ledger_epoch'] = book
+    checks = {'pool_origin': {'status': 'pass', 'reason': origin}}
+    if lp_status is not None:
+        checks['lp'] = dict(status=lp_status, reason='lp_pool_mismatch' if lp_status == 'unknown' else 'test')
+    with closing(sqlite3.connect(':memory:')) as conn:
+        S.poll(conn, cfg, clock=lambda: NOW)
+        _ticket(desk, 'fresh', NOW - 10, checks=checks)
+        [result] = S.poll(conn, cfg, clock=lambda: NOW)
+        detail = json.loads(conn.execute('SELECT detail_json FROM scalp_receipts').fetchone()[0])
+    with closing(sqlite3.connect(cfg['office_db'])) as office:
+        queue_size = office.execute("SELECT count(*) FROM desk_paper_requests WHERE kind='order'").fetchone()[0]
+    if blocked:
+        assert result['outcome'] == 'refused' and result['reason'] == 'scalp_gate:creator_pool_lp_unproven'
+        assert detail['pool_origin'] == 'creator_pool' and detail['lp_status'] == (lp_status or 'unknown')
+        assert detail['lp_reason'] == checks.get('lp', {}).get('reason')
+        assert queue_size == 0
+    else:
+        assert result['outcome'] == 'queued' and queue_size == 1
 
 
 def test_disabled_and_first_start_place_nothing(tmp_path):
