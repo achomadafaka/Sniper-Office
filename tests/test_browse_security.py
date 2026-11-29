@@ -153,3 +153,13 @@ def test_origin_tls_certificate_is_still_verified(tmp_path):
     with pytest.raises(ssl.SSLCertVerificationError):N.connect(target,time.monotonic()+2)
     thread.join(3)
     assert not thread.is_alive()
+
+
+def test_browser_skips_images_and_fonts_so_a_page_stays_under_the_host_rate(probe):
+    run,_,seen=probe
+    body=('<html><head><link rel="preload" as="font" href="/f.woff2" crossorigin></head><body>'+MARK+
+          '<img src="/a.png"><img src="/b.jpg"><video src="/c.mp4"></video></body></html>').encode()
+    result=run(b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
+    assert result['state']=='known' and MARK in result['text']
+    asked=b'\n'.join(seen).lower()
+    assert all(name not in asked for name in (b'/a.png', b'/b.jpg', b'/c.mp4', b'/f.woff2'))

@@ -8,6 +8,8 @@ PROXY='http://127.0.0.1:3128'
 MAX_TEXT=12000
 MAX_LINKS=40
 MAX_WIRE=16384  # the host shell output limit
+SKIP_TYPES=frozenset(("image","media","font"))
+SETTLE_MS=8000   # wait for a client-rendered page to fetch its data
 PROXY_REFUSALS=frozenset((
     'request_denied','request_framing','denied_host_mismatch','denied_non_http','denied_funded_lane',
     'denied_not_allowed','denied_rate','denied_ip_literal','denied_sni_mismatch','denied_read_only_host',
@@ -38,8 +40,12 @@ def browse(url,offset=0):
                                   args=['--ignore-certificate-errors','--no-sandbox','--disable-dev-shm-usage','--disable-quic','--no-first-run','--disable-background-networking'])
         try:
             page=browser.new_context(ignore_https_errors=True,accept_downloads=False).new_page()
+            # Text only: skipping images, media and fonts keeps a page load under the proxy's per-host rate.
+            page.route('**/*',lambda route:route.abort() if route.request.resource_type in SKIP_TYPES else route.continue_())
             response=page.goto(url,wait_until='domcontentloaded',timeout=30000)
-            page.wait_for_timeout(1500)
+            try:page.wait_for_load_state('networkidle',timeout=SETTLE_MS)
+            except Exception:pass   # a page that keeps polling never idles; read what rendered
+            page.wait_for_timeout(500)
             text=page.inner_text('body')
             links=page.eval_on_selector_all('a[href]','els=>els.map(e=>e.href)')[:MAX_LINKS]
             doc=dict(state='known',url=page.url,status=response.status if response else None,
