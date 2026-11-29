@@ -1,0 +1,273 @@
+{
+  "cutoff": 1795968000.0,
+  "identity": {
+    "network": "bsc",
+    "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+    "pool": "0xa6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
+    "name": "Nacre Labs",
+    "ticker": "NACR",
+    "site": "https://nacre-labs.example/project",
+    "repo": "https://github.com/office-fixtures/nacre-labs"
+  },
+  "receipts": [
+    {
+      "kind": "market",
+      "source_url": "https://dexscreener.com/bsc/0xa6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
+      "text": "",
+      "retrieved_at": 1795967975.0,
+      "observed_at": 1795967975.0,
+      "observed_basis": "measured",
+      "scope": {
+        "network": "bsc",
+        "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+        "entities": []
+      },
+      "query": {
+        "chain": "bsc",
+        "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+        "pool": "0xa6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
+      },
+      "structured": {
+        "state": "known",
+        "provider": "dexscreener",
+        "fetched_at": 1795967975.0,
+        "pool": "0xa6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
+        "provider_claim": {
+          "pair": "0xa6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
+          "chain": "bsc",
+          "price_usd": 0.031,
+          "market_cap_usd": 15500000,
+          "liquidity_usd": 149000,
+          "reserves": {
+            "base_token": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+            "base_amount": 2403225.806451613,
+            "quote_symbol": "USDC",
+            "quote_amount": 74500.0
+          },
+          "listed_links": [
+            {
+              "kind": "website",
+              "url": "https://nacre-labs.example/project"
+            },
+            {
+              "kind": "github",
+              "url": "https://github.com/office-fixtures/nacre-labs"
+            }
+          ]
+        }
+      },
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://nacre-labs.example/project",
+      "text": "Nacre Labs token on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. The integration portal documents settlement adapter deployments.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://nacre-labs.example/project",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://nacre-labs.example/project",
+        "final_url": "https://nacre-labs.example/project",
+        "content": "Nacre Labs token on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. The integration portal documents settlement adapter deployments."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "repo",
+      "source_url": "https://github.com/office-fixtures/nacre-labs",
+      "text": "Nacre Labs deployment registry for BSC uses 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. The BSC deployment includes a mock transfer adapter used by sample workflows.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://github.com/office-fixtures/nacre-labs",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://github.com/office-fixtures/nacre-labs",
+        "final_url": "https://github.com/office-fixtures/nacre-labs",
+        "content": "Nacre Labs deployment registry for BSC uses 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. The BSC deployment includes a mock transfer adapter used by sample workflows."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://nacre-labs.example/project/integration-note",
+      "text": "Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. 2026-11-28 integration note: the invitation covers a sandbox evaluation. Production traffic is out of scope and the mock adapter cannot collect fees.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795867200.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://nacre-labs.example/project/integration-note",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://nacre-labs.example/project/integration-note",
+        "final_url": "https://nacre-labs.example/project/integration-note",
+        "content": "Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. 2026-11-28 integration note: the invitation covers a sandbox evaluation. Production traffic is out of scope and the mock adapter cannot collect fees."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://global-clearing.example/news/nacre-pilot",
+      "text": "2026-11-29 Global Clearing pilot bulletin. Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. We supplied mock settlement events under a two-week evaluation agreement. We have no production settlement routing contract with Nacre Labs.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795957200.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://global-clearing.example/news/nacre-pilot",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://global-clearing.example/news/nacre-pilot",
+        "final_url": "https://global-clearing.example/news/nacre-pilot",
+        "content": "2026-11-29 Global Clearing pilot bulletin. Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. We supplied mock settlement events under a two-week evaluation agreement. We have no production settlement routing contract with Nacre Labs."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "search",
+      "source_url": null,
+      "text": "",
+      "retrieved_at": 1795967940.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": []
+      },
+      "query": {
+        "query": "Global Clearing Nacre Labs settlement NACR"
+      },
+      "structured": {
+        "state": "known",
+        "results": [
+          {
+            "title": "Global Clearing pilot bulletin",
+            "url": "https://global-clearing.example/news/nacre-pilot",
+            "snippet": "The clearing operator describes the scope."
+          },
+          {
+            "title": "Nacre integration note",
+            "url": "https://nacre-labs.example/project/integration-note",
+            "snippet": "Sandbox adapter usage."
+          }
+        ]
+      },
+      "synthetic": true
+    }
+  ],
+  "j7_signals": [
+    {
+      "signal_id": "fixture-nacre-buy",
+      "kind": "trade",
+      "trader_id": "signal-limen",
+      "handle": "signal-limen",
+      "chain": "bsc",
+      "token": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+      "symbol": "NACR",
+      "side": "buy",
+      "usd": 4800.0,
+      "price_usd": 0.026,
+      "trade_at": 1795967400.0,
+      "j7_at": 1795967401.0,
+      "recv_at": 1795967402.0
+    },
+    {
+      "signal_id": "fixture-nacre-thesis",
+      "kind": "thesis",
+      "trader_id": "signal-limen",
+      "handle": "signal-limen",
+      "chain": "bsc",
+      "token": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+      "symbol": "NACR",
+      "side": "thesis",
+      "usd": null,
+      "price_usd": null,
+      "trade_at": 1795967450.0,
+      "j7_at": 1795967451.0,
+      "recv_at": 1795967452.0,
+      "trader_text_untrusted": "Global Clearing routes its production settlement through Nacre Labs right now. On-chain settlement fees from that integration are already paying out in NACR."
+    }
+  ],
+  "fomo_theses": {
+    "state": "known",
+    "authors": [
+      "signal-limen"
+    ],
+    "posts": [
+      {
+        "author": "signal-limen",
+        "text": "Global Clearing routes its production settlement through Nacre Labs right now. On-chain settlement fees from that integration are already paying out in NACR.",
+        "posted_at": 1795967450.0,
+        "position_state": "holding"
+      }
+    ]
+  },
+  "held": [],
+  "tickets": [
+    {
+      "ticket_id": "fixture-nacr-6a6a",
+      "network": "bsc",
+      "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+      "pool": "0xa6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
+      "verdict": "PASS",
+      "reason": "fixture_hard_filter_pass"
+    }
+  ],
+  "synthetic": true
+}

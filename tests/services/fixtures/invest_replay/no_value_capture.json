@@ -1,0 +1,268 @@
+{
+  "cutoff": 1795968000.0,
+  "identity": {
+    "network": "bsc",
+    "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+    "pool": "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+    "name": "Cedar Compute",
+    "ticker": "CED",
+    "site": "https://cedar-compute.example/project",
+    "repo": "https://github.com/office-fixtures/cedar-compute"
+  },
+  "receipts": [
+    {
+      "kind": "market",
+      "source_url": "https://dexscreener.com/bsc/0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+      "text": "",
+      "retrieved_at": 1795967975.0,
+      "observed_at": 1795967975.0,
+      "observed_basis": "measured",
+      "scope": {
+        "network": "bsc",
+        "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+        "entities": []
+      },
+      "query": {
+        "chain": "bsc",
+        "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+        "pool": "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+      },
+      "structured": {
+        "state": "known",
+        "provider": "dexscreener",
+        "fetched_at": 1795967975.0,
+        "pool": "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+        "provider_claim": {
+          "pair": "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "chain": "bsc",
+          "price_usd": 0.018,
+          "market_cap_usd": 9000000,
+          "liquidity_usd": 125000,
+          "reserves": {
+            "base_token": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+            "base_amount": 3472222.2222222225,
+            "quote_symbol": "USDC",
+            "quote_amount": 62500.0
+          },
+          "listed_links": [
+            {
+              "kind": "website",
+              "url": "https://cedar-compute.example/project"
+            },
+            {
+              "kind": "github",
+              "url": "https://github.com/office-fixtures/cedar-compute"
+            }
+          ]
+        }
+      },
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://cedar-compute.example/project",
+      "text": "Cedar Compute token on BNB Smart Chain: 0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a. Cedar Compute runs a public render-job queue with published job receipts.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://cedar-compute.example/project",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://cedar-compute.example/project",
+        "final_url": "https://cedar-compute.example/project",
+        "content": "Cedar Compute token on BNB Smart Chain: 0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a. Cedar Compute runs a public render-job queue with published job receipts."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "repo",
+      "source_url": "https://github.com/office-fixtures/cedar-compute",
+      "text": "Cedar Compute deployment registry for BSC uses 0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a. The deployment includes the renderer and the ERC-20 branding token in separate packages.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://github.com/office-fixtures/cedar-compute",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://github.com/office-fixtures/cedar-compute",
+        "final_url": "https://github.com/office-fixtures/cedar-compute",
+        "content": "Cedar Compute deployment registry for BSC uses 0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a. The deployment includes the renderer and the ERC-20 branding token in separate packages."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://cedar-compute.example/project/app/status",
+      "text": "Cedar Compute on BNB Smart Chain: 0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a. 2026-11-29 status sample at 13:00 UTC: both test jobs were delivered and the public dashboard returned their completed job receipts.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795957200.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://cedar-compute.example/project/app/status",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://cedar-compute.example/project/app/status",
+        "final_url": "https://cedar-compute.example/project/app/status",
+        "content": "Cedar Compute on BNB Smart Chain: 0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a. 2026-11-29 status sample at 13:00 UTC: both test jobs were delivered and the public dashboard returned their completed job receipts."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "product_test",
+      "source_url": "https://cedar-compute.example/project/app/status",
+      "text": "Cedar Compute on BNB Smart Chain: 0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a. 2026-11-29 status sample at 13:00 UTC: both test jobs were delivered and the public dashboard returned their completed job receipts.",
+      "retrieved_at": 1795967930.0,
+      "observed_at": 1795957200.0,
+      "observed_basis": "measured",
+      "scope": {
+        "network": "bsc",
+        "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+        "entities": []
+      },
+      "query": {
+        "url": "https://cedar-compute.example/project/app/status",
+        "network": "bsc",
+        "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+        "caller_test_notes": {
+          "objective": "Check that a public job receipt is visible in the dashboard",
+          "steps": [
+            "Open the status page",
+            "Read the completion events for fixture jobs 21 and 22"
+          ],
+          "observed": "Both displayed jobs have a completed state and a receipt identifier.",
+          "result": "Completed job receipts are shown for both fixture jobs.",
+          "limitations": "The status sample does not identify the assets used for billing."
+        }
+      },
+      "structured": {
+        "url": "https://cedar-compute.example/project/app/status",
+        "status": 200,
+        "offset": 0,
+        "text": "Cedar Compute on BNB Smart Chain: 0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a. 2026-11-29 status sample at 13:00 UTC: both test jobs were delivered and the public dashboard returned their completed job receipts.",
+        "text_length": 210
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://cedar-compute.example/project/pricing",
+      "text": "Cedar Compute on BNB Smart Chain: 0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a. 2026-11-28 billing terms: subscriptions are priced and paid in USD. Worker invoices are settled in USDC. The CED token cannot fund jobs, redeem credits, or claim platform revenue.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795867200.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://cedar-compute.example/project/pricing",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://cedar-compute.example/project/pricing",
+        "final_url": "https://cedar-compute.example/project/pricing",
+        "content": "Cedar Compute on BNB Smart Chain: 0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a. 2026-11-28 billing terms: subscriptions are priced and paid in USD. Worker invoices are settled in USDC. The CED token cannot fund jobs, redeem credits, or claim platform revenue."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "search",
+      "source_url": null,
+      "text": "",
+      "retrieved_at": 1795967940.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": []
+      },
+      "query": {
+        "query": "Cedar Compute fees token usage"
+      },
+      "structured": {
+        "state": "known",
+        "results": [
+          {
+            "title": "Cedar Compute billing",
+            "url": "https://cedar-compute.example/project/pricing",
+            "snippet": "Published subscription and worker invoicing terms."
+          },
+          {
+            "title": "Cedar status",
+            "url": "https://cedar-compute.example/project/app/status",
+            "snippet": "Public job receipt feed."
+          }
+        ]
+      },
+      "synthetic": true
+    }
+  ],
+  "j7_signals": [],
+  "fomo_theses": {
+    "state": "not_stored",
+    "authors": []
+  },
+  "held": [],
+  "tickets": [
+    {
+      "ticket_id": "fixture-ced-2a2a",
+      "network": "bsc",
+      "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+      "pool": "0xa2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+      "verdict": "PASS",
+      "reason": "fixture_hard_filter_pass"
+    }
+  ],
+  "synthetic": true
+}

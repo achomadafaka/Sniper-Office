@@ -588,3 +588,7 @@ def register(host):
         host.add_tool(handler.__name__, description, {key: properties[key] for key in required + optional}, list(required),
                       handler, group='invest')
     invest_wake.register(host, _call)
+    if 'invest_replay_case' in host.cfg:
+        from . import invest_replay
+
+        invest_replay.replay_mode(host, host.cfg['invest_replay_case'])

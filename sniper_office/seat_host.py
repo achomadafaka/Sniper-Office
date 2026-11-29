@@ -251,11 +251,23 @@ def invest_admission_enabled(cfg):
     return True
 
 
+def offline_replay_enabled(cfg):
+    """Only the host plug-in that verified its run manifest can enable offline replay."""
+    if 'invest_replay_case' not in cfg:
+        return False
+    if (cfg.get('role') != 'omo_investor' or cfg.get('family') != 'codex'
+            or cfg.get('harness') == 'hermes' or cfg.get('invest_admission_enforced') is not True
+            or not callable(cfg.get('_invest_replay_clock'))):
+        raise ValueError('replay_config_unavailable')
+    return True
+
+
 class Seat:
     """One seat's host side. A wake is one process: an idle seat holds no memory and spends nothing."""
     plugins=P.Host({})   # no plug-ins unless the constructor is given some
     def __init__(self,*,cfg,office_conn,quota_conn,clock,extra_park=lambda:None,plugins=None):
         invest_admission_enabled(cfg)
+        offline_replay_enabled(cfg)
         self.cfg,self.office,self.quota,self.clock=cfg,office_conn,quota_conn,clock
         self.plugins=plugins if plugins is not None else P.Host(cfg)
         self.bridge=Path(cfg.get('bridge',B.BRIDGE));self.actor=cfg['actor']
@@ -600,6 +612,8 @@ class Seat:
         host_admission_retry = invest and codex and not hermes
         if host_admission_retry:
             request['require_host_admission_retry'] = True
+        if offline_replay_enabled(self.cfg):
+            request['offline_replay'] = True
         argv=B.unit_args(unit,runtime_s=self.cfg['wake_deadline_s']+30)+(B.codex_args if codex else B.harness_args)(self.actor,self.cfg['state_dir'],bridge=self.bridge,**({'hermes':True} if hermes else {}))+[
             '/opt/runtime/bin/python3',T.RELEASE+('hermes_child.py' if hermes else 'codex_child.py' if codex else 'seat_child.py')]
         wake_refs = dict(type=wake_type, wake_id=wake_id, calibration=calibration)

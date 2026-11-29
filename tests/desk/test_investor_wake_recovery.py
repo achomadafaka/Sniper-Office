@@ -105,6 +105,16 @@ def _operator_dm(s, client_id='invest-test-operator'):
     return H.E.operator_dm(s.office, to_actor_id=s.actor, client_id=client_id, text='Check the exact market source', now=NOW)['message_id']
 
 
+def test_replay_request_flag_comes_from_validated_host_config(invest_admission_seat):
+    seat, _, launches = invest_admission_seat
+    seat.state['offline_replay'] = True
+    seat.wake('standup')
+    assert 'offline_replay' not in launches[-1]
+    seat.cfg.update(invest_replay_case='fixture-validated-by-host', _invest_replay_clock=lambda: NOW)
+    seat.wake('standup')
+    assert launches[-1]['offline_replay'] is True
+
+
 @pytest.mark.parametrize('typed', [None, False, 1, 'true'])
 def test_investor_hourly_cap_requires_typed_exception(invest_admission_seat, typed):
     s, admission, launches = invest_admission_seat

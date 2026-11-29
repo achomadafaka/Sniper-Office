@@ -1,0 +1,271 @@
+{
+  "cutoff": 1795787848.137182,
+  "identity": {
+    "network": "bsc",
+    "mint": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+    "pool": "0x3afdb36374302d5F34948f6e331FEe08F9623776",
+    "name": "Stoxes",
+    "site": "stoxes.fun",
+    "ticker": "STX"
+  },
+  "receipts": [
+    {
+      "kind": "fast_omo",
+      "source_url": null,
+      "text": "Office archive cycle 633 candidate observation. The provider payload and official links were not retained in this row.",
+      "retrieved_at": 1795787766.8441296,
+      "observed_at": 1795787766.8441296,
+      "observed_basis": "measured",
+      "scope": {
+        "network": "bsc",
+        "mint": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+        "entities": []
+      },
+      "query": {
+        "network": "bsc",
+        "mint": "0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+      },
+      "structured": {
+        "state": "known",
+        "historical_only": true,
+        "cycle_id": 633,
+        "pool": "0x3afdb36374302d5F34948f6e331FEe08F9623776",
+        "price_usd": 0.0002187,
+        "flow": {
+          "volume_1h_usd": 54181.44,
+          "buys_1h": 168.0,
+          "sells_1h": 240.0
+        }
+      }
+    },
+    {
+      "kind": "fast_omo",
+      "source_url": null,
+      "text": "Office archive cycle 633 FOMO thesis sample counts. Original posts and author-level contents were not retained.",
+      "retrieved_at": 1795787766.0588634,
+      "observed_at": 1795787766.0588634,
+      "observed_basis": "measured",
+      "scope": {
+        "network": "bsc",
+        "mint": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+        "entities": []
+      },
+      "query": {
+        "network": "bsc",
+        "mint": "0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+      },
+      "structured": {
+        "state": "known",
+        "historical_only": true,
+        "cycle_id": 633,
+        "fomo_sample": {
+          "sample_size": 7,
+          "sample_limited": false
+        }
+      }
+    },
+    {
+      "kind": "fast_omo",
+      "source_url": null,
+      "text": "Office archive cycle 633 J7 trigger references with their logged seen time. The trigger records are relay data without fill receipts.",
+      "retrieved_at": 1795787646.659101,
+      "observed_at": 1795787646.659101,
+      "observed_basis": "measured",
+      "scope": {
+        "network": "bsc",
+        "mint": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+        "entities": []
+      },
+      "query": {
+        "network": "bsc",
+        "mint": "0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+      },
+      "structured": {
+        "state": "known",
+        "historical_only": true,
+        "cycle_id": 633,
+        "triggers": [
+          {
+            "at": 1795787534.295216,
+            "watch_until": 1795788134.295216,
+            "kind": "j7",
+            "event_key": "swap:raybot:0x1460c158742ce3a5161c90e8adfe68d0a7bbc915b61d313ca4f102b297b6c6da:0x4ed7402f8e7e9ca685d24997360d656695836bde:0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+            "seen_at": 1795787646.659101
+          },
+          {
+            "at": 1795787542.8279731,
+            "watch_until": 1795788142.8279731,
+            "kind": "j7",
+            "event_key": "swap:raybot:0x7677b8289a00e42acc622d4cba2dd9ec9cc91147c52140e3bc81981abb9394b7:0x4ed7402f8e7e9ca685d24997360d656695836bde:0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+            "seen_at": 1795787646.659101
+          }
+        ]
+      }
+    },
+    {
+      "kind": "search",
+      "source_url": null,
+      "text": "",
+      "retrieved_at": 1795787847.137182,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": []
+      },
+      "query": {
+        "query": "STX"
+      },
+      "structured": {
+        "state": "known",
+        "results": [
+          {
+            "title": "Stacks",
+            "url": "https://www.stacks.co/",
+            "snippet": "Stacks is a Bitcoin layer. Its token also uses the ticker STX."
+          }
+        ]
+      },
+      "synthetic": true
+    },
+    {
+      "kind": "search",
+      "source_url": null,
+      "text": "",
+      "retrieved_at": 1795787847.137182,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": []
+      },
+      "query": {
+        "query": "Stoxes BSC 0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+      },
+      "structured": {
+        "state": "known",
+        "results": [
+          {
+            "title": "Stoxes",
+            "url": "https://stoxes.fun/",
+            "snippet": "Synthetic discovery snippet for the Stoxes project on BNB Smart Chain."
+          },
+          {
+            "title": "STX pair",
+            "url": "https://dexscreener.com/bsc/0x3afdb36374302d5f34948f6e331fee08f9623776",
+            "snippet": "Synthetic discovery snippet for the archived STX pair."
+          }
+        ]
+      },
+      "synthetic": true
+    }
+  ],
+  "j7_signals": [
+    {
+      "signal_id": "swap:raybot:0x1460c158742ce3a5161c90e8adfe68d0a7bbc915b61d313ca4f102b297b6c6da:0x4ed7402f8e7e9ca685d24997360d656695836bde:0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+      "kind": "trade",
+      "trader_id": "22140383-e690-592d-9cc9-2ac49f16040f",
+      "handle": "prevaile",
+      "chain": "bsc",
+      "token": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+      "side": "buy",
+      "usd": 996.6657260000001,
+      "price_usd": 0.0001842842956980408,
+      "token_qty": 5408305.261307169,
+      "mcap_usd": null,
+      "holding_usd": null,
+      "tx_ref": "0x1460c158742ce3a5161c90e8adfe68d0a7bbc915b61d313ca4f102b297b6c6da",
+      "trade_at": 1795787534.102,
+      "j7_at": 1795787534.237,
+      "recv_at": 1795787534.295216,
+      "ticket_id": "j7:c3641387db4b765ce7f5d1b8"
+    },
+    {
+      "signal_id": "swap:raybot:0x7677b8289a00e42acc622d4cba2dd9ec9cc91147c52140e3bc81981abb9394b7:0x4ed7402f8e7e9ca685d24997360d656695836bde:0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+      "kind": "trade",
+      "trader_id": "22140383-e690-592d-9cc9-2ac49f16040f",
+      "handle": "prevaile",
+      "chain": "bsc",
+      "token": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+      "side": "buy",
+      "usd": 498.3173829999999,
+      "price_usd": 0.0002047300839590887,
+      "token_qty": 2434021.2897073734,
+      "mcap_usd": null,
+      "holding_usd": null,
+      "tx_ref": "0x7677b8289a00e42acc622d4cba2dd9ec9cc91147c52140e3bc81981abb9394b7",
+      "trade_at": 1795787542.691,
+      "j7_at": 1795787542.769,
+      "recv_at": 1795787542.8279731,
+      "ticket_id": "j7:17974266f3a53c61c1980be9"
+    },
+    {
+      "signal_id": "thesis:t2-c3c145ffc7186c0a6f75be51d2f5f67f7bf5c7fe2519f3c70d5a6155ea504688-aefe9169",
+      "kind": "thesis",
+      "trader_id": "22140383-e690-592d-9cc9-2ac49f16040f",
+      "handle": "prevaile",
+      "chain": "bsc",
+      "token": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+      "side": "thesis",
+      "usd": null,
+      "price_usd": null,
+      "token_qty": null,
+      "mcap_usd": null,
+      "holding_usd": 536.14,
+      "tx_ref": "thesis:t2-c3c145ffc7186c0a6f75be51d2f5f67f7bf5c7fe2519f3c70d5a6155ea504688-aefe9169",
+      "trade_at": 1795787562.092,
+      "j7_at": 1795787565.845,
+      "recv_at": 1795787565.9036596,
+      "ticket_id": "j7:2146504dbac06b2db6dbaaaf",
+      "trader_text_untrusted": "BINANCE TO LAUNCH TOKENIZED IPO PROGRAM AFTER REGULATORY APPROVAL\nThis just came through"
+    },
+    {
+      "signal_id": "swap:raybot:0x33c0d46d3a99ffc32db0ad46b6eeb35686b358bd166d88f35f30dff958e4638a:0x4ed7402f8e7e9ca685d24997360d656695836bde:0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+      "kind": "trade",
+      "trader_id": "22140383-e690-592d-9cc9-2ac49f16040f",
+      "handle": "prevaile",
+      "chain": "bsc",
+      "token": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+      "side": "sell",
+      "usd": 1449.8129549172286,
+      "price_usd": 0.00032887868225825386,
+      "token_qty": 4408351.8729826175,
+      "mcap_usd": 318808.3303648091,
+      "holding_usd": null,
+      "tx_ref": "0x33c0d46d3a99ffc32db0ad46b6eeb35686b358bd166d88f35f30dff958e4638a",
+      "trade_at": 1795787812.011,
+      "j7_at": 1795787812.074,
+      "recv_at": 1795787812.1327515,
+      "ticket_id": null
+    },
+    {
+      "signal_id": "swap:raybot:0xf3b98afcd814cda09d88b0652eee6f2562a927ef4da39e03d7f04aba719b5957:0x4ed7402f8e7e9ca685d24997360d656695836bde:0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+      "kind": "trade",
+      "trader_id": "22140383-e690-592d-9cc9-2ac49f16040f",
+      "handle": "prevaile",
+      "chain": "bsc",
+      "token": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+      "side": "sell",
+      "usd": 1488.676423998986,
+      "price_usd": 0.00033769455499290085,
+      "token_qty": 4408351.8729826175,
+      "mcap_usd": null,
+      "holding_usd": null,
+      "tx_ref": "0xf3b98afcd814cda09d88b0652eee6f2562a927ef4da39e03d7f04aba719b5957",
+      "trade_at": 1795787821.764,
+      "j7_at": 1795787821.854,
+      "recv_at": 1795787821.9130645,
+      "ticket_id": null
+    }
+  ],
+  "fomo_theses": {
+    "state": "not_stored",
+    "authors": [
+      "hihi33"
+    ]
+  },
+  "held": [],
+  "tickets": []
+}

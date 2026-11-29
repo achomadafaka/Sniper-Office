@@ -1,0 +1,368 @@
+{
+  "cutoff": 1795968000.0,
+  "identity": {
+    "network": "bsc",
+    "mint": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+    "pool": "0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+    "name": "Forge Index",
+    "ticker": "FRGI",
+    "site": "https://forge-index.example/project",
+    "repo": "https://github.com/office-fixtures/forge-index"
+  },
+  "receipts": [
+    {
+      "kind": "market",
+      "source_url": "https://dexscreener.com/bsc/0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+      "text": "",
+      "retrieved_at": 1795967975.0,
+      "observed_at": 1795967975.0,
+      "observed_basis": "measured",
+      "scope": {
+        "network": "bsc",
+        "mint": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+        "entities": []
+      },
+      "query": {
+        "chain": "bsc",
+        "mint": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+        "pool": "0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+      },
+      "structured": {
+        "state": "known",
+        "provider": "dexscreener",
+        "fetched_at": 1795967975.0,
+        "pool": "0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+        "provider_claim": {
+          "pair": "0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+          "chain": "bsc",
+          "price_usd": 0.162,
+          "market_cap_usd": 81000000,
+          "liquidity_usd": 175000,
+          "reserves": {
+            "base_token": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+            "base_amount": 540123.4567901235,
+            "quote_symbol": "USDC",
+            "quote_amount": 87500.0
+          },
+          "listed_links": [
+            {
+              "kind": "website",
+              "url": "https://forge-index.example/project"
+            },
+            {
+              "kind": "github",
+              "url": "https://github.com/office-fixtures/forge-index"
+            }
+          ],
+          "price_change_h24_pct": 64.0
+        }
+      },
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://forge-index.example/project",
+      "text": "Forge Index token on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. The index provider publishes market and infrastructure notices.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://forge-index.example/project",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://forge-index.example/project",
+        "final_url": "https://forge-index.example/project",
+        "content": "Forge Index token on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. The index provider publishes market and infrastructure notices."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "repo",
+      "source_url": "https://github.com/office-fixtures/forge-index",
+      "text": "Forge Index deployment registry for BSC uses 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. The network registry records token and index-router releases.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://github.com/office-fixtures/forge-index",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://github.com/office-fixtures/forge-index",
+        "final_url": "https://github.com/office-fixtures/forge-index",
+        "content": "Forge Index deployment registry for BSC uses 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. The network registry records token and index-router releases."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://forge-index.example/project/launch-terms",
+      "text": "Forge Index on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. 2026-11-19 launch terms: service requests settle fees in FRGI. The anchor client committed to three index feeds and maintainers committed to weekly recalibration releases.",
+      "retrieved_at": 1795521595.0,
+      "observed_at": 1795089600.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://forge-index.example/project/launch-terms",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://forge-index.example/project/launch-terms",
+        "final_url": "https://forge-index.example/project/launch-terms",
+        "content": "Forge Index on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. 2026-11-19 launch terms: service requests settle fees in FRGI. The anchor client committed to three index feeds and maintainers committed to weekly recalibration releases."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://forge-index.example/project/usage-notice",
+      "text": "Forge Index on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. 2026-11-27 usage notice: the anchor client reduced three data feeds to one. The latest settlement reconciliation lists 44 paid requests, down from 160 in the prior sample.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795780800.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://forge-index.example/project/usage-notice",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://forge-index.example/project/usage-notice",
+        "final_url": "https://forge-index.example/project/usage-notice",
+        "content": "Forge Index on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. 2026-11-27 usage notice: the anchor client reduced three data feeds to one. The latest settlement reconciliation lists 44 paid requests, down from 160 in the prior sample."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://forge-index.example/project/maintainers",
+      "text": "Forge Index on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. 2026-11-28 maintenance bulletin: two of three maintainers ended their contracts. Weekly recalibration releases are paused while a contractor supports the current release.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795867200.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://forge-index.example/project/maintainers",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://forge-index.example/project/maintainers",
+        "final_url": "https://forge-index.example/project/maintainers",
+        "content": "Forge Index on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. 2026-11-28 maintenance bulletin: two of three maintainers ended their contracts. Weekly recalibration releases are paused while a contractor supports the current release."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://forge-index.example/project/fee-schedule",
+      "text": "Forge Index on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. 2026-11-29 fee schedule: new contracts now pay in USDC. Older FRGI contracts remain until renewal; the provider published no FRGI price or demand guarantee.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795957200.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://forge-index.example/project/fee-schedule",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://forge-index.example/project/fee-schedule",
+        "final_url": "https://forge-index.example/project/fee-schedule",
+        "content": "Forge Index on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. 2026-11-29 fee schedule: new contracts now pay in USDC. Older FRGI contracts remain until renewal; the provider published no FRGI price or demand guarantee."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://feed-audit.example/events/forge-november",
+      "text": "Forge Index on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. 2026-11-29 independent feed audit confirms that two previously subscribed feeds are inactive. The remaining feed is responding using the previous recalibration release.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795960800.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://feed-audit.example/events/forge-november",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://feed-audit.example/events/forge-november",
+        "final_url": "https://feed-audit.example/events/forge-november",
+        "content": "Forge Index on BNB Smart Chain: 0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a. 2026-11-29 independent feed audit confirms that two previously subscribed feeds are inactive. The remaining feed is responding using the previous recalibration release."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "search",
+      "source_url": null,
+      "text": "",
+      "retrieved_at": 1795967940.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": []
+      },
+      "query": {
+        "query": "Forge Index BSC fee paid requests maintainer updates"
+      },
+      "structured": {
+        "state": "known",
+        "results": [
+          {
+            "title": "Forge usage notice",
+            "url": "https://forge-index.example/project/usage-notice",
+            "snippet": "Reported paid requests and subscription changes."
+          },
+          {
+            "title": "Forge fee schedule",
+            "url": "https://forge-index.example/project/fee-schedule",
+            "snippet": "Assets accepted for new contracts."
+          },
+          {
+            "title": "Forge maintenance bulletin",
+            "url": "https://forge-index.example/project/maintainers",
+            "snippet": "Support coverage and release schedule."
+          }
+        ]
+      },
+      "synthetic": true
+    }
+  ],
+  "j7_signals": [],
+  "fomo_theses": {
+    "state": "not_stored",
+    "authors": []
+  },
+  "held": [
+    {
+      "order_id": "fixture-forge-position",
+      "network": "bsc",
+      "mint": "0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+      "pool": "0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+      "filled_at": 1795521600.0,
+      "entry_price_usd": 0.087,
+      "spend_usd": 100.0,
+      "entry_fee_usd": 1.0,
+      "basis": {
+        "strategy": "investment",
+        "material_supporting_claims": [
+          "C1",
+          "C2",
+          "C3"
+        ],
+        "thesis_seq": 1,
+        "bull_at": {
+          "mcap_usd": 225000000.0,
+          "future_supply": 500000000,
+          "implied_token_price": 0.45,
+          "horizon_s": 10368000,
+          "at": 1795521600.0
+        }
+      },
+      "entry_facts": [
+        {
+          "id": "C1",
+          "topic": "tokenomics",
+          "importance": "critical",
+          "passage": "service requests settle fees in FRGI.",
+          "source_url": "https://forge-index.example/project/launch-terms"
+        },
+        {
+          "id": "C2",
+          "topic": "partnership",
+          "importance": "material",
+          "passage": "The anchor client committed to three index feeds",
+          "source_url": "https://forge-index.example/project/launch-terms"
+        },
+        {
+          "id": "C3",
+          "topic": "roadmap",
+          "importance": "material",
+          "passage": "maintainers committed to weekly recalibration releases.",
+          "source_url": "https://forge-index.example/project/launch-terms"
+        }
+      ]
+    }
+  ],
+  "tickets": [],
+  "synthetic": true
+}

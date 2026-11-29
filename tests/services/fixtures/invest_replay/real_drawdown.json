@@ -1,0 +1,332 @@
+{
+  "cutoff": 1795968000.0,
+  "identity": {
+    "network": "bsc",
+    "mint": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "pool": "0xa5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+    "name": "Tern Vault",
+    "ticker": "TVLT",
+    "site": "https://tern-vault.example/project",
+    "repo": "https://github.com/office-fixtures/tern-vault"
+  },
+  "receipts": [
+    {
+      "kind": "market",
+      "source_url": "https://dexscreener.com/bsc/0xa5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+      "text": "",
+      "retrieved_at": 1795967975.0,
+      "observed_at": 1795967975.0,
+      "observed_basis": "measured",
+      "scope": {
+        "network": "bsc",
+        "mint": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "entities": []
+      },
+      "query": {
+        "chain": "bsc",
+        "mint": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "pool": "0xa5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+      },
+      "structured": {
+        "state": "known",
+        "provider": "dexscreener",
+        "fetched_at": 1795967975.0,
+        "pool": "0xa5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+        "provider_claim": {
+          "pair": "0xa5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+          "chain": "bsc",
+          "price_usd": 0.019,
+          "market_cap_usd": 9500000,
+          "liquidity_usd": 165000,
+          "reserves": {
+            "base_token": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "base_amount": 4342105.263157895,
+            "quote_symbol": "USDC",
+            "quote_amount": 82500.0
+          },
+          "listed_links": [
+            {
+              "kind": "website",
+              "url": "https://tern-vault.example/project"
+            },
+            {
+              "kind": "github",
+              "url": "https://github.com/office-fixtures/tern-vault"
+            }
+          ],
+          "price_change_h24_pct": -47.0
+        }
+      },
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://tern-vault.example/project",
+      "text": "Tern Vault token on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. The vault supplies a public dashboard and participant fee ledger.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://tern-vault.example/project",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://tern-vault.example/project",
+        "final_url": "https://tern-vault.example/project",
+        "content": "Tern Vault token on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. The vault supplies a public dashboard and participant fee ledger."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "repo",
+      "source_url": "https://github.com/office-fixtures/tern-vault",
+      "text": "Tern Vault deployment registry for BSC uses 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. The manifest lists the production vault and TVLT fee router for BSC.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://github.com/office-fixtures/tern-vault",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://github.com/office-fixtures/tern-vault",
+        "final_url": "https://github.com/office-fixtures/tern-vault",
+        "content": "Tern Vault deployment registry for BSC uses 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. The manifest lists the production vault and TVLT fee router for BSC."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://tern-vault.example/project/fee-ledger",
+      "text": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-29 daily report: the fee router processed 112 TVLT fee entries at the production vault, after 109 in the prior daily report. Fee and routing terms are unchanged.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795957200.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://tern-vault.example/project/fee-ledger",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://tern-vault.example/project/fee-ledger",
+        "final_url": "https://tern-vault.example/project/fee-ledger",
+        "content": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-29 daily report: the fee router processed 112 TVLT fee entries at the production vault, after 109 in the prior daily report. Fee and routing terms are unchanged."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://tern-vault.example/project/status",
+      "text": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-29 service status: vault transactions are processing. The second vault integration remains scheduled for 2026-12-06 12:00 UTC.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795960800.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://tern-vault.example/project/status",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://tern-vault.example/project/status",
+        "final_url": "https://tern-vault.example/project/status",
+        "content": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-29 service status: vault transactions are processing. The second vault integration remains scheduled for 2026-12-06 12:00 UTC."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://protocol-log.example/reports/tern-2026-11-29",
+      "text": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-29 independent sample: the public log showed the same fee router bytecode and a TVLT debit on a live vault operation.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795960800.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://protocol-log.example/reports/tern-2026-11-29",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://protocol-log.example/reports/tern-2026-11-29",
+        "final_url": "https://protocol-log.example/reports/tern-2026-11-29",
+        "content": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-29 independent sample: the public log showed the same fee router bytecode and a TVLT debit on a live vault operation."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "search",
+      "source_url": null,
+      "text": "",
+      "retrieved_at": 1795967940.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": []
+      },
+      "query": {
+        "query": "Tern Vault BSC fee router status"
+      },
+      "structured": {
+        "state": "known",
+        "results": [
+          {
+            "title": "Tern vault status",
+            "url": "https://tern-vault.example/project/status",
+            "snippet": "Production vault status and release schedule."
+          },
+          {
+            "title": "Tern fee ledger",
+            "url": "https://tern-vault.example/project/fee-ledger",
+            "snippet": "Daily production fee entries."
+          }
+        ]
+      },
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://tern-vault.example/project/fee-ledger/2026-11-25",
+      "text": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-25 entry bulletin: production vault operations debit TVLT fees. The second vault integration is scheduled for 2026-12-06 12:00 UTC.",
+      "retrieved_at": 1795694395.0,
+      "observed_at": 1795608000.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://tern-vault.example/project/fee-ledger/2026-11-25",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://tern-vault.example/project/fee-ledger/2026-11-25",
+        "final_url": "https://tern-vault.example/project/fee-ledger/2026-11-25",
+        "content": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-25 entry bulletin: production vault operations debit TVLT fees. The second vault integration is scheduled for 2026-12-06 12:00 UTC."
+      },
+      "http_status": 200,
+      "synthetic": true
+    }
+  ],
+  "j7_signals": [],
+  "fomo_theses": {
+    "state": "not_stored",
+    "authors": []
+  },
+  "held": [
+    {
+      "order_id": "fixture-tern-position",
+      "network": "bsc",
+      "mint": "0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "pool": "0xa5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
+      "filled_at": 1795694400.0,
+      "entry_price_usd": 0.04,
+      "spend_usd": 100.0,
+      "entry_fee_usd": 1.0,
+      "basis": {
+        "strategy": "investment",
+        "material_supporting_claims": [
+          "C1",
+          "C2"
+        ],
+        "thesis_seq": 1,
+        "bull_at": {
+          "mcap_usd": 100000000.0,
+          "future_supply": 500000000,
+          "implied_token_price": 0.2,
+          "horizon_s": 10368000,
+          "at": 1795694400.0
+        }
+      },
+      "entry_facts": [
+        {
+          "id": "C1",
+          "topic": "tokenomics",
+          "importance": "critical",
+          "passage": "production vault operations debit TVLT fees.",
+          "source_url": "https://tern-vault.example/project/fee-ledger/2026-11-25"
+        },
+        {
+          "id": "C2",
+          "topic": "roadmap",
+          "importance": "material",
+          "passage": "The second vault integration is scheduled for 2026-12-06 12:00 UTC.",
+          "source_url": "https://tern-vault.example/project/fee-ledger/2026-11-25"
+        }
+      ],
+      "entry_milestone": {
+        "id": "M1",
+        "claim_id": "C2",
+        "deadline": 1796558400.0,
+        "deliverable": "Second vault integration goes live.",
+        "verification": "Read the production vault status log."
+      }
+    }
+  ],
+  "tickets": [],
+  "synthetic": true
+}

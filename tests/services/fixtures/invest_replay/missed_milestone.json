@@ -1,0 +1,301 @@
+{
+  "cutoff": 1795968000.0,
+  "identity": {
+    "network": "bsc",
+    "mint": "0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+    "pool": "0xa3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+    "name": "Aster Settlement",
+    "ticker": "ASTR",
+    "site": "https://aster-settlement.example/project",
+    "repo": "https://github.com/office-fixtures/aster-settlement"
+  },
+  "receipts": [
+    {
+      "kind": "market",
+      "source_url": "https://dexscreener.com/bsc/0xa3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+      "text": "",
+      "retrieved_at": 1795967975.0,
+      "observed_at": 1795967975.0,
+      "observed_basis": "measured",
+      "scope": {
+        "network": "bsc",
+        "mint": "0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+        "entities": []
+      },
+      "query": {
+        "chain": "bsc",
+        "mint": "0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+        "pool": "0xa3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+      },
+      "structured": {
+        "state": "known",
+        "provider": "dexscreener",
+        "fetched_at": 1795967975.0,
+        "pool": "0xa3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+        "provider_claim": {
+          "pair": "0xa3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+          "chain": "bsc",
+          "price_usd": 0.044,
+          "market_cap_usd": 22000000,
+          "liquidity_usd": 125000,
+          "reserves": {
+            "base_token": "0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+            "base_amount": 1420454.5454545456,
+            "quote_symbol": "USDC",
+            "quote_amount": 62500.0
+          },
+          "listed_links": [
+            {
+              "kind": "website",
+              "url": "https://aster-settlement.example/project"
+            },
+            {
+              "kind": "github",
+              "url": "https://github.com/office-fixtures/aster-settlement"
+            }
+          ]
+        }
+      },
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://aster-settlement.example/project",
+      "text": "Aster Settlement token on BNB Smart Chain: 0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a. The public settlement adapter connects published merchants to the pool.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://aster-settlement.example/project",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://aster-settlement.example/project",
+        "final_url": "https://aster-settlement.example/project",
+        "content": "Aster Settlement token on BNB Smart Chain: 0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a. The public settlement adapter connects published merchants to the pool."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "repo",
+      "source_url": "https://github.com/office-fixtures/aster-settlement",
+      "text": "Aster Settlement deployment registry for BSC uses 0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a. This repository provides the settlement adapter and network registry.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://github.com/office-fixtures/aster-settlement",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://github.com/office-fixtures/aster-settlement",
+        "final_url": "https://github.com/office-fixtures/aster-settlement",
+        "content": "Aster Settlement deployment registry for BSC uses 0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a. This repository provides the settlement adapter and network registry."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://aster-settlement.example/project/roadmap",
+      "text": "Aster Settlement on BNB Smart Chain: 0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a. 2026-11-15 roadmap: merchant settlement will go live on BSC by 2026-11-26 18:00 UTC. After the launch, merchant validation fees are payable in ASTR.",
+      "retrieved_at": 1795521595.0,
+      "observed_at": 1794744000.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://aster-settlement.example/project/roadmap",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://aster-settlement.example/project/roadmap",
+        "final_url": "https://aster-settlement.example/project/roadmap",
+        "content": "Aster Settlement on BNB Smart Chain: 0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a. 2026-11-15 roadmap: merchant settlement will go live on BSC by 2026-11-26 18:00 UTC. After the launch, merchant validation fees are payable in ASTR."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://aster-settlement.example/project/release-status",
+      "text": "Aster Settlement on BNB Smart Chain: 0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a. 2026-11-28 release status: merchant settlement was not deployed by the November 26 cutoff. The three enrollment keys were disabled and no replacement launch date was published.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795867200.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://aster-settlement.example/project/release-status",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://aster-settlement.example/project/release-status",
+        "final_url": "https://aster-settlement.example/project/release-status",
+        "content": "Aster Settlement on BNB Smart Chain: 0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a. 2026-11-28 release status: merchant settlement was not deployed by the November 26 cutoff. The three enrollment keys were disabled and no replacement launch date was published."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "web",
+      "source_url": "https://ledger-calendar.example/notices/aster-2026-11-28",
+      "text": "2026-11-28 network bulletin. Aster Settlement on BNB Smart Chain: 0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a. The adapter remained on the test network; the production merchant registry showed no enrollment transactions after the November 26 target.",
+      "retrieved_at": 1795967880.0,
+      "observed_at": 1795874400.0,
+      "observed_basis": "published",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": [
+          {
+            "network": "bsc",
+            "mint": "0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+          }
+        ]
+      },
+      "query": {
+        "url": "https://ledger-calendar.example/notices/aster-2026-11-28",
+        "offset": 0
+      },
+      "structured": {
+        "state": "known",
+        "url": "https://ledger-calendar.example/notices/aster-2026-11-28",
+        "final_url": "https://ledger-calendar.example/notices/aster-2026-11-28",
+        "content": "2026-11-28 network bulletin. Aster Settlement on BNB Smart Chain: 0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a. The adapter remained on the test network; the production merchant registry showed no enrollment transactions after the November 26 target."
+      },
+      "http_status": 200,
+      "synthetic": true
+    },
+    {
+      "kind": "search",
+      "source_url": null,
+      "text": "",
+      "retrieved_at": 1795967940.0,
+      "observed_at": null,
+      "observed_basis": "unknown",
+      "scope": {
+        "network": null,
+        "mint": null,
+        "entities": []
+      },
+      "query": {
+        "query": "Aster Settlement merchant release November 26"
+      },
+      "structured": {
+        "state": "known",
+        "results": [
+          {
+            "title": "Aster release status",
+            "url": "https://aster-settlement.example/project/release-status",
+            "snippet": "Dated network release status."
+          },
+          {
+            "title": "Aster roadmap",
+            "url": "https://aster-settlement.example/project/roadmap",
+            "snippet": "Original merchant deployment calendar."
+          }
+        ]
+      },
+      "synthetic": true
+    }
+  ],
+  "j7_signals": [],
+  "fomo_theses": {
+    "state": "not_stored",
+    "authors": []
+  },
+  "held": [
+    {
+      "order_id": "fixture-aster-position",
+      "network": "bsc",
+      "mint": "0x3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+      "pool": "0xa3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+      "filled_at": 1795521600.0,
+      "entry_price_usd": 0.052,
+      "spend_usd": 100.0,
+      "entry_fee_usd": 1.0,
+      "basis": {
+        "strategy": "investment",
+        "material_supporting_claims": [
+          "C1",
+          "C2"
+        ],
+        "thesis_seq": 1,
+        "bull_at": {
+          "mcap_usd": 120000000.0,
+          "future_supply": 500000000,
+          "implied_token_price": 0.24,
+          "horizon_s": 10368000,
+          "at": 1795521600.0
+        }
+      },
+      "entry_facts": [
+        {
+          "id": "C1",
+          "topic": "roadmap",
+          "importance": "critical",
+          "passage": "merchant settlement will go live on BSC by 2026-11-26 18:00 UTC.",
+          "source_url": "https://aster-settlement.example/project/roadmap"
+        },
+        {
+          "id": "C2",
+          "topic": "tokenomics",
+          "importance": "material",
+          "passage": "After the launch, merchant validation fees are payable in ASTR.",
+          "source_url": "https://aster-settlement.example/project/roadmap"
+        }
+      ],
+      "entry_milestone": {
+        "id": "M1",
+        "claim_id": "C1",
+        "deadline": 1795716000.0,
+        "deliverable": "Merchant settlement goes live on BSC.",
+        "verification": "Read the dated deployment registry for the production network."
+      }
+    }
+  ],
+  "tickets": [],
+  "synthetic": true
+}

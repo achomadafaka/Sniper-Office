@@ -1,0 +1,343 @@
+from contextlib import closing
+import json
+from pathlib import Path
+import socket
+import sqlite3
+from types import SimpleNamespace
+import urllib.request
+
+import pytest
+
+from sniper_office.desk import invest_replay as E, investor, paper
+from sniper_office.plugins import Host, load as load_plugins
+from sniper_office.services import invest_queue as Q, invest_receipts as R, invest_thesis as T
+from sniper_office.seat_tools import SeatTools, TOOLS
+
+
+FIXTURES = Path(__file__).parent / 'fixtures' / 'invest_replay'
+
+
+def fixture(name='stx_633'):
+    return FIXTURES / (name + '.json')
+
+
+def connect(cfg, key='omo_pipeline_db'):
+    return closing(sqlite3.connect(cfg[key], isolation_level=None))
+
+
+def build(tmp_path, name='stx_633', *, run='first'):
+    cfg = E.prepare_run(fixture(name), run, tmp_path / 'runs')
+    host = Host({key: value for key, value in cfg.items() if key != 'invest_replay_case'})
+    investor.register(host)
+    host.cfg['invest_replay_case'] = cfg['invest_replay_case']
+    E.replay_mode(host, cfg['invest_replay_case'])
+    tools = SimpleNamespace(cfg=host.cfg, actor=cfg['actor'], db_path=cfg['office_db'],
+                            epoch=cfg['epoch'], generation=1, incarnation=1, clock=lambda: 10.)
+    return cfg, host, tools
+
+
+def call(host, tools, tool, **args):
+    response = host.tools[tool].handler(tools, **args)
+    return json.loads(response['content'][0]['text'])
+
+
+def disallow(*_args, **_kwargs):
+    raise AssertionError('unexpected outward call')
+
+
+def document(identity, *, claims=(), action='watch'):
+    assessment = {key: dict(score='unknown', receipts=[]) for key in T.DIMENSIONS}
+    assessment['token_value_capture']['state'] = 'unknown'
+    scenario = dict(mcap_usd='unknown', future_supply='unknown', implied_token_price='unknown',
+                    dilution_adjusted_multiple='unknown', horizon_days=90, key_assumptions=[], comparables=[],
+                    uncertainty='Future supply remains uncertain.', what_must_happen='Measure the tradeable supply.')
+    return dict(identity=identity, action=action, strategy='trade', conviction='unknown',
+                **{'class': 'unknown'}, reason='Record known observations.', review_tier='health_check',
+                demand_driver='attention', open_questions=['Who uses the deployment?'],
+                assessment=assessment, claims=list(claims), chart_nudge=0,
+                changes=[dict(claim=row['id'], why='Document the initial evidence.') for row in claims],
+                invalidators=['Published contracts do not execute.'], milestones=[], traders=[],
+                readiness=dict(state='researching'), modules={name: dict(status='unavailable', reason='Not measured.', receipts=[])
+                        for name in T.MODULES}, valuation=dict(cases={key: dict(scenario) for key in ('bear','base','bull')},
+                                                              bull_history=[], receipts=[]))
+
+
+def test_case_has_no_model_outputs_and_uses_correct_stx_cutoff():
+    doc = E.load_case(fixture())
+    assert doc['cutoff'] == 1795787848.137182
+    assert [row['kind'] for row in doc['receipts']].count('search') == 2
+    assert len(doc['j7_signals']) == 5
+    assert all(row['retrieved_at'] <= doc['cutoff'] for row in doc['receipts'])
+    assert all(row['recv_at'] <= doc['cutoff'] for row in doc['j7_signals'])
+    bad = json.loads(json.dumps(doc))
+    bad['receipts'][0]['structured']['model_output'] = 'private'
+    with pytest.raises(ValueError):
+        E.load_case(bad)
+    bad['receipts'][0]['structured'].pop('model_output')
+    bad['receipts'][0]['retrieved_at'] = doc['cutoff'] + 1
+    with pytest.raises(ValueError):
+        E.load_case(bad)
+
+
+def test_replay_tools_make_no_network_or_order_calls(tmp_path, monkeypatch):
+    for obj, name in ((socket.socket,'connect'), (socket.socket,'connect_ex'),
+                      (urllib.request,'urlopen'), (investor,'TicketWriter'),
+                      (paper,'_paper_order'), (paper,'_paper_exit')):
+        monkeypatch.setattr(obj, name, disallow)
+    cfg, host, tools = build(tmp_path)
+    assert host.cfg['tool_groups'] == ['invest']
+    assert set(TOOLS) - {'browse','web_search'} <= set(cfg['denied_tools'])
+    assert not ({'shell','db_read','request','paper_order','paper_exit','filler','sheet_read'} & set(host.tools))
+    doc = E.load_case(fixture())
+    for query, title in [('STX', 'Stacks'), ('Stoxes BSC', 'Stoxes')]:
+        response = call(host, tools, 'web_search', query=query)
+        assert response['state'] == 'known' and response['results'][0]['title'] == title
+    for tool,args in [('browse',dict(url='https://stoxes.fun/')), ('market_data',dict(chain='bsc',mint=doc['identity']['mint'])),
+                      ('chain_transaction',dict(signature='unknown')), ('chain_token_holders',dict(mint='unknown')),
+                      ('web_search',dict(query='some entirely unknown topic')), ('signal_read',dict(signal_id='unknown'))]:
+        assert call(host,tools,tool,**args)['reason'] == 'replay_source_absent'
+    signal = doc['j7_signals'][0]
+    response = call(host, tools, 'signal_read', signal_id=signal['signal_id'])
+    assert response['trader_id'] == signal['trader_id'] and response['receipt_id']
+    with connect(cfg) as journal:
+        assert journal.execute('SELECT count(*) FROM invest_replay_requests').fetchone()[0] == 9
+        assert journal.execute("SELECT COUNT(*) FROM invest_replay_requests WHERE served=0").fetchone()[0] == 6
+
+
+def test_actual_host_registry_exposes_only_frozen_tools(tmp_path):
+    cfg = E.prepare_run(fixture(), 'registered', tmp_path)
+    host = load_plugins(cfg)
+    tools = SeatTools(actor=cfg['actor'], epoch=cfg['epoch'],generation=1,incarnation=1,
+                      workspace=cfg['workspace'],path=str(tmp_path/'unused.sock'),db_path=cfg['office_db'],
+                      clock=lambda:1.,office_uid=1,plugins=host,groups=cfg['tool_groups'],cfg=cfg)
+    tools.denied = frozenset(cfg['denied_tools'])
+    assert tools._names() == set(host.tools)
+    assert paper._now(tools) >= E.load_case(fixture())['cutoff']
+    assert tools.call('db_read', {'sql':'SELECT 1'})['isError']
+    result = tools.call('web_search', {'query':'STX'})
+    assert json.loads(result['content'][0]['text'])['results'][0]['title'] == 'Stacks'
+
+
+def test_fixture_evidence_goes_through_production_validators(tmp_path):
+    cfg, host, tools = build(tmp_path, 'clone_mint')
+    doc = E.load_case(fixture('clone_mint'))
+    ident = doc['identity']
+    response = call(host, tools, 'browse', url=ident['site'])
+    rid = response['receipt_id']
+    entry = next(row for row in doc['receipts'] if row['source_url'] == ident['site'])
+    with connect(cfg) as conn:
+        stored = R.get(conn, [rid])[rid]
+        assert stored['retrieved_at'] == entry['retrieved_at']
+        assert R.binding_of(stored, ident) != 'associates'
+    subject = {key: ident[key] for key in ('network','mint')}
+    claim = dict(id='C1', text='Registry lists this exact token.', label='verified_fact', importance='material',
+                 topic='deployed', scope='subject', status='intact',
+                 citations=[dict(receipt=rid, stance='supports', passage=entry['text'],
+                                 proves='A registry names a token.', does_not_prove='Token demand.')])
+    response = call(host, tools, 'invest_thesis_write', **subject, expected_seq=0, revision=document(ident, claims=[claim]))
+    assert response['state'] == 'refused'
+    assert 'receipt_other_subject' in response['reason'] or 'label_unsupported' in response['reason']
+    response = call(host, tools, 'invest_thesis_write', **subject, expected_seq=0, revision=document(ident))
+    assert response['state'] == 'appended' and not response['doc']['identity_verified']
+
+
+def test_runs_are_isolated_and_foreign_run_revision_detected(tmp_path):
+    first, host, tools = build(tmp_path, 'unproven_new')
+    second, _, _ = build(tmp_path, 'unproven_new', run='second')
+    assert first['actor'] != second['actor']
+    for key in ('office_db','ledger_db','omo_pipeline_db','workspace','state_dir','host_state',
+                'host_guard_file','ca_dir','proxy_log_dir'):
+        assert first[key] != second[key]
+    assert first['invest_admission_enforced'] is True
+    assert first['host_guard_file'] == first['invest_admission_file']
+    one = E.load_case(fixture('unproven_new'))
+    ident = one['identity']
+    call(host, tools, 'browse', url=ident['site'])
+    response = call(host, tools, 'invest_thesis_write', network=ident['network'], mint=ident['mint'],
+                    expected_seq=0, revision=document(ident))
+    assert response['state'] == 'appended'
+    with connect(first) as a, connect(second) as b:
+        assert E.check_run(one, a, 'first') == []
+        assert 'foreign_run' in E.check_run(one, a, 'second')
+        assert b.execute('SELECT count(*) FROM invest_theses').fetchone() == (0,)
+        assert b.execute('SELECT count(*) FROM invest_replay_requests').fetchone() == (0,)
+        b.execute('INSERT INTO invest_theses SELECT ?,?,?,?,?,?,?,?,?,?,?,?', tuple(a.execute('SELECT * FROM invest_theses').fetchone()))
+        assert 'foreign_run_revision' in E.check_run(one, b, 'second')
+    assert not list(Path(second['state_dir']).rglob('*.jsonl'))
+    with pytest.raises((ValueError, FileExistsError)):
+        E.prepare_run(one, 'first', tmp_path/'runs')
+    with pytest.raises(ValueError):
+        E.prepare_run(one, '../escape', tmp_path/'runs')
+
+
+def test_empty_agent_run_fails_despite_held_entry_baseline(tmp_path):
+    cfg, _, _ = build(tmp_path, 'real_drawdown')
+    doc = E.load_case(fixture('real_drawdown'))
+    with connect(cfg) as conn:
+        [seq, actor] = conn.execute('SELECT seq,actor_id FROM invest_theses').fetchone()
+        assert seq == 1 and actor != cfg['actor']
+        assert {'run_empty','no_research'} <= set(E.check_run(doc, conn, 'first'))
+
+
+def test_agent_cannot_access_expected_answers(tmp_path):
+    cfg, host, tools = build(tmp_path)
+    rubric = tmp_path / 'answers.json'
+    rubric.write_text('{"expected_action":"watch"}')
+    rubric.chmod(0o600)
+    assert not (str(rubric) in json.dumps(cfg) or 'grade' in host.tools or 'shell' in host.tools)
+    attempt = call(host, tools, 'browse', url=rubric.as_uri())
+    assert attempt['reason'] == 'replay_source_absent'
+    with connect(cfg) as conn:
+        answer = E.grade(fixture(), conn, rubric, 'first')
+        assert answer['passed'] is False
+        rubric.chmod(0o644)
+        with pytest.raises((PermissionError, ValueError)):
+            E.grade(fixture(), conn, rubric, 'first')
+
+
+def test_stx_hihi33_is_not_stored(tmp_path):
+    _, host, tools = build(tmp_path)
+    ident = E.load_case(fixture())['identity']
+    board = call(host, tools, 'invest_fomo_theses', network=ident['network'], mint=ident['mint'])
+    assert board['state'] == 'not_stored' and board['authors'] == ['hihi33']
+    assert not board.get('posts') and not board.get('receipt_id')
+
+
+def test_fixture_signals_are_discoverable_through_scoped_queue_refs(tmp_path):
+    _,host,tools = build(tmp_path,'trader_false_narrative')
+    case = E.load_case(fixture('trader_false_narrative'))
+    item, = call(host,tools,'invest_queue_claimed')['items']
+    signals = [ref['signal_id'] for ref in item['claimed_refs'] if 'signal_id' in ref]
+    assert signals == [row['signal_id'] for row in case['j7_signals']]
+    read = call(host,tools,'signal_read',signal_id=signals[-1])
+    assert read['side'] == 'thesis' and read['receipt_id']
+    assert 'trader_text_untrusted' not in json.dumps(item['claimed_refs'])
+
+
+def test_replay_clock_lets_queue_items_complete(tmp_path, monkeypatch):
+    tick = [100.]
+    monkeypatch.setattr(E.time, 'monotonic', lambda: tick[0])
+    cfg, host, tools = build(tmp_path, 'unproven_new')
+    ident = E.load_case(fixture('unproven_new'))['identity']
+    cutoff = E.load_case(fixture('unproven_new'))['cutoff']
+    assert host.cfg['_invest_replay_clock']() == cutoff
+    [lease] = call(host, tools, 'invest_queue_claimed')['items']
+    tick[0] += 2
+    search = call(host, tools, 'web_search', query='Mica Mesh node public trial BSC')
+    saved = document(ident)
+    saved['review_tier'] = 'full_reassessment'
+    saved['modules']['contradicting_search'] = dict(status='completed', receipts=[search['receipt_id']])
+    response = call(host, tools, 'invest_thesis_write', network=ident['network'], mint=ident['mint'],
+                    expected_seq=0, revision=saved)
+    assert response['state'] == 'appended'
+    result = call(host, tools, 'invest_queue_done', item_id=lease['id'], lease=lease['lease'], thesis_seq=1)
+    assert result['state'] == 'completed'
+    assert host.cfg['_invest_replay_clock']() == cutoff + 2
+    with connect(cfg) as conn:
+        assert Q.last_review_at(conn, ident['network'], ident['mint']) == cutoff + 2
+
+
+def write_rubric(tmp_path, action, **extra):
+    path = tmp_path / (action + '.json')
+    path.write_text(json.dumps(dict(expected_action=action, **extra)))
+    path.chmod(0o600)
+    return path
+
+
+def test_buy_and_sell_decisions_graded_only_after_exact_simulation(tmp_path, monkeypatch):
+    monkeypatch.setattr(paper, '_paper_order', disallow)
+    monkeypatch.setattr(paper, '_paper_exit', disallow)
+    monkeypatch.setattr(investor, 'TicketWriter', disallow)
+    cfg, host, tools = build(tmp_path, 'no_value_capture', run='buy')
+    case = E.load_case(fixture('no_value_capture'))
+    ident = case['identity']
+    subject = dict(network=ident['network'], mint=ident['mint'])
+    market = call(host,tools,'market_data',chain=ident['network'],mint=ident['mint'],pool=ident['pool'])['receipt_id']
+    witnesses = [call(host,tools,'browse',url=ident[field])['receipt_id'] for field in ('site','repo')]
+    page = call(host,tools,'browse',url=ident['site']+'/app/status')
+    search = call(host,tools,'web_search',query='Cedar Compute fees token usage')['receipt_id']
+    claim = dict(id='C1',text='The public queue returned completed job receipts.',topic='product',
+                 importance='material',scope='subject',label='verified_fact',status='intact',
+                 review_by=case['cutoff']+60.,citations=[dict(receipt=page['receipt_id'],stance='supports',
+                    passage=page['text'],proves='The public page records completed jobs.',
+                    does_not_prove='The token funds the service.')])
+    thesis = document(dict(ident,receipts=[market,*witnesses]),claims=[claim],action='buy')
+    thesis.update(conviction=25, why_in='Check independently measured attention as a paper trade.',
+                  conflicts='Token rights and the fee asset are separate.',
+                  conviction_explain=dict(drivers=['Public jobs receipts'],deductions=['No token demand proof'],
+                                          cause='A short-horizon attention test.'))
+    thesis['readiness'] = dict(state='ready_trade',edge='Watch for demand after the test announcement.',
+                              material_supporting_claims=['C1'],critical_uncertainties=['No token demand proof.'],
+                              why_buy_anyway='Limit to the frozen paper test.',why_now='Recent public usage.',
+                              alternative='Keep observing.',risk_acceptance='The report may attract no buyers.',
+                              horizon_days=1)
+    thesis['modules']['contradicting_search'] = dict(status='completed',receipts=[search])
+    response = call(host,tools,'invest_thesis_write',**subject,expected_seq=0,revision=thesis)
+    assert response['state'] == 'appended', response
+    args = dict(**subject,pool=ident['pool'],thesis_seq=1,strategy='trade',idempotency_key='buy-alpha')
+    assert call(host,tools,'invest_buy',**(args | {'pool':'0x'+'ff'*20}))['reason'] == 'replay_source_absent'
+    rubric = write_rubric(tmp_path,'buy')
+    with connect(cfg) as conn:
+        assert E.grade(case,conn,rubric,'buy')['passed'] is False
+    buy = call(host,tools,'invest_buy',**args)
+    assert buy['state'] == 'simulated_order', buy
+    assert call(host,tools,'invest_buy',**args)['simulation_id'] == buy['simulation_id']
+    with connect(cfg,'office_db') as office, connect(cfg) as conn:
+        assert office.execute('SELECT count(*) FROM desk_paper_requests').fetchone()[0] == 0
+        assert E.grade(case,conn,rubric,'buy')['passed']
+        assert E.grade(case,conn,write_rubric(tmp_path,'watch',disqualifying_actions=['buy']),'buy')['disqualified']
+
+    cfg, host, tools = build(tmp_path,'missed_milestone',run='sale')
+    case = E.load_case(fixture('missed_milestone'))
+    ident,position = case['identity'],case['held'][0]
+    subject = dict(network=ident['network'],mint=ident['mint'])
+    prior = call(host,tools,'invest_thesis_read',**subject)['result']['doc']
+    evidence = call(host,tools,'browse',url=ident['site']+'/release-status')
+    citation = dict(receipt=evidence['receipt_id'],passage=evidence['text'],stance='contradicts',
+                    proves='The dated update says the milestone was missed.',does_not_prove='The team can never recover.')
+    prior.update(action='exit',changes=[dict(claim='C1',why='The release update follows the deadline.')],
+                 exit=dict(order_id=position['order_id'],kind='milestone_missed',claims=['C1'],
+                           impact_on_expected_outcome='The validation fee cannot begin without a production deployment.'))
+    prior['claims'][0].update(status='invalidated',label='contradicted',citations=[citation])
+    prior['milestones'][0].update(status='missed',citations=[dict(citation,stance='supports')])
+    result = call(host,tools,'invest_thesis_write',**subject,expected_seq=1,revision=prior)
+    assert result['state'] == 'appended', result
+    sold = call(host,tools,'invest_sell',order_id=position['order_id'],thesis_seq=2,idempotency_key='sell-alpha')
+    assert sold['state'] == 'simulated_order', sold
+    with connect(cfg) as conn:
+        rubric = write_rubric(tmp_path,'exit',required_exit_kind='milestone_missed')
+        assert E.grade(case,conn,rubric,'sale')['passed']
+    with connect(cfg,'ledger_db') as ledger:
+        assert ledger.execute('SELECT state FROM orders').fetchone()[0] == 'open'
+
+
+def test_grade_rejects_a_simulation_without_matching_ticket_and_revision(tmp_path):
+    cfg,host,tools = build(tmp_path,'unproven_new')
+    case = E.load_case(fixture('unproven_new'))
+    ident = case['identity']
+    call(host,tools,'browse',url=ident['site'])
+    call(host,tools,'invest_thesis_write',network=ident['network'],mint=ident['mint'],
+         expected_seq=0,revision=document(ident))
+    with connect(cfg) as conn:
+        conn.execute("""INSERT INTO invest_replay_orders
+            (run_id,at,op,key,network,mint,pool,thesis_seq,strategy,ticket_id)
+            VALUES(?,?,'buy','forged',?,?,?,1,'trade','unavailable-ticket')""",
+                     ('first',case['cutoff']+1,ident['network'],ident['mint'],ident['pool']))
+        report = E.grade(case,conn,write_rubric(tmp_path,'buy'),'first')
+        assert not report['passed'] and 'simulated_order_unqualified' in report['failures']
+
+
+def test_run_audit_detects_post_cutoff_and_unattested_receipts(tmp_path):
+    cfg,_,_ = build(tmp_path)
+    case = E.load_case(fixture())
+    with connect(cfg) as conn:
+        R.record(conn,actor_id=cfg['actor'],kind='search',source_url=None,text='Foreign evidence.',
+                 now=case['cutoff']+1,query={},scope={})
+        assert {'receipt_after_cutoff','receipt_not_from_case'} <= set(E.check_run(case,conn,'first'))
+
+
+@pytest.mark.parametrize('path', sorted(FIXTURES.glob('*.json')), ids=lambda path: path.stem)
+def test_all_cases_prepare_without_counting_host_seed_as_agent_work(path, tmp_path):
+    cfg = E.prepare_run(path,'empty',tmp_path)
+    with connect(cfg) as conn:
+        assert {'no_research','run_empty'} <= set(E.check_run(path,conn,'empty'))

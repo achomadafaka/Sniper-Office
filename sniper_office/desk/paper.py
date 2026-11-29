@@ -186,6 +186,9 @@ def _checks(blob):
 
 
 def _now(tools):
+    if tools.cfg.get('role') == INVEST_ROLE and 'invest_replay_case' in tools.cfg:
+        clock = tools.cfg.get('_invest_replay_clock')
+        return clock() if callable(clock) else None
     return K.corrected_now(tools.cfg.get('clock_file') or '', host_now=tools.clock())
 
 
