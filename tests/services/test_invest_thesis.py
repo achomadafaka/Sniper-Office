@@ -17,6 +17,11 @@ IDENTITY = dict(network='bsc', mint=MINT, name='Harbor Tech', ticker='HARB',
                 site='https://harbor.example', repo='https://github.com/harbor/project')
 PASSAGE = 'The public settlement product supports interval receipts.'
 ABOUT = f'Harbor Tech is deployed on BSC at {MINT}. {PASSAGE}'
+DIMENSIONS = ('technology', 'originality', 'feasibility', 'execution', 'market_demand', 'competitive_advantage',
+              'token_value_capture', 'valuation', 'trader_conviction', 'evidence_quality', 'downside_risk',
+              'upside_potential', 'community_quality_organic_adoption')
+MODULES = ('product_test', 'technical', 'team', 'competitors', 'historical_analogues', 'market_size',
+           'tokenomics', 'valuation', 'contradicting_search')
 
 
 @pytest.fixture
@@ -42,16 +47,32 @@ def claim(number=1, **kwargs):
                      scope='subject', importance='material', citations=[], status='uncertain', review_by=NOW + DAY), **kwargs)
 
 
+def valuation():
+    case = dict(mcap_usd='unknown', future_supply='unknown', implied_token_price='unknown',
+                dilution_adjusted_multiple='unknown', horizon_days=90, key_assumptions=[], comparables=[],
+                uncertainty='There is no measured price or supply yet.', what_must_happen='Measure the supply first.')
+    return dict(mcap_usd='unknown', fdv_usd='unknown', circulating_supply='unknown', price_usd='unknown',
+                receipts=[], cases={name: dict(case) for name in ('bear', 'base', 'bull')}, bull_history=[])
+
+
 def thesis(*claims, **kwargs):
+    assessment = {dim: dict(score='unknown', receipts=[]) for dim in DIMENSIONS}
+    assessment['token_value_capture']['state'] = 'unknown'
+    modules = {name: dict(status='unavailable', reason='Evidence unavailable.', receipts=[]) for name in MODULES}
     return dict(dict(identity=IDENTITY, reason='Test the settlement thesis.', strategy='trade', action='watch',
+                     review_tier='health_check', demand_driver='attention', why_in='Settlement may gain users.',
                      readiness={'state': 'researching'}, conviction=40, **{'class': 'unknown'}, class_claims=[],
                      claims=list(claims), changes=[dict(claim=row['id'], why='Record the evidence.') for row in claims],
                      open_questions=['Who uses it?'], invalidators=['The published contracts never execute.'],
-                     milestones=[], traders=[]), **kwargs)
+                     milestones=[], traders=[], conflicts='Evidence remains incomplete.', chart_nudge=0,
+                     conviction_explain=dict(drivers=['Working tests'], deductions=['No measured adoption'],
+                                             cause='Initial assessment.'),
+                     assessment=assessment, modules=modules, valuation=valuation()), **kwargs)
 
 
-def append(conn, doc, seq=0, *, now=NOW, mint=MINT):
-    return T.append(conn, network='bsc', mint=mint, actor_id='test', expected_seq=seq, revision=doc, now=now)
+def append(conn, doc, seq=0, *, now=NOW, mint=MINT, positions=()):
+    return T.append(conn, network='bsc', mint=mint, actor_id='test', expected_seq=seq, revision=doc, now=now,
+                    positions=positions)
 
 
 def validated(doc, receipts=None, previous=None, now=NOW):
@@ -245,3 +266,234 @@ def test_verified_identity_needs_two_distinct_paths_and_upstream_sources(db):
     assert validated(doc, receipts)[0]['identity_verified'] is True
     doc['claims'][0]['citations'][1]['restates'] = site
     assert validated(doc, receipts)[0]['identity_verified'] is False
+
+
+def readiness(state='ready_trade', claims=('C1',)):
+    return dict(state=state, edge='Early adoption by integrators', material_supporting_claims=list(claims),
+                critical_uncertainties=['Whether users remain'], why_buy_anyway='Contracts are deployed.',
+                why_now='The integration is pending.', alternative='Wait for a deployment receipt.',
+                risk_acceptance='The book can lose the clip.', horizon_days=14)
+
+
+def with_search(doc, key):
+    doc['modules']['contradicting_search'] = dict(status='partial', reason='First query returned.', receipts=[key])
+    return doc
+
+
+def position(*claims, strategy='trade'):
+    return dict(order_id='open-order', basis=dict(strategy=strategy, material_supporting_claims=list(claims),
+                                                 bull_at=dict(implied_token_price=2, mcap_usd=200), thesis_seq=1))
+
+
+def exit_revision(*claims, kind='core_claim_false', details=None, **kwargs):
+    row = dict(order_id='open-order', kind=kind, claims=[item['id'] for item in claims], new_material=[],
+               impact_on_expected_outcome='There is less reason to expect settlement usage.')
+    row.update(details or {})
+    return thesis(*claims, action='exit', exit=row, **kwargs)
+
+
+def exit_evidence(db, *, topic='deployed', kind='web', count=1):
+    source = make_receipt(db)
+    start = [claim(i, topic=topic, label='verified_fact', status='intact', citations=[cite(source)])
+             for i in range(1, count + 1)]
+    assert append(db, thesis(*start))['state'] == 'appended'
+    observation = make_receipt(db, kind=kind, observed=NOW + 1, retrieved=NOW + 1,
+                               text=ABOUT + ' Documentation changed.', scope=dict(network='bsc', mint=MINT))
+    end = [dict(earlier, label='contradicted', status='invalidated',
+                citations=[cite(observation, stance='contradicts')]) for earlier in start]
+    return start, end
+
+
+def test_assessment_needs_every_dimension_with_receipts(db):
+    doc = thesis()
+    missing = doc['assessment'].pop('community_quality_organic_adoption')
+    assert append(db, doc).get('reason') == 'assessment_incomplete'
+    doc['assessment']['community_quality_organic_adoption'] = dict(missing, score=75)
+    assert append(db, doc).get('reason') == 'dimension_unsupported:community_quality_organic_adoption'
+    doc['assessment']['community_quality_organic_adoption']['receipts'] = [make_receipt(db)]
+    assert append(db, doc)['state'] == 'appended'
+
+
+def test_case2_product_without_value_capture_caps_conviction(db):
+    doc = thesis()
+    doc['assessment']['token_value_capture']['state'] = 'none'
+    assert append(db, doc).get('reason') == 'conviction_exceeds_value_capture'
+    assert append(db, dict(doc, conviction=25))['state'] == 'appended'
+
+
+def test_case3_missing_proof_is_unknown_with_questions(db):
+    doc = thesis(conviction='unknown')
+    assert append(db, dict(doc, open_questions=[])).get('reason') == 'open_questions_required'
+    assert append(db, doc)['doc']['conviction'] == 'unknown'
+
+
+def test_case5_price_drop_before_milestone_holds(db):
+    assert append(db, thesis(action='hold', price_note='Observed a 30 percent mark decline.'))['state'] == 'appended'
+    bad = exit_revision(kind='price_drop')
+    assert append(db, bad, 1, positions=[position('C1')]).get('reason') == 'exit_reason_not_conviction_loss'
+
+
+def test_case6_missed_critical_milestone_exits(db):
+    _, [weakened] = exit_evidence(db)
+    latest = NOW + 2
+    event = dict(id='M1', deliverable='Public settlement release', verification='A dated launch document',
+                 importance='critical', original_deadline=NOW, deadline=NOW, status='missed', history=[],
+                 citations=[cite(weakened['citations'][0]['receipt'])])
+    assert append(db, exit_revision(weakened, kind='milestone_missed'), 1, now=latest,
+                  positions=[position('C1')]).get('reason') == 'exit_milestone_missing'
+    output = append(db, exit_revision(weakened, kind='milestone_missed', milestones=[event]), 1,
+                    now=latest, positions=[position('C1')])
+    assert output['state'] == 'appended'
+
+
+def test_trader_sell_alone_cannot_exit(db):
+    _, [weakened] = exit_evidence(db, kind='trader_signal')
+    assert append(db, exit_revision(weakened, kind='trader_thesis_invalidated'), 1, now=NOW + 2,
+                  positions=[position('C1')]).get('reason') == 'trader_exit_needs_thesis_evidence'
+
+
+def test_contradicting_search_by_tier(db):
+    assert append(db, thesis())['state'] == 'appended'
+    doc = thesis(review_tier='full_reassessment')
+    assert append(db, doc, 1, now=NOW + 2).get('reason') == 'contradicting_search_required'
+    old = make_receipt(db, kind='search', observed=None)
+    assert append(db, with_search(doc, old), 1, now=NOW + 2).get('reason') == 'contradicting_search_required'
+    new = make_receipt(db, kind='search', observed=None, retrieved=NOW + 1)
+    assert append(db, with_search(doc, new), 1, now=NOW + 2)['state'] == 'appended'
+
+
+def test_dilution_adjusted_multiple(db):
+    doc = thesis()
+    v = doc['valuation']
+    v.update(circulating_supply=100, mcap_usd=100, price_usd=1, receipts=[make_receipt(db)])
+    v['cases']['bull'].update(future_supply=200, mcap_usd=400, implied_token_price=2, dilution_adjusted_multiple=4)
+    assert append(db, doc).get('reason') == 'valuation_multiple_mismatch'
+    v['cases']['bull']['dilution_adjusted_multiple'] = 2
+    assert append(db, doc)['state'] == 'appended'
+
+
+def test_bull_change_needs_reason_and_stays_traceable(db):
+    assert append(db, thesis())['state'] == 'appended'
+    doc = thesis()
+    doc['valuation']['cases']['bull']['horizon_days'] = 180
+    assert append(db, doc, 1).get('reason') == 'bull_change_unexplained'
+    doc['valuation']['bull_history'] = [dict(reason='Integration shifted one quarter.', at=NOW)]
+    changed = append(db, doc, 1)['doc']['valuation']['bull_history'][-1]
+    assert [changed['before']['horizon_days'], changed['after']['horizon_days']] == [90, 180]
+
+
+def test_conviction_needs_drivers_deductions_and_cause(db):
+    for missing in ('drivers', 'deductions', 'cause'):
+        doc = thesis()
+        del doc['conviction_explain'][missing]
+        assert append(db, doc).get('reason') == 'conviction_explain_required'
+    assert append(db, thesis())['state'] == 'appended'
+
+
+def test_numeric_conviction_does_not_replace_readiness(db):
+    search = make_receipt(db, kind='search', observed=None)
+    doc = with_search(thesis(action='buy'), search)
+    assert append(db, doc).get('reason') == 'readiness_mismatch'
+    source = make_receipt(db)
+    supported = claim(label='verified_fact', status='intact', citations=[cite(source)])
+    buy = with_search(thesis(supported, action='buy', readiness=readiness()), search)
+    assert append(db, buy)['state'] == 'appended'
+
+
+def test_investment_needs_value_driver_trade_does_not(db):
+    assert append(db, thesis(strategy='investment')).get('reason') == 'investment_needs_value_driver'
+    assert append(db, thesis(strategy='investment', demand_driver='utility'))['state'] == 'appended'
+    trade = thesis()
+    trade['assessment']['token_value_capture']['state'] = 'proven'
+    assert append(db, trade, 1).get('reason') == 'value_capture_needs_value_driver'
+    assert append(db, thesis(), 1)['state'] == 'appended'
+
+
+def test_cumulative_thesis_deterioration_exit(db):
+    before, after = exit_evidence(db, count=2)
+    positions = [position('C1', 'C2')]
+    assert append(db, exit_revision(after[0], before[1], kind='cumulative_thesis_deterioration',
+                                    details={'claims': ['C1']}), 1, now=NOW + 2,
+                  positions=positions).get('reason') == 'exit_needs_deteriorated_claims'
+    assert append(db, exit_revision(*after, kind='cumulative_thesis_deterioration'), 1,
+                  now=NOW + 2, positions=positions)['state'] == 'appended'
+
+
+def test_add_is_not_an_action(db):
+    assert append(db, thesis(action='add')).get('reason') == 'revision_invalid:action'
+
+
+def test_foreign_comparative_claim_cannot_carry_readiness(db):
+    foreign = make_receipt(db, kind='market', scope=dict(network='bsc', mint=OTHER))
+    comparative = claim(label='third_party_claim', status='intact', scope='comparative',
+                        compared_to=dict(network='bsc', mint=OTHER), citations=[cite(foreign)])
+    search = make_receipt(db, kind='search', observed=None)
+    doc = with_search(thesis(comparative, action='buy', readiness=readiness()), search)
+    assert append(db, doc).get('reason') == 'readiness_claims_invalid'
+
+
+def test_exit_needs_new_scoped_deterioration(db):
+    [old], [new] = exit_evidence(db)
+    positions = [position('C1')]
+    assert append(db, exit_revision(old, details={'claims': []}), 1, now=NOW + 2,
+                  positions=positions).get('reason') == 'exit_needs_deteriorated_claims'
+    assert append(db, exit_revision(old), 1, now=NOW + 2,
+                  positions=positions).get('reason') == 'exit_needs_new_observation'
+    assert append(db, exit_revision(dict(new, importance='critical')), 1, now=NOW + 2,
+                  positions=positions).get('reason') == 'exit_claim_promoted'
+    outdated = dict(new, citations=[dict(old['citations'][0], stance='contradicts')])
+    assert append(db, exit_revision(outdated), 1, now=NOW + 2,
+                  positions=positions).get('reason') == 'exit_needs_new_observation'
+    assert append(db, exit_revision(new), 1, now=NOW + 2, positions=positions)['state'] == 'appended'
+
+
+def test_exit_is_bound_to_an_open_position(db):
+    _, [new] = exit_evidence(db)
+    doc = exit_revision(new, details={'order_id': 'not-open'})
+    assert append(db, doc, 1, now=NOW + 2, positions=[position('C1')]).get('reason') == 'exit_position_unknown'
+
+
+def test_strategy_at_fill_governs_catalyst_exit(db):
+    _, [new] = exit_evidence(db, topic='catalyst')
+    doc = exit_revision(new, kind='catalyst_gone')
+    assert append(db, doc, 1, now=NOW + 2,
+                  positions=[position('C1', strategy='investment')]).get('reason') == 'catalyst_exit_needs_trade_strategy'
+    assert append(db, doc, 1, now=NOW + 2, positions=[position('C1')])['state'] == 'appended'
+
+
+def test_new_minor_claim_cannot_be_promoted_into_an_exit_basis(db):
+    [existing], [weakened] = exit_evidence(db)
+    report = claim(2, text='The treasury signer is the published signer.', topic='deployed', importance='minor',
+                   label='contradicted', status='invalidated', citations=weakened['citations'])
+    details = {'claims': ['C2'], 'new_material': [dict(claim='C2', why_material='Treasury control can invalidate product use.')]}
+    assert append(db, exit_revision(existing, report, kind='fraud', details=details), 1, now=NOW + 2,
+                  positions=[position('C1')]).get('reason') == 'exit_claim_not_material'
+    serious = dict(report, importance='critical')
+    assert append(db, exit_revision(existing, serious, kind='fraud', details=details), 1, now=NOW + 2,
+                  positions=[position('C1')])['state'] == 'appended'
+
+
+def test_readiness_stops_at_the_exact_coin_observation_deadline(db):
+    observation = make_receipt(db, observed=NOW - DAY + 20)
+    key = make_receipt(db, kind='search', observed=None)
+    current = claim(topic='liquidity', label='verified_fact', status='intact', review_by=NOW + 20,
+                    citations=[cite(observation)])
+    output = append(db, with_search(thesis(current, action='buy', readiness=readiness()), key))
+    assert output['state'] == 'appended'
+    assert T.readiness_claims_current(output['doc'], NOW + 19)
+    assert not T.readiness_claims_current(output['doc'], NOW + 20)
+
+
+def test_retrieving_the_same_observation_again_does_not_allow_exit(db):
+    [old], [new] = exit_evidence(db)
+    old_copy = make_receipt(db, retrieved=NOW + 1, observed=NOW - 30)
+    repeated = dict(new, citations=[cite(old_copy, stance='contradicts')])
+    assert append(db, exit_revision(repeated), 1, now=NOW + 2,
+                  positions=[position('C1')]).get('reason') == 'exit_needs_new_observation'
+    assert append(db, exit_revision(new), 1, now=NOW + 2, positions=[position('C1')])['state'] == 'appended'
+
+
+def test_trader_signal_alone_cannot_authorize_an_exit_under_another_kind(db):
+    _, [new] = exit_evidence(db, kind='trader_signal')
+    assert append(db, exit_revision(new, kind='core_claim_false'), 1, now=NOW + 2,
+                  positions=[position('C1')]).get('reason') == 'trader_exit_needs_thesis_evidence'

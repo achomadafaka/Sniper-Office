@@ -16,6 +16,19 @@ IMPORTANCE = ('minor', 'material', 'critical')
 STRATEGIES = ('trade', 'investment')
 ACTIONS = ('watch', 'buy', 'hold', 'exit')
 READINESS = ('researching', 'watch', 'ready_trade', 'ready_invest')
+DIMENSIONS = ('technology', 'originality', 'feasibility', 'execution', 'market_demand', 'competitive_advantage',
+              'token_value_capture', 'valuation', 'trader_conviction', 'evidence_quality', 'downside_risk',
+              'upside_potential', 'community_quality_organic_adoption')
+MODULES = ('product_test', 'technical', 'team', 'competitors', 'historical_analogues', 'market_size',
+           'tokenomics', 'valuation', 'contradicting_search')
+MODULE_STATES = ('completed', 'partial', 'unavailable', 'not_applicable')
+DEMAND = ('utility', 'revenue', 'attention', 'community', 'catalyst')
+TIERS = ('health_check', 'targeted_investigation', 'full_reassessment')
+NO_VALUE_CAPTURE_MAX = 30
+CHART_NUDGE_MAX = 5
+CONVICTION_LOSS = ('core_claim_false', 'milestone_missed', 'development_stalled', 'promises_broken', 'tech_failed',
+                   'competitor_won', 'no_value_capture', 'fraud', 'valuation_beyond_bull', 'exposure_too_large',
+                   'trader_thesis_invalidated', 'catalyst_gone', 'cumulative_thesis_deterioration')
 LIFETIME_S = {topic: days * 86400 for topic, days in dict(
     deployed=180, audited=180, team=90, tokenomics=30, product=30, roadmap=30, partnership=7,
     catalyst=3, liquidity=1, trader_position=1, other=14).items()}
@@ -31,6 +44,9 @@ _TRADER_KINDS = ('fomo_thesis', 'trader_signal')
 _SUPPORT_FIELDS = ('passage', 'observation', 'chain_query')
 _CLAIM_FIELDS = ('id', 'text', 'label', 'topic', 'importance', 'scope', 'compared_to', 'citations',
                  'test_receipt', 'status', 'review_by', 'detail')
+_MATERIAL = ('material', 'critical')
+_VALUE_DRIVERS = ('utility', 'revenue')
+_READY_TEXT = ('edge', 'why_buy_anyway', 'why_now', 'alternative', 'risk_acceptance')
 _DDL = (
     '''CREATE TABLE IF NOT EXISTS invest_theses(
         network TEXT NOT NULL, mint TEXT NOT NULL, seq INTEGER NOT NULL, at REAL NOT NULL,
@@ -176,6 +192,8 @@ def _citation(item, *, subject, identity, evidence, paths):
     result.update(about=R.about(receipt, identity), binding=R.binding_of(receipt, identity),
                   source_type=R.source_type(receipt, identity, verified_paths=paths),
                   observed_at=observed, observed_basis=basis, retrieved_at=receipt['retrieved_at'])
+    if receipt.get('sha256'):
+        result['source_sha256'] = receipt['sha256']
     return result
 
 
@@ -244,7 +262,8 @@ def _latest_time(values):
 
 
 def _qualifies(item, now):
-    return item['stance'] == 'supports' and item['about'] in ('coin', 'mentions') and _time(item['observed_at']) and item['observed_at'] <= now
+    return (item['stance'] == 'supports' and item['about'] in ('coin', 'mentions')
+            and _time(item['observed_at']) and item['observed_at'] <= now and item['retrieved_at'] <= now)
 
 
 def _clean_citation(item):
@@ -361,7 +380,248 @@ def _trader(row, identity, evidence):
                 conviction=conviction, independent_of=peers)
 
 
-def _validate(revision, identity, previous, receipts, now):
+def _receipt_ids(row, reason):
+    references = _list(row, 'receipts')
+    _require(all(map(_text, references)), reason)
+    return list(dict.fromkeys(references))
+
+
+def _assessment(revision):
+    entries = revision.get('assessment')
+    _require(isinstance(entries, dict) and set(entries) == set(DIMENSIONS), 'assessment_incomplete')
+    result = {}
+    for dim in DIMENSIONS:
+        item = entries[dim]
+        reason = 'revision_invalid:assessment.' + dim
+        _require(isinstance(item, dict), reason)
+        score = item.get('score')
+        _require(score == 'unknown' or type(score) is int and 0 <= score <= 100, reason)
+        refs = _receipt_ids(item, reason)
+        _require(score == 'unknown' or refs, 'dimension_unsupported:' + dim)
+        result[dim] = dict(score=score, receipts=refs)
+    capture = entries['token_value_capture'].get('state')
+    _require(capture in ('proven', 'none', 'unknown'), 'revision_invalid:assessment.token_value_capture')
+    result['token_value_capture']['state'] = capture
+    return result
+
+
+def _modules(revision, evidence, *, require_search, previous_at):
+    entries = revision.get('modules')
+    _require(isinstance(entries, dict) and set(entries) == set(MODULES), 'modules_incomplete')
+    result = {}
+    for name in MODULES:
+        item = entries[name]
+        reason = 'module_invalid:' + name
+        _require(isinstance(item, dict) and item.get('status') in MODULE_STATES, reason)
+        status, note = item['status'], item.get('reason')
+        refs = _receipt_ids(item, reason)
+        _require((status == 'completed' and refs) or (status != 'completed' and _text(note)), reason)
+        _require(note is None or _text(note), reason)
+        result[name] = dict(status=status, reason=note, receipts=refs)
+    search = result['contradicting_search']
+    if require_search:
+        _require(search['status'] in ('completed', 'partial') and any(
+            evidence[key]['kind'] == 'search' and (previous_at is None or evidence[key]['retrieved_at'] > previous_at)
+            for key in search['receipts']), 'contradicting_search_required')
+    return result
+
+
+def _positive(value):
+    return _time(value) and value > 0
+
+
+def _scenario(value, previous_price, name):
+    reason = 'revision_invalid:valuation.cases.' + name
+    _require(isinstance(value, dict), reason)
+    quote_fields = ('mcap_usd', 'future_supply', 'implied_token_price', 'dilution_adjusted_multiple')
+    for field in quote_fields:
+        _require(value.get(field) == 'unknown' or _positive(value.get(field)), reason)
+    horizon = value.get('horizon_days')
+    _require(type(horizon) is int and horizon > 0 and _text(value.get('what_must_happen'))
+             and _text(value.get('uncertainty')), reason)
+    assumptions, comparables = _list(value, 'key_assumptions'), _list(value, 'comparables')
+    _require(all(map(_text, assumptions + comparables)), reason)
+    size_known = _positive(value['mcap_usd']) and _positive(value['future_supply'])
+    implied = value['implied_token_price']
+    multiple = value['dilution_adjusted_multiple']
+    if size_known:
+        expected = value['mcap_usd'] / value['future_supply']
+        _require(_positive(implied) and math.isclose(implied, expected, rel_tol=.01), 'valuation_implied_price_mismatch')
+    if _positive(implied) and _positive(previous_price):
+        _require(_positive(multiple) and math.isclose(multiple, implied / previous_price, rel_tol=.01),
+                 'valuation_multiple_mismatch')
+    else:
+        _require(multiple == 'unknown', 'valuation_multiple_mismatch')
+    return {field: value[field] for field in (*quote_fields, 'horizon_days', 'what_must_happen', 'uncertainty',
+                                              'key_assumptions', 'comparables') if field in value}
+
+
+def _valuation(revision, prior, *, evidence, identity, now):
+    value = revision.get('valuation')
+    _require(isinstance(value, dict), 'revision_invalid:valuation')
+    fields = ('mcap_usd', 'fdv_usd', 'circulating_supply', 'price_usd')
+    numbers = {field: value.get(field, 'unknown') for field in fields}
+    _require(all(item == 'unknown' or _positive(item) for item in numbers.values()), 'revision_invalid:valuation')
+    refs = _receipt_ids(value, 'revision_invalid:valuation')
+    if any(_positive(item) for item in numbers.values()):
+        _require(any(R.about(evidence[key], identity) == 'coin' for key in refs), 'valuation_needs_exact_coin')
+    price = numbers['price_usd']
+    if price == 'unknown' and _positive(numbers['mcap_usd']) and _positive(numbers['circulating_supply']):
+        price = numbers['mcap_usd'] / numbers['circulating_supply']
+    scenarios = value.get('cases')
+    _require(isinstance(scenarios, dict) and set(scenarios) == {'bear', 'base', 'bull'}, 'revision_invalid:valuation.cases')
+    cases = {name: _scenario(scenarios[name], price, name) for name in ('bear', 'base', 'bull')}
+    old_bull = prior.get('cases', {}).get('bull')
+    prior_history = prior.get('bull_history', [])
+    trail = _list(value, 'bull_history')
+    changed = old_bull is not None and cases['bull'] != old_bull
+    _require(len(trail) == len(prior_history) + int(changed) and trail[:len(prior_history)] == prior_history,
+             'bull_change_unexplained')
+    result = list(prior_history)
+    if changed:
+        event = trail[-1]
+        _require(isinstance(event, dict) and _text(event.get('reason')) and _time(event.get('at'))
+                 and (not prior_history or prior_history[-1]['at'] <= event['at']) and event['at'] <= now,
+                 'bull_change_unexplained')
+        result.append(dict(at=event['at'], reason=event['reason'], before=old_bull, after=cases['bull']))
+    return dict(numbers, receipts=refs, cases=cases, bull_history=result)
+
+
+def readiness_claims_current(doc, now):
+    """Recheck the current exact-coin support inside a later buy transaction."""
+    selected = doc.get('readiness', {}).get('material_supporting_claims')
+    if not _time(now) or not isinstance(selected, list) or not selected or not all(map(_text, selected)):
+        return False
+    known = {claim['id']: claim for claim in doc.get('claims', [])}
+    for key in selected:
+        claim = known.get(key)
+        if not claim or claim['scope'] != 'subject' or claim['importance'] not in _MATERIAL or effective_status(claim, now) not in _FIRM:
+            return False
+        if not any(item['about'] == 'coin' and _qualifies(item, now)
+                   and now < item['observed_at'] + LIFETIME_S[claim['topic']] for item in claim['citations']):
+            return False
+    return True
+
+
+def _readiness(doc, now, strategy):
+    readiness = doc['readiness']
+    state = 'ready_trade' if strategy == 'trade' else 'ready_invest'
+    _require(readiness['state'] == state, 'readiness_mismatch')
+    _require(type(doc['conviction']) is int, 'readiness_needs_numeric_conviction')
+    keys = _list(readiness, 'material_supporting_claims')
+    risks = _list(readiness, 'critical_uncertainties')
+    horizon = readiness.get('horizon_days')
+    _require(all(_text(readiness.get(field)) for field in _READY_TEXT) and 'critical_uncertainties' in readiness and all(map(_text, risks))
+             and type(horizon) is int and horizon > 0, 'readiness_incomplete')
+    _require(all(map(_text, keys)) and len(set(keys)) == len(keys) and readiness_claims_current(doc, now),
+             'readiness_claims_invalid')
+
+
+def _repeated_observation(citation, earlier):
+    digest = citation.get('source_sha256')
+    time = citation['observed_at']
+    for prior in earlier:
+        same_text = digest and digest == prior.get('source_sha256')
+        same_measurement = (citation.get('observation') is not None and citation['observation'] == prior.get('observation')
+                            and time == prior.get('observed_at') and time is not None)
+        if same_measurement or (same_text and (time is None or time == prior.get('observed_at'))):
+            return True
+    return False
+
+
+def _exit(revision, doc, prior, *, positions, previous_at, evidence, now):
+    proposed = revision.get('exit')
+    _require(isinstance(proposed, dict) and proposed.get('kind') in CONVICTION_LOSS, 'exit_reason_not_conviction_loss')
+    order_id, kind = proposed.get('order_id'), proposed['kind']
+    basis = next((row.get('basis') for row in positions if row.get('order_id') == order_id), None) if _text(order_id) else None
+    _require(isinstance(basis, dict), 'exit_position_unknown')
+    keys = _list(proposed, 'claims')
+    _require(keys and all(map(_text, keys)) and len(set(keys)) == len(keys)
+             and (kind != 'cumulative_thesis_deterioration' or len(keys) >= 2), 'exit_needs_deteriorated_claims')
+    _require(_text(proposed.get('impact_on_expected_outcome')), 'exit_missing_expected_impact')
+    novel = {}
+    for item in _list(proposed, 'new_material'):
+        _require(isinstance(item, dict) and _text(item.get('claim')) and item['claim'] in keys
+                 and item['claim'] not in novel and _text(item.get('why_material')), 'revision_invalid:exit.new_material')
+        novel[item['claim']] = item['why_material']
+    current, before = ({row['id']: row for row in source.get('claims', [])} for source in (doc, prior))
+    deteriorations = []
+    for key in keys:
+        claim = current.get(key)
+        old = before.get(key)
+        _require(claim and claim['scope'] == 'subject' and claim['importance'] in _MATERIAL, 'exit_claim_not_material')
+        if old:
+            _require(IMPORTANCE.index(claim['importance']) <= IMPORTANCE.index(old['importance']), 'exit_claim_promoted')
+        at_fill = key in basis.get('material_supporting_claims', ())
+        _require(at_fill or key in novel and (old is None or old['importance'] in _MATERIAL), 'exit_claim_not_material')
+        worse = STATUSES.index(claim['status']) > STATUSES.index(old['status']) if old else claim['status'] == 'invalidated' and key in novel
+        earlier = old['citations'] if old else ()
+        receipts = [item for item in claim['citations'] if item['about'] == 'coin' and previous_at is not None
+                    and item['retrieved_at'] > previous_at and item['retrieved_at'] <= now
+                    and (old is not None or item['stance'] == 'contradicts')
+                    and evidence[item['receipt']]['kind'] not in ('search', 'fast_omo')
+                    and not _repeated_observation(item, earlier)]
+        _require(worse and receipts, 'exit_needs_new_observation')
+        deteriorations.extend(evidence[item['receipt']] for item in receipts)
+    if kind == 'catalyst_gone':
+        _require(basis.get('strategy') == 'trade' and any(current[key]['topic'] == 'catalyst' for key in keys),
+                 'catalyst_exit_needs_trade_strategy')
+    if kind == 'milestone_missed':
+        _require(any(row['status'] == 'missed' and row['importance'] in _MATERIAL for row in doc['milestones']), 'exit_milestone_missing')
+    _require(any(row['kind'] != 'trader_signal' for row in deteriorations), 'trader_exit_needs_thesis_evidence')
+    if kind == 'valuation_beyond_bull':
+        price = doc['valuation']['price_usd']
+        bull = (basis.get('bull_at') or {}).get('implied_token_price')
+        _require(_positive(price) and _positive(bull) and price > bull, 'exit_valuation_below_frozen_bull')
+    return dict(order_id=order_id, kind=kind, claims=keys,
+                new_material=[dict(claim=key, why_material=why) for key, why in novel.items()],
+                impact_on_expected_outcome=proposed['impact_on_expected_outcome'])
+
+
+def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
+    tier, demand = revision.get('review_tier'), revision.get('demand_driver')
+    _require(tier in TIERS, 'revision_invalid:review_tier')
+    _require(demand in DEMAND, 'revision_invalid:demand_driver')
+    strategy, action = doc['strategy'], doc['action']
+    _require(strategy != 'investment' or demand in _VALUE_DRIVERS, 'investment_needs_value_driver')
+    doc['assessment'] = _assessment(revision)
+    capture = doc['assessment']['token_value_capture']['state']
+    _require(capture != 'proven' or demand in _VALUE_DRIVERS, 'value_capture_needs_value_driver')
+    score = doc['conviction']
+    if type(score) is int:
+        _require(capture != 'none' or score <= NO_VALUE_CAPTURE_MAX, 'conviction_exceeds_value_capture')
+        explain = revision.get('conviction_explain')
+        _require(_text(revision.get('conflicts')), 'conflicts_required')
+        _require(isinstance(explain, dict) and _text(explain.get('cause')) and isinstance(explain.get('drivers'), list)
+                 and isinstance(explain.get('deductions'), list), 'conviction_explain_required')
+        drivers, deductions = _list(explain, 'drivers'), _list(explain, 'deductions')
+        _require(drivers and all(map(_text, drivers + deductions)), 'conviction_explain_required')
+        doc.update(conflicts=revision['conflicts'], conviction_explain=dict(drivers=drivers, deductions=deductions, cause=explain['cause']))
+    nudge = revision.get('chart_nudge')
+    _require(type(nudge) is int and -CHART_NUDGE_MAX <= nudge <= CHART_NUDGE_MAX, 'chart_nudge_invalid')
+    proven = any(row['label'] in ('verified_fact', 'directly_tested') for row in doc['claims'])
+    _require((score != 'unknown' and proven) or doc['open_questions'], 'open_questions_required')
+    doc.update(chart_nudge=nudge, demand_driver=demand, review_tier=tier)
+    doc['modules'] = _modules(revision, evidence, require_search=tier == 'full_reassessment' or action == 'buy', previous_at=previous_at)
+    doc['valuation'] = _valuation(revision, prior.get('valuation', {}), evidence=evidence, identity=doc['identity'], now=now)
+    if 'price_note' in revision:
+        _require(_text(revision['price_note']), 'revision_invalid:price_note')
+        doc['price_note'] = revision['price_note']
+    if action == 'buy':
+        _readiness(doc, now, strategy)
+        _require(_text(doc.get('why_in')), 'revision_invalid:why_in')
+    if action == 'exit':
+        doc['exit'] = _exit(revision, doc, prior, positions=positions, previous_at=previous_at, evidence=evidence, now=now)
+        return
+    held_strategies = {(row.get('basis') or {}).get('strategy') for row in positions}
+    if held_strategies - {None, strategy}:
+        _require(_text(doc.get('strategy_reason')), 'strategy_change_needs_reason')
+        if strategy == 'investment':
+            _require(doc['readiness']['state'] == 'ready_invest', 'strategy_change_needs_readiness')
+            _readiness(doc, now, strategy)
+
+
+def _validate(revision, identity, previous, previous_at, receipts, now, positions):
     _require(_time(now), 'clock_unavailable')
     _require(isinstance(revision, dict), 'revision_invalid:doc')
     _doc_bytes(revision)
@@ -417,6 +677,7 @@ def _validate(revision, identity, previous, receipts, now):
     citations = [citation for row in doc['claims'] + doc['milestones'] for citation in row['citations']]
     verified, _ = _identity_evidence(evidence, identity, citations)
     doc.update(identity=identity, identity_verified=verified)
+    _research(revision, doc, previous, previous_at=previous_at, evidence=evidence, positions=positions, now=now)
     _doc_bytes(doc)
     return doc
 
@@ -424,7 +685,9 @@ def _validate(revision, identity, previous, receipts, now):
 def validate(revision, *, identity, previous, receipts, now, positions=()):
     """Validate host receipts and build a normalized revision suitable for persistence."""
     try:
-        return _validate(revision, identity, previous and previous.get('doc', previous), receipts, now), None
+        previous_at = previous.get('at') if previous and 'doc' in previous else None
+        prior = previous.get('doc', previous) if previous else {}
+        return _validate(revision, identity, prior, previous_at, receipts, now, positions), None
     except _Invalid as err:
         return None, str(err)
 
