@@ -457,12 +457,15 @@ class Filler:
             if bound:
                 if self.done(req['request_id']):
                     return
-                order = self.ledger.execute(f"""SELECT network_id,mint,pool,filled_at FROM orders o
+                order = self.ledger.execute(f"""SELECT network_id,mint,pool,filled_at,exit_requested_at FROM orders o
                     WHERE o.order_id=? AND o.book_id=? AND o.state='open' AND {active_orders(self.ledger)}""",
                                             (req['order_id'], book)).fetchone()
                 expected = detail['expected_position']
-                if (book != OC.BOOK or order is None or not finite(order[3]) or order[3] <= 0
-                        or expected != dict(zip(('network', 'mint', 'pool', 'filled_at'), order))):
+                if book == _INVEST_BOOK and (order is None or order[4] is not None):
+                    self.outcome(req, 'refused', 'position_not_open', now)
+                    return
+                if (book not in (OC.BOOK, _INVEST_BOOK) or order is None or not finite(order[3]) or order[3] <= 0
+                        or expected != dict(zip(('network', 'mint', 'pool', 'filled_at'), order[:4]))):
                     self.outcome(req, 'refused', 'position_changed', now)
                     return
             self.ledger.execute('UPDATE orders SET exit_requested_at=COALESCE(exit_requested_at,?),exit_reason=COALESCE(exit_reason,?) WHERE order_id=?', (now, 'requested:' + req['reason'][:100], req['order_id']))

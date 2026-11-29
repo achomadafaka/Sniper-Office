@@ -2,7 +2,7 @@
 
 Nothing here can sign, fund or reach a live path. Missing config or data is state 'unknown' with a reason, never a default. The full sheet builder lives in the source project, so sheet_read
 shows the stored hard-filter evidence (state partial). paper_order/paper_exit record a request (state queued, filled false); desk/filler.py (a host process) fills them in the Office ledger."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 import hashlib
 import json
@@ -13,6 +13,7 @@ import uuid
 
 from .. import clock as K
 from ..seat_tools import MAX_OUTPUT, result
+from ..store import write_transaction
 from . import chains as CH, market as M, ticks as TK
 from . import cluster_watch as CW, feed as F, fomo_reader as FR, omo as OMO, seals as SL
 from .rugrails import RUG_DEFAULTS, rug_numbers, rug_refusal, valid_sell_override
@@ -21,7 +22,9 @@ from ..ledger_voids import active_orders
 MAX_SHEET = 48000
 RESULTS_MAX = 60
 FEED_MAX = 50
-ORDER_ROLES = ('judge', 'judge_gpt', 'copy_desk', 'scout', 'omo', 'scalp')   # scalp: the rules-only host book scalp-1 (services/scalp.py); scout trades the coin desk since the slim office; omo has its own book omo-1 (2026-11-26)
+INVEST_BOOK = 'omo-invest'
+INVEST_ROLE = 'omo_investor'
+ORDER_ROLES = ('judge', 'judge_gpt', 'copy_desk', 'scout', 'omo', 'scalp', INVEST_ROLE)
 TPSL_ROLES = ('copy_desk',)   # these seats must state both a stop and a take-profit on every order
 RESULTS_ROLES = ('head',) + ORDER_ROLES
 BOOK_ROLES = ('head',) + ORDER_ROLES
@@ -558,6 +561,14 @@ class ExitSeatChanged(Exception):
     pass
 
 
+class InvestAuthorizationRefusal(RuntimeError):
+    pass
+
+
+class InvestAuthorizationUnavailable(RuntimeError):
+    pass
+
+
 def omo_active(policy, now):
     """The omo protocol is a property of the BOOK (book_policy omo: {since, seal}), never of a request: from `since` on, every order of the book is sealed before it is queued."""
     o = (policy or {}).get('omo')
@@ -571,7 +582,7 @@ def _request(tools, kind, request_id, at, fields, detail):
 
 def _censored_omo_request(tools, previous, fields, ticket_at, now, collation):
     old_id, old_ticket, actor, book = previous
-    if actor != tools.actor or book != 'omo-1' or old_ticket == fields['ticket_id'] or now is None:
+    if actor != tools.actor or book not in ('omo-1', INVEST_BOOK) or old_ticket == fields['ticket_id'] or now is None:
         return False
     ledger = path_of(tools, 'ledger_db')
     if ledger is None:
@@ -643,7 +654,7 @@ def _retry_request(conn, tools, fields, ticket_at, request_id, now):
                         (tools.epoch, tools.actor, fields.get('network_id'), fields.get('mint'))).fetchall()
     if not rows:
         return None
-    if (ticket_at is None or len(rows) != 1 or role_of(tools) != 'omo'
+    if (ticket_at is None or len(rows) != 1 or _role_on(conn, tools) not in ('omo', INVEST_ROLE)
             or not _censored_omo_request(tools, rows[0], fields, ticket_at, now, collation)):
         raise sqlite3.IntegrityError('active_coin_request_duplicate')
     if not migrated:
@@ -657,19 +668,82 @@ def _retry_request(conn, tools, fields, ticket_at, request_id, now):
     return old_id
 
 
-def _queued(tools, kind, seal=None, retry_ticket_at=None, reentry=False, **fields):
+def _invest_auth_schema(conn):
+    safe_json = 'CASE WHEN json_valid(detail_json) THEN detail_json END'
+    auth = f"json_extract({safe_json}, '$.invest_auth_id')"
+    book = f"json_extract({safe_json}, '$.book_id')"
+    conn.execute(f'''CREATE UNIQUE INDEX IF NOT EXISTS desk_paper_requests_invest_auth
+        ON desk_paper_requests({auth}) WHERE {auth} IS NOT NULL''')
+    old = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='desk_paper_requests_exit'").fetchone()
+    if old and 'invest_auth_id' not in old[0]:
+        conn.execute('DROP INDEX desk_paper_requests_exit')
+    # A proven-refused Investor sell may be retried with a new thesis and decision.
+    conn.execute(f'''CREATE UNIQUE INDEX IF NOT EXISTS desk_paper_requests_exit
+        ON desk_paper_requests(epoch_id,order_id) WHERE kind='exit'
+        AND ({auth} IS NULL OR {book} IS NOT 'omo-invest')''')
+
+
+@contextmanager
+def _decision_lock(tools, *, active):
+    if not active:
+        yield None
+        return
+    path = path_of(tools, 'omo_pipeline_db')
+    try:
+        if path is None or path.resolve() == Path(tools.db_path).resolve():
+            raise InvestAuthorizationUnavailable('invest_authorization_unavailable')
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True, timeout=2.)) as journal:
+            # Office commits inside this lock. Reconcile acquires the same lock before reading Office.
+            with write_transaction(journal):
+                yield journal
+    except (OSError, sqlite3.OperationalError) as exc:
+        raise InvestAuthorizationUnavailable('invest_authorization_unavailable') from exc
+
+
+def _check_invest_request(conn, journal, tools, kind, detail, fields, decision_id):
+    from ..services import invest_auth as IA
+
+    if _role_on(conn, tools) != INVEST_ROLE:
+        raise InvestAuthorizationRefusal('invest_role_changed')
+    position = detail.get('expected_position') if kind == 'exit' else None
+    if ((kind == 'exit' and (not isinstance(position, dict) or any(fields.get(key) is not None for key in ('network_id', 'mint', 'pool'))))
+            or (kind == 'order' and 'expected_position' in detail)):
+        raise InvestAuthorizationRefusal('invest_authorization_mismatch')
+    scope = position if isinstance(position, dict) else dict(network=fields.get('network_id'),
+                                                             mint=fields.get('mint'), pool=fields.get('pool'))
+    now = _now(tools)
+    if now is None:
+        raise InvestAuthorizationUnavailable('clock_unavailable')
+    refusal = IA.check(journal, decision_id, kind=kind, actor_id=tools.actor, epoch_id=tools.epoch,
+                       incarnation=tools.incarnation, book_id=INVEST_BOOK, network=scope.get('network'),
+                       mint=scope.get('mint'), pool=scope.get('pool'), ticket_id=fields.get('ticket_id'),
+                       order_id=fields.get('order_id'), position=position, now=now)
+    if refusal:
+        raise InvestAuthorizationRefusal(refusal)
+    detail.update(invest_auth_id=decision_id, book_id=INVEST_BOOK)
+    _invest_auth_schema(conn)
+
+
+def _queued(tools, kind, seal=None, retry_ticket_at=None, reentry=False, *, invest_auth=None, **fields):
     """Publish one request. An uncommitted sealed order remains invisible until its seal is stored."""
     request_id, at = uuid.uuid4().hex, tools.clock()
     detail = json.loads(json.dumps(fields.get('detail') or {}, default=str))   # the exact JSON form the row will hold, so the seal covers what is stored
+    book = book_id(tools)
+    investor = book == INVEST_BOOK
+    if (investor and not (isinstance(invest_auth, str) and invest_auth)) or (invest_auth is not None and not investor):
+        raise InvestAuthorizationRefusal('invest_authorization_required')
+    detail.pop('invest_auth_id', None)
     if kind == 'order':
-        detail['book_id'] = book_id(tools)   # the host's book for this seat, inside the seal: a proof view filters on it, not on the epoch
+        detail['book_id'] = book   # the host's book for this seat, inside the seal: a proof view filters on it, not on the epoch
         if isinstance(getattr(tools, 'host_detail', None), dict):   # set only by host_order (the omo pipeline), never by a seat's tool call
             detail['pipeline'] = tools.host_detail
-    with closing(own(tools)) as conn, conn:
+    with _decision_lock(tools, active=investor) as journal, closing(own(tools)) as conn, conn:
         bound_exit = kind == 'exit' and 'expected_position' in detail
-        if seal is not None or bound_exit:
+        if seal is not None or bound_exit or investor:
             conn.execute('BEGIN IMMEDIATE')
-        if bound_exit and _role_on(conn, tools) != 'omo':
+        if investor:
+            _check_invest_request(conn, journal, tools, kind, detail, fields, invest_auth)
+        elif bound_exit and _role_on(conn, tools) != 'omo':
             raise ExitSeatChanged
         if kind == 'order' and (reentry or _other_seat_holds(conn, tools, fields)):   # lazy: the schema changes only when a slot must be freed
             _coin_slot_schema(conn)
@@ -843,6 +917,12 @@ def _scalp_origin_lp_refusal(inputs_json):
 
 
 def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=None, sl_pct=None, tp_pct=None, trail_pct=None, max_entry_price_usd=None):
+    return _paper_order(tools, ticket_id, reason, thesis, disproof, exit_plan, sl_pct, tp_pct, trail_pct,
+                        max_entry_price_usd, invest_auth=None)
+
+
+def _paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=None, sl_pct=None, tp_pct=None,
+                 trail_pct=None, max_entry_price_usd=None, *, invest_auth):
     if not isinstance(ticket_id, str) or not ticket_id or len(ticket_id) > 256:
         raise ValueError('bad_arguments')
     if type(reason) is not str or not reason.strip() or len(reason) > 160:
@@ -853,6 +933,10 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
     if max_entry_price_usd is not None and (type(max_entry_price_usd) not in (int, float) or not 0 < max_entry_price_usd < 1e9):
         return refused('max_entry_price_invalid')
     role = role_of(tools)
+    if role == INVEST_ROLE and invest_auth is None:
+        return refused('use_invest_buy')
+    if invest_auth is not None and (role != INVEST_ROLE or book_id(tools) != INVEST_BOOK):
+        return refused('invest_authorization_required')
     if role not in ORDER_ROLES:
         return refused('role_cannot_order')
     if role in TPSL_ROLES and (sl_pct is None or tp_pct is None):
@@ -968,15 +1052,22 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
                                 retry_after_s=round(cooldown - (now - max(r[2] for r in prior)))), False)
             reentry = True
     try:
-        retry_ticket_at = _stamp(ticket_ts) if sealed and pipeline and isinstance(tools, _HostSeat) and book_id(tools) == 'omo-1' else None
+        retry_eligible = pipeline and isinstance(tools, _HostSeat) and book_id(tools) == 'omo-1'
+        retry_eligible = retry_eligible or (invest_auth is not None and book_id(tools) == INVEST_BOOK)
+        retry_ticket_at = _stamp(ticket_ts) if sealed and retry_eligible else None
         request_id = _queued(tools, 'order', seal=(gate_results, dict(rug=rug_seen)) if sealed else None,
-                             retry_ticket_at=retry_ticket_at, reentry=reentry, ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
+                             retry_ticket_at=retry_ticket_at, reentry=reentry, invest_auth=invest_auth,
+                             ticket_id=ticket_id, network_id=network_id, mint=mint, pool=pool, reason=reason,
                              detail=dict(order_detail, rug=rug_seen,
                                          **({'omo_exit': OMO.exit_profile(policy)} if isinstance((policy or {}).get('omo'), dict) else {})))
     except SealUnavailable as exc:
         return unknown('seal_store_unavailable', why=str(exc))
     except RetryLedgerUnavailable:
         return unknown('ledger_unreadable')
+    except InvestAuthorizationRefusal as exc:
+        return refused(str(exc))
+    except InvestAuthorizationUnavailable as exc:
+        return unknown(str(exc))
     except sqlite3.IntegrityError:
         return out(dict(state='duplicate', reason='coin_already_requested'), False)
     return out(dict(state='queued', request_id=request_id, order_id=None, filled=False, note=NOT_FILLED,
@@ -984,12 +1075,23 @@ def paper_order(tools, ticket_id, reason, thesis=None, disproof=None, exit_plan=
 
 
 def paper_exit(tools, order_id, reason, *, expected_position=None):
+    return _paper_exit(tools, order_id, reason, invest_auth=None, expected_position=expected_position)
+
+
+def _paper_exit(tools, order_id, reason, *, invest_auth, expected_position):
     if type(order_id) is not str or not order_id or len(order_id) > 128 or type(reason) is not str or not reason.strip() or len(reason) > 160:
         return refused('exit_request_invalid')
     role = role_of(tools)
+    if role == INVEST_ROLE and invest_auth is None:
+        return refused('use_invest_sell')
+    investor = role == INVEST_ROLE and book_id(tools) == INVEST_BOOK
+    if invest_auth is not None and not investor:
+        return refused('invest_authorization_required')
     if role not in ORDER_ROLES:
         return refused('role_cannot_exit')
-    if expected_position is not None and (not isinstance(tools, _HostSeat) or role != 'omo' or book_id(tools) != 'omo-1'):
+    if investor and not isinstance(expected_position, dict):
+        return refused('invest_position_required')
+    if not investor and expected_position is not None and (not isinstance(tools, _HostSeat) or role != 'omo' or book_id(tools) != 'omo-1'):
         return refused('role_cannot_exit')
     ledger = path_of(tools, 'ledger_db')
     known = None
@@ -1001,6 +1103,8 @@ def paper_exit(tools, order_id, reason, *, expected_position=None):
             queued = conn.execute("SELECT 1 FROM desk_paper_requests WHERE kind='order' AND epoch_id=? AND request_id=? AND actor_id=?", (tools.epoch, order_id, tools.actor)).fetchone()
     except (OSError, sqlite3.Error):
         return unknown('ledger_unreadable')
+    if investor and (known is None or known[0] != 'open'):
+        return refused('position_not_open')
     if known is None and not queued:
         return refused('order_not_in_this_book') if ledger is not None else unknown('ledger_config_unknown')
     if known is not None and (known[0] not in ('pending', 'open')):
@@ -1009,9 +1113,13 @@ def paper_exit(tools, order_id, reason, *, expected_position=None):
         return refused('exit_already_requested')
     try:
         detail = {'expected_position': expected_position} if expected_position is not None else {}
-        request_id = _queued(tools, 'exit', order_id=order_id, reason=reason, detail=detail)
+        request_id = _queued(tools, 'exit', invest_auth=invest_auth, order_id=order_id, reason=reason, detail=detail)
     except ExitSeatChanged:
         return refused('role_cannot_exit')
+    except InvestAuthorizationRefusal as exc:
+        return refused(str(exc))
+    except InvestAuthorizationUnavailable as exc:
+        return unknown(str(exc))
     except sqlite3.IntegrityError:
         return refused('exit_already_requested')
     return out(dict(state='queued', request_id=request_id, order_id=order_id, filled=False, note=NOT_FILLED))

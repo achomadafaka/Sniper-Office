@@ -176,7 +176,7 @@ def _price(proof):
 
 
 def _close_wake(seat, now):
-    if seat.cfg.get('role') not in P.ORDER_ROLES:
+    if seat.cfg.get('role') == P.INVEST_ROLE or seat.cfg.get('role') not in P.ORDER_ROLES:
         return None
     with closing(_ledger(seat) or sqlite3.connect(':memory:')) as conn:
         try:
@@ -196,7 +196,7 @@ def _close_wake(seat, now):
 
 
 def _alert_wake(seat, now):
-    if seat.cfg.get('role') not in P.ORDER_ROLES:
+    if seat.cfg.get('role') == P.INVEST_ROLE or seat.cfg.get('role') not in P.ORDER_ROLES:
         return None
     cfg = seat.cfg
     loss, gain, arm, max_age = cfg.get('alert_loss_pct', 15.), cfg.get('alert_gain_pct', 50.), cfg.get('alert_trail_arm_pct', 20.), cfg.get('alert_mark_max_age_s', 300)

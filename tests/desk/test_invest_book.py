@@ -15,6 +15,7 @@ from test_rug_rails import PLAN, j
 
 
 BOOK, CONTROL = 'omo-invest', 'control-book'
+ROLE = 'omo_investor'
 FIXTURE = Path(__file__).with_name('fixtures') / 'book_policy_omo_invest.json'
 MINT, POOL, CONTROL_POOL = ('0x' + char * 40 for char in ('1', '2', '3'))
 
@@ -120,7 +121,10 @@ def books(tmp_path, monkeypatch, *, two=False):
         pytest.fail(f'fresh fixture ticket unexpectedly refreshed: {request}')
 
     monkeypatch.setattr(P.M, 'read_pair', no_market_refresh)
-    investor = seat(tmp_path, monkeypatch, role='judge', cfg=dict(rig.cfg, desk_db=desk_db, ledger_epoch=BOOK, review_gate=False))
+    investor = seat(tmp_path, monkeypatch, role=ROLE, cfg=dict(
+        rig.cfg, desk_db=desk_db, ledger_epoch=BOOK, review_gate=False, omo_pipeline_db=str(tmp_path / 'invest.db'),
+    ))
+    rig.cfg['books'][0]['actor_ids'] = [investor.actor]
     investor.clock = lambda: rig.now
     control = None
     if two:
@@ -134,8 +138,8 @@ def books(tmp_path, monkeypatch, *, two=False):
     return rig, investor, control
 
 
-def place(tools, rid, at, *, mint=MINT, pool=POOL):
-    market = dict(pair=pool, fetched_at=at, pair_created_at_ms=(at - 4000.) * 1000., liquidity_usd=100000.,
+def add_ticket(tools, rid, at, *, mint=MINT, pool=POOL, liquidity=100000.):
+    market = dict(pair=pool, fetched_at=at, pair_created_at_ms=(at - 4000.) * 1000., liquidity_usd=liquidity,
                   market_cap_usd=80000., volume_usd={'h24': 8000.})
     checks = dict(holders=dict(holder_count=300, holder_count_at=at, top10_pct=8., top10_incl_pool_pct=25.),
                   sell_probe=dict(status='pass', round_trip_loss_pct=1.))
@@ -144,7 +148,42 @@ def place(tools, rid, at, *, mint=MINT, pool=POOL):
         conn.execute("""INSERT INTO desk_tickets(ticket_id,network_id,mint,pool,ts,inputs_json,stage,verdict)
                         VALUES(?,'bsc',?,?,?,?,'hard_filter','PASS')""",
                      (rid, mint, pool, ts, json.dumps(dict(evidence=dict(market=market, checks=checks)))))
-    return j(P.paper_order(tools, rid, **PLAN))
+
+
+def reserve(tools, *, now, thesis_seq=1, mint=MINT, pool=POOL, ticket_id=None, order_id=None,
+            position=None, key=None, ttl_s=60):
+    from sniper_office.services import invest_auth as IA
+
+    op = 'buy' if order_id is None else 'sell'
+    basis = dict(strategy='investment', material_supporting_claims=['C1'],
+                 bull_at=dict(implied_token_price=2., mcap_usd=200000.), thesis_seq=thesis_seq)
+    with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as conn:
+        return IA.reserve(conn, idempotency_key=key or ticket_id or f'exit-{thesis_seq}', op=op,
+                          now=now, ttl_s=ttl_s, recheck=lambda conn, now: None, actor_id=tools.actor,
+                          epoch_id=tools.epoch, incarnation=tools.incarnation, book_id=BOOK,
+                          network='bsc', mint=mint, pool=pool, ticket_id=ticket_id,
+                          order_id=order_id, position=position, thesis_seq=thesis_seq,
+                          strategy='investment', basis=basis if op == 'buy' else None)
+
+
+def reconcile(tools, now):
+    from sniper_office.services import invest_auth as IA
+
+    if not Path(tools.cfg['omo_pipeline_db']).exists():
+        return None
+    with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as journal, \
+            closing(P.ro(tools.db_path)) as office, closing(P.ro(tools.cfg['ledger_db'])) as ledger:
+        return IA.reconcile(journal, office, ledger, now)
+
+
+def place(tools, rid, at, *, mint=MINT, pool=POOL, thesis_seq=1):
+    add_ticket(tools, rid, at, mint=mint, pool=pool)
+    if P.book_id(tools) != BOOK:
+        return j(P.paper_order(tools, rid, **PLAN))
+    reconcile(tools, at)
+    decision = reserve(tools, now=at, ticket_id=rid, mint=mint, pool=pool, thesis_seq=thesis_seq)
+    assert decision['state'] == 'reserved', decision
+    return j(P._paper_order(tools, rid, **PLAN, invest_auth=decision['decision_id']))
 
 
 def test_frozen_zero_writeoff_never_closes(tmp_path, monkeypatch):
@@ -182,7 +221,7 @@ def test_second_entry_same_coin_refused_other_book_unaffected(tmp_path, monkeypa
     assert 'filled' in rig.tick(1.)['results']
     assert place(second, 'other-book', rig.now)['state'] == 'queued'
     assert 'filled' in rig.tick(1.)['results']
-    rejected = place(investor, 'duplicate', rig.now)
+    rejected = place(investor, 'duplicate', rig.now, thesis_seq=2)
     assert (rejected['state'], rejected['reason']) == ('duplicate', 'coin_already_ordered')
     assert rig.q('SELECT book_id,mint,state FROM orders ORDER BY book_id') == [(CONTROL, MINT, 'open'), (BOOK, MINT, 'open')]
     with closing(sqlite3.connect(investor.db_path)) as conn:
