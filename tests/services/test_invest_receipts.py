@@ -137,6 +137,15 @@ def test_unreserved_path_encoding_keeps_the_exact_repository(db):
     assert R.primary_paths(db, IDENTITY) == {('github.com', '/river/repo')}
 
 
+@pytest.mark.parametrize('path', ('issues/1', 'discussions/1', '%69ssues/1', 'pull/1'))
+def test_repo_community_pages_cannot_verify_or_inherit_primary_status(db, path):
+    key = record(db, 'https://github.com/river/repo/' + path, kind='repo')
+    items = R.get(db, [key])
+    assert R.identity_paths(items.values(), IDENTITY) == {}
+    assert R.source_type(items[key], IDENTITY, verified_paths={('github.com', '/river/repo')}) == 'secondary'
+    assert R.identity_paths(items.values(), dict(IDENTITY, repo=items[key]['source_url'])) == {}
+
+
 def test_github_host_alone_cannot_be_an_official_site(db):
     key = record(db, 'https://github.com/river/repo/docs', kind='repo')
     broad_site = dict(IDENTITY, site='https://github.com', repo=None)

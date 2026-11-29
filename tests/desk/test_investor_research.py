@@ -46,7 +46,8 @@ def test_market_scope_from_returned_pair_not_caller_subject(tmp_path, monkeypatc
 
     def provider(**request):
         seen.append(request)
-        return dict(pair=POOL_B, reserves=dict(base_token=MINT_B), price_usd=.014), NOW - 11, None
+        return dict(pair=POOL_B, reserves=dict(base_token=MINT_B, quote_token=MINT_A), price_usd=.014,
+                    listed_links=[dict(kind='website', url='https://public.example/token-b')]), NOW - 11, None
 
     monkeypatch.setattr(research.market.M, 'read_pair', provider)
     error, result = call(tools, 'market_data', pool=POOL_B, chain='bsc', subject=MINT_A)
@@ -58,6 +59,8 @@ def test_market_scope_from_returned_pair_not_caller_subject(tmp_path, monkeypatc
     assert (receipt['observed_at'], receipt['observed_basis']) == (NOW - 11, 'measured')
     assert R.about(receipt, dict(network='bsc', mint=MINT_A)) == 'other'
     assert R.about(receipt, dict(network='bsc', mint=MINT_B)) == 'coin'
+    assert R.market_link_paths(receipt, dict(network='bsc', mint=MINT_A)) == set()
+    assert R.market_link_paths(receipt, dict(network='bsc', mint=MINT_B)) == {('public.example', '/token-b')}
 
 
 @pytest.mark.parametrize('status, classification', [
@@ -176,6 +179,18 @@ def test_product_test_needs_product_page_of_identity_site(tmp_path, monkeypatch)
     assert receipt['query']['caller_test_notes']['observed'] == arguments['observed']
     assert receipt['structured']['text'] == observed_page
     assert arguments['observed'] not in str(receipt['structured']) and arguments['observed'] not in receipt['extract']
+
+
+def test_repository_community_page_cannot_be_a_product_test(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    repo = 'https://github.com/harbor/project'
+    tmp_path.joinpath('journal.sqlite').touch()
+    monkeypatch.setattr(research.T, 'latest', lambda *args: dict(seq=1, doc=dict(identity=dict(site=repo))))
+    monkeypatch.setattr(tools, '_browse', lambda *args, **kw: pytest.fail('community page reached the browser'))
+    _, refused = call(tools, 'invest_product_test', network='bsc', mint=MINT_B, url=repo + '/issues/1',
+                      objective='Inspect settlement', steps=['Open the page'], observed='No product.',
+                      result='Unavailable', limitations='Read-only browser.')
+    assert refused['receipt_id'] is None and refused['result']['reason'] == 'product_page_required'
 
 
 def test_product_receipt_requires_its_own_association_or_a_visible_verified_path(tmp_path, monkeypatch):

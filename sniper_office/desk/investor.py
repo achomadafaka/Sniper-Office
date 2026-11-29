@@ -151,7 +151,7 @@ def _buy_thesis_refusal(doc, strategy, now):
     state = 'ready_trade' if strategy == 'trade' else 'ready_invest'
     if doc['strategy'] != strategy or doc.get('readiness', {}).get('state') != state:
         return 'readiness_mismatch'
-    if not doc.get('identity_verified'):
+    if not doc.get('identity_verified') or not doc.get('identity_anchor_receipts'):
         return 'identity_unverified'
     if not T.readiness_claims_current(doc, now):
         return 'readiness_claim_expired'
@@ -439,7 +439,7 @@ def register(host):
          ('network', 'mint', 'pool', 'thesis_seq', 'strategy', 'idempotency_key'), ()),
         (invest_sell, 'Paper sell for an open position and its exact latest conviction-loss revision. A price move alone cannot authorize a sell.',
          ('order_id', 'thesis_seq', 'idempotency_key'), ()),
-        (invest_thesis_write, 'Append a thesis citing host receipt IDs and exact passages. Shell and native web output carry no receipt.',
+        (invest_thesis_write, 'Append a thesis with host receipt IDs and exact passages. Put exact-mint market link receipt IDs in identity.receipts.',
          ('network', 'mint', 'expected_seq', 'revision'), ()),
         (invest_thesis_read, 'Read the latest or a specified saved thesis revision.', ('network', 'mint'), ('seq',)),
         (invest_thesis_diff, 'Read the change between two saved thesis revisions.', ('network', 'mint', 'seq_a', 'seq_b'), ()),

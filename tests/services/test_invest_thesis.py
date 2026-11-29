@@ -132,6 +132,31 @@ def test_case4_echoed_claim_counts_as_one_source(db):
     assert reason is None and doc['claims'][0]['independent_sources'] == 1
 
 
+@pytest.mark.parametrize('kind', ['search', 'fast_omo'])
+def test_discovery_receipt_cannot_support_verified_fact(db, kind):
+    key = make_receipt(db, kind=kind)
+    row = claim(label='verified_fact', status='intact', citations=[cite(key)])
+    assert append(db, thesis(row))['reason'] == 'label_unsupported:C1'
+
+
+def test_dated_search_passage_cannot_validate_buy_readiness(db):
+    dated = 'The contract was listed on November 29, 2026.'
+    key = make_receipt(db, kind='search', text=ABOUT + ' ' + dated, observed=None)
+    row = claim(label='inference', status='intact', citations=[cite(key, date_passage=dated)])
+    saved = append(db, thesis(row))['doc']
+    assert not T.readiness_claims_current(dict(saved, readiness=readiness()), NOW)
+    new_search = make_receipt(db, kind='search', observed=None, retrieved=NOW + 1)
+    buy = with_search(thesis(row, action='buy', readiness=readiness()), new_search)
+    assert append(db, buy, 1, now=NOW + 1)['reason'] == 'readiness_claims_invalid'
+
+
+def test_search_passage_cannot_refresh_a_firm_third_party_claim(db):
+    dated = 'The contract was listed on November 29, 2026.'
+    key = make_receipt(db, kind='search', text=ABOUT + ' ' + dated, observed=None)
+    row = claim(label='third_party_claim', status='intact', citations=[cite(key, date_passage=dated)])
+    assert append(db, thesis(row))['reason'] == 'claim_unverifiable_freshness:C1'
+
+
 def test_citation_needs_exact_passage_and_proof_text(db):
     rid = make_receipt(db)
     receipts = R.get(db, [rid])
@@ -258,14 +283,41 @@ def test_journal_time_cannot_move_back_past_existing_revision(db):
     assert receipt['state'] == 'refused' and receipt['reason'] == 'clock_regressed'
 
 
+def market_links(db, *, network='bsc', mint=MINT, base=MINT, provider='dexscreener', url=IDENTITY['site']):
+    return make_receipt(db, kind='market', url=None, text='', scope=dict(network=network, mint=mint),
+                        structured=dict(provider=provider, provider_claim=dict(
+                            reserves=dict(base_token=base, quote_token=MINT),
+                            listed_links=[dict(kind='website', url=url)])))
+
+
 def test_verified_identity_needs_two_distinct_paths_and_upstream_sources(db):
     site = make_receipt(db)
     repo = make_receipt(db, url=IDENTITY['repo'] + '/docs', kind='repo', text=ABOUT + ' Repository notes.')
-    receipts = R.get(db, [site, repo])
+    market = market_links(db)
+    receipts = R.get(db, [site, repo, market])
     doc = thesis(claim(citations=[cite(site), cite(repo)]))
-    assert validated(doc, receipts)[0]['identity_verified'] is True
+    assert validated(doc, R.get(db, [site, repo]))[0]['identity_verified'] is False
+    doc['identity'] = dict(IDENTITY, receipts=[market])
+    anchored = append(db, doc)['doc']
+    assert anchored['identity_verified'] is True
+    assert anchored['identity_anchor_receipts'] == [market]
     doc['claims'][0]['citations'][1]['restates'] = site
     assert validated(doc, receipts)[0]['identity_verified'] is False
+
+
+@pytest.mark.parametrize('mismatch', [
+    {'network': 'base'}, {'mint': OTHER}, {'base': OTHER}, {'provider': 'other'},
+    {'url': 'http://harbor.example'}, {'url': 'https://harbor.example/open-community'},
+    {'url': 'https://fake.harbor.example'}, {'url': 'https://harbor.example.evil.test'},
+])
+def test_unrelated_market_link_cannot_anchor_project_identity(db, mismatch):
+    site = make_receipt(db)
+    repo = make_receipt(db, url=IDENTITY['repo'] + '/docs', kind='repo', text=ABOUT + ' Repository notes.')
+    market = market_links(db, **mismatch)
+    doc = thesis(claim(citations=[cite(site), cite(repo)]), identity=dict(IDENTITY, receipts=[market]))
+    saved = append(db, doc)['doc']
+    assert saved['identity_verified'] is False
+    assert saved['identity_anchor_receipts'] == []
 
 
 def readiness(state='ready_trade', claims=('C1',)):
@@ -424,7 +476,7 @@ def test_add_is_not_an_action(db):
 
 
 def test_foreign_comparative_claim_cannot_carry_readiness(db):
-    foreign = make_receipt(db, kind='market', scope=dict(network='bsc', mint=OTHER))
+    foreign = make_receipt(db, url='https://example.net/other', scope=dict(network='bsc', mint=OTHER))
     comparative = claim(label='third_party_claim', status='intact', scope='comparative',
                         compared_to=dict(network='bsc', mint=OTHER), citations=[cite(foreign)])
     search = make_receipt(db, kind='search', observed=None)

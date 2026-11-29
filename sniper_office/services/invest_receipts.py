@@ -259,7 +259,7 @@ def _paths(identity):
     if isinstance(accounts, (tuple, list)):
         sources.extend(('dev_account', _url(account)) for account in accounts)
     for kind, url in sources:
-        if path := _evidence_path(url):
+        if path := _official_path(url):
             host, prefix = path
             if kind == 'repo' and host != 'github.com':
                 continue
@@ -276,12 +276,41 @@ def _matches_path(official, requested):
     return host == official_host and (prefix == '/' or path == prefix or path.startswith(prefix + '/'))
 
 
+def _official_path(url):
+    path = _evidence_path(url)
+    if path and path[0] == 'github.com':
+        section = path[1].split('/')[3:4]
+        if section and section[0].lower() in ('issues', 'discussions', 'pull', 'pulls'):
+            return None
+    return path
+
+
+def market_link_paths(receipt, identity):
+    """Return HTTPS link paths from an exact base-mint provider receipt."""
+    if receipt.get('kind') != 'market' or not _same_scope(_scope(receipt), _scope(identity)):
+        return set()
+    structured = receipt.get('structured')
+    if not isinstance(structured, dict) or structured.get('provider') != 'dexscreener':
+        return set()
+    claim = structured.get('provider_claim')
+    reserves = claim.get('reserves') if isinstance(claim, dict) else None
+    if not isinstance(reserves, dict) or not chains.same_address(reserves.get('base_token'), receipt['mint']):
+        return set()
+    links = claim.get('listed_links')
+    paths = set()
+    for link in links if isinstance(links, list) else ():
+        url = _url(link.get('url')) if isinstance(link, dict) else None
+        if url and url[0] == 'https' and (path := _official_path(url)):
+            paths.add(path)
+    return paths
+
+
 def identity_paths(receipts, identity):
     """Find official paths with a passage tying the project name to its exact mint and chain."""
     found = {}
     paths = tuple(_paths(identity))
     for receipt in receipts:
-        final = _evidence_path(_url(receipt.get('source_url')))
+        final = _official_path(_url(receipt.get('source_url')))
         if not final or not receipt.get('independent') or receipt.get('kind') not in ('web', 'repo', 'product_test'):
             continue
         if binding_of(receipt, identity) != 'associates' or about(receipt, identity) != 'coin':
@@ -309,7 +338,7 @@ def source_type(receipt, identity, *, verified_paths=None):
     if kind in ('search', 'market'):
         return 'aggregator'
     if kind in ('web', 'repo', 'product_test'):
-        final = _evidence_path(_url(receipt.get('source_url')))
+        final = _official_path(_url(receipt.get('source_url')))
         if verified_paths is None:
             verified_paths = identity_paths((receipt,), identity).values()
         if final and any(_matches_path(path, final) for path in verified_paths):

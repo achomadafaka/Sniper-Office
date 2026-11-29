@@ -79,6 +79,13 @@ def thesis(rig, tools, *, action='buy', strategy='investment', contradicted=Fals
     with connect(tools) as journal:
         site = receipt(journal, now=rig.now, source=IDENTITY['site'] + '/docs')
         repo = receipt(journal, now=rig.now, source=IDENTITY['repo'] + '/blob/main/README.md', kind='repo')
+        market = dict(provider='dexscreener', provider_claim=dict(
+            reserves=dict(base_token=MINT), listed_links=[dict(kind='website', url=IDENTITY['site'])],
+        ))
+        anchor = R.record(journal, actor_id=tools.actor, kind='market', source_url='https://api.dexscreener.com/',
+                          now=rig.now, text=json.dumps(market), query=dict(chain=NETWORK, mint=MINT),
+                          scope=dict(network=NETWORK, mint=MINT), structured=market,
+                          observed_at=rig.now, observed_basis='measured')
         search = receipt(journal, now=rig.now, source=None, kind='search') if action == 'buy' else None
         failed = receipt(journal, now=rig.now, source=IDENTITY['site'] + '/incident', passage=FAILURE) if contradicted else None
     fact = dict(id='C1', text='Settlement receipts are public.', topic='deployed', scope='subject', importance='material',
@@ -96,7 +103,7 @@ def thesis(rig, tools, *, action='buy', strategy='investment', contradicted=Fals
                      edge='Early integration', material_supporting_claims=['C1'], critical_uncertainties=['Adoption'],
                      why_buy_anyway='The contracts are deployed.', why_now='The integration just started.',
                      alternative='Wait for production.', risk_acceptance='We can lose the clip.', horizon_days=14)
-    doc = dict(identity=IDENTITY, strategy=strategy, action=action, readiness=readiness, conviction=40,
+    doc = dict(identity=dict(IDENTITY, receipts=[anchor]), strategy=strategy, action=action, readiness=readiness, conviction=40,
                reason='Review the public hooks.', why_in='The integration can gain users.', review_tier='health_check',
                demand_driver='utility' if strategy == 'investment' else 'attention', **{'class': 'tech'},
                claims=[fact], class_claims=['C1'], changes=[dict(claim='C1', why='Record the evidence.')],
@@ -371,6 +378,25 @@ def test_buy_requires_exact_identity_and_investment_value_capture(office, ticket
     assert ticket_requests == [] and request_rows(tools) == []
 
 
+def test_buy_refuses_legacy_verified_identity_without_market_proof(office, ticket_requests):
+    rig, tools, _ = office
+    known = seed_thesis(rig, tools)['doc']
+    assert known['identity_verified'] is True and known['identity_anchor_receipts']
+    known.pop('identity_anchor_receipts')
+    known['identity'].pop('receipts', None)
+    rig.now += 1.
+    # Emulate an old journal version without modifying the stored, validated predecessor.
+    with connect(tools) as journal, journal:
+        journal.execute("""INSERT INTO invest_theses
+            (network,mint,seq,at,actor_id,class,strategy,action,readiness,conviction,reason,doc)
+            SELECT network,mint,2,?,actor_id,class,strategy,action,readiness,conviction,reason,?
+            FROM invest_theses WHERE network=? AND mint=? AND seq=1""",
+                        (rig.now, json.dumps(known), NETWORK, MINT))
+    error, refused = buy(tools, thesis_seq=2)
+    assert error and refused['reason'] == 'identity_unverified', refused
+    assert ticket_requests == [] and request_rows(tools) == []
+
+
 def test_buy_rechecks_latest_revision_after_fresh_ticket(office, ticket_requests, monkeypatch):
     rig, tools, _ = office
     seed_thesis(rig, tools)
@@ -539,6 +565,32 @@ def test_sell_rechecks_a_superseding_thesis_at_the_queue_boundary(office, ticket
     monkeypatch.setattr(P, '_paper_exit', replace_thesis_before_queue)
     error, doc = sell(tools, order_id)
     assert error and doc['reason'] == 'exit_revision_required', doc
+    assert [row[1] for row in request_rows(tools)] == ['order']
+
+
+def test_sell_rechecks_position_basis_at_the_queue_boundary(office, ticket_requests, monkeypatch):
+    rig, tools, _ = office
+    order_id = fill_buy(rig, tools)
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    assert write_thesis(tools, 1, reviewed)[1]['state'] == 'appended'
+    submit = P._paper_exit
+
+    def change_basis_before_queue(*args, **kwargs):
+        rig.now += 1.
+        with connect(tools) as journal, journal:
+            entry = IA.by_key(journal, 'sell-one')
+            assert entry['state'] == 'reserved' and entry['decision']['strategy'] == 'investment'
+            assert T.latest(journal, NETWORK, MINT)['seq'] == 2
+            journal.execute("""INSERT INTO invest_position_basis
+                (order_id,seq,at,strategy,material_supporting_claims,bull_at,thesis_seq,reason)
+                SELECT order_id,seq+1,?,'trade',material_supporting_claims,bull_at,2,'fixture changed basis'
+                FROM invest_position_basis WHERE order_id=? AND seq=1""", (rig.now, order_id))
+            assert IA.position_basis(journal, order_id)['strategy'] == 'trade'
+        return submit(*args, **kwargs)
+
+    monkeypatch.setattr(P, '_paper_exit', change_basis_before_queue)
+    error, doc = sell(tools, order_id)
+    assert error and doc['state'] == 'refused' and doc['reason'] == 'position_basis_changed', doc
     assert [row[1] for row in request_rows(tools)] == ['order']
 
 

@@ -229,7 +229,7 @@ def signal_read(tools, signal_id=None, ticket_id=None, subject=None):
 
 def _product_url(url, site):
     parts = _https_url(url)
-    canonical = R._evidence_path(R._url(url))
+    canonical = R._official_path(R._url(url))
     if parts is None or canonical is None:
         return False
     host, expected = parts.hostname.rstrip('.'), site.hostname.rstrip('.')
@@ -296,7 +296,7 @@ def invest_product_test(tools, network, mint, url, objective, steps, observed, r
     scope = dict(entities=_web_entities(text))
     page = dict(extract=text[:R.EXTRACT_MAX], windows=R._windows(text))
     if (R.binding_of(page, identity) == 'associates'
-            or _verified_product_path(path, identity, R._evidence_path(R._url(final)), cutoff)):
+            or _verified_product_path(path, identity, R._official_path(R._url(final)), cutoff)):
         scope.update(network=network, mint=mint)
     return _record(tools, doc, kind='product_test', source_url=final, text=doc['text'],
                    query=dict(url=url, caller_test_notes=notes), scope=scope,

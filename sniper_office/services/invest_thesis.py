@@ -41,6 +41,7 @@ _FIRM = ('strengthening', 'intact')
 _OPEN_LABELS = ('inference', 'speculation', 'contradicted')
 _DURABLE_DETAILS = {'product_existence': 'product', 'tokenomics_design': 'tokenomics'}
 _TRADER_KINDS = ('fomo_thesis', 'trader_signal')
+_FACT_RECEIPTS = ('web', 'repo', 'chain', 'product_test')
 _SUPPORT_FIELDS = ('passage', 'observation', 'chain_query')
 _CLAIM_FIELDS = ('id', 'text', 'label', 'topic', 'importance', 'scope', 'compared_to', 'citations',
                  'test_receipt', 'status', 'review_by', 'detail')
@@ -191,6 +192,7 @@ def _citation(item, *, subject, identity, evidence, paths):
         result['restates'] = list(dict.fromkeys(restates))
     result.update(about=R.about(receipt, identity), binding=R.binding_of(receipt, identity),
                   source_type=R.source_type(receipt, identity, verified_paths=paths),
+                  source_kind=receipt.get('kind'),
                   observed_at=observed, observed_basis=basis, retrieved_at=receipt['retrieved_at'])
     if receipt.get('sha256'):
         result['source_sha256'] = receipt['sha256']
@@ -227,10 +229,13 @@ def _identity_evidence(evidence, identity, citations):
     witnesses = [(kind, path, key) for key, receipt in evidence.items()
                  for kind, path in R.identity_paths((receipt,), identity).items()]
     groups = _groups(evidence, set(evidence), citations)
-    verified = any(kind != other_kind and path != other_path and groups[key] != groups[other]
-                   for i, (kind, path, key) in enumerate(witnesses)
-                   for other_kind, other_path, other in witnesses[:i])
-    return verified, {path for _, path, _ in witnesses}
+    corroborated = {path for kind, path, key in witnesses
+                    if any(kind != other_kind and path != other_path and groups[key] != groups[other]
+                           for other_kind, other_path, other in witnesses)}
+    anchors = sorted(key for key, receipt in evidence.items()
+                     if any(R._matches_path(listed, path) for listed in R.market_link_paths(receipt, identity)
+                            for path in corroborated))
+    return anchors, {path for _, path, _ in witnesses}
 
 
 def _label_valid(claim, citations, evidence):
@@ -246,6 +251,7 @@ def _label_valid(claim, citations, evidence):
         return
     if label == 'verified_fact':
         valid = any(item['about'] == 'coin' and item['stance'] == 'supports'
+                    and item['source_kind'] in _FACT_RECEIPTS
                     and (item['binding'] == 'associates' or 'chain_query' in item) for item in citations)
     elif label == 'team_claim':
         valid = any(item['source_type'] == 'primary' and item['stance'] == 'supports' for item in citations)
@@ -263,6 +269,7 @@ def _latest_time(values):
 
 def _qualifies(item, now):
     return (item['stance'] == 'supports' and item['about'] in ('coin', 'mentions')
+            and item.get('source_kind') in _FACT_RECEIPTS
             and _time(item['observed_at']) and item['observed_at'] <= now and item['retrieved_at'] <= now)
 
 
@@ -309,8 +316,11 @@ def _claim(row, *, before, explanations, identity, evidence, paths, now):
         summary['compared_to'] = target
     _require((before and summary == _claim_fields(before)) or cid in explanations, 'claim_change_unexplained:' + cid)
     before = before or {}
-    prior_support = before if row['text'] == before.get('text') else {}
-    basis = _latest_time([prior_support.get('basis_at'), *(c['observed_at'] for c in citations if _qualifies(c, now))])
+    prior_support = before if row['text'] == before.get('text') and 'basis_receipt' in before else {}
+    timed = [(c['observed_at'], c['receipt']) for c in citations if _qualifies(c, now)]
+    if prior_support.get('basis_receipt'):
+        timed.append((prior_support['basis_at'], prior_support['basis_receipt']))
+    basis, basis_receipt = max(timed, default=(None, None))
     durable = row['topic'] in ('deployed', 'audited', 'team') or row.get('detail') in _DURABLE_DETAILS
     undated = _latest_time([prior_support.get('durable_retrieved_at'), *(c['retrieved_at'] for c in citations
         if durable and c['stance'] == 'supports' and row['scope'] == 'subject' and c['about'] == 'coin'
@@ -327,7 +337,8 @@ def _claim(row, *, before, explanations, identity, evidence, paths, now):
     keys = {item['receipt'] for item in citations}
     groups = _groups(evidence, keys, citations)
     independent = len({groups[key] for key in keys if evidence[key].get('independent')})
-    summary.update(citations=citations, basis_at=basis, durable_retrieved_at=undated, independent_sources=independent)
+    summary.update(citations=citations, basis_at=basis, basis_receipt=basis_receipt,
+                   durable_retrieved_at=undated, independent_sources=independent)
     return summary
 
 
@@ -675,8 +686,8 @@ def _validate(revision, identity, previous, previous_at, receipts, now, position
                          for key, row in milestones.items()]
     doc['traders'] = [_trader(row, identity, evidence) for row in _list(revision, 'traders')]
     citations = [citation for row in doc['claims'] + doc['milestones'] for citation in row['citations']]
-    verified, _ = _identity_evidence(evidence, identity, citations)
-    doc.update(identity=identity, identity_verified=verified)
+    anchors, _ = _identity_evidence(evidence, identity, citations)
+    doc.update(identity=identity, identity_verified=bool(anchors), identity_anchor_receipts=anchors)
     _research(revision, doc, previous, previous_at=previous_at, evidence=evidence, positions=positions, now=now)
     _doc_bytes(doc)
     return doc
