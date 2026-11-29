@@ -74,6 +74,26 @@ def test_receipts_are_append_only_even_under_replace(db):
     assert R.get(db, [key])[key]['extract'] == ASSOCIATION
 
 
+@pytest.mark.parametrize('mode', ['legacy-short-summary', 'non-page-text', 'contract-only'])
+def test_prior_receipts_use_hashable_capture_only_for_page_evidence_and_keep_address_mentions(db, mode):
+    kind = 'fast_omo' if mode == 'non-page-text' else 'web'
+    content = f'The exact address {ALPHA} was recorded.' if mode == 'contract-only' else ASSOCIATION
+    scope = {} if mode == 'contract-only' else dict(network='bsc', mint=ALPHA)
+    structured = {
+        'legacy-short-summary': {'text': 'Legacy summary.'},
+        'non-page-text': {'text': 'This is structured provider context. ' * 15},
+        'contract-only': None,
+    }[mode]
+    receipt = record(db, 'https://river.example/notice', kind=kind, text=content, scope=scope, structured=structured)
+    rows = list(R.prior_coin_receipts(db, actor_id='investor', identity=IDENTITY, through=NOW))
+    assert rows == [(receipt, NOW, hashlib.sha256(content.encode()).hexdigest(), content)]
+
+
+def test_reserved_wake_context_cannot_be_supplied_in_a_query(db):
+    with pytest.raises(ValueError, match='receipt_query_reserved'):
+        record(db, query={R.WAKE_CONTEXT: {'wake_id': 'model-supplied'}})
+
+
 def test_address_alone_does_not_bind(db):
     cases = [(f'Contract address {ALPHA.lower()}.', 'mentions_contract'),
              (f'{ALPHA} ' + 'word ' * 50 + 'River Project on BSC', 'mentions_contract'),

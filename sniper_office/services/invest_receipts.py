@@ -1,6 +1,7 @@
 """Append-only evidence recorded by the Investor Omo host tools."""
 
 import json
+import logging
 import math
 import re
 import uuid
@@ -21,6 +22,12 @@ WINDOWS_MAX = 20
 WINDOW_CHARS = 200
 MARKET_ANCHOR_MAX_AGE_S = 24 * 3600
 GITHUB_BRANCH_MAX_AGE_S = 30 * 86400
+WAKE_CONTEXT = '_invest_wake'
+LOG = logging.getLogger(__name__)
+
+
+class ExitHistoryUnverifiable(ValueError):
+    pass
 
 _DDL = (
     '''CREATE TABLE IF NOT EXISTS invest_receipts(
@@ -157,7 +164,7 @@ def _finite(value):
 
 def record(conn, *, actor_id, kind, source_url, text, now, query, scope, structured=None,
            observed_at=None, observed_basis='unknown', requested_url=None, http_status=None,
-           discovery=None, caller_subject=None):
+           discovery=None, caller_subject=None, wake_context=None):
     """Persist host scope and timestamps. Caller subject is an audit label."""
     if kind not in KINDS or observed_basis not in OBSERVED_BASIS or not _finite(now):
         raise ValueError('receipt_metadata_invalid')
@@ -165,6 +172,10 @@ def record(conn, *, actor_id, kind, source_url, text, now, query, scope, structu
         raise ValueError('observed_time_invalid')
     if (scope.get('network') is not None or scope.get('mint') is not None) and _scope(scope) is None:
         raise ValueError('receipt_scope_invalid')
+    if WAKE_CONTEXT in query:
+        raise ValueError('receipt_query_reserved')
+    if wake_context is not None:
+        query = dict(query, **{WAKE_CONTEXT: wake_context})
     network, mint = _scope(scope) or (None, None)
     source = _url(source_url)
     normalized = _evidence_path(source)
@@ -230,24 +241,35 @@ def get(conn, ids):
     return _read(conn, 'id', (ids,) if isinstance(ids, str) else ids)
 
 
-def prior_coin_receipts(conn, *, actor_id, identity, through):
-    """Read indexed actor history, including unscoped page captures that identify the contract."""
+def prior_coin_receipts(conn, *, actor_id, identity, through, replay_run_id=None):
+    """Read captures in retrieval order from the actor or the host-attested replay case."""
     scope = _scope(identity)
     if scope is None:
         return
-    rows = conn.execute('''SELECT id, network, mint, retrieved_at, sha256, extract, entities, windows,
+    owner = ('actor_id=?' if replay_run_id is None else
+             'id IN (SELECT receipt_id FROM invest_replay_receipt_sources WHERE run_id=?)')
+    rows = conn.execute(f'''SELECT id, network, mint, retrieved_at, sha256, extract, entities, windows,
+        json_extract(query,'$._invest_wake'),
         CASE WHEN kind IN ('web','repo','product_test') THEN json_extract(structured,'$.text') END
-        FROM invest_receipts WHERE actor_id=? AND retrieved_at<=?
-        AND (network IS NULL OR (network=? AND mint=?))''', (actor_id, through, *scope))
-    for key, network, mint, at, digest, extract, entities, windows, captured in rows:
-        # The full captured slice is usable only when it matches the host's original digest.
-        if isinstance(captured, str) and len(captured) > len(extract or '') and sha256(captured.encode()).hexdigest() == digest:
-            extract = captured
+        FROM invest_receipts WHERE {owner} AND retrieved_at<=?
+        ORDER BY retrieved_at,rowid''', (actor_id if replay_run_id is None else replay_run_id, through))
+    for key, network, mint, at, digest, extract, entities, windows, wake, captured in rows:
+        context = json.loads(wake) if wake is not None else {}
+        leased = any(_same_scope(_scope(item), scope) for item in context.get('leases', ()))
         row = dict(network=network, mint=mint, extract=extract, entities=json.loads(entities),
                    windows=json.loads(windows) if windows is not None else [])
-        if (about(row, identity) in ('coin', 'mentions')
+        if not (replay_run_id is not None or leased or about(row, identity) in ('coin', 'mentions')
                 or (network is None and binding_of(row, identity) == 'mentions_contract')):
-            yield key, at, digest, extract
+            continue
+        full = isinstance(captured, str) and len(captured) > len(extract or '')
+        verified_capture = full or (wake is not None and captured is not None)
+        complete = captured if verified_capture else extract if len(extract or '') < EXTRACT_MAX else None
+        if ((complete is not None and (not isinstance(complete, str)
+                or (sha256(complete.encode()).hexdigest() if complete else None) != digest))
+                or (verified_capture and captured[:EXTRACT_MAX] != extract)):
+            LOG.warning('invest_exit_history_unverifiable actor=%s receipt=%s', actor_id, key)
+            raise ExitHistoryUnverifiable(key)
+        yield key, at, digest, captured if full else extract
 
 
 def _term(value, *, flags=re.IGNORECASE):

@@ -535,7 +535,8 @@ def _local(conn, tools, case, tool, args, now, run_id):
             proposed = revision.get('exit') if isinstance(revision, dict) else None
             order_id = proposed.get('order_id') if isinstance(proposed, dict) else None
             entry = next((row for row in case['held'] if row['order_id'] == order_id), None)
-            return investor._thesis_write(tools,conn,now,network,mint,args.get('expected_seq'),revision,replay_entry=entry)
+            return investor._thesis_write(tools,conn,now,network,mint,args.get('expected_seq'),revision,
+                                          replay_entry=entry,replay_run_id=run_id)
         if tool == 'invest_thesis_read':
             seq = args.get('seq')
             row = T.latest(conn,network,mint) if seq is None else T.revision(conn,network,mint,seq)

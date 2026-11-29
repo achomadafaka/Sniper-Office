@@ -595,6 +595,7 @@ class Seat:
         mail_id = None
         prepare = None
         prepared_prompt = None
+        receipt_leases = ()
         release_exhausted = None
         if invest:
             if wake_type == 'swap':
@@ -630,6 +631,7 @@ class Seat:
                     if callable(prepared.get('release')):
                         abort.callback(self._release_prepared, prepared['release'])
                         prepared_prompt = prepared.get('prompt')
+                        receipt_leases = prepared.get('receipt_leases', ())
                 else:
                     prepared_prompt = prepared
                 if not isinstance(prepared_prompt, str) or not prepared_prompt:
@@ -645,6 +647,8 @@ class Seat:
                           tainted=bool(self.state.get('tainted_by_web')) or self.cfg.get('family')=='codex',on_taint=self._save_taint,
                           wake_labels=dict(model=self.cfg.get('model'),incarnation=self.state['incarnation'],post_swap_first_wake=bool(self.state.get('post_swap')),workspace_manifest_hash=self.state.get('workspace_hash','unknown')),
                           search_broker=S.from_config(self.cfg))
+        if invest:
+            tools.plugin_state['receipt_wake'] = dict(wake_id=wake_id, leases=list(receipt_leases))
         tools.denied=frozenset(self.cfg.get('denied_tools',()))
         operator_notes=self._operator_notes() if wake_type!='swap' and not replay else None
         mail = self._pending_operator_mail(mail_id) if mail_id is not None and not replay else None

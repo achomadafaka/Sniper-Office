@@ -86,7 +86,8 @@ def _record(tools, doc, *, kind, query, scope=None, source_url=None, text=None, 
         with closing(sqlite3.connect(P.path_of(tools, 'omo_pipeline_db'), timeout=2.)) as conn:
             receipt_id = R.record(conn, actor_id=tools.actor, kind=kind, source_url=source_url,
                                   text=text, now=now, query=query, scope=scope or {}, structured=structured,
-                                  observed_at=observed_at, observed_basis=observed_basis, **audit)
+                                  observed_at=observed_at, observed_basis=observed_basis,
+                                  wake_context=tools.plugin_state.get('receipt_wake'), **audit)
     except (OSError, sqlite3.Error, TypeError, ValueError, OverflowError, RecursionError):
         return _answer(doc, error=True, receipt_reason='invest_receipts_unavailable')
     return _answer(doc, receipt_id=receipt_id)

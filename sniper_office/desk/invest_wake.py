@@ -135,7 +135,9 @@ def wake_source(seat, urgent):
                              if type(value) in (int, float)}
                     prompt = json.dumps(dict(items=[Q.prompt_item(item) for item in claimed], stats=stats), allow_nan=False)
                     leases = tuple((item['id'], item['lease'], (item['network'], item['mint'])) for item in claimed)
-                    return dict(prompt=prompt, release=lambda: _release_leases(path, current, leases),
+                    receipt_leases = [dict(network=item['network'], mint=item['mint'], item_id=item['id'],
+                                           lease_epoch=item['lease_epoch']) for item in claimed]
+                    return dict(prompt=prompt, receipt_leases=receipt_leases, release=lambda: _release_leases(path, current, leases),
                                 release_exhausted=lambda tools: _release_leases(
                                     path, current, leases, refused_coins=_exhausted_coins(tools, leases)))
         except (OSError, sqlite3.Error, ValueError):

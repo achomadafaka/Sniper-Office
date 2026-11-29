@@ -39,6 +39,14 @@ LIST_MAX = 40
 DOC_MAX_BYTES = 65536
 _NOTE_TEXT_MAX = 240
 _CLAIM_ID = re.compile(r'C[1-9][0-9]*')
+_EXIT_MONTH = '(?:' + '|'.join(month.casefold() for month in R._MONTHS) + '|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)'
+_EXIT_DAY = r'[0-9]{1,2}(?:st|nd|rd|th)?'
+_EXIT_DATE = re.compile(
+    r'(?<![\w-])(?:(?:last\s+updated|updated|posted|published)(?:\s*:\s*|\s+))?(?:'
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[t ]+[0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:\s*utc|z|[+-][0-9]{2}:?[0-9]{2})?)?'
+    rf'|{_EXIT_MONTH}\.?\s+(?:{_EXIT_DAY}(?:,?\s+[0-9]{{4}})?|[0-9]{{4}})'
+    rf'|{_EXIT_DAY}\s+{_EXIT_MONTH}\.?\s*(?:[0-9]{{4}})?)(?![\w-])')
+_EXIT_SENTENCE = re.compile(r'[.!?]+(?=\s|$)|[\r\n]+')
 _CORE_EVIDENCE_FIELDS = ('identity', 'assessment', 'modules', 'valuation', 'milestones', 'traders')
 
 _FIRM = ('strengthening', 'intact')
@@ -581,6 +589,16 @@ def _normalized_passage(text):
     return ' '.join(text.casefold().split())
 
 
+def _without_exit_dates(text):
+    return _EXIT_DATE.sub(' ', text.casefold())
+
+
+def _exit_sentences(text):
+    sentences = (_normalized_passage(part.strip(' \t:;,-—'))
+                 for part in _EXIT_SENTENCE.split(_without_exit_dates(text)))
+    return tuple(part for part in sentences if len(part) >= PASSAGE_MIN)
+
+
 def _same_exit_evidence(citation, prior):
     if citation['receipt'] == prior['receipt']:
         return True
@@ -589,9 +607,11 @@ def _same_exit_evidence(citation, prior):
     same_text = digest and digest == prior.get('source_sha256')
     same_measurement = (citation.get('observation') is not None and citation['observation'] == prior.get('observation')
                         and observed is not None and observed == prior.get('observed_at'))
-    passage = _normalized_passage(citation.get('passage', ''))
-    prior_passage = _normalized_passage(prior.get('passage', ''))
-    return same_text or same_measurement or (passage and prior_passage and (passage in prior_passage or prior_passage in passage))
+    if same_text or same_measurement:
+        return True
+    sentences = _exit_sentences(citation.get('passage', ''))
+    previous = _normalized_passage(_without_exit_dates(prior.get('passage', '')))
+    return bool(sentences) and all(sentence in previous for sentence in sentences)
 
 
 def _exit_anchors(conn, key, position):
@@ -650,8 +670,14 @@ def _exit_observation(item, matches, prior_receipts, anchor, now):
     passage = _normalized_passage(item.get('passage', ''))
     if any(at <= anchor and (key == item['receipt'] or (digest and sha == digest)
                              or (passage and passage in extract))
-           for key, at, sha, extract in prior_receipts):
+           for key, at, sha, extract, _ in prior_receipts):
         return None
+    if 'passage' in item:
+        sentences = _exit_sentences(item['passage'])
+        # An existing receipt can be reused across revisions. Novelty is judged when it was fetched.
+        earlier = [text for _, at, _, _, text in prior_receipts if at < retrieved]
+        if not any(all(sentence not in text for text in earlier) for sentence in sentences):
+            return None
     for at, _, prior in matches:
         if at <= anchor or prior['retrieved_at'] <= anchor or prior['stance'] != item['stance']:
             return None
@@ -1055,6 +1081,7 @@ _REPAIRS = {
     'exit_claim_not_material': ('exit.claims', 'Use material or critical subject claims from the frozen basis, or explain new material claims.'),
     'exit_claim_promoted': ('claims.importance', 'Keep the prior importance when using this claim to support an exit.'),
     'exit_entry_unavailable': ('exit.order_id', 'The exact position entry thesis could not be verified.'),
+    'exit_history_unverifiable': ('exit.claims', 'The host could not verify earlier receipt content for this position. Report the journal issue.'),
     'exit_needs_new_observation': ('claims.citations', 'Cite a fresh exact-coin contradiction first observed after the fill or premise adoption.'),
     'exit_valuation_below_frozen_bull': ('valuation.price_usd', 'Supply evidenced price above the frozen bull value.'),
     'exit_milestone_missing': ('milestones', 'Record a missed material or critical milestone and its dated evidence.'),
@@ -1248,17 +1275,17 @@ def _exit_citation_history(conn, key):
     return history
 
 
-def _position_exit_context(conn, key, row, identity, actor_id):
+def _position_exit_context(conn, key, row, identity, actor_id, now, replay_run_id):
     anchors = _exit_anchors(conn, key, row)
     if anchors is None:
         return row
-    through = max((at for at, _ in anchors.values()), default=row['filled_at'])
-    receipts = R.prior_coin_receipts(conn, actor_id=actor_id, identity=identity, through=through)
+    receipts = R.prior_coin_receipts(conn, actor_id=actor_id, identity=identity, through=now, replay_run_id=replay_run_id)
     return dict(row, exit_anchors=anchors, prior_receipts=[
-        (receipt, at, sha, _normalized_passage(extract or '')) for receipt, at, sha, extract in receipts])
+        (receipt, at, sha, _normalized_passage(extract or ''), _normalized_passage(_without_exit_dates(extract or '')))
+        for receipt, at, sha, extract in receipts])
 
 
-def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positions=()):
+def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positions=(), replay_run_id=None):
     key = _identity(dict(network=network, mint=mint))
     if key is None or not isinstance(revision, dict):
         return revision_refusal('revision_invalid:identity' if key is None else 'revision_invalid:doc', revision)
@@ -1294,9 +1321,12 @@ def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positi
                             if before and receipts and revision.get('action') == 'exit' else None)
         proposed = revision.get('exit')
         if revision.get('action') == 'exit' and receipts and isinstance(proposed, dict):
-            positions = [_position_exit_context(conn, key, row, identity, actor_id)
-                         if row.get('entry_basis') and row['order_id'] == proposed.get('order_id') else row
-                         for row in positions]
+            try:
+                positions = [_position_exit_context(conn, key, row, identity, actor_id, now, replay_run_id)
+                             if row.get('entry_basis') and row['order_id'] == proposed.get('order_id') else row
+                             for row in positions]
+            except R.ExitHistoryUnverifiable:
+                return revision_refusal('exit_history_unverifiable', revision)
         doc, refusal = validate(revision, identity=identity, previous=before,
                                 receipts=receipts, now=now, positions=positions, default_branches=branches,
                                 archived_claims=archived, citation_history=citation_history)

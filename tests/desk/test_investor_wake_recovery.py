@@ -11,8 +11,10 @@ import pytest
 
 from sniper_office import quota_measurement as Q, seat_host as H, seat_main, work
 from sniper_office.model_proxy import ModelProxy
-from sniper_office.desk import invest_wake, investor, paper
+from sniper_office.desk import invest_research, invest_wake, investor, paper
+from sniper_office.seat_tools import SeatTools
 from sniper_office.services import invest_queue as queue
+from sniper_office.services import invest_receipts as receipts
 from sniper_office.services import invest_thesis as thesis
 
 
@@ -631,6 +633,58 @@ def test_investor_prepares_only_selected_wake_after_real_session_recovery(invest
         s.force_swap()
     with pytest.raises(ValueError, match='swap_disabled'):
         s.rotate()
+
+
+def test_browse_records_only_the_hosts_verified_wake_leases(invest_admission_seat, tmp_path, monkeypatch):
+    seat, _, _ = invest_admission_seat
+    seat.cfg.update(omo_pipeline_db=str(tmp_path / 'invest.sqlite'))
+    seat.plugins.add_wake_source(invest_wake.wake_source)
+    invest_research.register(seat.plugins)
+    emitted, created = [], []
+    seat._event = lambda kind, name, **kw: emitted.append((kind, name, kw))
+    monkeypatch.setattr(SeatTools, 'start', lambda self: None)
+    monkeypatch.setattr(SeatTools, 'stop', lambda self: True)
+    tool_url = 'https://example.org/notice'
+    monkeypatch.setattr(SeatTools, '_browse', lambda *_args, **_kw: paper.out(dict(
+        state='known', url=tool_url, response_url=tool_url, status=200, text='The project suspended all settlement.')))
+
+    def build(**kwargs):
+        tools = SeatTools(**kwargs)
+        created.append(tools)
+        return tools
+
+    launch = H.run_child
+    other = '0x' + '9f' * 20
+
+    def child(*args, **kwargs):
+        reply = created[-1].call('browse', dict(url=tool_url, subject=other))
+        assert not reply['isError'], reply
+        accepted.append(json.loads(reply['content'][0]['text'])['receipt_id'])
+        return launch(*args, **kwargs)
+
+    monkeypatch.setattr(H.T, 'SeatTools', build)
+    monkeypatch.setattr(H, 'run_child', child)
+    accepted = []
+    with closing(sqlite3.connect(seat.cfg['omo_pipeline_db'], isolation_level=None)) as journal:
+        owners = [('bsc', '0x' + 'ab' * 20), ('base', '0x' + 'cd' * 20)]
+        items = [queue.enqueue(journal, source_key=f'notice:{network}', kind='fixture', priority=1,
+                               tier='health_check', network=network, mint=token, now=NOW)
+                 for network, token in owners]
+        assert seat.tick() == 'wake:invest_queue:off'
+        [key] = accepted
+        row = receipts.get(journal, key)[key]
+        start = next(kw['refs'] for kind, name, kw in emitted if (kind, name) == ('lifecycle', 'wake_start'))
+        expected = [dict(network=network, mint=token, item_id=item['id'], lease_epoch=1)
+                    for item, (network, token) in zip(items, owners)]
+        assert row['query'][receipts.WAKE_CONTEXT] == dict(wake_id=start['wake_id'], leases=expected)
+        assert row['caller_subject'] == other
+        for network, token in owners:
+            history = receipts.prior_coin_receipts(journal, actor_id=seat.actor, identity=dict(network=network, mint=token), through=NOW)
+            assert [value[0] for value in history] == [key]
+        assert not list(receipts.prior_coin_receipts(
+            journal, actor_id=seat.actor, identity=dict(network='bsc', mint=other), through=NOW))
+        with pytest.raises(sqlite3.IntegrityError, match='append_only'):
+            journal.execute('UPDATE invest_receipts SET query=? WHERE id=?', ('{}', key))
 
 
 def test_investor_guard_change_inside_real_session_recovery_blocks_claim_and_launch(invest_admission_seat, monkeypatch):

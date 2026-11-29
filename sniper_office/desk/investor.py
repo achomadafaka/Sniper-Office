@@ -406,7 +406,7 @@ def _entry_basis(conn, ledger, tools, row, now, replay_entry=None):
     return proof if stored == proof else None
 
 
-def _thesis_write(tools, conn, now, network, mint, expected_seq, revision, *, replay_entry=None):
+def _thesis_write(tools, conn, now, network, mint, expected_seq, revision, *, replay_entry=None, replay_run_id=None):
     if not _token(network, mint):
         return T.revision_refusal('revision_invalid:identity', revision)
     exit_request = revision.get('exit') if isinstance(revision, dict) and revision.get('action') == 'exit' else None
@@ -425,7 +425,7 @@ def _thesis_write(tools, conn, now, network, mint, expected_seq, revision, *, re
         if any(row['basis'] is None for row in positions if exit_order is None or row['order_id'] == exit_order):
             return dict(state='unknown', reason='position_basis_unavailable')
         response = T.append(conn, network=network, mint=mint, actor_id=tools.actor, expected_seq=expected_seq,
-                            revision=revision, now=now, positions=positions)
+                            revision=revision, now=now, positions=positions, replay_run_id=replay_run_id)
         if response['state'] != 'appended' or response['doc']['action'] == 'exit':
             return response
         doc = response['doc']

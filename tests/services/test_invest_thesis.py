@@ -34,10 +34,10 @@ def db():
 
 def make_receipt(conn, *, url='https://harbor.example/docs', text=ABOUT, kind='web',
                  scope=None, observed=NOW - 30, retrieved=NOW - 1, query=None, structured=None, http_status=None,
-                 actor='test'):
+                 actor='test', **host_fields):
     return R.record(conn, actor_id=actor, kind=kind, source_url=url, text=text, now=retrieved,
                     query=query or {}, scope=scope or {}, structured=structured, http_status=http_status,
-                    observed_at=observed, observed_basis='published' if observed is not None else 'unknown')
+                    observed_at=observed, observed_basis='published' if observed is not None else 'unknown', **host_fields)
 
 
 def cite(key, **kwargs):
@@ -774,6 +774,25 @@ def test_new_supporting_claim_after_conversion_is_anchored_at_adoption(db):
     assert append(db, exit_revision(second_drop), 3, now=NOW + 4, positions=[held])['state'] == 'appended'
 
 
+def test_uncited_receipt_between_fill_and_conversion_stays_pre_anchor_for_adopted_claim(db):
+    originals, [_, adverse] = exit_evidence(db, count=2)
+    held = position('C1')
+    passage = 'The expansion has permanently stopped producing settlement proofs.'
+    make_receipt(db, text=f'{ABOUT} {passage}', observed=NOW+1, retrieved=NOW+1)
+    reason = 'The expansion supports a longer holding horizon.'
+    conversion = thesis(*originals, action='hold', strategy='investment', strategy_reason=reason,
+                        demand_driver='utility', readiness=readiness('ready_invest', ('C1', 'C2')))
+    assert append(db, conversion, 1, now=NOW+2, positions=[held])['state'] == 'appended'
+    basis = dict(held['basis'], seq=2, at=NOW+2, strategy='investment', thesis_seq=2,
+                 reason=reason, material_supporting_claims=['C1', 'C2'])
+    held.update(basis=basis, basis_history=[held['entry_basis'], basis])
+    mirror = make_receipt(db, text=f'{ABOUT} {passage} Mirror.', url='https://mirror.example/expansion',
+                          observed=NOW+3, retrieved=NOW+3)
+    adverse['citations'] = [cite(mirror, passage=passage, stance='contradicts')]
+    saved = append(db, exit_revision(adverse), 2, now=NOW+4, positions=[held])
+    assert saved.get('reason') == 'exit_needs_new_observation', saved
+
+
 @pytest.mark.parametrize('defect', [
     'first-row', 'last-row', 'entry-at', 'first-after-fill', 'first-strategy', 'first-action', 'first-claims',
     'first-bull', 'replay-at', 'conversion-time', 'conversion-action', 'conversion-strategy', 'conversion-claims',
@@ -1043,6 +1062,140 @@ def test_fresh_reclassification_inherits_the_original_shorter_deadline(db):
     saved = append(db, relabeled_exit(adverse), 2, now=NOW + 3, positions=held)
     assert saved['state'] == 'appended', saved
     assert saved['doc']['exit']['evidence_valid_until'] == NOW + 1 + T.LIFETIME_S['catalyst']
+
+
+@pytest.mark.parametrize('variant', ['date-first', 'date-last', 'mirror-date', 'tight-date', 'new', 'mixed'])
+def test_exit_requires_a_new_substantive_sentence_instead_of_a_new_date(db, variant):
+    _, [adverse] = exit_evidence(db)
+    old = 'The settlement program was suspended indefinitely.'
+    update = 'The backup processing network also permanently stopped clearing redemptions.'
+    original = make_receipt(db, text=ABOUT + '\n' + old)
+    held = [position('C1')]
+    seq = 1
+    if variant == 'mixed':
+        old_adverse = dict(adverse, citations=[cite(original, stance='contradicts', passage=old)])
+        assert append(db, thesis(old_adverse, action='hold'), 1, now=NOW+2, positions=held)['state'] == 'appended'
+        seq = 2
+    quotes = {
+        'date-first': 'Last updated December 1, 2026. ' + old,
+        'date-last': old + '\nPosted 2026-12-01.',
+        'mirror-date': 'Updated December 1.\n' + old.upper(),
+        'tight-date': 'Last updated:2026-12-01. ' + old,
+        'new': update,
+        'mixed': old + ' ' + update,
+    }
+    at = NOW + 3 * DAY
+    passage = quotes[variant]
+    url = 'https://mirror.example/reports' if variant == 'mirror-date' else 'https://harbor.example/incident'
+    key = make_receipt(db, url=url, text=ABOUT+'\n'+passage, observed=at, retrieved=at)
+    cited = dict(adverse, citations=[cite(key, stance='contradicts', passage=passage)])
+    saved = append(db, exit_revision(cited), seq, now=at+1, positions=held)
+    if variant in ('new', 'mixed'):
+        assert saved['state'] == 'appended', saved
+    else:
+        assert saved.get('reason') == 'exit_needs_new_observation', saved
+
+
+@pytest.mark.parametrize('restore', [False, True], ids=['expired', 'restored'])
+def test_second_sentence_from_earlier_postfill_page_cannot_authorize_reclassified_exit(db, restore):
+    _, [adverse] = exit_evidence(db, topic='catalyst')
+    held = [position('C1')]
+    first = 'Customers could no longer create settlement requests.'
+    second = 'The deployed processor lost its remaining public endpoints.'
+    original = make_receipt(db, text=f'{ABOUT} {first} {second}', observed=NOW+1, retrieved=NOW+1)
+    adverse['citations'] = [cite(original, passage=first, stance='contradicts')]
+    assert append(db, thesis(adverse, action='hold'), 1, now=NOW+2, positions=held)['state'] == 'appended'
+    seq = 2
+    now = NOW + 4*DAY
+    if restore:
+        passage = 'A new release reactivated the settlement gateways and restored requests.'
+        source = make_receipt(db, text=f'{ABOUT} {passage}', observed=NOW+3, retrieved=NOW+3)
+        repaired = dict(adverse, label='verified_fact', status='intact', citations=[cite(source, passage=passage)])
+        assert append(db, thesis(repaired, action='hold'), 2, now=NOW+4, positions=held)['state'] == 'appended'
+        seq, now = 3, NOW+5
+    mirrored = make_receipt(db, url='https://mirror.example/old-page', text=f'{ABOUT}\nNotice republished today. {second}',
+                            observed=now, retrieved=now)
+    result = append(db, relabeled_exit(adverse, now=now, citations=[cite(mirrored, passage=second, stance='contradicts')]),
+                    seq, now=now+1, positions=held)
+    assert result.get('reason') == 'exit_needs_new_observation', result
+
+
+@pytest.mark.parametrize('linked', [True, False], ids=['verified-wake', 'legacy'])
+def test_addressless_prior_receipt_is_attributed_only_by_verified_wake(db, linked):
+    _, [adverse] = exit_evidence(db)
+    excerpt = 'The settlement deployment lost all three operational endpoints.'
+    wake = dict(wake_id='owned-wake', leases=[dict(network='bsc', mint=MINT.lower(), item_id=7, lease_epoch=2)])
+    fields = dict(wake_context=wake) if linked else {}
+    make_receipt(db, url='https://harbor.example/notice', text=f'Harbor Tech. {excerpt}', **fields)
+    key = make_receipt(db, url='https://mirror.example/notice', text=f'{ABOUT} {excerpt}', observed=NOW+1, retrieved=NOW+1)
+    cited = dict(adverse, citations=[cite(key, stance='contradicts', passage=excerpt)])
+    result = append(db, exit_revision(cited), 1, now=NOW+2, positions=[position('C1')])
+    if linked:
+        assert result.get('reason') == 'exit_needs_new_observation', result
+    else:
+        assert result['state'] == 'appended', result
+
+
+def test_tampered_prior_page_refuses_exit_even_with_different_new_evidence(db, caplog):
+    _, [adverse] = exit_evidence(db)
+    body = ABOUT + ' ' + 'x' * R.EXTRACT_MAX + ' Recorded incident.'
+    old = make_receipt(db, text=body, structured={'text': body})
+    db.execute('DROP TRIGGER invest_receipts_immutable_update')
+    db.execute("UPDATE invest_receipts SET structured=json_set(structured,'$.text',?) WHERE id=?", (body+' altered', old))
+    result = append(db, exit_revision(adverse), 1, now=NOW+2, positions=[position('C1')])
+    assert result.get('reason') == 'exit_history_unverifiable', result
+    assert any(row.levelname == 'WARNING' and 'invest_exit_history_unverifiable' in row.message for row in caplog.records)
+
+
+def test_same_revision_label_cannot_extend_the_evidence_lifetime(db):
+    _, [adverse] = exit_evidence(db, topic='catalyst')
+    request = relabeled_exit(adverse)
+    request['claims'].append(adverse)
+    request['changes'].append(dict(claim='C1', why='Record the same observation under the original topic.'))
+    saved = append(db, request, 1, now=NOW+3, positions=[position('C1')])
+    assert saved['state'] == 'appended', saved
+    assert saved['doc']['exit']['evidence_valid_until'] == NOW+1+T.LIFETIME_S['catalyst']
+
+
+@pytest.mark.parametrize('reason', ['receipt-id', 'digest', 'stance', 'prior-anchor', 'raw-anchor-id'])
+def test_exit_evidence_guards_compare_keys_hashes_and_observation_history_independently(reason):
+    item = dict(receipt='candidate', observed_at=NOW+2, retrieved_at=NOW+2, stance='contradicts')
+    prior = dict(item, observed_at=NOW+1, retrieved_at=NOW+1)
+    if reason == 'receipt-id':
+        assert T._same_exit_evidence(item, prior)
+    elif reason == 'digest':
+        item['source_sha256'] = prior['source_sha256'] = 'same-content'
+        prior['receipt'] = 'different-key'
+        assert T._same_exit_evidence(item, prior)
+    elif reason == 'raw-anchor-id':
+        assert T._exit_observation(item, [], [(item['receipt'], NOW, None, '', '')], NOW, NOW+4) is None
+    else:
+        at = NOW if reason == 'prior-anchor' else NOW+1
+        if reason == 'stance':
+            prior['stance'] = 'supports'
+        assert T._exit_observation(item, [(at, {}, prior)], [], NOW, NOW+4) is None
+
+
+@pytest.mark.parametrize('scope', ['comparative', 'subject'])
+def test_restoration_requires_subject_scope_and_uses_only_earlier_history(scope):
+    support = dict(receipt='proof', observed_at=NOW+1, retrieved_at=NOW+1, stance='supports',
+                   about='coin', source_kind='web')
+    meta = dict(id='C1', scope=scope, status='intact')
+    later = dict(support, stance='contradicts', observed_at=NOW+3, retrieved_at=NOW+3)
+    history = [(NOW+2, meta, support), (NOW+4, dict(meta, status='invalidated'), later)]
+    assert T._restoration_at({'C1'}, history, [], NOW, NOW+5) == (NOW+1 if scope == 'subject' else None)
+
+
+def test_exit_without_any_receipt_does_not_read_journal_evidence_history(db, monkeypatch):
+    exit_evidence(db)
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail('exit with no citations must not inspect receipt history')
+
+    monkeypatch.setattr(T, '_exit_citation_history', unexpected)
+    monkeypatch.setattr(T, '_position_exit_context', unexpected)
+    reply = append(db, exit_revision(claim(status='invalidated')), 1, now=NOW+2, positions=[position('C1')])
+    assert reply['state'] == 'refused'
 
 
 @pytest.mark.parametrize('variant', ['across-claims', 'nontrader'])

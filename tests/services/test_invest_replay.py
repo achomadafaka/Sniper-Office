@@ -95,6 +95,26 @@ def test_replay_rejects_a_stored_entry_basis_that_differs_from_the_frozen_case(t
     assert reply.get('reason') == 'position_basis_unavailable', reply
 
 
+@pytest.mark.parametrize('same_case', [True, False], ids=['same-case', 'another-run'])
+def test_replay_history_attributes_addressless_receipt_by_its_attested_case(tmp_path, monkeypatch, same_case):
+    captured = next(row for row in EXIT_AFTER_HOLD if row['run_id'] == 'missed_milestone-1')
+    cfg, host, tools = replay_captured(tmp_path, monkeypatch, captured)
+    assert call(host, tools, 'invest_thesis_write', **captured['hold_args'])['seq'] == 2
+    case = E.load_case(fixture('missed_milestone'))
+    proof = next(row for row in captured['args']['revision']['claims'][0]['citations'] if row['stance'] == 'contradicts')
+    at = case['held'][0]['filled_at'] - 1
+    old_receipt = dict(kind='web', text=proof['passage'], scope={}, retrieved_at=at, observed_at=None,
+                       observed_basis='unknown', source_url='https://mirror.example/addressless-notice')
+    with connect(cfg) as journal:
+        E._store_receipt(journal, old_receipt, 'archive-reader',
+                         cfg['invest_replay_run_id'] if same_case else 'unrelated-run')
+    saved = call(host, tools, 'invest_thesis_write', **captured['args'])
+    if same_case:
+        assert saved.get('reason') == 'exit_needs_new_observation', saved
+    else:
+        assert saved['state'] == 'appended', saved
+
+
 @pytest.mark.parametrize('captured', REFUSED, ids=lambda row: f"{row['run_id']}-{row['office_result_seq']}")
 def test_exact_eval_payload_is_accepted_or_gets_an_actionable_repair(tmp_path, monkeypatch, captured):
     _, host, tools = replay_captured(tmp_path, monkeypatch, captured)
