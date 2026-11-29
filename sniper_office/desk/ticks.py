@@ -12,6 +12,7 @@ It also writes the live PnL of every open position and each book to the Office d
 which is what a trader's hit rate is computed from. Paper only: public https reads, no key, no signing."""
 import argparse
 from contextlib import closing
+from dataclasses import asdict
 import fcntl
 import json
 import logging
@@ -20,7 +21,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-from . import chains as CH, feed as F, onchain as OC
+from . import chains as CH, feed as F, onchain as OC, scalp_quote_evidence as SQ
 from ..ledger_voids import active_orders
 from .seals import readonly as ro
 
@@ -32,6 +33,7 @@ SCHEMA = '''
 CREATE TABLE IF NOT EXISTS ticks(id INTEGER PRIMARY KEY, at REAL NOT NULL, chain TEXT NOT NULL, token TEXT NOT NULL, pair TEXT, price_usd REAL NOT NULL, liquidity_usd REAL, source TEXT NOT NULL, changed INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ticks_key ON ticks(chain, token, at);
 CREATE TABLE IF NOT EXISTS onchain_ref(at REAL NOT NULL, chain TEXT NOT NULL, token TEXT NOT NULL, onchain_usd REAL, dex_usd REAL, quote_usd REAL, slot INTEGER);
+CREATE TABLE IF NOT EXISTS scalp_pumpswap_samples(pool TEXT NOT NULL, slot TEXT NOT NULL, seen_at REAL NOT NULL, sample_json TEXT NOT NULL, PRIMARY KEY(pool,slot));
 CREATE TABLE IF NOT EXISTS exit_path(order_id TEXT NOT NULL, at REAL NOT NULL, chain TEXT, mint TEXT, price_usd REAL, source TEXT, slot INTEGER, net_usd REAL, peak_usd REAL, drawdown_pct REAL, covered_from_fill INTEGER);
 CREATE INDEX IF NOT EXISTS exit_path_order ON exit_path(order_id, at);
 CREATE TABLE IF NOT EXISTS tick_pairs(chain TEXT NOT NULL, token TEXT NOT NULL, pair TEXT, liquidity_usd REAL, tried_at REAL NOT NULL, PRIMARY KEY(chain, token));
@@ -185,7 +187,7 @@ class Recorder:
         self.last, self.miss, self.rr, self.retained = {}, {}, 0, 0.
         self.ref_at, self.oc_last, self.watched, self.peak, self.first_seen = {}, {}, {}, {}, {}
         self.oc = onchain if onchain is not None else (OC.OnChain(dict(sol_rpc_url=self._sol_url(), commitment=self.cfg['commitment'], evm_poll_s=self.cfg['evm_poll_s'], ref_s=self.cfg['ref_s'], evm_rpc=self.cfg['evm_rpc'],
-                                                                    max_dev=self.cfg['max_dev']), clock=clock) if self.cfg['onchain'] else None)
+                                                                    max_dev=self.cfg['max_dev']), clock=clock, pumpswap_sample=SQ.pumpswap_sample) if self.cfg['onchain'] else None)
 
     def _sol_url(self):
         """The research Helius URL from the env file (read-only methods and the same host's wss); never logged."""
@@ -305,6 +307,7 @@ class Recorder:
             self.retained = now
             self.db.execute('DELETE FROM ticks WHERE at<?', (now - self.cfg['retention_days'] * 86400.,))
             self.db.execute('DELETE FROM onchain_ref WHERE at<?', (now - self.cfg['retention_days'] * 86400.,))
+            self.db.execute('DELETE FROM scalp_pumpswap_samples WHERE seen_at<?', (now - self.cfg['retention_days'] * 86400.,))
             self.db.execute('DELETE FROM exit_path WHERE at<?', (now - self.cfg['retention_days'] * 86400.,))
         return dict(at=now, watched=len(watch), requests=reqs, ticks=polled, positions=len(live['positions']) if live else None)
 
@@ -326,7 +329,15 @@ class Recorder:
             pair = (self.pair_of(chain, token) or (None,))[0]
             self.db.execute('INSERT INTO ticks(at,chain,token,pair,price_usd,liquidity_usd,source,changed,slot,seen_at,chain_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                             (now, chain, token, pair, r['price_usd'], r['liquidity_usd'], r['source'], int(moved), r['slot'], r['seen_at'], r['chain_ts']))
-            self.oc_last[key] = (now, r['price_usd'])
+            sample = r.get('reserve_sample')
+            sample_id = (sample.pool, sample.slot) if isinstance(sample, SQ.ReserveSample) and sample.pool == pair else None
+            if sample_id is not None and (prev is None or sample_id != prev[2]):
+                try:
+                    self.db.execute('INSERT OR IGNORE INTO scalp_pumpswap_samples VALUES(?,?,?,?)',
+                                    (sample.pool, str(sample.slot), sample.seen_at, json.dumps(asdict(sample), sort_keys=True)))
+                except sqlite3.Error:
+                    log.warning('scalp_pumpswap_sample_unwritten')
+            self.oc_last[key] = (now, r['price_usd'], sample_id)
             self.last[key] = r['price_usd']
             n += 1
         return n

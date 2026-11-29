@@ -196,11 +196,13 @@ class Entry:
     def __init__(self, chain, token, pool, other, ref, liq):
         self.chain, self.token, self.pool, self.other, self.ref, self.liq = chain, token, pool, other, ref, liq   # ref: USD price of `other` (the pool's other token)
         self.ratio, self.slot, self.seen_at, self.chain_ts, self.changed_at = None, None, None, None, None
+        self.reserve_sample = None
         self.invert = pool['base'] != token if pool['base'] else False   # the watched token is the pool's quote side
 
 
 class OnChain:
-    def __init__(self, cfg, *, rpc=http_post, clock=time.time, ws_factory=None, start=True):
+    def __init__(self, cfg, *, rpc=http_post, clock=time.time, ws_factory=None, start=True, pumpswap_sample=None):
+        self.pumpswap_sample = pumpswap_sample
         self.cfg, self.rpc, self.clock = dict(commitment='confirmed', evm_poll_s=1., ref_s=30., max_dev=.6, retry_s=300., idle_s=600., evm_rpc={}), rpc, clock
         self.cfg.update(cfg or {})
         self.url = self.cfg.get('sol_rpc_url')
@@ -266,7 +268,12 @@ class OnChain:
         if e is None or not self.healthy(chain, token):
             return None
         p = self.price(e)
-        return None if p is None else dict(price_usd=p, liquidity_usd=e.liq, source='onchain:' + e.pool['kind'], slot=e.slot, seen_at=e.seen_at, chain_ts=e.chain_ts)
+        if p is None:
+            return None
+        price = dict(price_usd=p, liquidity_usd=e.liq, source='onchain:' + e.pool['kind'], slot=e.slot, seen_at=e.seen_at, chain_ts=e.chain_ts)
+        if e.reserve_sample is not None:
+            price['reserve_sample'] = e.reserve_sample
+        return price
 
     # -- resolver thread: decode a pool once, then it is followed by push / poll
     def _resolver(self):
@@ -333,11 +340,14 @@ class OnChain:
             return None
         need = keys_of(pool)
         mints = [] if pool.get('dec') else [pool['base'], pool['quote']]
-        got2, slot2 = self._get_accounts(need + mints)
-        if not got2 or None in got2:
+        capture = kind == 'pumpswap' and self.pumpswap_sample is not None
+        pricing_keys = need + mints
+        keys = pricing_keys + ([pk] if capture else [])
+        got2, slot2 = self._get_accounts(keys)
+        if not got2 or None in got2[:len(pricing_keys)]:
             return None
         if mints:
-            decs = [mint_decimals(a[1]) for a in got2[len(need):]]
+            decs = [mint_decimals(a[1]) for a in got2[len(need):len(pricing_keys)]]
             if None in decs:
                 return None
             pool['dec'] = tuple(decs)
@@ -346,6 +356,11 @@ class OnChain:
             return None
         e = Entry('solana', token, pool, other, quote_usd, liq)
         now = self.clock()
+        if capture:
+            try:
+                e.reserve_sample = self.pumpswap_sample(pk, keys, got2, slot=slot2, seen_at=now)
+            except Exception:  # the optional evidence must not block pool pricing
+                log.warning('pumpswap_reserve_sample_unavailable')
         with self.lock:
             for k, a in zip(need, got2):
                 self.accts[k] = (a[1], slot2, now)
