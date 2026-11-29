@@ -21,6 +21,7 @@ INVEST_TOOLS = {'invest_buy', 'invest_sell', 'invest_portfolio', 'invest_thesis_
                 'invest_thesis_read', 'invest_thesis_diff', 'invest_claim_history'}
 RAW_TOOLS = {'paper_order', 'paper_exit', 'book_halt', 'feed_filter_set'}
 NETWORK = 'bsc'
+OTHER_MINT = '0x' + '83' * 20
 IDENTITY = dict(network=NETWORK, mint=MINT, name='Harbor Tech', ticker='HARB',
                 site='https://harbor.example', repo='https://github.com/harbor/project')
 SUPPORT = 'The public settlement product supports interval receipts.'
@@ -318,6 +319,108 @@ def test_portfolio_reconciles_a_fill_without_an_order_retry(office, ticket_reque
     assert portfolio['positions'][0]['basis_strategy'] == 'investment'
     with connect(tools) as journal:
         assert IA.by_key(journal, 'buy-one')['state'] == 'filled'
+
+
+def reserve_fixture_decision(tools, now, *, mint=MINT, seq=99, op='buy', order_id=None):
+    fields = dict(I._owner(tools), network=NETWORK, mint=mint, pool=POOL, thesis_seq=seq, strategy='investment')
+    if op == 'buy':
+        fields.update(ticket_id='fixture-mismatch-ticket', basis=dict(material_supporting_claims=['C1'],
+                    bull_at=dict(implied_token_price=2, mcap_usd=20)))
+    else:
+        with closing(I._ledger(tools)) as ledger:
+            position = I._frozen_position(I._open_positions(ledger, order_id=order_id)[0])
+        fields.update(position=position, order_id=order_id)
+    with connect(tools) as journal:
+        entry = IA.reserve(journal, idempotency_key='fixture-mismatch', op=op, now=now,
+                           recheck=lambda conn, at: None, **fields)
+    assert entry['state'] == 'reserved', entry
+    return entry
+
+
+def add_mismatched_office_row(tools, entry):
+    decision = entry['decision']
+    is_buy = decision['op'] == 'buy'
+    detail = dict(invest_auth_id=entry['decision_id'], book_id=BOOK, expected_position=decision['position'])
+    with closing(sqlite3.connect(tools.db_path)) as conn, conn:
+        conn.execute('INSERT INTO desk_paper_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                     ('mismatched-request', 'order' if is_buy else 'exit', tools.epoch, tools.actor,
+                      tools.incarnation + 1, entry['at'], decision['ticket_id'], NETWORK if is_buy else None,
+                      decision['mint'] if is_buy else None, POOL if is_buy else None, decision['order_id'],
+                      'fixture cross-incarnation mismatch', json.dumps(detail)))
+
+
+def test_reconcile_mismatch_fences_only_its_coin_and_is_visible_in_portfolio(office, ticket_requests):
+    rig, tools, _ = office
+    mismatched = reserve_fixture_decision(tools, rig.now, mint=OTHER_MINT)
+    add_mismatched_office_row(tools, mismatched)
+    error, blocked = call(tools, 'invest_buy', network=NETWORK, mint=OTHER_MINT, pool=POOL, thesis_seq=1,
+                          strategy='investment', idempotency_key='blocked-coin')
+    assert error and blocked['reason'] == 'decision_reconcile_mismatch'
+    assert not ticket_requests
+
+    seed_thesis(rig, tools)
+    error, result = buy(tools)
+    assert not error and result['state'] == 'queued', result
+    error, portfolio = call(tools, 'invest_portfolio')
+    assert not error and portfolio['reconcile_pending'] is False
+    assert portfolio['reconcile_mismatches'] == [
+        dict(decision_id=mismatched['decision_id'], source='office', reason='reconcile_mismatch',
+             network=NETWORK, mint=OTHER_MINT, pool=POOL, order_id=None, request_id=None),
+    ]
+
+
+def test_exact_open_position_can_sell_despite_same_coin_buy_mismatch(office, ticket_requests):
+    rig, tools, _ = office
+    order_id = fill_buy(rig, tools)
+    mismatched = reserve_fixture_decision(tools, rig.now)
+    # An older epoch's inconsistent entry receipt does not own the current position's exit.
+    with closing(sqlite3.connect(tools.db_path)) as conn, conn:
+        conn.execute('INSERT INTO desk_paper_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    ('mismatched-request', 'order', 'older-epoch', tools.actor, tools.incarnation, rig.now,
+                     mismatched['decision']['ticket_id'], NETWORK, MINT, CONTROL_POOL, None, 'fixture',
+                     json.dumps(dict(invest_auth_id=mismatched['decision_id'], book_id=BOOK))))
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    assert write_thesis(tools, 1, reviewed)[1]['state'] == 'appended'
+    error, exit_request = sell(tools, order_id)
+    assert not error and exit_request['state'] == 'queued', exit_request
+
+
+def test_open_position_cannot_replace_an_unresolved_sell(office, ticket_requests):
+    rig, tools, _ = office
+    order_id = fill_buy(rig, tools)
+    mismatched = reserve_fixture_decision(tools, rig.now, op='sell', order_id=order_id)
+    add_mismatched_office_row(tools, mismatched)
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    assert write_thesis(tools, 1, reviewed)[1]['state'] == 'appended'
+    error, blocked = sell(tools, order_id)
+    assert error and blocked['reason'] == 'sell_pending'
+    assert [row[0] for row in request_rows(tools) if row[1] == 'exit'] == ['mismatched-request']
+
+
+def test_sell_reconciles_an_overdue_reservation_before_admission(office, ticket_requests):
+    rig, tools, _ = office
+    order_id = fill_buy(rig, tools)
+    reserved = reserve_fixture_decision(tools, rig.now, op='sell', order_id=order_id, seq=1)
+    rig.now = reserved['decision']['expires_at'] + IA.EXPIRY_GRACE_S + 1
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    assert write_thesis(tools, 1, reviewed)[1]['state'] == 'appended'
+    error, result = sell(tools, order_id)
+    assert not error and result['state'] == 'queued', result
+    with connect(tools) as journal:
+        assert IA.get(journal, reserved['decision_id'])['state'] == 'expired'
+
+
+def test_portfolio_reads_open_positions_through_a_busy_journal(office, ticket_requests):
+    rig, tools, _ = office
+    order_id = fill_buy(rig, tools)
+    with connect(tools) as locked:
+        locked.execute('BEGIN IMMEDIATE')
+        try:
+            error, portfolio = call(tools, 'invest_portfolio')
+            assert not error and portfolio['reconcile_pending'] is True
+            assert portfolio['positions'][0]['order_id'] == order_id
+        finally:
+            locked.rollback()
 
 
 def test_buy_requires_an_explicit_decision(office, ticket_requests):

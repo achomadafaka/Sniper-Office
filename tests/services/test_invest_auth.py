@@ -48,10 +48,10 @@ def dbs(tmp_path):
     return paths
 
 
-def observe(dbs, journal, now):
+def observe(dbs, journal, now, **scope):
     with closing(sqlite3.connect(dbs['office'].as_uri() + '?mode=ro', uri=True)) as office:
         with closing(sqlite3.connect(dbs['ledger'].as_uri() + '?mode=ro', uri=True)) as ledger:
-            return A.reconcile(journal, office, ledger, now)
+            return A.reconcile(journal, office, ledger, now, **scope)
 
 
 def queued(dbs, entry, request_id='request-1', **overrides):
@@ -128,6 +128,70 @@ def test_transition_cas_and_request_cannot_be_changed(dbs):
         with pytest.raises(ValueError):
             A.advance(journal, decision_id, 'queued', 'filled', request_id='new', now=NOW + 2)
         assert A.get(journal, decision_id)['request_id'] == 'req'
+
+
+def test_reserved_refusal_requires_office_proof(dbs):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        entry = reserve(journal)
+        with pytest.raises(ValueError, match='decision_office_proof_required'):
+            A.advance(journal, entry['decision_id'], 'reserved', 'refused', now=NOW + 1)
+        assert A.get(journal, entry['decision_id'])['state'] == 'reserved'
+
+
+def test_cannot_refuse_unqueued_if_office_contains_a_mismatch(dbs):
+    with closing(sqlite3.connect(dbs['journal'])) as journal, closing(paper.ro(dbs['office'])) as office:
+        entry = reserve(journal)
+        queued(dbs, entry, incarnation=entry['decision']['incarnation'] + 1)
+        assert A.refuse_unqueued(journal, office, entry['decision_id'], now=NOW + 1, reason='rug') is None
+        assert A.get(journal, entry['decision_id'])['state'] == 'reserved'
+
+
+def test_cannot_refuse_a_reservation_using_an_earlier_clock(dbs, monkeypatch):
+    with closing(sqlite3.connect(dbs['journal'])) as journal, closing(paper.ro(dbs['office'])) as office:
+        entry = reserve(journal)
+        monkeypatch.setattr(A, '_snapshot', lambda conn: pytest.fail('read Office for a regressed refusal clock'))
+        assert A.refuse_unqueued(journal, office, entry['decision_id'], now=NOW - 1, reason='rug') is None
+
+
+def test_unqueued_refusal_reads_office_under_its_own_snapshot(dbs, monkeypatch):
+    with closing(sqlite3.connect(dbs['journal'])) as journal, closing(paper.ro(dbs['office'])) as office:
+        entry = reserve(journal)
+        rows = A._office_rows
+
+        def snapshot_read(conn, decision_id):
+            assert conn is office and office.in_transaction and journal.in_transaction
+            return rows(conn, decision_id)
+
+        monkeypatch.setattr(A, '_office_rows', snapshot_read)
+        assert A.refuse_unqueued(journal, office, entry['decision_id'], now=NOW + 1, reason='rug')['state'] == 'refused'
+        assert not office.in_transaction and not journal.in_transaction
+
+
+@pytest.mark.parametrize('op', ['buy', 'sell'])
+def test_overdue_reservations_still_require_evidence_before_replacement(dbs, op):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        entry = reserve(journal, op)
+        boundary = entry['decision']['expires_at'] + A.EXPIRY_GRACE_S
+        assert reserve(journal, op, key='second-key', thesis_seq=2, now=boundary)['reason'] == op + '_pending'
+        assert reserve(journal, op, key='second-key', thesis_seq=2, now=boundary + 1)['reason'] == op + '_reconcile_required'
+        assert A.get(journal, entry['decision_id'])['state'] == 'reserved'
+
+
+def test_actor_reconcile_limits_owner_and_book(dbs):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        own = reserve(journal)
+        foreign = reserve(journal, key='foreign', mint=OTHER, actor_id='another')
+        # Keep the same actor on an injected legacy non-Investor decision to distinguish both filters.
+        with journal:
+            columns = A._DECISION_FIELDS
+            selected = ['?' if name in ('decision_id', 'idempotency_key', 'book_id', 'thesis_seq') else name for name in columns]
+            journal.execute(f'''INSERT INTO invest_decisions ({','.join(columns)})
+                SELECT {','.join(selected)} FROM invest_decisions WHERE decision_id=?''',
+                            ('legacy', 'other-book-key', 'other-book', 2, own['decision_id']))
+            journal.execute("INSERT INTO invest_decision_states VALUES('legacy',1,'reserved',NULL,?,NULL)", (NOW,))
+        assert observe(dbs, journal, NOW + 91, actor_id='investor')['advanced'] == 1
+        assert A.get(journal, own['decision_id'])['state'] == 'expired'
+        assert A.get(journal, foreign['decision_id'])['state'] == A.get(journal, 'legacy')['state'] == 'reserved'
 
 
 def test_advance_refuses_a_regressed_clock(dbs):
@@ -267,7 +331,8 @@ def test_reconcile_refuses_an_office_buy_with_the_wrong_scope(dbs, field, wrong)
         report = observe(dbs, journal, NOW + 91)
         assert report['advanced'] == 0
         assert report['mismatches'] == [
-            dict(decision_id=entry['decision_id'], source='office', reason='reconcile_mismatch'),
+            dict(decision_id=entry['decision_id'], source='office', reason='reconcile_mismatch',
+                 network='base', mint=MINT.lower(), pool=POOL.lower(), order_id=None, request_id=None),
         ]
         assert A.get(journal, entry['decision_id'])['state'] == 'reserved'
 
@@ -295,7 +360,8 @@ def test_reconcile_refuses_a_ledger_fill_outside_the_authorized_order(dbs, field
         report = observe(dbs, journal, NOW + 3)
         assert report['advanced'] == 1
         assert report['mismatches'] == [
-            dict(decision_id=entry['decision_id'], source='ledger', reason='reconcile_mismatch'),
+            dict(decision_id=entry['decision_id'], source='ledger', reason='reconcile_mismatch',
+                 network='base', mint=MINT.lower(), pool=POOL.lower(), order_id=request_id, request_id=request_id),
         ]
         assert A.get(journal, entry['decision_id'])['state'] == 'queued'
         assert A.position_basis(journal, request_id) is None
@@ -377,6 +443,20 @@ def test_sell_crash_recovery_distinguishes_unpriced_acceptance_from_close(dbs):
         assert observe(dbs, journal, NOW + 5)['advanced'] == 1
         assert A.get(journal, identifier)['state'] == 'closed'
         assert reserve(journal, 'sell', key='later-key', thesis_seq=2, now=NOW + 5)['reason'] == 'position_not_open'
+
+
+@pytest.mark.parametrize('closed_at', [None, NOW + 1, NOW + 4])
+def test_reconcile_will_not_confirm_close_outside_its_ledger_time_window(dbs, closed_at):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        entry = reserve(journal, 'sell')
+        request_id = queued(dbs, entry)
+        ledger_order(dbs, order_id='old-order', state='closed', filled_at=POSITION['filled_at'], exit_requested_at=NOW + 2)
+        with closing(sqlite3.connect(dbs['ledger'])) as conn, conn:
+            conn.execute("UPDATE orders SET closed_at=? WHERE order_id='old-order'", (closed_at,))
+        outcome(dbs, request_id, 'exit', 'accepted', NOW + 2)
+        report = observe(dbs, journal, NOW + 3)
+        assert report['mismatches'][0]['source'] == 'ledger'
+        assert A.get(journal, entry['decision_id'])['state'] == 'accepted'
 
 
 def test_superseded_acceptance_cannot_close_another_exit_decision(dbs):

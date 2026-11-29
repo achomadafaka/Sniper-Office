@@ -382,7 +382,11 @@ def _move(journal, entry, state, now, report, *, request_id=None, note=None):
 
 
 def _mismatch(report, entry, source):
-    report['mismatches'].append(dict(decision_id=entry['decision_id'], source=source, reason='reconcile_mismatch'))
+    decision = entry['decision']
+    order_id = decision['order_id'] if decision['op'] == 'sell' else entry['request_id']
+    report['mismatches'].append(dict(decision_id=entry['decision_id'], source=source, reason='reconcile_mismatch',
+                                    network=decision['network'], mint=decision['mint'], pool=decision['pool'],
+                                    order_id=order_id, request_id=entry['request_id']))
 
 
 def _unpriced(ledger, order_id, accepted_at, now):

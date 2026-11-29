@@ -53,7 +53,11 @@ def _call(tools, fn, *, write=False):
         with closing(conn):
             reply = fn(conn, now)
         if len(json.dumps(reply, default=str)) > P.MAX_OUTPUT:
-            summary = {key: reply[key] for key in ('state', 'seq', 'reason', 'changed_claims') if key in reply}
+            summary = {key: reply[key] for key in ('state', 'seq', 'reason', 'changed_claims',
+                       'reconcile_pending', 'reconcile_mismatch_count') if key in reply}
+            if 'reconcile_mismatches' in reply:
+                rows = reply['reconcile_mismatches']
+                summary.update(reconcile_mismatches=rows[:5], reconcile_mismatches_limited=len(rows) > 5)
             if isinstance(reply.get('result'), dict) and 'seq' in reply['result']:
                 summary['result'] = {key: reply['result'][key] for key in ('seq', 'at') if key in reply['result']}
             reply = dict(summary, limited=True, limit_reason='payload_too_large')
@@ -115,15 +119,18 @@ def _reply(entry):
 
 
 def _reconcile_actor(tools, conn, now):
-    with closing(P.ro(tools.db_path)) as office, closing(_ledger(tools)) as ledger:
-        return IA.reconcile(conn, office, ledger, now, actor_id=tools.actor)
+    try:
+        with closing(P.ro(tools.db_path)) as office, closing(_ledger(tools)) as ledger:
+            return IA.reconcile(conn, office, ledger, now, actor_id=tools.actor)
+    except (OSError, sqlite3.Error):
+        return dict(state='unknown', reason='reconcile_unavailable')
 
 
-def _reconcile_failure(tools, conn, now):
-    report = _reconcile_actor(tools, conn, now)
+def _reconcile_failure(report, *, network=None, mint=None):
     if report['state'] != 'known':
         return dict(state='unknown', reason='decision_reconcile_unavailable')
-    if report['mismatches']:
+    if network is not None and any(row['network'] == network and CH.same_address(row['mint'], mint)
+                                   for row in report['mismatches']):
         return dict(state='unknown', reason='decision_reconcile_mismatch')
     return None
 
@@ -237,7 +244,7 @@ def _buy(tools, conn, now, *, network, mint, pool, thesis_seq, strategy, idempot
         mint = mint.lower()
     if CH.EVM_ADDRESS.fullmatch(pool):
         pool = pool.lower()
-    if failure := _reconcile_failure(tools, conn, now):
+    if failure := _reconcile_failure(_reconcile_actor(tools, conn, now), network=network, mint=mint):
         return failure
     fields = dict(_owner(tools), network=network, mint=mint, pool=pool, thesis_seq=thesis_seq, strategy=strategy)
     prior = IA.by_key(conn, idempotency_key)
@@ -303,7 +310,7 @@ def queue_thesis_refusal(conn, decision, now):
 def _sell(tools, conn, now, *, order_id, thesis_seq, idempotency_key):
     if not (_key(order_id) and _seq(thesis_seq) and _key(idempotency_key)):
         return _refusal('sell_arguments_invalid')
-    if failure := _reconcile_failure(tools, conn, now):
+    if failure := _reconcile_failure(_reconcile_actor(tools, conn, now)):
         return failure
     owner = _owner(tools)
     prior = IA.by_key(conn, idempotency_key)
@@ -401,8 +408,13 @@ def invest_claim_history(tools, network, mint, claim_id):
 
 def invest_portfolio(tools):
     def observe(conn, now):
-        if failure := _reconcile_failure(tools, conn, now):
-            return failure
+        try:
+            uri = P.path_of(tools, 'omo_pipeline_db').resolve().as_uri() + '?mode=rw'
+            with closing(sqlite3.connect(uri, uri=True, timeout=.1)) as writer:
+                report = _reconcile_actor(tools, writer, now)
+        except (OSError, sqlite3.Error):
+            report = dict(state='unknown')
+        mismatches = report.get('mismatches', [])
         with closing(_ledger(tools)) as ledger:
             positions = _open_positions(ledger)
             for row in positions:
@@ -413,12 +425,15 @@ def invest_portfolio(tools):
                            last_action=status.get('action'), latest_seq=latest['seq'] if latest else None,
                            overdue_claims=[item['id'] for item in status.get('claims', ()) if item['review_by'] <= now])
         active = IA.active_decisions(conn, actor_id=tools.actor, book_id=P.INVEST_BOOK, limit=51)
-        reply = dict(state='known', positions=positions, nonterminal_decisions=[_reply(entry) for entry in active[:50]])
+        pending = report['state'] != 'known'
+        reply = dict(state='known', positions=positions, nonterminal_decisions=[_reply(entry) for entry in active[:50]],
+                     reconcile_pending=pending, reconcile_mismatch_count=None if pending else len(mismatches),
+                     reconcile_mismatches=mismatches[:50], reconcile_mismatches_limited=len(mismatches) > 50)
         if len(active) > 50:
             reply['nonterminal_decisions_limited'] = True
         return reply
 
-    return _call(tools, observe, write=True)
+    return _call(tools, observe)
 
 
 def register(host):
