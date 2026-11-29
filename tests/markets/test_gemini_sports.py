@@ -65,10 +65,10 @@ def test_floor_private_gate_and_trader_tool_projection(fake, dbs):
     S.tick(dict(markets_db=path/'feed.db', leagues=['soccer/eng.1']), NOW, clock=lambda: 0)
     add_market(feed, 'p', 'Will FC Plzen win on 2026-11-26?', yes=.32, no=.69)
     args = (path/'feed.db', path/'ledger.db')
-    for host, allowed in [('127.0.0.1', True), ('0.0.0.0', False), (None, False)]:
+    for host in ('127.0.0.1', '0.0.0.0', None):
         gets, _ = R.routes(dict(host=host, office_db=str(path/'office.db')), dict(markets=args[0], markets_ledger=args[1]))
-        response = gets['/api/office/markets']({'internal': ['true']}, NOW+5)['rooms']['sports']
-        assert ('gemini' in response) is allowed and ('cross_venue' in response) is allowed
+        rooms = gets['/api/office/markets']({'internal': ['true']}, NOW+5)['rooms']
+        assert 'sports' not in rooms and 'cross_venue' not in json.dumps(rooms) and 'gemini' not in rooms.get('control', {})      # the Floor no longer carries the sports room
 
     for role, count in [('pm_trader', 2), ('newsdesk', 1)]:
         tools = FakeTools(path, role=role)
