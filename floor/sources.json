@@ -107,11 +107,6 @@
    "limit": 60,
    "sql": "SELECT m.network_id,m.mint,m.source,m.guess_id,m.match_kind,m.matched_at,l.name,l.symbol FROM matches m LEFT JOIN launches l ON l.network_id=m.network_id AND l.mint=m.mint ORDER BY m.matched_at DESC"
   },
-  "x_mentions": {
-   "db": "x",
-   "limit": 60,
-   "sql": "SELECT m.post_id,m.network_id,m.mint,m.ticker,m.method,m.seen_at,p.author,substr(p.text,1,300) AS text,p.url FROM x_mentions m LEFT JOIN x_posts p ON p.post_id=m.post_id ORDER BY m.seen_at DESC"
-  },
   "order_reviews": {
    "db": "ledger",
    "limit": 60,

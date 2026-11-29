@@ -186,10 +186,10 @@ def test_runtime_projection_distinguishes_active_disabled_and_stopped_seats(tmp_
 def test_the_floors_new_queries_read_the_service_databases_and_say_unknown_for_the_missing_ones(fx):
     src = json.loads(call(fx, 'GET', '/api/office/newsroom')[2])['sources']
     assert [r['guess_id'] for r in src['narrative_guesses']['rows']] == ['g1'] and src['narrative_matches']['rows'][0]['name'] == 'Biaoqing' and src['narrative_matches']['rows'][0]['match_kind'] == 'fuzzy'
-    assert src['x_mentions']['rows'][0]['ticker'] == 'PLARA' and FX.HOSTILE in src['x_mentions']['rows'][0]['text'] and src['wallet_findings']['rows'][0]['finding_type'] == 'no_edge'
-    (fx['dir'] / 'x.db').unlink()
+    assert 'x_mentions' not in src and src['wallet_findings']['rows'][0]['finding_type'] == 'no_edge'
+    (fx['dir'] / 'wallet_network.db').unlink()
     src = json.loads(call(fx, 'GET', '/api/office/newsroom')[2])['sources']
-    assert src['x_mentions']['state'] == 'unknown' and src['x_mentions']['reason'] == 'unreadable' and src['x_mentions']['rows'] == []
+    assert src['wallet_findings']['state'] == 'unknown' and src['wallet_findings']['reason'] == 'unreadable' and src['wallet_findings']['rows'] == []
 
 
 def test_token_names_use_local_data_first_then_one_cached_lookup_and_clean_what_providers_say(tmp_path):

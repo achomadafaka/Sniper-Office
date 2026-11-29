@@ -7,7 +7,7 @@ import sys
 import time
 
 from sniper_office.markets import common as MC
-from sniper_office.services import narrative as NA, wallet_analyzer as WA, xcap as XC
+from sniper_office.services import narrative as NA, wallet_analyzer as WA
 
 MINT = 'EKAYmcq1Y1Kt2bWPJ5xLX3SpQ3d5jy2zYJB6VcnKS4nL'
 MINT2 = 'As3XtYSstuVdrVyb6sJZZ77Tu8JvjTBg6S6hgPv4pump'
@@ -86,11 +86,6 @@ def seed(folder, now, office_db=None, ticks=True):
     n.execute("INSERT INTO guesses VALUES('g1','c1','news',?,?,?,'t1','dog memes are trending',70,'[\"PLARA\"]','[\"Kapi Pla Ra\"]','r1','narrative')", (now - 1000, now - 990, now + 3600))
     n.execute("INSERT INTO matches VALUES('solana',?,'news','g1','fuzzy','ok','h',?,10)", (MINT2, now - 800))
     n.close()
-    x = sqlite3.connect(folder / 'x.db', isolation_level=None)
-    x.executescript(XC.SCHEMA)
-    x.execute("INSERT INTO x_posts VALUES('p1','https://x.example/p1','someone','$PLARA to the moon ' || ?,1,NULL,'[]',1,?,'host','r1')", (HOSTILE, now - 500))
-    x.execute("INSERT INTO x_mentions VALUES('p1','solana',?,'PLARA','cashtag',0,1,?,'host','r1')", (MINT, now - 500))
-    x.close()
     w = sqlite3.connect(folder / 'wallet_network.db', isolation_level=None)
     w.executescript(WA.SCHEMA)
     w.execute("INSERT INTO wallet_findings VALUES('f1','0xwallet','r1','w1','no_edge','info','h1','No edge found in the closed positions',?,NULL)", (now - 700,))
