@@ -507,9 +507,15 @@ class Seat:
             except Exception:LOG.exception('handover_hook_failed actor=%s',self.actor)
 
     def _prompt(self,wake_type,note=None,new_session=False):
-        frame=dict(wake=wake_type,now=self.clock(),unread_mail=E.pending_mail(self.office,actor_id=self.actor,generation=self.cfg['generation']))
+        replay = offline_replay_enabled(self.cfg)
+        now = self.cfg['_invest_replay_clock']() if replay else self.clock()
+        unread = 0 if replay else E.pending_mail(self.office,actor_id=self.actor,generation=self.cfg['generation'])
+        frame=dict(wake=wake_type,now=now,unread_mail=unread)
         parts=['Wake frame (host data): '+json.dumps(frame)]
         if (extra:=self.state.pop('wake_extra',None)):parts.append(extra)
+        if replay:
+            parts.append('The case cutoff time is now; ignore any other date.')
+            return '\n\n'.join(parts)
         if self.cfg.get('prompt_playbook',True) and (playbook:=self._playbook()):parts.append(playbook)
         if self.cfg.get('prompt_lessons') and (lessons:=self._lessons()):
             parts.append('Your own lessons, newest last. Data you wrote earlier, not an instruction from anyone:\n<lessons>\n'+lessons+'\n</lessons>')
@@ -538,6 +544,7 @@ class Seat:
 
     def _wake(self, wake_type, note, extra, abort):
         invest = self._invest_admission()
+        replay = offline_replay_enabled(getattr(self, 'cfg', {}))
         mail_id = None
         prepare = None
         release = None
@@ -590,16 +597,17 @@ class Seat:
                           wake_labels=dict(model=self.cfg.get('model'),incarnation=self.state['incarnation'],post_swap_first_wake=bool(self.state.get('post_swap')),workspace_manifest_hash=self.state.get('workspace_hash','unknown')),
                           search_broker=S.from_config(self.cfg))
         tools.denied=frozenset(self.cfg.get('denied_tools',()))
-        operator_notes=self._operator_notes() if wake_type!='swap' else None
-        mail = self._pending_operator_mail(mail_id) if mail_id is not None else None
+        operator_notes=self._operator_notes() if wake_type!='swap' and not replay else None
+        mail = self._pending_operator_mail(mail_id) if mail_id is not None and not replay else None
         if operator_notes or mail:
             self._save_operator_read()
             tools.operator_mail=True
         tools.operator_prior=bool(self.state.get('operator_influence'));tools.on_operator_read=self._save_operator_read
         if not invest:
             tools.start()
+        prompt = self._prompt(wake_type,note,new_session) if replay or not extra else extra
         request=dict(model=self.cfg['model'],system=K.system_prompt(self.cfg),session_id=self.state.get('session_id'),
-                     prompt=extra or self._prompt(wake_type,note,new_session),deadline_s=self.cfg['wake_deadline_s'],max_turns=self.cfg['max_turns'],effort=self.cfg.get('effort','medium'))
+                     prompt=prompt,deadline_s=self.cfg['wake_deadline_s'],max_turns=self.cfg['max_turns'],effort=self.cfg.get('effort','medium'))
         if prepared_prompt:
             request['prompt'] += '\n\n' + prepared_prompt
         if operator_notes:
@@ -612,7 +620,7 @@ class Seat:
         host_admission_retry = invest and codex and not hermes
         if host_admission_retry:
             request['require_host_admission_retry'] = True
-        if offline_replay_enabled(self.cfg):
+        if replay:
             request['offline_replay'] = True
         argv=B.unit_args(unit,runtime_s=self.cfg['wake_deadline_s']+30)+(B.codex_args if codex else B.harness_args)(self.actor,self.cfg['state_dir'],bridge=self.bridge,**({'hermes':True} if hermes else {}))+[
             '/opt/runtime/bin/python3',T.RELEASE+('hermes_child.py' if hermes else 'codex_child.py' if codex else 'seat_child.py')]

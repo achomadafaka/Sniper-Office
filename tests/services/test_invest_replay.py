@@ -1,4 +1,5 @@
 from contextlib import closing
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import socket
@@ -77,6 +78,41 @@ def test_case_has_no_model_outputs_and_uses_correct_stx_cutoff():
     bad['receipts'][0]['retrieved_at'] = doc['cutoff'] + 1
     with pytest.raises(ValueError):
         E.load_case(bad)
+
+
+@pytest.mark.parametrize('field', [
+    'observed_at', 'trade_at', 'retrieved_at', 'fetched_at', 'seen_at', 'block_time_s',
+    'blockTime', 'timestamp', 'pair_created_at_ms', 'pairCreatedAt',
+])
+def test_case_rejects_nested_actual_timestamps_after_cutoff(field):
+    doc = E.load_case(fixture())
+    stamp = doc['cutoff'] + 60
+    if field.endswith('_ms') or field == 'pairCreatedAt':
+        stamp = int(stamp * 1000)
+    doc['receipts'][0]['structured']['events'] = [{'record': {field: stamp}}]
+    with pytest.raises(ValueError, match='invest_replay_case_invalid'):
+        E.load_case(doc)
+
+
+@pytest.mark.parametrize('field', ['observed_at', 'trade_at', 'retrieved_at', 'published_at', 'block_timestamp'])
+def test_case_checks_nested_utc_iso_timestamps(field):
+    doc = E.load_case(fixture())
+    body = doc['receipts'][0]['structured']
+    body['timeline'] = {field: datetime.fromtimestamp(doc['cutoff'] - 1, timezone.utc).isoformat()}
+    assert E.load_case(doc) == doc
+    body['timeline'][field] = datetime.fromtimestamp(doc['cutoff'] + 1, timezone.utc).isoformat().replace('+00:00', 'Z')
+    with pytest.raises(ValueError, match='invest_replay_case_invalid'):
+        E.load_case(doc)
+
+
+def test_case_keeps_future_modeled_deadlines_and_large_non_time_values():
+    doc = E.load_case(fixture('real_drawdown'))
+    assert doc['held'][0]['entry_milestone']['deadline'] > doc['cutoff']
+    doc['receipts'][0]['structured']['projection'] = dict(
+        deadline=doc['cutoff']+500, watch_until=doc['cutoff']+500, review_by=doc['cutoff']+500,
+        due_at=doc['cutoff']+500, expected_at=doc['cutoff']+500,
+        market_cap_usd=doc['cutoff']*10, price_usd=doc['cutoff']*2)
+    assert E.load_case(doc) == doc
 
 
 def test_replay_tools_make_no_network_or_order_calls(tmp_path, monkeypatch):

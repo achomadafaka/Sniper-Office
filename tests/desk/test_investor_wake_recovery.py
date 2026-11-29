@@ -111,8 +111,11 @@ def test_replay_request_flag_comes_from_validated_host_config(invest_admission_s
     seat.wake('standup')
     assert 'offline_replay' not in launches[-1]
     seat.cfg.update(invest_replay_case='fixture-validated-by-host', _invest_replay_clock=lambda: NOW)
-    seat.wake('standup')
+    seat._prompt = H.Seat._prompt.__get__(seat)
+    seat.wake('standup', extra='future prompt override')
     assert launches[-1]['offline_replay'] is True
+    assert 'future prompt override' not in launches[-1]['prompt']
+    assert 'The case cutoff time is now; ignore any other date.' in launches[-1]['prompt']
 
 
 @pytest.mark.parametrize('typed', [None, False, 1, 'true'])

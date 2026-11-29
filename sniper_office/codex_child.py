@@ -1,6 +1,6 @@
 """One wake of one GPT seat, inside the harness sandbox. Holds a fake token only: the host proxy swaps it on allowed routes.
 
-The live tool boundary is the sandbox and proxies. Offline replay disables native web search and shell. Reads a JSON request on stdin, prints seat_child's event shape."""
+The live tool boundary is the sandbox and proxies. Offline replay disables native tools. Reads a JSON request on stdin, prints seat_child's event shape."""
 import base64
 import queue
 import threading
@@ -18,6 +18,8 @@ from sniper_office import seat_child,seat_forward
 CLI='/opt/codex'
 HOME='/opt/workspace/.codex'
 CA='/opt/ca.pem'
+_LIVE_FEATURES=('apps','plugins')
+_REPLAY_FEATURES=(*_LIVE_FEATURES,'shell_tool','unified_exec','view_image','browser_use','computer_use','image_generation')
 
 
 def emit(kind,**fields):
@@ -30,13 +32,17 @@ def fake_token(account_id):
     return part(dict(alg='none'))+'.'+part({'exp':int(time.time())+30*86400,'sub':'seat','email':'seat@example.invalid','https://api.openai.com/auth':{'chatgpt_account_id':account_id,'chatgpt_plan_type':'pro'}})+'.c2ln'
 
 
+def _bridge_env():
+    return {k:os.environ[k] for k in ('PYTHONHOME','LD_LIBRARY_PATH') if k in os.environ}
+
+
 def write_home(doc,HOME=HOME):
     os.makedirs(HOME,exist_ok=True)
     token=fake_token(doc['account_id'])
     # chatgptAuthTokens with an empty refresh token: the CLI never calls /oauth/token (offline matrix in the auth evidence).
     with open(os.open(HOME+'/auth.json',os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600),'w') as f:
         json.dump(dict(auth_mode='chatgptAuthTokens',OPENAI_API_KEY=None,tokens=dict(id_token=token,access_token=token,account_id=doc['account_id'],refresh_token=''),last_refresh='2026-10-30T00:00:00Z'),f)
-    env={k:os.environ[k] for k in ('PYTHONHOME','LD_LIBRARY_PATH') if k in os.environ}
+    env=_bridge_env()
     if 'model' not in doc:return   # the quota read needs only the token
     # Websocket transport bypasses HTTPS_PROXY and has no route out of the sandbox, so every websocket attempt fails and the CLI backs off (2026-11-25 seat stalls).
     # Built-in providers cannot be overridden: same endpoint under our own id, HTTP streaming only, which the host proxy carries.
@@ -45,9 +51,8 @@ def write_home(doc,HOME=HOME):
     offline_replay = doc.get('offline_replay') is True
     if offline_replay:
         lines.append('web_search="disabled"')
-    lines.extend(('[features]','apps=false','plugins=false'))
-    if offline_replay:
-        lines.append('shell_tool=false')
+    lines.append('[features]')
+    lines.extend(f'{name}=false' for name in (_REPLAY_FEATURES if offline_replay else _LIVE_FEATURES))
     lines.extend(['[analytics]','enabled=false','[mcp_servers.office]','command=%s'%json.dumps(sys.executable),'args=%s'%json.dumps(['-c',seat_child.BRIDGE]),'startup_timeout_sec=180','tool_timeout_sec=3600','[mcp_servers.office.env]']+['%s=%s'%(k,json.dumps(v)) for k,v in env.items()]+provider)
     with open(HOME+'/config.toml','w') as f:f.write('\n'.join(lines)+'\n')
 
@@ -104,14 +109,27 @@ class _ReplayConfigUnavailable(ValueError):
     pass
 
 
-def _require_replay_config(home):
+def _require_replay_config(home,doc):
+    # Check the complete config and the sole MCP bridge independently of the TOML writer.
+    model,effort,system=doc.get('model'),doc.get('effort','medium'),doc.get('system')
+    if not all(isinstance(value,str) for value in (model,effort,system)):
+        raise _ReplayConfigUnavailable
+    expected=dict(
+        model=model,model_provider='office_openai',model_reasoning_effort=effort,developer_instructions=system,
+        web_search='disabled',features=dict.fromkeys(_REPLAY_FEATURES,False),analytics=dict(enabled=False),
+        mcp_servers=dict(office=dict(command=sys.executable,args=['-c',seat_child.BRIDGE],startup_timeout_sec=180,
+                                    tool_timeout_sec=3600,env=_bridge_env())),
+        model_providers=dict(office_openai=dict(name='OpenAI',base_url='https://chatgpt.com/backend-api/codex',
+                                               wire_api='responses',requires_openai_auth=True,supports_websockets=False)),
+    )
     try:
         with open(os.path.join(home,'config.toml'),'rb') as handle:
             config=tomllib.load(handle)
+        # JSON comparison distinguishes boolean settings from TOML integers.
+        matches=json.dumps(config,sort_keys=True,allow_nan=False)==json.dumps(expected,sort_keys=True,allow_nan=False)
     except (OSError,TypeError,ValueError) as exc:
         raise _ReplayConfigUnavailable from exc
-    features=config.get('features')
-    if config.get('web_search')!='disabled' or not isinstance(features,dict) or features.get('shell_tool') is not False:
+    if not matches:
         raise _ReplayConfigUnavailable
 
 
@@ -133,7 +151,7 @@ def _run(doc):
             write_home(doc)
         except (OSError,KeyError,TypeError,ValueError) as exc:
             raise _ReplayConfigUnavailable from exc
-        _require_replay_config(HOME)
+        _require_replay_config(HOME,doc)
         version_kwargs['env']=dict(os.environ,CODEX_HOME=HOME)
     else:
         write_home(doc)
@@ -166,7 +184,7 @@ def attempt(doc,env,session_id):
     head=[CLI,'exec','--json','--skip-git-repo-check','--dangerously-bypass-approvals-and-sandbox']
     argv=head+(['resume',session_id,'-'] if session_id else ['-'])
     if doc.get('offline_replay') is True:
-        _require_replay_config(env.get('CODEX_HOME'))
+        _require_replay_config(env.get('CODEX_HOME'),doc)
     with open('/opt/workspace/tmp/codex-wake.log','w') as log:
         child=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,text=True,env=env,cwd='/opt/workspace')
         child.stdin.write(doc['prompt']);child.stdin.close()

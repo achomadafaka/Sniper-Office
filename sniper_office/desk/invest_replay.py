@@ -1,6 +1,7 @@
 """Frozen Investor evidence and simulated paper decisions in an isolated evaluation run."""
 
 from contextlib import closing
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -28,6 +29,15 @@ _BASELINE_ACTOR = 'host_replay_baseline'
 _FIELDS = {'cutoff', 'identity', 'receipts', 'j7_signals', 'fomo_theses', 'held', 'tickets'}
 _DENIED_CASE = {'expect','verdicts','orders','theses','remember','thoughts','actions','watchlist','stalk_updates',
                 'completed_at','screen','answer_key','expected_action'}
+# These are occurrence times in provider and archive records. Deadlines and horizons are predictions.
+_EVIDENCE_TIME = frozenset((
+    'at', 'as_of', 'timestamp', 'ts', 'blockTime', 'block_time', 'block_time_s', 'block_timestamp', 'event_time',
+    'observed_at', 'retrieved_at', 'fetched_at', 'seen_at', 'received_at', 'recv_at', 'trade_at', 'j7_at',
+    'posted_at', 'published_at', 'created_at', 'updated_at', 'filled_at', 'opened_at', 'closed_at',
+    'price_at', 'measured_at', 'recorded_at', 'source_at', 'known_at', 'started_at', 'ended_at',
+    'first_at', 'last_at', 'holder_count_at',
+))
+_EVIDENCE_TIME_MS = frozenset(('timestamp_ms', 'time_ms', 'block_time_ms', 'pair_created_at_ms', 'pairCreatedAt'))
 _OFFICE_TOOLS = frozenset(TOOLS) - {'browse', 'web_search'}
 _FILES = dict(office_db='office.db', ledger_db='ledger.db', omo_pipeline_db='omo_pipeline.db',
               workspace='workspace', state_dir='state', host_state='seat_state.json',
@@ -88,6 +98,28 @@ def _denied_content(node):
                                           for key, value in node.items())
 
 
+def _visible_by(node, cutoff):
+    if isinstance(node, list):
+        return all(_visible_by(item, cutoff) for item in node)
+    if not isinstance(node, dict):
+        return True
+    for key, value in node.items():
+        if key not in _EVIDENCE_TIME and key not in _EVIDENCE_TIME_MS:
+            if not _visible_by(value, cutoff):
+                return False
+        elif value is not None:
+            if isinstance(value, str):
+                timestamp = datetime.fromisoformat(value)
+                if timestamp.utcoffset() is None:
+                    return False
+                value = timestamp.timestamp()
+            elif key in _EVIDENCE_TIME_MS and _number(value):
+                value /= 1000
+            if not _time(value) or value > cutoff:
+                return False
+    return True
+
+
 def _pair(row):
     return isinstance(row, dict) and CH.valid_chain(row.get('network')) and all(
         CH.valid_address(row.get(key)) for key in ('mint','pool'))
@@ -115,6 +147,8 @@ def load_case(case):
                 or not _time(doc['cutoff']) or not _pair(doc['identity'])):
             raise ValueError
         cutoff = doc['cutoff']
+        if not _visible_by(doc, cutoff):
+            raise ValueError
         for field in ('receipts','held','tickets','j7_signals'):
             if not isinstance(doc[field], list) or len(doc[field]) > 250 or any(not isinstance(r, dict) for r in doc[field]):
                 raise ValueError

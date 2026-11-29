@@ -10,7 +10,8 @@ import pytest
 from sniper_office import codex_child as child
 
 
-SAFE = 'web_search="disabled"\n[features]\nshell_tool=false\n'
+DISABLED_FEATURES = {'apps', 'plugins', 'shell_tool', 'unified_exec', 'view_image',
+                     'browser_use', 'computer_use', 'image_generation'}
 
 
 def request(**fields):
@@ -27,7 +28,8 @@ def test_offline_settings_live_at_the_expected_toml_paths(tmp_path):
     with (tmp_path / 'config.toml').open('rb') as handle:
         config = tomllib.load(handle)
     assert config['web_search'] == 'disabled'
-    assert config['features']['shell_tool'] is False
+    assert set(config['features']) == DISABLED_FEATURES
+    assert all(value is False for value in config['features'].values())
 
 
 @pytest.mark.parametrize('role', ['investor', 'head', 'perps_trader', 'researcher'])
@@ -93,7 +95,7 @@ def test_missing_or_wrong_config_refuses_before_executing_cli(config, tmp_path, 
 
 
 def test_failed_write_refuses_even_if_a_safe_file_already_exists(tmp_path, monkeypatch, capsys):
-    (tmp_path / 'config.toml').write_text(SAFE)
+    child.write_home(request(offline_replay=True), HOME=str(tmp_path))
     monkeypatch.setattr(child, 'HOME', str(tmp_path))
 
     def fail(_):
@@ -142,7 +144,41 @@ def test_rechecks_generated_config_after_version_before_exec(tmp_path, monkeypat
     assert_refused(child.run(request(offline_replay=True)), capsys)
 
 
-def test_verified_replay_executes_with_that_home_and_rechecks_before_retry(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize('change', [
+    lambda text: text.replace('web_search="disabled"', 'web_search="disabled"\nprofile="unsafe"'),
+    lambda text: text.replace('model_provider="office_openai"\n', ''),
+    lambda text: text.replace('enabled=false', 'enabled=false\nextra=true'),
+    lambda text: text.replace('tool_timeout_sec=3600\n', ''),
+    lambda text: text.replace(f'command={json.dumps(child.sys.executable)}', 'command="/fixture/unexpected"'),
+    lambda text: text + '\n[mcp_servers.extra]\ncommand="/fixture/unexpected"\n',
+    lambda text: text.replace('base_url="https://chatgpt.com/backend-api/codex"', 'base_url="https://example.invalid"'),
+    lambda text: text.replace('[mcp_servers.office.env]', '[mcp_servers.office.env]\nEXTRA="unexpected"'),
+    lambda text: text.replace('plugins=false\n', ''),
+    lambda text: text.replace('plugins=false', 'plugins=0'),
+    lambda text: text.replace('apps=false', 'apps=true'),
+    lambda text: text.replace('plugins=false', 'plugins=false\nunexpected_feature=false'),
+    *[pytest.param(lambda text, name=name: text.replace(f'{name}=false\n', ''), id=f'missing-{name}')
+      for name in sorted(DISABLED_FEATURES - {'apps', 'plugins'})],
+    *[pytest.param(lambda text, name=name: text.replace(f'{name}=false', f'{name}=true'), id=f'enabled-{name}')
+      for name in sorted(DISABLED_FEATURES - {'apps', 'plugins'})],
+])
+def test_unexpected_missing_or_enabled_config_setting_blocks_cli(change, tmp_path, monkeypatch, capsys):
+    original = child.write_home
+    config = tmp_path / 'config.toml'
+    monkeypatch.setattr(child, 'HOME', str(tmp_path))
+
+    def write(doc):
+        original(doc, HOME=str(tmp_path))
+        config.write_text(change(config.read_text()))
+
+    monkeypatch.setattr(child, 'write_home', write)
+    monkeypatch.setattr(child.subprocess, 'run', forbid_cli)
+    monkeypatch.setattr(child.subprocess, 'Popen', forbid_cli)
+    assert_refused(child.run(request(offline_replay=True)), capsys)
+
+
+@pytest.mark.parametrize('missing', [True, False])
+def test_verified_replay_executes_with_that_home_and_rechecks_before_retry(missing, tmp_path, monkeypatch, capsys):
     children = []
 
     def version(*args, env, **kwargs):
@@ -154,11 +190,16 @@ def test_verified_replay_executes_with_that_home_and_rechecks_before_retry(tmp_p
         config = tomllib.loads(file.read_text())
         assert file == tmp_path / 'config.toml'
         assert config['web_search'] == 'disabled' and config['features']['shell_tool'] is False
+        assert config['features']['unified_exec'] is False
         children.append(argv)
         return SimpleNamespace(stdin=io.StringIO(), stdout=iter(()), wait=lambda:1)
 
     def locked():
-        (tmp_path / 'config.toml').unlink()
+        path = tmp_path / 'config.toml'
+        if missing:
+            path.unlink()
+        else:
+            path.write_text(path.read_text().replace('browser_use=false', 'browser_use=true'))
         return True
 
     child_stubs(tmp_path, monkeypatch, version, popen)
@@ -168,7 +209,7 @@ def test_verified_replay_executes_with_that_home_and_rechecks_before_retry(tmp_p
 
 
 def test_auth_only_request_cannot_reuse_an_existing_replay_config(tmp_path, monkeypatch, capsys):
-    (tmp_path / 'config.toml').write_text(SAFE)
+    child.write_home(request(offline_replay=True), HOME=str(tmp_path))
     monkeypatch.setattr(child, 'HOME', str(tmp_path))
     monkeypatch.setattr(child, 'write_home', lambda doc: None)
     monkeypatch.setattr(child.subprocess, 'run', forbid_cli)

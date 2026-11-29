@@ -1,4 +1,8 @@
+import json
+import os
 from pathlib import Path
+import socket
+import sqlite3
 
 import pytest
 
@@ -9,6 +13,7 @@ from sniper_office.desk import invest_replay as R
 
 @pytest.fixture
 def proxy_start(tmp_path, monkeypatch):
+    real_class = M.P.Proxy
     monkeypatch.setattr(M.P, 'load_denylist', lambda _: ({'private.example'}, 'fixture'))
     monkeypatch.setattr(M.P, 'load_read_only_hosts', lambda _: frozenset({'issuer.example'}))
     monkeypatch.setattr(M.P.S, 'from_config', lambda _: None)
@@ -33,11 +38,16 @@ def proxy_start(tmp_path, monkeypatch):
     monkeypatch.setattr(M.P, 'Proxy', Proxy)
     monkeypatch.setattr(M.MP, 'ModelProxy', Proxy)
 
-    def start(cfg, host):
+    def start(cfg, host, *, real_tool=False):
         seat = tmp_path / 'seat'
         seat.mkdir(exist_ok=True)
         cfg.update(denylist='fixture-list', codex_auth='unopened-auth-path',
                    account_alias='codex-main', family='codex')
+        if real_tool:
+            monkeypatch.setattr(M.P, 'Proxy', real_class)
+            monkeypatch.setattr(real_class, 'start', lambda self: None)
+            monkeypatch.setattr(M.B, 'office_uid', os.getuid)
+            return M.start_proxies(cfg, seat, host)[0]
         M.start_proxies(cfg, seat, host)
         return dict(events)
 
@@ -74,3 +84,44 @@ def test_unverified_eval_never_opens_a_proxy(tmp_path, proxy_start):
     with pytest.raises(ValueError, match='replay_config_unavailable'):
         proxy_start(cfg, plugins.Host(cfg))
     assert not (tmp_path/'ca'/'ca.pem').exists()
+
+
+def test_real_eval_proxy_refuses_connect_before_resolution(tmp_path, proxy_start, monkeypatch):
+    case = Path(__file__).parents[1] / 'services/fixtures/invest_replay/unproven_new.json'
+    cfg = R.prepare_run(case, 'deny-all', tmp_path / 'runs')
+    host = plugins.load(cfg)
+    tool = proxy_start(cfg, host, real_tool=True)
+    events = []
+    monkeypatch.setattr(tool, '_record', lambda host, outcome, *args: events.append((host, outcome)))
+    monkeypatch.setattr(M.P.netguard, 'resolve', lambda *args: pytest.fail('eval CONNECT reached DNS'))
+    for hostname in ('public.example', 'private.example', 'issuer.example'):
+        client, server = socket.socketpair()
+        with client, server:
+            client.settimeout(1.)
+            client.sendall(f'CONNECT {hostname}:443 HTTP/1.1\r\nHost: {hostname}:443\r\n\r\n'.encode())
+            assert tool.slots.acquire(blocking=False)
+            tool._handle(server)
+            assert b'X-Office-Refusal: denied_not_allowed' in client.recv(1024)
+    assert events == [(hostname, 'denied_not_allowed') for hostname in ('public.example', 'private.example', 'issuer.example')]
+
+
+def test_eval_wake_prompt_uses_replay_as_of_time_not_host_clock(tmp_path, monkeypatch):
+    from sniper_office import seat_host as H
+
+    case = R.load_case(Path(__file__).parents[1] / 'services/fixtures/invest_replay/stx_633.json')
+    cfg = R.prepare_run(case, 'prompt', tmp_path / 'runs')
+    elapsed = [42000.]
+    monkeypatch.setattr(R.time, 'monotonic', lambda: elapsed[0])
+    plugins.load(cfg)
+    seat = H.Seat.__new__(H.Seat)
+    seat.cfg, seat.actor = cfg, cfg['actor']
+    seat.state, seat.clock = {}, lambda: case['cutoff'] + 86400 * 3
+    monkeypatch.setattr(H.E, 'pending_mail', lambda *args, **kwargs: 0)
+    with sqlite3.connect(cfg['office_db']) as seat.office:
+        seat.cfg['prompt_playbook'] = False
+        for step in (0., 1., 19.):
+            elapsed[0] = 42000. + step
+            prompt = seat._prompt('invest_queue')
+            frame = json.loads(prompt.splitlines()[0].removeprefix('Wake frame (host data): '))
+            assert frame['now'] == case['cutoff'] + step
+            assert 'The case cutoff time is now; ignore any other date.' in prompt

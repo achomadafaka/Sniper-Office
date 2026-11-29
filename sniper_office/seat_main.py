@@ -84,7 +84,7 @@ class DenyRefresher:
 
 
 def start_proxies(cfg,seat,host,*,model_tunnel_idle_s=P.IDLE_S):
-    tool_options = {'allow': frozenset()} if H.offline_replay_enabled(cfg) else {}
+    replay = H.offline_replay_enabled(cfg)
     deny,version=P.load_denylist(cfg['denylist'])
     if host.deny_host_sources:
         # Fails closed if a plug-in's hosts cannot be read. Only the count is logged: hostnames can carry keys.
@@ -95,7 +95,10 @@ def start_proxies(cfg,seat,host,*,model_tunnel_idle_s=P.IDLE_S):
     ca=P.load_or_create_ca(cfg['ca_dir'],cfg['actor'])
     (seat/'ca.pem').write_bytes(Path(cfg['ca_dir'],'ca.pem').read_bytes())
     uid=B.office_uid();log=Path(cfg['proxy_log_dir']);log.mkdir(parents=True,exist_ok=True)
-    tool=P.Proxy(str(seat/'tool-proxy.sock'),peer_uid=uid,deny=deny,ca=ca,log=str(log/'tool-%Y%m%d.jsonl'),search_broker=P.S.from_config(cfg),read_only_hosts=P.load_read_only_hosts(cfg['denylist']),**tool_options);tool.start()
+    # An empty tunnel allowlist rejects CONNECT before DNS or TLS. Do not construct a TLS terminator for it.
+    tool_options = dict(deny=frozenset(), allow=frozenset()) if replay else dict(
+        deny=deny, ca=ca, search_broker=P.S.from_config(cfg), read_only_hosts=P.load_read_only_hosts(cfg['denylist']))
+    tool=P.Proxy(str(seat/'tool-proxy.sock'),peer_uid=uid,log=str(log/'tool-%Y%m%d.jsonl'),**tool_options);tool.start()
     if cfg.get('family')=='codex':model=MP.ModelProxy(str(seat/'model-proxy.sock'),peer_uid=uid,deny=deny,ca=ca,actor=cfg['actor'],account_alias=cfg['account_alias'],quota_db=cfg['quota_db'],auth_file=cfg['codex_auth'],log=str(log/'model-%Y%m%d.jsonl'))
     else:model=P.Proxy(str(seat/'model-proxy.sock'),peer_uid=uid,deny=deny,allow=frozenset(cfg.get('model_hosts',MODEL_HOSTS)),log=str(log/'model-%Y%m%d.jsonl'),tunnel_idle_s=model_tunnel_idle_s)
     model.start()
