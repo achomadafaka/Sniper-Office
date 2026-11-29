@@ -406,14 +406,14 @@ def _thesis_write(tools, conn, now, network, mint, expected_seq, revision):
 
 
 def bounded_thesis_write(tools, write):
-    """Count rejected writes once at the tool boundary in both live and replay wakes."""
+    """Count shape refusals at the tool boundary in both live and replay wakes."""
     attempts = tools.plugin_state.setdefault('thesis_attempts', dict(lock=Lock(), refused=0, final=None))
     with attempts['lock']:
         if attempts['final'] is not None:
             return attempts['final']
         response = write()
         body = _paper_result(response)
-        if body['state'] == 'appended':
+        if not T.is_shape_refusal(body):
             return response
         attempts['refused'] += 1
         if attempts['refused'] < _THESIS_REFUSAL_LIMIT:

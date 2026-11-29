@@ -114,8 +114,11 @@ def test_usage_limit_ends_wake_and_parks_investor_and_eval_until_one_hour(invest
     assert len(launches) == 1
 
 
-def test_terminal_revision_reply_stops_the_running_unit_without_parking_next_wake(invest_admission_seat, monkeypatch):
+def test_terminal_revision_reply_releases_only_its_unfinished_claims(invest_admission_seat, tmp_path, monkeypatch):
     s, _, launches = invest_admission_seat
+    journal_path = tmp_path / 'invest.sqlite'
+    s.cfg.update(omo_pipeline_db=str(journal_path), invest_lease_s=120)
+    s.plugins.add_wake_source(invest_wake.wake_source)
     launch = H.run_child
     build = H.T.SeatTools
     created, events = [], []
@@ -132,6 +135,12 @@ def test_terminal_revision_reply_stops_the_running_unit_without_parking_next_wak
         stopped.set()
 
     def child(*args, **kwargs):
+        claimed = queue.claimed(journal, owner='investor:1', now=NOW)
+        assert {row['id'] for row in claimed} == {previous['id'], finished['id'], unfinished['id']}
+        done = next(row for row in claimed if row['id'] == finished['id'])
+        checked = queue.complete(journal, done['id'], done['lease'], now=NOW,
+                                 check=dict(checked=['market receipt'], conclusion='no_material_change'))
+        assert checked['state'] == 'completed'
         created[-1].wake_end_reason = 'revision_attempts_exhausted'
         created[-1].on_wake_end()
         assert stopped.wait(1), 'host did not stop the current unit'
@@ -140,11 +149,25 @@ def test_terminal_revision_reply_stops_the_running_unit_without_parking_next_wak
     monkeypatch.setattr(H.T, 'SeatTools', create)
     monkeypatch.setattr(H.subprocess, 'run', stop_unit)
     monkeypatch.setattr(H, 'run_child', child)
-    assert s.wake('standup')['outcome'] == 'failed'
+    with closing(sqlite3.connect(journal_path, isolation_level=None)) as journal:
+        def enqueue(address):
+            return queue.enqueue(journal, source_key=address, kind='held_review', priority=0, tier='health_check',
+                                 network='bsc', mint='0x'+address*20, now=NOW)
+
+        previous = enqueue('ab')
+        earlier, = queue.claim(journal, owner='investor:1', now=NOW, limit=1, lease_s=120)
+        finished, unfinished = enqueue('bc'), enqueue('cd')
+        journal.execute('UPDATE invest_queue SET attempts=1 WHERE id=?', (unfinished['id'],))
+        assert s.tick() == 'wake:invest_queue:off'
+        assert journal.execute('SELECT state, attempts FROM invest_queue ORDER BY id').fetchall() == [
+            ('processing', 0), ('completed', 0), ('pending', 1)]
+        assert queue.claimed(journal, owner='investor:1', now=NOW)[0]['lease'] == earlier['lease']
+        next_claim, = queue.claim(journal, owner='investor:1', now=NOW, limit=1, lease_s=120, urgent=True)
+        assert next_claim['id'] == unfinished['id'] and next_claim['attempts'] == 1
     assert len(launches) == 1
     assert s.parked is None
     end = next(data for kind, name, data in events if kind == 'lifecycle' and name == 'wake_end')
-    assert end['refs']['reason'] == 'revision_attempts_exhausted'
+    assert end['refs']['reason'] == 'revision_attempts_exhausted' and end['refs']['outcome'] == 'failed'
 
 
 def test_live_seat_main_parks_next_launch_on_memory_only_proxy_stop(tmp_path, monkeypatch, caplog):

@@ -52,6 +52,12 @@ _READY_TEXT = ('edge', 'why_buy_anyway', 'why_now', 'alternative', 'risk_accepta
 _CAPTURE_STATES = ('proven', 'none', 'unknown')
 _VALUATION_FIELDS = ('mcap_usd', 'fdv_usd', 'circulating_supply', 'price_usd')
 _CASES = ('bear', 'base', 'bull')
+_SHAPE_REFUSALS = frozenset((
+    'revision_invalid', 'assessment_incomplete', 'modules_incomplete', 'module_invalid', 'readiness_incomplete',
+    'invalidators_required', 'open_questions_required', 'conflicts_required', 'conviction_explain_required',
+    'chart_nudge_invalid', 'class_needs_evidence', 'exit_missing_expected_impact', 'exit_reason_not_conviction_loss',
+    'investment_needs_value_driver', 'value_capture_needs_value_driver',
+))
 _DDL = (
     '''CREATE TABLE IF NOT EXISTS invest_theses(
         network TEXT NOT NULL, mint TEXT NOT NULL, seq INTEGER NOT NULL, at REAL NOT NULL,
@@ -412,7 +418,13 @@ def _receipt_ids(row, reason):
     return list(dict.fromkeys(references))
 
 
-def _assessment(revision, *, full):
+def _research_receipts(row, *, reason, field, evidence, identity):
+    refs = _receipt_ids(row, reason)
+    _require(all(R.about(evidence[key], identity) != 'other' for key in refs), 'research_receipt_other_subject:' + field)
+    return refs
+
+
+def _assessment(revision, evidence, identity, *, full):
     entries = revision.get('assessment', None if full else {})
     _require(isinstance(entries, dict) and entries.keys() <= set(DIMENSIONS)
              and (not full or len(entries) == len(DIMENSIONS)), 'assessment_incomplete')
@@ -425,7 +437,7 @@ def _assessment(revision, *, full):
         _require(isinstance(item, dict), reason)
         score = item.get('score')
         _require(score == 'unknown' or type(score) is int and 0 <= score <= 100, reason)
-        refs = _receipt_ids(item, reason)
+        refs = _research_receipts(item, reason=reason, field=f'assessment.{dim}.receipts', evidence=evidence, identity=identity)
         _require(score == 'unknown' or refs, 'dimension_unsupported:' + dim)
         result[dim] = dict(score=score, receipts=refs)
         if dim == 'token_value_capture':
@@ -435,7 +447,7 @@ def _assessment(revision, *, full):
     return result
 
 
-def _modules(revision, evidence, *, full, require_search, previous_at):
+def _modules(revision, evidence, identity, *, full, require_search, previous_at):
     entries = revision.get('modules', None if full else {})
     _require(isinstance(entries, dict) and entries.keys() <= set(MODULES)
              and (not full or len(entries) == len(MODULES)), 'modules_incomplete')
@@ -447,7 +459,7 @@ def _modules(revision, evidence, *, full, require_search, previous_at):
         reason = 'module_invalid:' + name
         _require(isinstance(item, dict) and item.get('status') in MODULE_STATES, reason)
         status, note = item['status'], item.get('reason')
-        refs = _receipt_ids(item, reason)
+        refs = _research_receipts(item, reason=reason, field=f'modules.{name}.receipts', evidence=evidence, identity=identity)
         _require((status == 'completed' and refs) or (status != 'completed' and _text(note)), reason)
         _require(note is None or _text(note), reason)
         result[name] = dict(status=status, reason=note, receipts=refs)
@@ -638,7 +650,7 @@ def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
     _require(demand in _demand_options(revision) or strategy == 'investment' and demand in DEMAND,
              'revision_invalid:demand_driver')
     _require(strategy != 'investment' or demand in _VALUE_DRIVERS, 'investment_needs_value_driver')
-    doc['assessment'] = _assessment(revision, full=full)
+    doc['assessment'] = _assessment(revision, evidence, doc['identity'], full=full)
     capture = doc['assessment']['token_value_capture']['state']
     _require(capture != 'proven' or demand in _VALUE_DRIVERS, 'value_capture_needs_value_driver')
     score = doc['conviction']
@@ -656,8 +668,8 @@ def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
     proven = any(row['label'] in ('verified_fact', 'directly_tested') for row in doc['claims'])
     _require((score != 'unknown' and proven) or doc['open_questions'], 'open_questions_required')
     doc.update(chart_nudge=nudge, demand_driver=demand, review_tier=tier)
-    doc['modules'] = _modules(revision, evidence, full=full, require_search=tier == 'full_reassessment' or action == 'buy',
-                              previous_at=previous_at)
+    doc['modules'] = _modules(revision, evidence, doc['identity'], full=full,
+                              require_search=tier == 'full_reassessment' or action == 'buy', previous_at=previous_at)
     prior_valuation = prior.get('valuation', {})
     if full or 'valuation' in revision:
         doc['valuation'] = _valuation(revision, prior_valuation, evidence=evidence, identity=doc['identity'], now=now)
@@ -926,6 +938,8 @@ def _reason_repairs(reason, revision, positions):
         return [_repair(f'modules.{subject}', 'Use a status from the enum. Completed needs receipts. Other statuses need a reason.', MODULE_STATES)]
     if code == 'dimension_unsupported':
         return [_repair(f'assessment.{subject}.receipts', 'Supply host receipt IDs for the score or use score unknown.')]
+    if code == 'research_receipt_other_subject':
+        return [_repair(subject, 'Remove receipts for other coins. Use a comparative claim with compared_to for that evidence.')]
     if code.startswith('receipt_') and code != 'receipt_other_subject':
         return [_repair('receipts', f'Replace {subject[:120]!r} with an existing host receipt retrieved by this wake or earlier.')]
     if code in ('claim_dropped', 'claim_repurposed', 'milestone_dropped', 'milestone_original_changed'):
@@ -957,6 +971,12 @@ def revision_refusal(reason, revision=None, *, positions=()):
                        (f" Allowed: {', '.join(item['allowed'])}." if item.get('allowed') else '')
                        for item in errors)
     return dict(state='refused', reason=reason, message=message, errors=errors)
+
+
+def is_shape_refusal(reply):
+    reason = reply.get('reason')
+    return (reply.get('state') == 'refused' and isinstance(reason, str)
+            and reason.split(':', 1)[0] in _SHAPE_REFUSALS)
 
 
 def ensure_schema(conn):

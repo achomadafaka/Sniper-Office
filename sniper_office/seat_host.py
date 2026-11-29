@@ -595,6 +595,7 @@ class Seat:
         mail_id = None
         prepare = None
         prepared_prompt = None
+        release = None
         if invest:
             if wake_type == 'swap':
                 raise ValueError('swap_disabled:invest_admission')
@@ -722,6 +723,9 @@ class Seat:
             # run_child ends only the local client; the unit it started is separately managed and holds the credential.
             if launched and not T.stop_unit(unit,B.office_uid()):self.state['harness_unit']=unit
             if not tools.stop():self.state['cleanup_unknown']=True;self.undrained=tools
+            # The RPC end signal stops this wake. Release its original leases after tool cleanup.
+            if launched and release is not None and getattr(tools, 'wake_end_reason', None) == 'revision_attempts_exhausted':
+                self._release_prepared(release)
             if self.state.get('harness_unit'):self.state['cleanup_unknown']=True
             self._save()
         thoughts,result=parse_child(lines)

@@ -292,11 +292,28 @@ def test_refused_thesis_writes_end_the_wake_after_twelve_even_when_identical(tmp
     assert last['reason'] == tools.wake_end_reason == 'revision_attempts_exhausted'
     assert last['last_reason'] == 'revision_invalid:demand_driver'
     assert last['errors'][0]['field'] == 'demand_driver' and 'utility' in last['errors'][0]['allowed']
+    blocked = tools.call('web_search', {'query': 'STX'})
+    assert blocked['isError'] and blocked['content'][0]['text'] == 'revision_attempts_exhausted'
     assert tools.call('invest_thesis_write', args)['isError']
     with connect(cfg) as journal:
         assert journal.execute('SELECT count(*) FROM invest_replay_requests').fetchone()[0] == 12
         assert T.latest(journal, ident['network'], ident['mint']) is None
     assert not SeatTools(**params).call('invest_thesis_write', args)['isError']
+
+
+def test_only_shape_refusals_spend_the_thesis_retry_budget():
+    tools = SimpleNamespace(plugin_state={}, wake_end_reason=None)
+    retryable = [paper.unknown('invest_store_unavailable'), paper.unknown('clock_unavailable'),
+                 paper.out(T.revision_refusal('stale_seq'), True)]
+    for _ in range(12):
+        for reply in retryable:
+            assert investor.bounded_thesis_write(tools, lambda: reply) == reply
+    shape = paper.out(T.revision_refusal('assessment_incomplete'), True)
+    for _ in range(11):
+        assert investor.bounded_thesis_write(tools, lambda: shape) == shape
+    assert tools.wake_end_reason is None
+    exhausted = investor.bounded_thesis_write(tools, lambda: shape)
+    assert json.loads(exhausted['content'][0]['text'])['reason'] == tools.wake_end_reason == 'revision_attempts_exhausted'
 
 
 def test_thesis_tool_and_prompt_expose_the_same_writable_watch(tmp_path):

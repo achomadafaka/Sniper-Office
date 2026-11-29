@@ -553,7 +553,7 @@ def renew(conn, item_id, lease, *, now, lease_s):
 
 
 def release(conn, item_id, lease, *, now):
-    """Return unstarted work to pending without consuming an attempt or changing its evidence."""
+    """Return an unfinished live lease to pending without consuming an attempt or changing its evidence."""
     authority = _authority(item_id, lease, _clock(now))
     if authority is None or not _installed(conn):
         return dict(state='lease_lost')

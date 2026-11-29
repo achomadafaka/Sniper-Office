@@ -457,6 +457,48 @@ def test_assessment_needs_every_dimension_with_receipts(db):
     assert append(db, doc, 1)['state'] == 'appended'
 
 
+@pytest.mark.parametrize('strategy', ['trade', 'investment'])
+def test_position_strategy_conversion_requires_full_assessment_even_on_watch(db, strategy):
+    claim_receipt = make_receipt(db, scope=dict(network='bsc', mint=MINT))
+    supported = claim(label='verified_fact', status='intact', citations=[cite(claim_receipt)])
+    doc = thesis(supported, strategy=strategy, demand_driver='utility', strategy_reason='The holding horizon changed.',
+                 readiness=readiness('ready_invest' if strategy == 'investment' else 'ready_trade'))
+    dimension = doc['assessment'].pop('technology')
+    held = [position('C1', strategy='trade' if strategy == 'investment' else 'investment')]
+    assert append(db, doc, positions=held)['reason'] == 'assessment_incomplete'
+    doc['assessment']['technology'] = dimension
+    assert append(db, doc, positions=held)['state'] == 'appended'
+
+
+@pytest.mark.parametrize('action', ['hold', 'exit'])
+def test_investment_hold_and_exit_require_full_assessment(db, action):
+    _, [changed] = exit_evidence(db)
+    held = [position('C1', strategy='investment')]
+    overrides = dict(strategy='investment', demand_driver='revenue')
+    doc = exit_revision(changed, **overrides) if action == 'exit' else thesis(changed, action=action, **overrides)
+    dimension = doc['assessment'].pop('technology')
+    assert append(db, doc, 1, now=NOW+2, positions=held)['reason'] == 'assessment_incomplete'
+    doc['assessment']['technology'] = dimension
+    assert append(db, doc, 1, now=NOW+2, positions=held)['state'] == 'appended'
+
+
+@pytest.mark.parametrize('parts', [('assessment', 'technology'), ('modules', 'technical'), ('modules', 'contradicting_search')])
+def test_assessment_and_modules_reject_evidence_bound_to_another_coin(db, parts):
+    section, name = parts
+    search = name == 'contradicting_search'
+    metadata = dict(kind='search', observed=None) if search else {}
+    foreign = make_receipt(db, scope=dict(network='bsc', mint=OTHER), **metadata)
+    exact = make_receipt(db, scope=dict(network='bsc', mint=MINT.lower()), **metadata)
+    doc = thesis(review_tier='full_reassessment' if search else 'health_check')
+    entry = dict(score=75) if section == 'assessment' else dict(status='completed')
+    doc[section][name] = dict(entry, receipts=[exact, foreign])
+    refused = append(db, doc)
+    assert refused['state'] == 'refused'
+    assert refused['errors'][0]['field'] == f'{section}.{name}.receipts'
+    doc[section][name]['receipts'] = [exact]
+    assert append(db, doc)['state'] == 'appended'
+
+
 def test_minimal_trade_watch_accepts_unknowns_without_a_valuation(db):
     doc = dict(identity={'name': 'Harbor Tech'}, strategy='trade', action='watch', conviction='unknown',
                **{'class': 'unknown'}, review_tier='health_check', readiness={'state': 'watch'}, demand_driver='unknown',
