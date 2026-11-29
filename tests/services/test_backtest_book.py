@@ -11,7 +11,7 @@ def test_round_trip_matches_paper_book():
     bars = [Bar("BTC", t, t + 3600, p, max(p, 102), p, 102, 1)
             for t, p in [(3600, 100), (7200, 101), (10800, 102)]]
     entry = dict(side="long", margin_usd=25, leverage=3, sl_pct=5, tp_pct=20)
-    result = run(bars, lambda at, completed: {7200: {"BTC": entry},
+    result = run(bars, lambda at, completed, positions: {7200: {"BTC": entry},
                                              10800: {"BTC": "close"}}.get(at, {}),
                  terms=lambda symbol, at: (0.0001, 20))
     with closing(C.connect(":memory:", C.LEDGER_SCHEMA)) as led, closing(
@@ -44,7 +44,7 @@ def test_intrabar_stop_wins_over_target_and_liquidation(side, leverage, high, lo
     bars = [Bar("BTC", 60, 120, 100, 100, 100, 100, 1),
             Bar("BTC", 120, 180, 100, high, low, close, 1)]
     entry = dict(side=side, margin_usd=25, leverage=leverage, sl_pct=5, tp_pct=10)
-    result = run(bars, lambda at, completed: {120: {"BTC": entry}}.get(at, {}),
+    result = run(bars, lambda at, completed, positions: {120: {"BTC": entry}}.get(at, {}),
                  terms=lambda symbol, at: (0, 20))
     [trade] = result["trades"]
     assert trade["exit_reason"] == "stop_loss"
@@ -57,9 +57,40 @@ def test_open_gap_through_stop_and_liquidation_uses_paper_liquidation_price():
             Bar("BTC", 120, 180, 100, 101, 99, 100, 1),
             Bar("BTC", 180, 240, 20, 101, 20, 100, 1)]
     entry = dict(side="long", margin_usd=25, leverage=5, sl_pct=5, tp_pct=10)
-    result = run(bars, lambda at, completed: {120: {"BTC": entry}}.get(at, {}),
+    result = run(bars, lambda at, completed, positions: {120: {"BTC": entry}}.get(at, {}),
                  terms=lambda symbol, at: (0, 20))
     [trade] = result["trades"]
     assert trade["exit_at"] == 180
     assert trade["exit_reason"] == "liquidated"
     assert trade["exit_price"] == pytest.approx(B.perp_liq_price(trade["entry_price"], "long", 5, 20))
+
+
+def test_strategy_sees_position_state_after_fills_and_same_bar_exits():
+    """The entry check sees orders filled at the previous boundary and rail exits inside the bar just completed."""
+    bars = [Bar("BTC", 3600, 7200, 100, 100, 100, 100, 1),
+            Bar("BTC", 7200, 10800, 100, 101, 99.5, 100, 1),     # entry fills at 7200 open; no rail touched
+            Bar("BTC", 10800, 14400, 100, 100, 90, 92, 1)]       # the low crosses the 5% stop inside this bar
+    seen = {}
+
+    def on_bar(at, completed, positions):
+        seen[at] = {sym: [pos["side"] for pos in rows] for sym, rows in positions.items()}
+        return {"BTC": dict(side="long", margin_usd=25, leverage=3, sl_pct=5, tp_pct=20)} if at == 7200 else {}
+
+    run(bars, on_bar, terms=lambda symbol, at: (0.0, 20))
+    assert seen[7200] == {}               # nothing ordered yet
+    assert seen[10800] == {"BTC": ["long"]}  # the 7200 order filled before this check
+    assert seen[14400] == {}               # stopped out inside the bar: flat at the check
+
+
+def test_repeated_entries_are_all_visible_and_close_exits_all():
+    bars = [Bar("BTC", t, t + 3600, 100, 100.5, 99.8, 100, 1) for t in (3600, 7200, 10800, 14400, 18000)]
+    seen = {}
+    entry = dict(side="long", margin_usd=25, leverage=3, sl_pct=5, tp_pct=20)
+
+    def on_bar(at, completed, positions):
+        seen[at] = len(positions.get("BTC", []))
+        return {7200: {"BTC": entry}, 10800: {"BTC": entry}, 14400: {"BTC": "close"}}.get(at, {})
+
+    result = run(bars, on_bar, terms=lambda symbol, at: (0.0, 20))
+    assert [seen[at] for at in (7200, 10800, 14400, 18000)] == [0, 1, 2, 0]
+    assert not result["equity_curve"][-1]["open"]

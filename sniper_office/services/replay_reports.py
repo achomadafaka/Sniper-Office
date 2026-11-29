@@ -108,8 +108,8 @@ def one(db, bars, symbols, code, params, span, pol, deadline, venue="hyperliquid
     subset = [b for b in bars if span[0] <= b.start and b.end <= span[1]]
     lookup, missing = terms(db, venue)
 
-    def on_bar(at, completed):
-        orders = worker.on_bar(at, completed)
+    def on_bar(at, completed, positions):
+        orders = worker.on_bar(at, completed, positions)
         if not orders.keys() <= symbol_set:
             raise ReplayFailed("order names a symbol outside the run")
         return orders

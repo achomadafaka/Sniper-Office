@@ -35,3 +35,15 @@ class Strategy:
     with pytest.raises(ReplayFailed, match="time limit"), Jail(code, {}, timeout=0.6) as worker:
         worker.on_bar(10, ())
     assert time.monotonic() - start < 4
+
+
+def test_worker_context_carries_position_state():
+    code = b"""
+class Strategy:
+    def __init__(self, params): pass
+    def on_bar(self, ctx):
+        return {sym: 'close' for sym, rows in ctx.positions.items() if any(p['side'] == 'short' for p in rows)}
+"""
+    with Jail(code, {}) as worker:
+        assert worker.on_bar(10, (), {"A": [{"side": "short"}], "B": [{"side": "long"}]}) == {"A": "close"}
+        assert worker.on_bar(20, ()) == {}

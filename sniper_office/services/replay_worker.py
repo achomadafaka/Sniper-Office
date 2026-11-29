@@ -1,7 +1,7 @@
 """Run a workspace strategy inside the replay-only namespace."""
 
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import errno
 import json
 import os
@@ -18,6 +18,7 @@ from sniper_office.backtest import Bar
 class Context:
     at: int
     bars: tuple[Bar, ...]
+    positions: dict = field(default_factory=dict)   # symbol -> list of open positions, oldest first (side, qty, entry_price, entry_at, notional, sl_price, tp_price); absent = flat
 
 
 def restrict():
@@ -58,7 +59,7 @@ def main():
     output.write("{}\n")
     for line in sys.stdin:
         message = json.loads(line)
-        context = Context(message["at"], tuple(Bar(**raw) for raw in message["bars"]))
+        context = Context(message["at"], tuple(Bar(**raw) for raw in message["bars"]), message.get("positions") or {})
         orders = strategy.on_bar(context)
         output.write(json.dumps(orders or {}, allow_nan=False) + "\n")
 

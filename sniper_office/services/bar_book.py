@@ -10,6 +10,7 @@ from sniper_office.markets import books as B, common as C
 BOOK = "replay"
 STRATEGY = "workspace-replay"
 REQUIRED = {"side", "margin_usd", "leverage", "sl_pct", "tp_pct"}
+POSITION_FIELDS = ("side", "qty", "entry_price", "entry_at", "notional", "sl_price", "tp_price")
 
 
 def run(bars, on_bar, *, terms, policy=None):
@@ -63,7 +64,14 @@ def run(bars, on_bar, *, terms, policy=None):
                         quote_at(at, bar.symbol, trigger, bar.close)
                         step(pos, at)
                 mark(at, bar.symbol, bar.close)
-            return on_bar(at, bars)
+            return on_bar(at, bars, open_positions())
+
+        def open_positions():
+            # What the strategy may read at its entry check: fills from the previous boundary and rail exits in the bar just completed.
+            out = {}
+            for pos in ledger.execute(positions_sql + " ORDER BY entry_at, pos_id").fetchall():
+                out.setdefault(pos["instrument"].split(":", 1)[1], []).append({key: pos[key] for key in POSITION_FIELDS})
+            return out
 
         def sample(at):
             cash = ledger.execute("SELECT cash FROM bk_books WHERE book_id=?", (BOOK,)).fetchone()[0]

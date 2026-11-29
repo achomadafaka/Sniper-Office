@@ -7,6 +7,17 @@ receives `ctx.at` and a tuple of completed bars in `ctx.bars`. Return a symbol
 mapping to `close` or an entry containing side, margin_usd, leverage, sl_pct and
 tp_pct. Market timestamps and window bounds use UTC epoch seconds.
 
+`ctx.positions` maps each symbol with open replay positions to a list of them,
+oldest first, each with `side` (long or short), `qty`, `entry_price`,
+`entry_at`, `notional`, `sl_price` and `tp_price`; a symbol that is absent is
+flat. It is read-only and reflects the
+book at the entry check: an order returned at one boundary fills at the next
+bar's open, before the following check, so no entry is still pending when the
+strategy runs; a stop, target or liquidation touched inside the bar just
+completed has already closed the position. An entry for a symbol that already
+has an open position opens another one; `close` exits all of that symbol's
+positions.
+
 Only the host reads the archive. The sandbox sees its copied strategy and a
 stream of completed bars. Replay uses an independent paper book per fold.
 Parameters are selected on training data alone. Use a new unseen period for a

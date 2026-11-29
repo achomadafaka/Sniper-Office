@@ -94,8 +94,8 @@ class Jail:
                         raise ReplayFailed("strategy exited") from exc
         raise ReplayFailed("strategy time limit")
 
-    def on_bar(self, at, bars):
-        result = self._exchange({"at": at, "bars": [asdict(bar) for bar in bars]})
+    def on_bar(self, at, bars, positions=None):
+        result = self._exchange({"at": at, "bars": [asdict(bar) for bar in bars], "positions": positions or {}})
         if not isinstance(result, dict) or len(result) > 32:
             raise ReplayFailed("expected a symbol-to-order mapping")
         return result
