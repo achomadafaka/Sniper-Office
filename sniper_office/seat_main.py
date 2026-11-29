@@ -99,7 +99,11 @@ def start_proxies(cfg,seat,host,*,model_tunnel_idle_s=P.IDLE_S):
     tool_options = dict(deny=frozenset(), allow=frozenset()) if replay else dict(
         deny=deny, ca=ca, search_broker=P.S.from_config(cfg), read_only_hosts=P.load_read_only_hosts(cfg['denylist']))
     tool=P.Proxy(str(seat/'tool-proxy.sock'),peer_uid=uid,log=str(log/'tool-%Y%m%d.jsonl'),**tool_options);tool.start()
-    if cfg.get('family')=='codex':model=MP.ModelProxy(str(seat/'model-proxy.sock'),peer_uid=uid,deny=deny,ca=ca,actor=cfg['actor'],account_alias=cfg['account_alias'],quota_db=cfg['quota_db'],auth_file=cfg['codex_auth'],log=str(log/'model-%Y%m%d.jsonl'))
+    if cfg.get('family')=='codex':
+        model_opts = {}
+        if H.invest_admission_enabled(cfg):
+            model_opts['provider_limit_db'] = H.replay_provider_quota_db(cfg) or cfg['quota_db']
+        model=MP.ModelProxy(str(seat/'model-proxy.sock'),peer_uid=uid,deny=deny,ca=ca,actor=cfg['actor'],account_alias=cfg['account_alias'],quota_db=cfg['quota_db'],auth_file=cfg['codex_auth'],log=str(log/'model-%Y%m%d.jsonl'),**model_opts)
     else:model=P.Proxy(str(seat/'model-proxy.sock'),peer_uid=uid,deny=deny,allow=frozenset(cfg.get('model_hosts',MODEL_HOSTS)),log=str(log/'model-%Y%m%d.jsonl'),tunnel_idle_s=model_tunnel_idle_s)
     model.start()
     LOG.warning('proxies_up denylist_sha=%s',version)
@@ -178,7 +182,10 @@ def main(argv=None):
     state=Path(cfg['host_state']);state.parent.mkdir(parents=True,exist_ok=True)
     refresher=DenyRefresher(host,proxies)
     if host.deny_host_sources:threading.Thread(target=refresher.run,daemon=True).start()
-    seat_host=H.Seat(cfg=cfg,office_conn=office,quota_conn=quota,clock=time.time,extra_park=refresher.park_reason,plugins=host)
+    extra_park = refresher.park_reason
+    if cfg.get('family') == 'codex' and H.invest_admission_enabled(cfg):
+        extra_park = lambda: refresher.park_reason() or proxies[1].local_provider_limit()
+    seat_host=H.Seat(cfg=cfg,office_conn=office,quota_conn=quota,clock=time.time,extra_park=extra_park,plugins=host)
     if args.force_swap:
         with H.lifecycle(cfg.get('bridge')):seat_host.force_swap()
         return

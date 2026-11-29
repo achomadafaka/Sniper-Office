@@ -62,7 +62,11 @@ def test_live_role_keeps_original_proxy_options(tmp_path, proxy_start, role):
     assert set(options['tool-proxy.sock']) == {'peer_uid','deny','ca','log','search_broker','read_only_hosts'}
     assert options['tool-proxy.sock']['deny'] == {'private.example'}
     assert options['tool-proxy.sock']['read_only_hosts'] == frozenset({'issuer.example'})
-    assert set(options['model-proxy.sock']) == {'peer_uid','deny','ca','actor','account_alias','quota_db','auth_file','log'}
+    model_keys = {'peer_uid','deny','ca','actor','account_alias','quota_db','auth_file','log'}
+    if role == 'omo_investor':
+        model_keys.add('provider_limit_db')
+        assert options['model-proxy.sock']['provider_limit_db'] == cfg['quota_db']
+    assert set(options['model-proxy.sock']) == model_keys
     assert options['model-proxy.sock']['account_alias'] == 'codex-main'
     assert options['model-proxy.sock']['auth_file'] == 'unopened-auth-path'
 
@@ -70,11 +74,13 @@ def test_live_role_keeps_original_proxy_options(tmp_path, proxy_start, role):
 def test_verified_eval_has_an_empty_tool_allowlist_and_keeps_model_proxy(tmp_path, proxy_start):
     case = Path(__file__).parents[1] / 'services/fixtures/invest_replay/unproven_new.json'
     cfg = R.prepare_run(case, 'trusted', tmp_path / 'runs')
+    cfg['_invest_provider_quota_db'] = str(tmp_path / 'shared-quota.db')
     host = plugins.load(cfg)
     options = proxy_start(cfg, host)
     assert options['tool-proxy.sock']['allow'] == frozenset()
     assert 'allow' not in options['model-proxy.sock']
     assert options['model-proxy.sock']['auth_file'] == 'unopened-auth-path'
+    assert options['model-proxy.sock']['provider_limit_db'] == cfg['_invest_provider_quota_db']
 
 
 def test_unverified_eval_never_opens_a_proxy(tmp_path, proxy_start):

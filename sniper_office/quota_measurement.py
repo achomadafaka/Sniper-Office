@@ -7,6 +7,7 @@ Standalone observations retain 30 days; call prune off the wake path.
 from datetime import datetime
 import json
 import math
+import uuid
 import sqlite3
 
 from .store import canonical_json, write_transaction
@@ -14,6 +15,8 @@ from .runtime_observations import _insert
 
 COUNTERS = ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens')
 RETENTION_S = 30 * 86400
+PROVIDER_LIMIT_PAUSE_S = 3600
+PROVIDER_USAGE_LIMIT = 'provider_usage_limit'
 
 
 def _number(value):
@@ -147,6 +150,7 @@ def record_account_snapshot(conn, *, snapshot_id, provider, account_alias, obser
             return
         windows[name] = dict(used_percent=value, remaining_percent=100-value, resets_at=at,
                              window_minutes=duration if _number(duration) and duration > 0 else None)
+    read_ok = error is None and isinstance(raw, dict)
     raw = raw if isinstance(raw, dict) else {}
     if provider == 'claude':
         for name, duration in (('five_hour', 300), ('seven_day', 10080)):
@@ -172,7 +176,12 @@ def record_account_snapshot(conn, *, snapshot_id, provider, account_alias, obser
         'known' if windows and not missing else 'partial' if windows else 'unknown',
         windows=windows, unknown_windows=missing,
         ordinary_usage_allowed=raw.get('ordinaryUsageAllowed') if type(raw.get('ordinaryUsageAllowed')) is bool else None,
-        reason=error if error in ('timeout', 'auth', 'rate_limited', 'transport', 'invalid', 'unavailable') else None)
+        reason=error if error in ('timeout', 'auth', 'rate_limited', 'transport', 'invalid', 'unavailable', 'usage_exhausted') else None)
+    if provider == 'codex':
+        if doc['state'] == 'unknown' and read_ok:
+            doc['account_read_ok'] = True
+        if raw.get('reason') == 'usage_exhausted':
+            doc['reason'] = 'usage_exhausted'
     row = dict(snapshot_id=snapshot_id, account_alias=account_alias, observed_at=observed_at,
                payload_json=canonical_json(doc).decode())
     with write_transaction(conn):
@@ -238,6 +247,51 @@ def record_model_request(conn, *, request_id, actor_id, account_alias, at, route
 def model_requests(conn, *, actor_id, since, until):
     """Forwarded model requests by one seat, native-shell calls included: the proxy writes them, not the harness. Raises on a failed read."""
     return conn.execute('SELECT count(*) FROM quota_model_requests WHERE actor_id=? AND counted=1 AND at>=? AND at<=?',(actor_id,since,until)).fetchone()[0]
+
+
+def record_provider_limit(conn, *, actor_id, account_alias, at):
+    if not _id(actor_id) or not _id(account_alias) or not _number(at):
+        raise ValueError('provider_limit_invalid')
+    with write_transaction(conn):
+        record_model_request(conn, request_id=uuid.uuid4().hex, actor_id=actor_id, account_alias=account_alias,
+                             at=at, route=PROVIDER_USAGE_LIMIT, counted=0, outcome=PROVIDER_USAGE_LIMIT)
+
+
+def provider_limit_reason(conn, *, account_alias, now):
+    if not _id(account_alias) or not _number(now):
+        return 'provider_limit_state_unknown'
+    try:
+        stopped = conn.execute('SELECT 1 FROM quota_model_requests WHERE account_alias=? AND at>? AND route=? LIMIT 1',
+                               (account_alias, now - PROVIDER_LIMIT_PAUSE_S, PROVIDER_USAGE_LIMIT)).fetchone()
+    except sqlite3.Error:
+        return 'provider_limit_state_unknown'
+    return PROVIDER_USAGE_LIMIT if stopped is not None else None
+
+
+def investor_account_guard(conn, *, account_alias, now, max_age_s):
+    """Investor still needs a trusted account receipt and respects explicit provider stops."""
+    result = dict(state='unknown', allowed=False)
+    if account_alias != 'codex-main' or not _number(now) or not _number(max_age_s) or max_age_s == 0:
+        return dict(result, reason='account_identity_unknown')
+    if reason := provider_limit_reason(conn, account_alias=account_alias, now=now):
+        return dict(result, reason=reason)
+    try:
+        row = conn.execute('SELECT snapshot_id,observed_at,payload_json FROM quota_account_snapshots '
+                           'WHERE account_alias=? ORDER BY observed_at DESC,rowid DESC LIMIT 1', (account_alias,)).fetchone()
+        if row is None or not 0 <= now - row[1] <= max_age_s:
+            return dict(result, reason='account_snapshot_stale_or_absent')
+        doc = json.loads(row[2])
+        if (doc.get('provider') != 'codex' or doc.get('account_alias') != account_alias
+                or doc.get('snapshot_id') != row[0] or doc.get('observed_at') != row[1]):
+            return dict(result, reason='account_identity_unknown')
+        if doc.get('ordinary_usage_allowed') is False or doc.get('reason') == 'usage_exhausted':
+            return dict(state='known', allowed=False, reason='usage_exhausted')
+        if doc.get('reason') is not None or (doc.get('state') not in ('known', 'partial')
+                                             and doc.get('account_read_ok') is not True):
+            return dict(result, reason='account_identity_unknown')
+        return dict(state='known', allowed=True, reason=None, snapshot_id=row[0])
+    except (sqlite3.Error, ValueError, TypeError, AttributeError):
+        return dict(result, reason='account_snapshot_read_failed')
 
 
 def codex_account_guard(conn, *, account_alias, now, max_age_s, primary_max=50, secondary_max=80):

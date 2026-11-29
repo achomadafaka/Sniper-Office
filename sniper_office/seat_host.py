@@ -1,6 +1,6 @@
 """Seat lifecycle, host side: when a seat wakes, what it is told, its budget, session rotation and handover. quota_measurement only reports; the decision to park a seat is made here.
 A project adds wake reasons, tools and notifications through sniper_office.plugins."""
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 import hashlib
 import fcntl
 import json
@@ -262,6 +262,10 @@ def offline_replay_enabled(cfg):
     return True
 
 
+def replay_provider_quota_db(cfg):
+    return cfg.get('_invest_provider_quota_db') if offline_replay_enabled(cfg) else None
+
+
 class Seat:
     """One seat's host side. A wake is one process: an idle seat holds no memory and spends nothing."""
     plugins=P.Host({})   # no plug-ins unless the constructor is given some
@@ -382,6 +386,39 @@ class Seat:
     def _park_now(self):
         return self.guard.check(self.clock()) or self.extra_park() or self._token_reason()
 
+    def _invest_provider_quota(self, *, write=False, worker=False):
+        # Trusted eval launches keep counters local and share the provider stop with subsequent runs.
+        path = replay_provider_quota_db(self.cfg)
+        if path is None and worker:
+            path = self.cfg['quota_db']
+        if path is None:
+            return nullcontext(self.quota)
+        uri = Path(path).resolve().as_uri() + ('?mode=rw' if write else '?mode=ro')
+        return closing(sqlite3.connect(uri, uri=True, timeout=1, isolation_level=None))
+
+    def _invest_provider_reason(self, *, check_account=False):
+        now = self.clock()
+        if now < self.state.get('provider_limited_until', 0):
+            return Q.PROVIDER_USAGE_LIMIT
+        try:
+            with self._invest_provider_quota() as quota:
+                alias = self.cfg['account_alias']
+                if check_account:
+                    return Q.investor_account_guard(quota, account_alias=alias, now=now,
+                                                    max_age_s=self.cfg['account_max_age_s'])['reason']
+                return Q.provider_limit_reason(quota, account_alias=alias, now=now)
+        except sqlite3.Error:
+            return 'provider_limit_state_unknown'
+
+    def _invest_record_provider_limit(self):
+        now = self.clock()
+        self.state['provider_limited_until'] = now + Q.PROVIDER_LIMIT_PAUSE_S
+        try:
+            with self._invest_provider_quota(write=True) as quota:
+                Q.record_provider_limit(quota, actor_id=self.actor, account_alias=self.cfg['account_alias'], at=now)
+        except (sqlite3.Error, ValueError):
+            LOG.warning('provider_limit_accounting_unavailable actor=%s', self.actor)
+
     def _host_guard_reason(self, *, operator_mail_id=None, require_selected=False):
         """The host watchdog's guard file (cfg host_guard_file): under host pressure no NEW wake starts. Checked only before a wake, never by the
         in-wake watcher, so a running wake is never cut by it."""
@@ -409,6 +446,8 @@ class Seat:
                               max_age_s=self.cfg['account_max_age_s'],wakes_per_hour=self.cfg['wakes_per_hour'],daily_limit=self.cfg.get('daily_limit'),uncapped=bool(self.cfg.get('uncapped'))))
         if invest:
             reason = reason or self._host_guard_reason(operator_mail_id=operator_mail_id, require_selected=require_selected)
+            if self.cfg['family'] == 'codex':
+                reason = reason or self._invest_provider_reason(check_account=True)
         return reason
 
     def _claude_auth_page(self):
@@ -632,6 +671,13 @@ class Seat:
         def watch():
             while not stop.wait(self.guard.spacing_s):
                 reason=self._park_now()
+                if cold_codex and not reason:
+                    # SQLite connections owned by the wake thread cannot be read here.
+                    try:
+                        with self._invest_provider_quota(worker=True) as quota:
+                            reason = Q.provider_limit_reason(quota, account_alias=self.cfg['account_alias'], now=self.clock())
+                    except sqlite3.Error:
+                        reason = 'provider_limit_state_unknown'
                 if reason:
                     self.parked=reason
                     subprocess.run(['sudo','-n','-u',B.USER,'env','XDG_RUNTIME_DIR=/run/user/%d'%B.office_uid(),'systemctl','--user','stop',unit],capture_output=True,timeout=30,cwd='/')
@@ -675,6 +721,15 @@ class Seat:
             self.state['session_wakes']=self.state.get('session_wakes',0)+1
         auth_failed=not codex and (result or {}).get('auth_error')=='claude_auth_failed'
         outcome='auth_expired' if auth_failed else 'ok' if code==0 and result and not result.get('is_error') else 'timeout' if code==-1 else 'failed'
+        provider_limited = False
+        if cold_codex:
+            provider_limited = self._invest_provider_reason() == Q.PROVIDER_USAGE_LIMIT
+            reported_limit = (result or {}).get('error_reason') == Q.PROVIDER_USAGE_LIMIT or self.parked == Q.PROVIDER_USAGE_LIMIT
+            if reported_limit and not provider_limited:
+                self._invest_record_provider_limit()
+                provider_limited = True
+            if provider_limited:
+                outcome = 'failed'
         try:requests=Q.model_requests(self.quota,actor_id=self.actor,since=started,until=self.clock()) if codex else None
         except sqlite3.Error:requests=None   # unknown stays unknown; the account guard parks on the same failed read
         wake_doc=Q.record_wake(self.quota,epoch_id=self.cfg['epoch'],actor_id=self.actor,generation=self.cfg['generation'],incarnation=str(self.state['incarnation']),
@@ -701,7 +756,10 @@ class Seat:
         self.state['post_swap']=False
         self.state['sleep_until']=tools.sleep_until if tools.sleep_until is not None else self.clock()+self.cfg['default_sleep_s']
         self._save()
-        self._event('lifecycle','wake_end',state='known' if result else 'unknown',refs=dict(wake_id=wake_id,outcome=outcome,code=code))
+        end_refs = dict(wake_id=wake_id, outcome=outcome, code=code)
+        if provider_limited:
+            end_refs['reason'] = Q.PROVIDER_USAGE_LIMIT
+        self._event('lifecycle','wake_end',state='known' if result else 'unknown',refs=end_refs)
         if operator_notes and outcome=='ok':
             try:acknowledge()
             except Exception:LOG.exception('operator_note_ack_failed actor=%s',self.actor)

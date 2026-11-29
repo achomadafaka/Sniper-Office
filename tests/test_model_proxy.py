@@ -32,9 +32,9 @@ class Upstream:
 def seat(tmp_path):
     db=tmp_path/'q.db';conn=sqlite3.connect(db,isolation_level=None);Q.ensure_schema(conn);conn.close()
     auth=tmp_path/'auth.json';auth.write_text(json.dumps(dict(tokens=dict(access_token=SECRET,account_id='acct'))))
-    def make(reply=b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nSet-Cookie: a=b\r\n\r\ndata: ok\n\n'):
+    def make(reply=b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nSet-Cookie: a=b\r\n\r\ndata: ok\n\n', **options):
         up=Upstream(reply)
-        return M.ModelProxy(str(tmp_path/'s'),peer_uid=0,deny=frozenset(),ca=('c','k'),actor='seat',account_alias='gpt',quota_db=str(db),auth_file=str(auth),connect=up),up
+        return M.ModelProxy(str(tmp_path/'s'),peer_uid=0,deny=frozenset(),ca=('c','k'),actor='seat',account_alias='gpt',quota_db=str(db),auth_file=str(auth),connect=up,**options),up
     return make,db,auth
 
 
@@ -134,6 +134,70 @@ def test_direct_request_is_what_host_accounting_and_guard_read(seat):
     conn.execute('DROP TABLE quota_model_requests')
     guard=Q.codex_account_guard(conn,account_alias='gpt',now=now+1,max_age_s=60)
     assert guard['allowed'] is False and guard['reason']=='account_snapshot_read_failed'
+
+
+def test_investor_upstream_429_blocks_retry_in_a_new_proxy_without_blocking_quota_poll(seat):
+    make, db, _ = seat
+    first, upstream = make(b'HTTP/1.1 429 Too Many Requests\r\n\r\nlimited', provider_limit_db=str(db))
+    error, out = run(first, post())
+    upstream.thread.join()
+    assert error is None and b'429 Too Many Requests' in out
+    assert first.local_provider_limit() == 'provider_usage_limit'
+
+    restarted, next_upstream = make(provider_limit_db=str(db))
+    error, _ = run(restarted, post())
+    assert error == 'provider_usage_limit' and next_upstream.got == b''
+    assert [row[2] for row in rows(db)] == ['status_429', 'provider_usage_limit', 'provider_usage_limit']
+    error, out = run(restarted, b'GET /backend-api/wham/usage HTTP/1.1\r\nHost: chatgpt.com\r\n\r\n')
+    next_upstream.thread.join()
+    assert error is None and b'200 OK' in out
+
+
+def test_non_investor_proxy_preserves_upstream_429_response_and_retry(seat):
+    make, db, _ = seat
+    ordinary, upstream = make(b'HTTP/1.1 429 Too Many Requests\r\n\r\nlimited')
+    assert b'429 Too Many Requests' in run(ordinary, post())[1]
+    upstream.thread.join()
+    ordinary, upstream = make(b'HTTP/1.1 429 Too Many Requests\r\n\r\nlimited')
+    assert b'429 Too Many Requests' in run(ordinary, post())[1]
+    upstream.thread.join()
+    assert [row[2] for row in rows(db)] == ['status_429', 'status_429']
+
+
+def test_quota_probe_429_does_not_record_a_model_wake_pause(seat):
+    make, db, _ = seat
+    proxy, upstream = make(b'HTTP/1.1 429 Too Many Requests\r\n\r\nlimited', provider_limit_db=str(db))
+    get_usage = b'GET /backend-api/wham/usage HTTP/1.1\r\nHost: chatgpt.com\r\n\r\n'
+    assert b'429 Too Many Requests' in run(proxy, get_usage)[1]
+    upstream.thread.join()
+    assert proxy.local_provider_limit() is None
+    assert rows(db) == [(M.USAGE_ROUTE, 0, 'status_429')]
+
+
+@pytest.mark.parametrize('headers, first, last', [
+    (b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n',
+     b'data: {"type":"response.failed","response":{"error":{"code":"usage_limit_', b'reached"}}}\n\n'),
+    (b'HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n',
+     b'{"error":{"code":"usage_exhau', b'sted"}}'),
+])
+def test_provider_usage_error_blocks_retry_even_when_cli_does_not_parse_it(seat, headers, first, last):
+    make, db, _ = seat
+    proxy, upstream = make(provider_limit_db=str(db))
+    scripted(proxy, [headers + first, last])
+    run(proxy, post())
+    upstream.thread.join()
+    next_proxy, next_upstream = make(provider_limit_db=str(db))
+    assert run(next_proxy, post())[0] == 'provider_usage_limit' and next_upstream.got == b''
+
+
+def test_model_text_mention_of_usage_limit_is_not_a_provider_error(seat):
+    make, db, _ = seat
+    reply = (b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n'
+             b'data: {"type":"response.output_text.delta","delta":"usage_limit_reached"}\n\n')
+    proxy, upstream = make(reply, provider_limit_db=str(db))
+    assert b'usage_limit_reached' in run(proxy, post())[1]
+    upstream.thread.join()
+    assert rows(db) == [('/backend-api/codex/responses', 1, 'status_200')]
 
 
 def test_body_after_a_head_that_arrived_alone(seat):

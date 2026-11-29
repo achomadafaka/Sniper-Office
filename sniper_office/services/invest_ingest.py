@@ -482,8 +482,8 @@ def admission(cfg, quota_ro, office_ro, now):
         return _paused(reason, now)
     if quota_ro is None:
         return _paused('account_snapshot_read_failed', now)
-    account = quota_measurement.codex_account_guard(quota_ro, account_alias='codex-main', now=now,
-                                                    max_age_s=cfg.get('account_max_age_s'))
+    account = quota_measurement.investor_account_guard(quota_ro, account_alias=cfg.get('account_alias'), now=now,
+                                                       max_age_s=cfg.get('account_max_age_s'))
     if not account['allowed']:
         return _paused(account['reason'], now)
     cap, actor = cfg.get('wakes_per_hour', 6), cfg.get('actor')

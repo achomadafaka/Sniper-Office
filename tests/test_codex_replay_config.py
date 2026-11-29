@@ -34,6 +34,28 @@ def test_offline_settings_live_at_the_expected_toml_paths(tmp_path):
     assert config['web_search'] == 'disabled'
     assert set(config['features']) == DISABLED_FEATURES
     assert all(value is False for value in config['features'].values())
+    provider = config['model_providers']['office_openai']
+    assert provider['request_max_retries'] == provider['stream_max_retries'] == 0
+
+
+@pytest.mark.parametrize('event', [
+    {'type': 'turn.failed', 'error': {'code': 'usage_limit_reached'}},
+    {'type': 'error', 'message': 'unexpected status 429 Too Many Requests'},
+    {'type': 'response.failed', 'response': {'error': {'code': 'subscription_sharing_usage_limit_exceeded'}}},
+])
+def test_cold_wake_ends_once_on_a_typed_provider_limit(tmp_path, monkeypatch, capsys, event):
+    killed, launches = [], []
+
+    def popen(argv, **kwargs):
+        launches.append(argv)
+        return SimpleNamespace(stdin=io.StringIO(), stdout=iter([json.dumps(event)]),
+                               wait=lambda: -9, kill=lambda: killed.append(True))
+
+    child_stubs(tmp_path, monkeypatch, lambda *a, **kw: SimpleNamespace(stdout='codex fixture'), popen)
+    assert child.run(request(fresh_codex_home=True, session_id='ignored')) == 4
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert result['error_reason'] == 'provider_usage_limit' and result['is_error'] is True
+    assert len(launches) == len(killed) == 1
 
 
 @pytest.mark.parametrize('offline_replay', [False, True])

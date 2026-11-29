@@ -15,7 +15,7 @@ import tomllib
 import uuid
 
 sys.path.insert(0,'/opt/release')
-from sniper_office import seat_child,seat_forward
+from sniper_office import provider_limits,seat_child,seat_forward
 
 CLI='/opt/codex'
 HOME='/opt/workspace/.codex'
@@ -24,6 +24,7 @@ SANDBOX_TMP='/tmp'  # The harness mounts this as its own tmpfs, which also vanis
 _LIVE_FEATURES=('apps','plugins')
 _FRESH_FEATURES=(*_LIVE_FEATURES,'hooks','memories','multi_agent','goals')
 _REPLAY_FEATURES=(*_FRESH_FEATURES,'shell_tool','unified_exec','view_image','browser_use','computer_use','image_generation')
+_NO_RETRIES = dict(request_max_retries=0, stream_max_retries=0)
 
 
 def emit(kind,**fields):
@@ -65,6 +66,8 @@ def write_home(doc,HOME=HOME):
     # Websocket transport bypasses HTTPS_PROXY and has no route out of the sandbox, so every websocket attempt fails and the CLI backs off (2026-11-25 seat stalls).
     # Built-in providers cannot be overridden: same endpoint under our own id, HTTP streaming only, which the host proxy carries.
     provider=['[model_providers.office_openai]','name="OpenAI"','base_url="https://chatgpt.com/backend-api/codex"','wire_api="responses"','requires_openai_auth=true','supports_websockets=false']
+    if _cold(doc):
+        provider.extend(f'{key}={value}' for key, value in _NO_RETRIES.items())
     lines=['model=%s'%json.dumps(doc['model']),'model_provider="office_openai"','model_reasoning_effort=%s'%json.dumps(doc.get('effort','medium')),'developer_instructions=%s'%json.dumps(doc['system'])]
     if doc.get('offline_replay') is True:
         lines.append('web_search="disabled"')
@@ -98,13 +101,17 @@ def lines(stream,idle_s=IDLE_S,tool_s=TOOL_S,busy=lambda:False):
         yield raw
 
 
-def relay(doc,stream,**limits):
+def relay(doc,stream,*,on_provider_limit=None,**limits):
     """Prints events as they arrive, so a killed wake can still resume. Returns (session, usage, failed, stalled)."""
     session,usage,failed,stalled,open_items=doc.get('session_id'),None,False,False,set()
     for raw in lines(stream,busy=lambda:bool(open_items),**limits):
         if raw=='stalled':stalled=True;break
         try:event=json.loads(raw)
         except ValueError:continue
+        if on_provider_limit is not None and provider_limits.is_limit_error(event):
+            on_provider_limit()
+            failed=True
+            break
         kind=event.get('type') if isinstance(event,dict) else None
         item=event.get('item') if isinstance(event,dict) and isinstance(event.get('item'),dict) else {}
         if kind=='item.started' and item.get('id') and item.get('type') in TOOL_ITEMS:open_items.add(item['id'])
@@ -125,6 +132,10 @@ class _LaunchConfigUnavailable(ValueError):
     pass
 
 
+class _ProviderUsageLimit(Exception):
+    pass
+
+
 def _require_launch_config(home,doc,*,quota_only=False):
     # Check the entire config and the sole MCP bridge independently of the writer.
     expected=dict(features=dict.fromkeys(_features(doc),False),analytics=dict(enabled=False))
@@ -139,6 +150,8 @@ def _require_launch_config(home,doc,*,quota_only=False):
             model_providers=dict(office_openai=dict(name='OpenAI',base_url='https://chatgpt.com/backend-api/codex',
                                                    wire_api='responses',requires_openai_auth=True,supports_websockets=False)),
         )
+        if _cold(doc):
+            expected['model_providers']['office_openai'].update(_NO_RETRIES)
         if doc.get('offline_replay') is True:
             expected['web_search']='disabled'
     try:
@@ -193,7 +206,13 @@ def _run(doc):
     env.setdefault('RUST_LOG','warn,codex_core=info,codex_api=info,codex_client=info')
     os.makedirs('/opt/workspace/tmp',exist_ok=True)
     session_id=None if _cold(doc) else doc.get('session_id')
-    session,usage,failed,code=attempt(doc,env,session_id)
+    try:
+        session,usage,failed,code=attempt(doc,env,session_id)
+    except _ProviderUsageLimit as exc:
+        session,usage=exc.args
+        emit('result',sdk_version=version,session_id=session,result_id=uuid.uuid4().hex,usage=usage,
+             is_error=True,error_reason='provider_usage_limit')
+        return 4
     error = {}
     if session_id and provider_locked():
         # A thread made before the HTTP-only provider cannot resume under it: start a fresh session with the same prompt (2026-11-25 provider switch).
@@ -228,10 +247,20 @@ def _attempt(doc,env,session_id,*,cwd='/opt/workspace'):
     with open('/opt/workspace/tmp/codex-wake.log','w') as log:
         child=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,text=True,env=env,cwd=cwd)
         child.stdin.write(doc['prompt']);child.stdin.close()
-        session,usage,failed,stalled=relay(dict(doc,session_id=session_id),child.stdout)
+        limited=False
+
+        def stop_for_provider_limit():
+            nonlocal limited
+            limited=True
+            child.kill()
+
+        session,usage,failed,stalled=relay(dict(doc,session_id=session_id),child.stdout,
+                                          on_provider_limit=stop_for_provider_limit if _cold(doc) else None)
         if stalled:
             child.kill();emit('error',reason='cli_stalled')
         code=child.wait()
+    if limited:
+        raise _ProviderUsageLimit(session,usage)
     return session,usage,failed,code
 
 

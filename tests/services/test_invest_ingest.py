@@ -74,7 +74,7 @@ def _config(path):
                 omo_pipeline_db=str(path / 'journal.db'), cluster_watch_db=str(path / 'cluster.db'),
                 invest_global_guard_file=str(path / 'global.json'),
                 invest_admission_file=str(path / 'admission.json'), clock_file=str(path / 'clock.json'),
-                account_max_age_s=600, wakes_per_hour=6)
+                account_alias='codex-main', account_max_age_s=600, wakes_per_hour=6)
 
 
 def _guard(cfg, state='ready', reason=None, at=NOW):
@@ -84,10 +84,10 @@ def _guard(cfg, state='ready', reason=None, at=NOW):
 
 def _quota(conn, usage=1, observed=NOW):
     quota_measurement.ensure_schema(conn)
-    conn.execute('INSERT INTO quota_account_snapshots VALUES(?,?,?,?)',
-                 (str(observed), 'codex-main', observed,
-                  json.dumps(dict(provider='codex', state='known', snapshot_id='ok',
-                                  windows={'codex:primary': {'used_percent': usage, 'resets_at': NOW+3600}}))))
+    quota_measurement.record_account_snapshot(
+        conn, snapshot_id=f'quota-{observed}', account_alias='codex-main', provider='codex', observed_at=observed,
+        raw={'rateLimits': {'primary': {'usedPercent': usage, 'resetsAt': observed + 3600},
+                            'secondary': {'usedPercent': 1, 'resetsAt': observed + 3600}}})
 
 
 def test_ingest_runs_while_seat_parked(databases, tmp_path, monkeypatch):
@@ -454,11 +454,59 @@ def test_admission_pauses_on_cap_guard_and_global_guard(tmp_path):
                           (f'w{number}', ACTOR, 'codex-main', 'session', None, NOW-number, 1, 'known', '{}'))
         assert I.admission(cfg, quota, None, NOW) == {
             'state': 'paused', 'reason': 'invest_hourly_cap', 'at': NOW, 'operator_mail_only': True}
-        _quota(quota, usage=50, observed=NOW+1)
+        _quota(quota, usage=99, observed=NOW+1)
         assert I.admission(cfg, quota, None, NOW+1) == {
-            'state': 'paused', 'reason': 'account_guard_reached', 'at': NOW+1}
+            'state': 'paused', 'reason': 'invest_hourly_cap', 'at': NOW+1, 'operator_mail_only': True}
         _guard(cfg, 'paused', 'pressure')
         assert I.admission(cfg, quota, None, NOW+1) == {'state': 'paused', 'reason': 'pressure', 'at': NOW+1}
+
+
+@pytest.mark.parametrize(('raw', 'error', 'alias', 'expected'), [
+    ({'rateLimits': {'primary': {'usedPercent': 64, 'resetsAt': NOW + 60}}}, None, 'codex-main', None),
+    ({}, None, 'codex-main', None),
+    ({'ordinaryUsageAllowed': False}, None, 'codex-main', 'usage_exhausted'),
+    ({'reason': 'usage_exhausted'}, None, 'codex-main', 'usage_exhausted'),
+    ({}, 'usage_exhausted', 'codex-main', 'usage_exhausted'),
+    (None, 'transport', 'codex-main', 'account_identity_unknown'),
+    ({}, None, 'different-account', 'account_snapshot_stale_or_absent'),
+])
+def test_investor_admits_unknown_windows_but_requires_account_identity(tmp_path, raw, error, alias, expected):
+    cfg = _config(tmp_path)
+    _guard(cfg)
+    with closing(sqlite3.connect(':memory:', isolation_level=None)) as quota:
+        quota_measurement.ensure_schema(quota)
+        quota_measurement.record_account_snapshot(quota, snapshot_id='observed', provider='codex',
+                                                  account_alias=alias, observed_at=NOW, raw=raw, error=error)
+        assert I.admission(cfg, quota, None, NOW)['reason'] == expected
+        assert quota_measurement.codex_account_guard(quota, account_alias='codex-main', now=NOW,
+                                                    max_age_s=900)['allowed'] is False
+
+
+def test_investor_provider_pause_expires_after_exactly_one_hour(tmp_path):
+    cfg = _config(tmp_path)
+    with closing(sqlite3.connect(':memory:', isolation_level=None)) as quota:
+        _quota(quota)
+        quota_measurement.record_provider_limit(quota, actor_id=ACTOR, account_alias='codex-main', at=NOW)
+        for offset, expected in [(1, 'provider_usage_limit'), (3599, 'provider_usage_limit'), (3600, None)]:
+            _guard(cfg, at=NOW + offset)
+            _quota(quota, observed=NOW + offset)
+            assert I.admission(cfg, quota, None, NOW + offset)['reason'] == expected
+
+
+def test_investor_refuses_missing_stale_or_mismatched_snapshot(tmp_path):
+    cfg = _config(tmp_path)
+    _guard(cfg)
+    with closing(sqlite3.connect(':memory:', isolation_level=None)) as quota:
+        quota_measurement.ensure_schema(quota)
+        check = lambda: I.admission(cfg, quota, None, NOW)['reason']
+        assert check() == 'account_snapshot_stale_or_absent'
+        _quota(quota, observed=NOW - cfg['account_max_age_s'] - 1)
+        assert check() == 'account_snapshot_stale_or_absent'
+        sample = dict(snapshot_id='mismatched', account_alias='elsewhere', provider='codex', observed_at=NOW,
+                      state='partial', ordinary_usage_allowed=True)
+        quota.execute('INSERT INTO quota_account_snapshots VALUES(?,?,?,?)',
+                      ('mismatched', 'codex-main', NOW, json.dumps(sample)))
+        assert check() == 'account_identity_unknown'
 
 
 def test_unknown_corrected_time_pauses_without_advancing_evidence(databases, tmp_path, monkeypatch):

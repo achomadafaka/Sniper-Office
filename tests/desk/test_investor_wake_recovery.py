@@ -38,7 +38,7 @@ def invest_admission_seat(tmp_path, monkeypatch):
     guard_path = tmp_path / 'admission.json'
     s.cfg = dict(role='omo_investor', ledger_epoch='omo-invest', generation=1, wakes_per_hour=6,
                  invest_admission_enforced=True, host_guard_file=guard_path,
-                 epoch='ep', family='codex', account_alias='a', account_max_age_s=300, uncapped=True,
+                 epoch='ep', family='codex', account_alias='codex-main', account_max_age_s=300, uncapped=True,
                  workspace=str(tmp_path), office_db=str(office_path), clock_file=str(clock_path), model='test', wake_deadline_s=1,
                  max_turns=1, state_dir=str(tmp_path), absolute_ceiling=200000, default_sleep_s=60, codex_auth='unused',
                  sdk_version='test', usage_scope='per_wake')
@@ -67,6 +67,9 @@ def invest_admission_seat(tmp_path, monkeypatch):
 
     def admission(state='ready', reason=None, at=NOW, **extra):
         guard_path.write_text(json.dumps(dict(state=state, reason=reason, at=at, **extra)))
+        account_now = s.clock()
+        Q.record_account_snapshot(s.quota, snapshot_id=f'receipt-{account_now}', provider='codex',
+                                  account_alias='codex-main', observed_at=account_now, raw={})
 
     monkeypatch.setattr(H, 'run_child', child)
     admission()
@@ -75,6 +78,37 @@ def invest_admission_seat(tmp_path, monkeypatch):
     finally:
         s.office.close()
         s.quota.close()
+
+
+def test_usage_limit_ends_wake_and_parks_investor_and_eval_until_one_hour(invest_admission_seat, tmp_path, monkeypatch):
+    s, admission, launches = invest_admission_seat
+    s.cfg.update(invest_replay_case='trusted', _invest_replay_clock=lambda: NOW,
+                 _invest_provider_quota_db=str(tmp_path / 'shared-quota.sqlite'))
+    now = [NOW]
+    s.clock = lambda: now[0]
+    with closing(sqlite3.connect(s.cfg['_invest_provider_quota_db'], isolation_level=None)) as shared:
+        Q.ensure_schema(shared)
+
+        def receipt():
+            Q.record_account_snapshot(shared, snapshot_id=f'receipt-{now[0]}', provider='codex',
+                                      account_alias='codex-main', observed_at=now[0], raw={})
+
+        def child(argv, *, input_bytes, **kwargs):
+            launches.append(json.loads(input_bytes))
+            output = json.dumps(dict(kind='result', error_reason='provider_usage_limit', is_error=True)).encode()
+            return dict(outcome='child_error', stdout=output, returncode=4)
+
+        monkeypatch.setattr(H, 'run_child', child)
+        receipt()
+        assert s.wake('standup')['outcome'] == 'failed'
+        assert len(launches) == 1
+        assert Q.provider_limit_reason(shared, account_alias='codex-main', now=NOW) == 'provider_usage_limit'
+        for offset in (1, 3599, 3600):
+            now[0] = NOW + offset
+            receipt()
+            admission(at=now[0])
+            assert s.gate() == ('provider_usage_limit' if offset < 3600 else None)
+    assert len(launches) == 1
 
 
 @pytest.mark.parametrize('settings, reason', [
