@@ -29,17 +29,24 @@ def caps_applied(path, caps=None):
         return False
 
 
-def external_guard(path, *, now=None, max_age_s=5.):
-    """None when ready and fresh; otherwise the reason."""
+def read_guard(path, *, now=None, max_age_s=5., strict=False):
+    """Return the reason and the typed mail exception. Strict readers age paused receipts too."""
     now = time.time() if now is None else now
     try:
         data = json.loads(Path(path).read_text())
-        if data.get("state") == "paused" and isinstance(data.get("reason"), str) and data["reason"]:
-            return data["reason"]
-        if data.get("state") == "ready" and data.get("reason") is None and finite(data.get("at")):
+        state, reason = data.get("state"), data.get("reason")
+        paused = state == "paused" and isinstance(reason, str) and bool(reason)
+        if paused and not strict:
+            return reason, False
+        if (paused or (state == "ready" and reason is None)) and finite(data.get("at")):
             if not finite(now) or not finite(max_age_s) or not 0 <= now - data["at"] <= max_age_s:
-                return "guard_stale"
-            return None
-    except (OSError, ValueError, TypeError, AttributeError):
+                return "guard_stale", False
+            return reason, paused and data.get("operator_mail_only") is True
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
         pass
-    return "guard_unknown"
+    return "guard_unknown", False
+
+
+def external_guard(path, *, now=None, max_age_s=5., strict=False):
+    """None when ready and fresh; otherwise the reason."""
+    return read_guard(path, now=now, max_age_s=max_age_s, strict=strict)[0]

@@ -100,11 +100,16 @@ def run(doc):
     env.setdefault('RUST_LOG','warn,codex_core=info,codex_api=info,codex_client=info')
     os.makedirs('/opt/workspace/tmp',exist_ok=True)
     session,usage,failed,code=attempt(doc,env,doc.get('session_id'))
+    error = {}
     if doc.get('session_id') and provider_locked():
         # A thread made before the HTTP-only provider cannot resume under it: start a fresh session with the same prompt (2026-11-25 provider switch).
-        emit('thought',text='session could not resume after the provider change; started a fresh session')
-        session,usage,failed,code=attempt(doc,env,None)
-    emit('result',sdk_version=version,session_id=session,result_id=uuid.uuid4().hex,usage=usage,is_error=failed or code!=0)
+        if doc.get('require_host_admission_retry') is True:
+            if failed or code != 0:
+                error['error_reason'] = 'session_provider_locked'
+        else:
+            emit('thought',text='session could not resume after the provider change; started a fresh session')
+            session,usage,failed,code=attempt(doc,env,None)
+    emit('result',sdk_version=version,session_id=session,result_id=uuid.uuid4().hex,usage=usage,is_error=failed or code!=0,**error)
     return code
 
 

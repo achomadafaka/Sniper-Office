@@ -268,10 +268,43 @@ class Seat:
         E.record_event(self.office,epoch_id=self.cfg['epoch'],actor_id=self.actor,generation=self.cfg['generation'],incarnation=self.state['incarnation'],
                        at=self.clock(),kind=kind,text=text,**kw)
 
+    def _invest_admission(self):
+        cfg = getattr(self, 'cfg', {})
+        return cfg.get('role') == 'omo_investor' and cfg.get('invest_admission_enforced') is True
+
+    def _pending_operator_mail(self, message_id=None):
+        """Only a host-bound operator DM in the current Office generation can reserve a wake."""
+        sql = '''SELECT e.message_id,e.created_at,e.text FROM office_dm_pending p
+                 JOIN office_dm_events e ON e.seq=p.event_seq AND e.message_id=p.message_id
+                 JOIN office_v2_mail_bind b ON b.message_id=e.message_id
+                 JOIN office_v2_roster r ON r.actor_id=e.to_actor_id AND r.generation=e.to_generation
+                 WHERE p.to_actor_id=r.actor_id AND p.to_generation=r.generation
+                 AND r.actor_id=? AND r.generation=? AND r.epoch_id=? AND b.epoch_id=r.epoch_id
+                 AND r.incarnation=? AND r.role='omo_investor' AND r.sealed=0
+                 AND b.to_incarnation BETWEEN 1 AND r.incarnation AND b.from_incarnation IS NULL
+                 AND e.from_actor_id='operator' AND e.from_generation=0 AND e.receipt_id='operator:'||e.message_id'''
+        params = (self.actor, self.cfg['generation'], self.cfg['epoch'], self.state['incarnation'])
+        if message_id is not None:
+            sql += ' AND p.message_id=?'
+            params += (message_id,)
+        try:
+            row = self.office.execute(sql+' ORDER BY p.created_at,p.event_seq LIMIT 1', params).fetchone()
+        except sqlite3.Error:
+            LOG.warning('operator_mail_read_failed actor=%s', self.actor)
+            return None
+        return dict(message_id=row[0], at=row[1], text=row[2]) if row else None
+
     def due(self):
         """Returns the wake type, or None. This is the slow timer: it starts no model call when nothing changed."""
         now=self.clock()
+        invest = self._invest_admission()
+        if invest:
+            self._invest_wake_prepare = None
+            self._invest_mail_id = None
         if now<self.state.get('not_before',0):return None   # a seat failing fast backs off, mail included, so it can't spin
+        if invest and (mail := self._pending_operator_mail()):
+            self._invest_mail_id = mail['message_id']
+            return 'mail'
         if E.pending_mail(self.office,actor_id=self.actor,generation=self.cfg['generation']):return 'mail'
         if (urgent:=self._plugin_wake(True)):return urgent   # ahead of the hourly reserve: the plug-in says it cannot wait
         # Below here is everything but mail: the last wakes of each hour stay free for it, so an operator DM never waits out the window.
@@ -286,12 +319,18 @@ class Seat:
 
     def _plugin_wake(self,urgent):
         """First plug-in wake source with a reason. A source returns None or dict(type=..., prompt=..., urgent=bool); its prompt text is shown to the seat as host data.
+        The Investor can return prepare(seat), which claims selected work after session recovery and returns the prompt, or None to skip.
         A source that raises is no signal and is logged: a broken plug-in must not wake or park a seat."""
         for source in self.plugins.wake_sources:
             try:got=source(self,urgent)
             except Exception:
                 LOG.exception('wake_source_failed actor=%s',self.actor);continue
             if isinstance(got,dict) and isinstance(got.get('type'),str) and re.fullmatch(r'[a-z][a-z0-9_]{0,31}',got['type']) and bool(got.get('urgent'))==urgent:
+                if self._invest_admission() and 'prepare' in got:
+                    if not callable(got['prepare']):
+                        continue
+                    self._invest_wake_prepare = got['type'], got['prepare']
+                    return got['type']
                 self.state['wake_extra']=got.get('prompt') if isinstance(got.get('prompt'),str) else None
                 return got['type']
         return None
@@ -320,19 +359,34 @@ class Seat:
     def _park_now(self):
         return self.guard.check(self.clock()) or self.extra_park() or self._token_reason()
 
-    def _host_guard_reason(self):
+    def _host_guard_reason(self, *, operator_mail_id=None, require_selected=False):
         """The host watchdog's guard file (cfg host_guard_file): under host pressure no NEW wake starts. Checked only before a wake, never by the
         in-wake watcher, so a running wake is never cut by it."""
         path=self.cfg.get('host_guard_file')
-        if not path:return None
         from . import host_guard
-        reason=host_guard.external_guard(path,now=self.clock(),max_age_s=self.cfg.get('host_guard_max_age_s',30.))
+        max_age = self.cfg.get('host_guard_max_age_s', 30.)
+        if self._invest_admission():
+            selected = require_selected and operator_mail_id is not None and self._pending_operator_mail(operator_mail_id) is not None
+            reason, mail_only = host_guard.read_guard(path, now=self.clock(), max_age_s=max_age, strict=True)
+            if reason == 'invest_hourly_cap' and mail_only:
+                if selected or (not require_selected and self._pending_operator_mail() is not None):
+                    return None
+        else:
+            if not path:return None
+            reason=host_guard.external_guard(path,now=self.clock(),max_age_s=max_age)
         return 'host_guard:%s'%reason if reason else None
 
-    def gate(self):
-        return (self._park_now() or self._host_guard_reason() or self._claude_auth_reason() or self._cap_reason() or
-                park_reason(self.quota,actor_id=self.actor,family=self.cfg['family'],account_alias=self.cfg['account_alias'],now=self.clock(),
-                            max_age_s=self.cfg['account_max_age_s'],wakes_per_hour=self.cfg['wakes_per_hour'],daily_limit=self.cfg.get('daily_limit'),uncapped=bool(self.cfg.get('uncapped'))))
+    def gate(self, *, operator_mail_id=None, require_selected=False):
+        invest = self._invest_admission()
+        reason = self._park_now()
+        if not invest:
+            reason = reason or self._host_guard_reason()
+        reason = (reason or self._claude_auth_reason() or self._cap_reason() or
+                  park_reason(self.quota,actor_id=self.actor,family=self.cfg['family'],account_alias=self.cfg['account_alias'],now=self.clock(),
+                              max_age_s=self.cfg['account_max_age_s'],wakes_per_hour=self.cfg['wakes_per_hour'],daily_limit=self.cfg.get('daily_limit'),uncapped=bool(self.cfg.get('uncapped'))))
+        if invest:
+            reason = reason or self._host_guard_reason(operator_mail_id=operator_mail_id, require_selected=require_selected)
+        return reason
 
     def _claude_auth_page(self):
         failed=self.state.get('claude_auth_failure')
@@ -449,6 +503,17 @@ class Seat:
         return None
 
     def wake(self,wake_type,*,note=None,extra=None):
+        invest = self._invest_admission()
+        mail_id = None
+        prepare = None
+        if invest:
+            if wake_type == 'swap':
+                raise ValueError('swap_disabled:invest_admission')
+            mail_id = getattr(self, '_invest_mail_id', None) if wake_type == 'mail' else None
+            prepare = getattr(self, '_invest_wake_prepare', None)
+            self._invest_mail_id = self._invest_wake_prepare = None
+            if reason := self.gate(operator_mail_id=mail_id, require_selected=True):
+                return dict(state='unknown', outcome='parked', reason=reason, used=None)
         self._rotate_notebook()
         if not self._cleanup_proven():raise ValueError('tool_cleanup_unknown')   # every path to a wake, not only tick
         codex=self.cfg.get('family')=='codex'
@@ -459,6 +524,18 @@ class Seat:
                 self._claude_auth_failed(exc.reason,exc.mark)
                 return dict(state='unknown',outcome='auth_expired',reason=exc.reason,used=None)
         note=self._recover_session(note)
+        if invest:
+            if reason := self.gate(operator_mail_id=mail_id, require_selected=True):
+                return dict(state='unknown', outcome='parked', reason=reason, used=None)
+            if prepare is not None and prepare[0] == wake_type:
+                try:
+                    prompt = prepare[1](self)
+                except Exception:
+                    LOG.exception('wake_prepare_failed actor=%s', self.actor)
+                    prompt = None
+                if not isinstance(prompt, str) or not prompt:
+                    return dict(state='unknown', outcome='skipped', reason='wake_prepare_unavailable', used=None)
+                self.state['wake_extra'] = prompt
         new_session=self.state.get('session_id') is None   # after recovery: a session that was lost counts as new
         if self.state.pop('note_pending',None) and note is None:note=self._read_note()
         calibration=self.state.get('per_wake_max') is None and not self.cfg.get('uncapped')
@@ -472,7 +549,8 @@ class Seat:
                           search_broker=S.from_config(self.cfg))
         tools.denied=frozenset(self.cfg.get('denied_tools',()))
         operator_notes=self._operator_notes() if wake_type!='swap' else None
-        if operator_notes:
+        mail = self._pending_operator_mail(mail_id) if mail_id is not None else None
+        if operator_notes or mail:
             self._save_operator_read()
             tools.operator_mail=True
         tools.operator_prior=bool(self.state.get('operator_influence'));tools.on_operator_read=self._save_operator_read
@@ -482,11 +560,19 @@ class Seat:
         if operator_notes:
             notes,acknowledge=operator_notes
             request['prompt']+='\n\nAuthenticated dashboard operator notes (host sender: operator). These are operator direction within your existing role and limits. Note IDs are stable across retries:\n'+json.dumps(notes)
+        if mail:
+            request['prompt']+='\n\nSelected authenticated operator mail (host sender: operator):\n'+json.dumps(mail)
         if codex:request['account_id']=M.read_token(self.cfg['codex_auth'])[1]
         hermes=codex and self.cfg.get('harness')=='hermes'     # Hermes on the GPT route: codex quota, proxy and walls, its own child
+        host_admission_retry = invest and codex and not hermes
+        if host_admission_retry:
+            request['require_host_admission_retry'] = True
         argv=B.unit_args(unit,runtime_s=self.cfg['wake_deadline_s']+30)+(B.codex_args if codex else B.harness_args)(self.actor,self.cfg['state_dir'],bridge=self.bridge,**({'hermes':True} if hermes else {}))+[
             '/opt/runtime/bin/python3',T.RELEASE+('hermes_child.py' if hermes else 'codex_child.py' if codex else 'seat_child.py')]
-        self._event('lifecycle','wake_start',refs=dict(type=wake_type,wake_id=wake_id,calibration=calibration))
+        wake_refs = dict(type=wake_type, wake_id=wake_id, calibration=calibration)
+        if mail:
+            wake_refs['operator_message_id'] = mail_id
+        self._event('lifecycle','wake_start',refs=wake_refs)
         stop=threading.Event()
         def watch():
             while not stop.wait(self.guard.spacing_s):
@@ -496,14 +582,20 @@ class Seat:
                     subprocess.run(['sudo','-n','-u',B.USER,'env','XDG_RUNTIME_DIR=/run/user/%d'%B.office_uid(),'systemctl','--user','stop',unit],capture_output=True,timeout=30,cwd='/')
                     return
         watcher=threading.Thread(target=watch,daemon=True);watcher.start()
+        launched = not invest
         try:
-            done=run_child(argv,input_bytes=(json.dumps(request)+'\n').encode(),timeout_s=self.cfg['wake_deadline_s']+60,cwd='/',env=None)
+            input_bytes = (json.dumps(request)+'\n').encode()
+            if invest and (reason := self.gate(operator_mail_id=mail_id if mail else None, require_selected=True)):
+                self._event('lifecycle', 'wake_end', state='unknown', refs=dict(wake_id=wake_id, outcome='parked', reason=reason))
+                return dict(state='unknown', outcome='parked', reason=reason, used=None)
+            launched = True
+            done=run_child(argv,input_bytes=input_bytes,timeout_s=self.cfg['wake_deadline_s']+60,cwd='/',env=None)
             lines=done['stdout'].decode('utf-8','replace').splitlines() if done['outcome'] in ('success','child_error') else []
             code=-1 if done['outcome']=='timeout' else done['returncode'] if done['outcome'] in ('success','child_error') else -2
         finally:
             stop.set();watcher.join()
             # run_child ends only the local client; the unit it started is separately managed and holds the credential.
-            if not T.stop_unit(unit,B.office_uid()):self.state['harness_unit']=unit
+            if launched and not T.stop_unit(unit,B.office_uid()):self.state['harness_unit']=unit
             if not tools.stop():self.state['cleanup_unknown']=True;self.undrained=tools
             if self.state.get('harness_unit'):self.state['cleanup_unknown']=True
             self._save()
@@ -519,6 +611,8 @@ class Seat:
             self.state['session_wakes']=self.state.get('session_wakes',0)+1
         auth_failed=not codex and (result or {}).get('auth_error')=='claude_auth_failed'
         outcome='auth_expired' if auth_failed else 'ok' if code==0 and result and not result.get('is_error') else 'timeout' if code==-1 else 'failed'
+        provider_locked = (host_admission_retry and request['session_id'] is not None and result is not None
+                           and result.get('is_error') is True and result.get('error_reason') == 'session_provider_locked')
         try:requests=Q.model_requests(self.quota,actor_id=self.actor,since=started,until=self.clock()) if codex else None
         except sqlite3.Error:requests=None   # unknown stays unknown; the account guard parks on the same failed read
         wake_doc=Q.record_wake(self.quota,epoch_id=self.cfg['epoch'],actor_id=self.actor,generation=self.cfg['generation'],incarnation=str(self.state['incarnation']),
@@ -534,7 +628,7 @@ class Seat:
         if absent:self._event('lifecycle','rotate_count_absent',state='unknown',refs=dict(cache_read=read))
         after=self.cfg.get('rotate_after_wakes',ROTATE_AFTER_WAKES)
         by_count=type(after) is int and after>0 and self.state.get('session_wakes',0)>=after
-        if (grown or by_count) and wake_type!='swap' and self.clock()>=self.state.get('rotate_not_before',0):
+        if not invest and (grown or by_count) and wake_type!='swap' and self.clock()>=self.state.get('rotate_not_before',0):
             if by_count and not self.state.get('rotate_due'):self._event('lifecycle','rotate_after_wakes',refs=dict(wakes=self.state['session_wakes'],after=after))
             self.state['rotate_due']=True
         if auth_failed:self._claude_auth_failed('claude_auth_failed',credential_mark)
@@ -545,10 +639,25 @@ class Seat:
         self.state['post_swap']=False
         self.state['sleep_until']=tools.sleep_until if tools.sleep_until is not None else self.clock()+self.cfg['default_sleep_s']
         self._save()
-        self._event('lifecycle','wake_end',state='known' if result else 'unknown',refs=dict(wake_id=wake_id,outcome=outcome,code=code))
+        end_refs = dict(wake_id=wake_id, outcome=outcome, code=code)
+        if provider_locked:
+            end_refs['reason'] = 'session_provider_locked'
+        self._event('lifecycle','wake_end',state='known' if result else 'unknown',refs=end_refs)
+        if provider_locked:
+            # Finish accounting on the old incarnation. The next tick reselects work and must pass the normal gate.
+            self.state['note_pending'] = True
+            self._new_incarnation()
+            self._event('lifecycle', 'session_reset', refs=dict(reason='session_provider_locked', wake_id=wake_id))
         if operator_notes and outcome=='ok':
             try:acknowledge()
             except Exception:LOG.exception('operator_note_ack_failed actor=%s',self.actor)
+        if mail and outcome == 'ok':
+            try:
+                with self.office:
+                    self.office.execute('DELETE FROM office_dm_pending WHERE message_id=? AND to_actor_id=? AND to_generation=?',
+                                        (mail_id, self.actor, self.cfg['generation']))
+            except sqlite3.Error:
+                LOG.exception('operator_mail_ack_failed actor=%s', self.actor)
         if outcome == 'ok':
             self._run_saved_backtest(tools)
         self._publish_workspace()
@@ -638,6 +747,8 @@ class Seat:
 
     def rotate(self):
         """A new session once the old one has had rotate_after_wakes wakes or (safety net) a wake's cache read passes the size knob, between wakes only. The seat writes its note first; with no fresh note the old session stays, and the next large wake asks again. Mail, notebook and label state live outside the session and are untouched."""
+        if self._invest_admission():
+            raise ValueError('swap_disabled:invest_admission')
         self.state['rotate_due']=False
         before=self._read_note()
         doc=self.wake('swap',extra='Host: your session is due to be replaced, so a fresh one starts next wake. Write your handover to /opt/workspace/HANDOVER.md using the shell tool now, then call sleep. It must let a fresh session continue your work.')
@@ -663,6 +774,8 @@ class Seat:
 
     def force_swap(self):
         """Handover on request: note, new session, new incarnation, note passed in as data."""
+        if self._invest_admission():
+            raise ValueError('swap_disabled:invest_admission')
         reason=self.gate()
         if reason:raise ValueError('swap_parked:'+reason)
         self.wake('swap',extra='Host: write your handover to /opt/workspace/HANDOVER.md using the shell tool now, then call sleep. It must let a fresh session continue your work.')
@@ -701,12 +814,15 @@ class Seat:
             return self._park(reason)
         if self.state.get('parked_reason'):   # say so when the park clears, even with no wake due: state means now
             was=self.state['parked_reason'];self.state['parked_reason']=None;self._save();self._event('lifecycle','unparked',refs=dict(was=was,sleep_until=self.state.get('sleep_until')))
-        if self.state.get('rotate_due') and self.clock()>=self.state.get('not_before',0):
+        if not self._invest_admission() and self.state.get('rotate_due') and self.clock()>=self.state.get('not_before',0):
             with lifecycle(self.bridge,shared=True):return 'rotate:'+self.rotate()
         for hook in self.plugins.tick_hooks:
             try:hook(self)
             except Exception:LOG.exception('tick_hook_failed actor=%s',self.actor)
         wake_type=self.due()
         if wake_type is None:return 'idle'
-        with lifecycle(self.bridge,shared=True):self.wake(wake_type)
+        with lifecycle(self.bridge,shared=True):result=self.wake(wake_type)
+        if self._invest_admission() and result:
+            if result.get('outcome') == 'parked':return self._park(result['reason'])
+            if result.get('outcome') == 'skipped':return 'idle'
         return 'wake:'+wake_type+':'+self.finish_calibration()

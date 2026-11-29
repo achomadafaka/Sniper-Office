@@ -539,7 +539,7 @@ def invest_trader_observe(tools, signal_id):
 def register(host):
     if host.cfg.get('role') != P.INVEST_ROLE or host.cfg.get('ledger_epoch') != P.INVEST_BOOK:
         return
-    from . import invest_research
+    from . import invest_research, invest_wake
 
     for name in _RAW_TOOLS:
         host.tools.pop(name, None)
@@ -570,3 +570,4 @@ def register(host):
     for handler, description, required, optional in definitions:
         host.add_tool(handler.__name__, description, {key: properties[key] for key in required + optional}, list(required),
                       handler, group='invest')
+    invest_wake.register(host, _call)

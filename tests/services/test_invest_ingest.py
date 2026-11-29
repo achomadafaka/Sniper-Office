@@ -1,0 +1,411 @@
+from contextlib import closing
+import json
+import sqlite3
+
+import pytest
+
+from sniper_office import quota_measurement
+from sniper_office.desk import cluster_watch, filler, j7
+from sniper_office.services import invest_ingest as I, invest_queue as Q, invest_receipts as R
+from sniper_office.services import invest_thesis as T, invest_traders as TR
+
+
+ACTOR = 'omo-investor'
+MINT = 'A' * 32
+POOL = 'B' * 32
+OTHER_POOL = 'C' * 32
+OTHER_MINT = 'D' * 32
+NOW = 100_000.
+
+
+@pytest.fixture
+def databases(tmp_path):
+    with (
+        closing(sqlite3.connect(tmp_path / 'journal.db', isolation_level=None)) as journal,
+        closing(sqlite3.connect(tmp_path / 'j7.db', isolation_level=None)) as signals,
+        closing(sqlite3.connect(tmp_path / 'ledger.db', isolation_level=None)) as ledger,
+        closing(sqlite3.connect(tmp_path / 'cluster.db', isolation_level=None)) as cluster,
+    ):
+        signals.executescript(j7.SCHEMA)
+        ledger.executescript(filler.SCHEMA)
+        cluster.executescript(cluster_watch.SCHEMA)
+        proof = R.record(journal, actor_id=ACTOR, kind='trader_signal', source_url=None, text='', now=NOW-180,
+                         query={}, scope=dict(network='solana', mint=MINT),
+                         structured=dict(trader_id='listed', signal_id='fixture_prior_signal'))
+        assert TR.set_trader(journal, actor_id=ACTOR, trader_id='listed', action='add',
+                             reason='Fixture tech evidence.', receipts=[proof], now=NOW-179)['state'] == 'recorded'
+        yield journal, dict(j7=signals, ledger=ledger, cluster=cluster)
+
+
+def _signal(conn, ident='sell-1', *, side='sell', mint=MINT, trader='listed', at=NOW-35,
+            window=None, outcome=None):
+    conn.execute("""INSERT INTO j7_signals(signal_id,kind,trader_id,chain,token,side,text,trade_at,recv_at,watch_until,outcome_json)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                 (ident, 'thesis' if side == 'thesis' else 'trade', trader, 'solana', mint, side,
+                  'raw text must stay upstream', at, at+5, window, json.dumps(outcome) if outcome else None))
+
+
+def _order(conn, *, ident='held', mint=MINT, pool=POOL, at=NOW-60, book='omo-invest', voided=None):
+    conn.execute("""INSERT INTO orders(order_id,book_id,epoch_id,network_id,mint,pool,state,
+                    requested_at,filled_at,entry_price_usd,voided_at) VALUES(?,?,'fixture','solana',?,?,'open',?,?,1,?)""",
+                 (ident, book, mint, pool, at-1, at, voided))
+
+
+def _mark(conn, order_id, *, at=NOW-5, price=None, value=None, reason=None):
+    conn.execute('INSERT INTO marks(order_id,at,price_usd,value_usd,reason) VALUES(?,?,?,?,?)',
+                 (order_id, at, price, value, reason))
+
+
+def _sources(conn):
+    return dict(conn.execute("""SELECT s.source_key, q.priority FROM invest_queue_sources s
+                                JOIN invest_queue q ON s.item_id=q.id"""))
+
+
+def _thesis(conn, *, action='hold', at=NOW-30, seq=1, mint=MINT, claims=(), milestones=()):
+    T.ensure_schema(conn)
+    conn.execute('INSERT INTO invest_theses VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                 ('solana', mint, seq, at, ACTOR, 'unknown', 'investment', action, 'unknown', None,
+                  'text outside queue', json.dumps({'claims': claims, 'milestones': milestones})))
+
+
+def _config(path):
+    return dict(actor=ACTOR, j7_db=str(path / 'j7.db'), ledger_db=str(path / 'ledger.db'),
+                office_db=str(path / 'office.db'), quota_db=str(path / 'quota.db'),
+                omo_pipeline_db=str(path / 'journal.db'), cluster_watch_db=str(path / 'cluster.db'),
+                invest_global_guard_file=str(path / 'global.json'),
+                invest_admission_file=str(path / 'admission.json'), clock_file=str(path / 'clock.json'),
+                account_max_age_s=600, wakes_per_hour=6)
+
+
+def _guard(cfg, state='ready', reason=None, at=NOW):
+    with open(cfg['invest_global_guard_file'], 'w') as fh:
+        json.dump(dict(state=state, reason=reason, at=at), fh)
+
+
+def _quota(conn, usage=1, observed=NOW):
+    quota_measurement.ensure_schema(conn)
+    conn.execute('INSERT INTO quota_account_snapshots VALUES(?,?,?,?)',
+                 (str(observed), 'codex-main', observed,
+                  json.dumps(dict(provider='codex', state='known', snapshot_id='ok',
+                                  windows={'codex:primary': {'used_percent': usage, 'resets_at': NOW+3600}}))))
+
+
+def test_ingest_runs_while_seat_parked(databases, tmp_path, monkeypatch):
+    journal, sources = databases
+    cfg = _config(tmp_path)
+    _guard(cfg, 'paused', 'pressure', NOW-10_800)
+    with closing(sqlite3.connect(cfg['office_db'])) as office:
+        office.execute('CREATE TABLE desk_paper_requests (request_id TEXT)')
+    _order(sources['ledger'])
+    _signal(sources['j7'], at=NOW-9000)
+    monkeypatch.setattr(I.common, 'clock_now', lambda path, host_now: host_now-2)
+
+    result = I.tick(cfg, host_now=NOW)
+
+    assert result['state'] == 'paused'
+    assert json.loads((tmp_path / 'admission.json').read_text()) == result
+    assert _sources(journal) == {'j7:sell-1': 1}
+    assert Q.cursor(journal, 'j7') == 1
+    assert journal.execute("SELECT at FROM invest_cursors WHERE source='j7'").fetchone()[0] == NOW-2
+    assert result['at'] == NOW
+
+
+def test_enqueue_and_cursor_are_atomic(databases, monkeypatch):
+    journal, sources = databases
+    _order(sources['ledger'])
+    _signal(sources['j7'])
+    advance = Q.advance_cursor
+
+    def fail(conn, source, value, **kwargs):
+        if source == 'j7':
+            raise RuntimeError('checkpoint fault')
+        return advance(conn, source, value, **kwargs)
+
+    monkeypatch.setattr(Q, 'advance_cursor', fail)
+    with pytest.raises(RuntimeError, match='checkpoint fault'):
+        I.ingest(journal, sources, NOW)
+    assert journal.execute('SELECT source_ref FROM invest_trader_observations').fetchall() == []
+    assert Q.cursor(journal, 'j7') == 0
+    assert not journal.execute("SELECT 1 FROM sqlite_master WHERE name='invest_queue_sources'").fetchone() or not _sources(journal)
+
+    monkeypatch.setattr(Q, 'advance_cursor', advance)
+    assert I.ingest(journal, sources, NOW+1) == 1
+    assert I.ingest(journal, sources, NOW+2) == 0
+    assert journal.execute('SELECT source_ref FROM invest_trader_observations').fetchall() == [('sell-1',)]
+
+
+def test_trader_sell_queues_p1_investigation_not_an_exit(databases):
+    journal, sources = databases
+    _thesis(journal)
+    _signal(sources['j7'])
+    _signal(sources['j7'], 'unlisted', trader='wrong')
+    _signal(sources['j7'], 'held-not-thesis', mint=OTHER_MINT)
+    _signal(sources['j7'], 'thesis-2', side='thesis', mint=OTHER_MINT)
+    _signal(sources['j7'], 'regular-buy', side='buy')
+
+    assert I.ingest(journal, sources, NOW) == 3
+    assert Q.cursor(journal, 'j7') == 5
+    assert journal.execute("SELECT kind,priority,tier FROM invest_queue WHERE mint=?", (MINT,)).fetchone() == (
+        'trader_sell', 1, 'targeted_investigation')
+    refs = json.loads(journal.execute("SELECT refs FROM invest_queue WHERE mint=?", (MINT,)).fetchone()[0])
+    assert {r['signal_id'] for r in refs} == {'sell-1', 'regular-buy'}
+    assert _sources(journal)['j7:thesis-2'] == 3
+    assert 'raw text' not in str(refs)
+    assert sources['ledger'].execute('SELECT count(*) FROM request_outcomes').fetchone()[0] == 0
+
+
+def test_delayed_outcome_links_to_base_observation_after_checkpoint(databases):
+    journal, sources = databases
+    _signal(sources['j7'], 'later', side='buy', window=NOW+15)
+    assert I.ingest(journal, sources, NOW) == 1
+    base = journal.execute('SELECT id FROM invest_trader_observations WHERE source_ref=?', ('later',)).fetchone()[0]
+    sources['j7'].execute('UPDATE j7_signals SET outcome_json=? WHERE signal_id=?',
+                          (json.dumps({'n_ticks': 2, 'ret_pct': 6, 'description': 'arbitrary text'}), 'later'))
+    assert I.ingest(journal, sources, NOW+16) == 0
+    assert I.ingest(journal, sources, NOW+17) == 0
+    rows = journal.execute('SELECT kind,outcome_of,at,evidence FROM invest_trader_observations ORDER BY at').fetchall()
+    assert len(rows) == 2
+    kind, outcome_of, at, evidence = rows[1]
+    assert (kind, outcome_of, at) == ('outcome', base, NOW+15)
+    assert json.loads(evidence) == {'watch_window': {'n_ticks': 2, 'ret_pct': 6}}
+
+
+def test_new_j7_at_older_evidence_time_survives_restart(databases, tmp_path):
+    journal, sources = databases
+    _order(sources['ledger'])
+    _signal(sources['j7'], 'first')
+    assert I.ingest(journal, sources, NOW) == 1
+    _signal(sources['j7'], 'backlog', at=NOW-7000)
+    with closing(sqlite3.connect(tmp_path / 'journal.db', isolation_level=None)) as restarted:
+        assert I.ingest(restarted, sources, NOW+1) == 1
+        assert Q.cursor(restarted, 'j7') == 2
+        assert Q.stats(restarted, NOW+1)['oldest_due_lag_s'] == 6996
+
+
+def test_unreadable_j7_preserves_cursor_and_later_retry(databases, caplog):
+    journal, sources = databases
+    _order(sources['ledger'])
+    _signal(sources['j7'], 'first')
+    assert I.ingest(journal, sources, NOW) == 1
+    _signal(sources['j7'], 'second')
+    with closing(sqlite3.connect(':memory:')) as invalid:
+        assert I.ingest(journal, dict(sources, j7=invalid), NOW+15) == 0
+    assert Q.cursor(journal, 'j7') == 1
+    assert 'invest_source_unknown' in caplog.text
+    assert I.ingest(journal, sources, NOW+16) == 1
+
+
+def test_fast_omo_sources_not_ingested(databases):
+    journal, sources = databases
+    journal.execute('CREATE TABLE omo_dossiers (mint TEXT)')
+    journal.execute('INSERT INTO omo_dossiers VALUES(?)', (OTHER_MINT,))
+    sources['j7'].execute("""INSERT INTO desk_tickets(ticket_id,network_id,mint,stage,verdict,reason,ts,inputs_json)
+                             VALUES('retired','solana',?,'hard_filter','PASS','fixture','2026-01-01','{}')""", (OTHER_MINT,))
+    assert I.ingest(journal, sources, NOW) == 0
+    assert _sources(journal) == {}
+
+
+def test_move_wake_ignores_stale_marks_and_fires_once_per_bucket(databases):
+    journal, sources = databases
+    ledger = sources['ledger']
+    _order(ledger, at=NOW-500)
+    _order(ledger, ident='other-venue', book='omo-1', pool=OTHER_POOL, at=NOW-100)
+    _mark(ledger, 'other-venue', price=5, value=5)
+    _mark(ledger, 'held', at=NOW-121, price=3, value=3)
+    assert I.ingest(journal, sources, NOW) == 0
+    _mark(ledger, 'held', at=NOW+1, price=1.30, value=1.30)
+    assert I.ingest(journal, sources, NOW) == 0
+    assert I.ingest(journal, sources, NOW+1) == 1
+    _mark(ledger, 'held', at=NOW+3, price=1.55, value=1.55)
+    assert I.ingest(journal, sources, NOW+3) == 0
+    _mark(ledger, 'held', at=NOW+4, price=.70, value=.70)
+    assert I.ingest(journal, sources, NOW+4) == 1
+    assert _sources(journal) == {'mark:held:+1': 1, 'mark:held:-1': 1}
+
+
+def test_two_fresh_mark_buckets_persist_between_ingest_ticks(databases):
+    journal, sources = databases
+    ledger = sources['ledger']
+    _order(ledger, at=NOW-500)
+    _mark(ledger, 'held', at=NOW-10, price=1.32, value=1.32)
+    _mark(ledger, 'held', at=NOW-5, price=1.61, value=1.61)
+    _mark(ledger, 'held', at=NOW-3, price=1.00, value=1.00)
+    assert I.ingest(journal, sources, NOW) == 2
+    assert _sources(journal) == {'mark:held:+1': 1, 'mark:held:+2': 1}
+
+
+def test_mark_gap_ignores_invalid_and_other_order_marks_and_rearms(databases):
+    journal, sources = databases
+    ledger = sources['ledger']
+    filled_at = NOW-3600
+    _order(ledger, at=filled_at)
+    _order(ledger, ident='other-pool', at=filled_at, book='other', pool=OTHER_POOL)
+    order = dict(order_id='held', pool=POOL, filled_at=filled_at, state='open')
+    _mark(ledger, 'other-pool', price=1, value=1)
+    _mark(ledger, 'held', at=NOW-10, price=0, value=1)
+    _mark(ledger, 'held', at=NOW-10, price=1, value=float('inf'))
+    _mark(ledger, 'held', at=NOW-5, reason='provider_unknown')
+    _mark(ledger, 'held', at=NOW-4000, price=1, value=1)
+
+    assert I.own_pool_mark_gap(ledger, order, NOW) is None
+    assert I.own_pool_mark_gap(ledger, order, NOW+1) == dict(order_id='held', last_valid_mark_at=None, gap_s=3601)
+    assert I.ingest(journal, sources, NOW+1) == 1
+    assert I.ingest(journal, sources, NOW+20) == 0
+    _mark(ledger, 'held', at=NOW+25, price=1, value=1)
+    assert I.own_pool_mark_gap(ledger, order, NOW+25) is None
+    assert I.own_pool_mark_gap(ledger, order, NOW+3626)['last_valid_mark_at'] == NOW+25
+    assert I.ingest(journal, sources, NOW+3626) == 1
+
+
+def test_review_watch_deadlines_and_critical_contradiction(databases):
+    journal, sources = databases
+    _order(sources['ledger'], at=NOW-14410)
+    _mark(sources['ledger'], 'held', price=1, value=1)
+    _thesis(journal, at=NOW-86410, action='watch', mint=OTHER_MINT)
+    proof = R.record(journal, actor_id=ACTOR, kind='chain', source_url=None, text='', now=NOW-30, query={},
+                     scope=dict(network='solana', mint=MINT), observed_at=NOW-40, observed_basis='measured')
+    _thesis(journal, claims=[
+        dict(id='C1', scope='subject', importance='critical', label='contradicted', status='invalidated', review_by=NOW-10,
+             citations=[dict(receipt=proof, about='coin', stance='contradicts')]),
+        dict(id='C2', scope='subject', importance='critical', label='verified_fact', status='intact', review_by=NOW-10),
+        dict(id='C3', scope='comparative', importance='critical', label='contradicted', status='invalidated', review_by=NOW-10),
+    ], milestones=[dict(id='M1', status='pending', deadline=NOW-5)])
+
+    assert I.ingest(journal, sources, NOW) == 5
+    keys = _sources(journal)
+    assert any(k.startswith(f'claim_contradicted:solana:{MINT}:C1:') and v == 0 for k, v in keys.items())
+    refs = json.loads(journal.execute('SELECT refs FROM invest_queue WHERE mint=?', (MINT,)).fetchone()[0])
+    assert dict(thesis_seq=1, claim_id='C1', order_id='held', pool=POOL, receipt_id=proof) in refs
+    assert any(k.startswith(f'claim:solana:{MINT}:C2:') for k in keys)
+    assert not any(':C3:' in k for k in keys)
+    assert any(k.startswith(f'milestone:solana:{MINT}:M1:') for k in keys)
+    assert any(k.startswith(f'review:solana:{MINT}:') for k in keys)
+    assert any(k.startswith(f'watch:solana:{OTHER_MINT}:') and v == 4 for k, v in keys.items())
+    assert I.ingest(journal, sources, NOW+2) == 0
+
+
+def test_critical_claim_cannot_queue_p0_without_exact_pool_and_persisted_proof(databases):
+    journal, sources = databases
+    _order(sources['ledger'])
+    search = R.record(journal, actor_id=ACTOR, kind='search', source_url=None, text='', now=NOW-40, query={},
+                      scope=dict(network='solana', mint=MINT))
+    proof = R.record(journal, actor_id=ACTOR, kind='chain', source_url=None, text='', now=NOW-40, query={},
+                     scope=dict(network='solana', mint=OTHER_MINT), observed_at=NOW-41, observed_basis='measured')
+    for mint, receipt, claim_id in ((MINT, search, 'C1'), (OTHER_MINT, proof, 'C2')):
+        _thesis(journal, mint=mint, claims=[dict(id=claim_id, scope='subject', importance='critical',
+            label='contradicted', status='invalidated', review_by=NOW-10,
+            citations=[dict(receipt=receipt, about='coin', stance='contradicts')])])
+    assert I.ingest(journal, sources, NOW) == 2
+    assert journal.execute('SELECT DISTINCT priority FROM invest_queue').fetchall() == [(2,)]
+
+
+def test_reconcile_mismatch_is_deduped_and_bound_to_persisted_scope(databases):
+    journal, sources = databases
+    scope = dict(decision_id='decision-1', network='solana', mint=MINT, pool=POOL, order_id=None,
+                 request_id=None, source='office', reason='reconcile_mismatch')
+    report = dict(state='known', mismatches=[dict(scope, found_mint=OTHER_MINT, found_pool=OTHER_POOL)])
+    assert I.ingest(journal, dict(sources, reconcile=report), NOW) == 1
+    assert I.ingest(journal, dict(sources, reconcile=report), NOW+15) == 0
+    row = journal.execute('SELECT network,mint,priority,refs FROM invest_queue').fetchone()
+    assert row[:3] == ('solana', MINT, 0)
+    assert json.loads(row[3]) == [scope]
+
+
+def test_cluster_danger_requires_exact_held_pool_and_dated_evidence(databases):
+    journal, sources = databases
+    creator = 'E' * 32
+    _order(sources['ledger'])
+    cluster = sources['cluster']
+    cluster.execute('INSERT INTO blacklist VALUES(?,?,?,?)', ('creator', creator, 'fixture', NOW-10))
+    # A linked creator and drain from another pool must never affect the held pool.
+    cluster.execute("""INSERT INTO observations(mint,pool,creator,at,first_at,doc,drained_at,peak)
+                       VALUES(?,?,?,?,?,?,?,100)""",
+                    (MINT, OTHER_POOL, creator, NOW-5, NOW-100, json.dumps({'creator': creator}), NOW-5))
+    assert I.ingest(journal, sources, NOW) == 0
+    cluster.execute("""INSERT INTO observations(mint,pool,creator,at,first_at,doc,drained_at,peak)
+                       VALUES(?,?,?,?,?,?,?,100)""",
+                    (MINT, POOL, creator, NOW+5, NOW-100, json.dumps({'creator': creator}), NOW+5))
+    assert I.ingest(journal, sources, NOW) == 0
+    assert I.ingest(journal, sources, NOW+5) == 2
+    row = journal.execute('SELECT priority,refs FROM invest_queue').fetchone()
+    assert row[0] == 0
+    assert {r['pool'] for r in json.loads(row[1])} == {POOL}
+    cluster.execute('UPDATE observations SET at=? WHERE pool=?', (NOW+15, POOL))
+    assert I.ingest(journal, sources, NOW+15) == 0
+
+
+def test_ledger_danger_requires_own_pool_proof_and_frozen_liquidity_rail(databases):
+    journal, sources = databases
+    ledger = sources['ledger']
+    _order(ledger)
+    _order(ledger, ident='foreign', mint=OTHER_MINT)
+    _order(ledger, ident='price-alone', mint=OTHER_MINT)
+    for order_id, pair, liquidity in [('held', POOL, 900), ('foreign', OTHER_POOL, 900), ('price-alone', POOL, 5000)]:
+        ledger.execute("""UPDATE orders SET state='closed',closed_at=?,exit_reason='liquidity_pull',
+                          exit_fill_kind='priced_at_trigger_fetch',fill_proof=?,policy_json=?,exit_proof=?
+                          WHERE order_id=?""",
+                       (NOW-2, json.dumps({'pair': POOL, 'liquidity_usd': 10_000}),
+                        json.dumps({'liq_pull_pct': 80}),
+                        json.dumps({'pair': pair, 'liquidity_usd': liquidity, 'rail': 'liquidity_pull',
+                                    'state': 'known', 'exit_at': NOW-2}), order_id))
+    assert I.ingest(journal, sources, NOW) == 1
+    assert _sources(journal) == {f'ledger_danger:held:{NOW-2}': 0}
+    assert I.ingest(journal, sources, NOW+20) == 0
+
+
+def test_identified_mismatch_does_not_block_admission(databases, tmp_path, monkeypatch):
+    journal, sources = databases
+    cfg = _config(tmp_path)
+    _guard(cfg)
+    with closing(sqlite3.connect(cfg['office_db'])) as office:
+        office.execute('CREATE TABLE desk_paper_requests (request_id TEXT)')
+    with closing(sqlite3.connect(cfg['quota_db'], isolation_level=None)) as quota:
+        _quota(quota)
+    monkeypatch.setattr(I.common, 'clock_now', lambda path, host_now: host_now)
+    mismatch = dict(decision_id='decision-1', network='solana', mint=MINT, pool=POOL,
+                    order_id='held', request_id='known-request', source='ledger', reason='reconcile_mismatch')
+    monkeypatch.setattr(I.invest_auth, 'reconcile', lambda *args, **kw: dict(state='known', mismatches=[mismatch]))
+    assert I.tick(cfg, host_now=NOW) == {'state': 'ready', 'reason': None, 'at': NOW}
+    assert _sources(journal) == {'reconcile:decision-1:ledger': 0}
+
+
+def test_broken_reconcile_input_still_ingests_and_pauses(databases, tmp_path, monkeypatch):
+    journal, sources = databases
+    cfg = _config(tmp_path)
+    _guard(cfg)
+    with closing(sqlite3.connect(cfg['quota_db'], isolation_level=None)) as quota:
+        _quota(quota)
+    _order(sources['ledger'])
+    _signal(sources['j7'])
+    monkeypatch.setattr(I.common, 'clock_now', lambda path, host_now: host_now)
+    assert I.tick(cfg, host_now=NOW) == {'state': 'paused', 'reason': 'reconcile_unavailable', 'at': NOW}
+    assert _sources(journal) == {'j7:sell-1': 1}
+
+
+def test_admission_pauses_on_cap_guard_and_global_guard(tmp_path):
+    cfg = _config(tmp_path)
+    _guard(cfg)
+    with closing(sqlite3.connect(':memory:', isolation_level=None)) as quota:
+        _quota(quota)
+        assert I.admission(cfg, quota, None, NOW) == {'state': 'ready', 'reason': None, 'at': NOW}
+        for number in range(6):
+            quota.execute('INSERT INTO quota_wakes VALUES(?,?,?,?,?,?,?,?,?)',
+                          (f'w{number}', ACTOR, 'codex-main', 'session', None, NOW-number, 1, 'known', '{}'))
+        assert I.admission(cfg, quota, None, NOW) == {
+            'state': 'paused', 'reason': 'invest_hourly_cap', 'at': NOW, 'operator_mail_only': True}
+        _quota(quota, usage=50, observed=NOW+1)
+        assert I.admission(cfg, quota, None, NOW+1) == {
+            'state': 'paused', 'reason': 'account_guard_reached', 'at': NOW+1}
+        _guard(cfg, 'paused', 'pressure')
+        assert I.admission(cfg, quota, None, NOW+1) == {'state': 'paused', 'reason': 'pressure', 'at': NOW+1}
+
+
+def test_unknown_corrected_time_pauses_without_advancing_evidence(databases, tmp_path, monkeypatch):
+    journal, sources = databases
+    cfg = _config(tmp_path)
+    _guard(cfg)
+    _signal(sources['j7'], side='buy')
+    monkeypatch.setattr(I.common, 'clock_now', lambda path, host_now: None)
+    result = I.tick(cfg, host_now=NOW)
+    assert result == {'state': 'paused', 'reason': 'clock_unavailable', 'at': NOW}
+    assert Q.cursor(journal, 'j7') == 0

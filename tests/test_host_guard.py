@@ -31,6 +31,17 @@ def test_guard_is_ready_only_when_fresh_and_well_formed(tmp_path):
         path.write_text(bad);assert G.external_guard(path,now=10.)=='guard_unknown'
 
 
+def test_strict_guard_ages_out_paused_receipts_and_requires_a_timestamp(tmp_path):
+    path=tmp_path/'guard.json'
+    path.write_text(json.dumps(dict(state='paused',reason='cpu_pressure',at=9.)))
+    assert G.external_guard(path,now=10.,strict=True)=='cpu_pressure'
+    assert G.external_guard(path,now=20.,strict=True)=='guard_stale'
+    assert G.external_guard(path,now=20.)=='cpu_pressure'
+    path.write_text(json.dumps(dict(state='paused',reason='cpu_pressure')))
+    assert G.external_guard(path,now=10.,strict=True)=='guard_unknown'
+    assert G.external_guard(path,now=10.)=='cpu_pressure'
+
+
 def test_launcher_refuses_until_its_host_layout_is_set_in_code(tmp_path,monkeypatch):
     for name in ('CONTROL_ROOT','SUPERVISOR_UNIT','SITE_PACKAGES'):monkeypatch.setattr(LR,name,None)
     with pytest.raises(ValueError,match='launcher_layout_unconfigured'):LR.build_auth(tmp_path/'c.json',expected_sha256='0'*64,clock=lambda:1.,alert=lambda *a:None)
