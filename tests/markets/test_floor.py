@@ -185,7 +185,7 @@ def test_runtime_projection_distinguishes_active_disabled_and_stopped_seats(tmp_
 
 def test_the_floors_new_queries_read_the_service_databases_and_say_unknown_for_the_missing_ones(fx):
     src = json.loads(call(fx, 'GET', '/api/office/newsroom')[2])['sources']
-    assert [r['guess_id'] for r in src['narrative_guesses']['rows']] == ['g1'] and src['narrative_matches']['rows'][0]['name'] == 'Biaoqing' and src['narrative_matches']['rows'][0]['match_kind'] == 'fuzzy'
+    assert 'narrative_guesses' not in src and 'narrative_matches' not in src
     assert 'x_mentions' not in src and src['wallet_findings']['rows'][0]['finding_type'] == 'no_edge'
     (fx['dir'] / 'wallet_network.db').unlink()
     src = json.loads(call(fx, 'GET', '/api/office/newsroom')[2])['sources']

@@ -196,7 +196,7 @@ def guard_state(path, *, now):
 
 SEAT_ROLES = ('head', 'scout', 'pm_trader', 'perps_trader', 'stocks_trader', 'newsdesk',
               'researcher', 'coach', 'judge', 'judge_gpt', 'explorer', 'forensics', 'narrative', 'copy_desk')
-UNITS = ('office-j7-listener', 'office-j7-ticks', 'office-paper-filler', 'office-cluster-watch', 'office-narrative',
+UNITS = ('office-j7-listener', 'office-j7-ticks', 'office-paper-filler', 'office-cluster-watch',
          'office-host-watchdog', 'office-creator-collect', 'office-creator-venue',
          'office-crew-host', 'office-crew-bridge', 'office-markets-intel-hl', 'office-ui', 'office-clock'
          ) + tuple('office-markets-feed@' + name for name in
