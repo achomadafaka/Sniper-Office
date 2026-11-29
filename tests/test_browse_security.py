@@ -78,8 +78,8 @@ def probe(monkeypatch):
             reply[0]=response
             sandbox=[str(root/'release') if a==str(B.BRIDGE/'release') else a for a in B.tool_args('head',work,bridge=root)]
             argv=['sudo','-n','-u','office']+sandbox+[
-                '/opt/runtime/bin/python3','/opt/release/sniper_office/seat_forward.py',
-                '/opt/runtime/bin/python3','/opt/release/sniper_office/seat_browse.py','https://site.test/']
+                '/opt/runtime/bin/python3','-I','/opt/release/sniper_office/seat_forward.py',
+                '/opt/runtime/bin/python3','-I','/opt/release/sniper_office/seat_browse.py','https://site.test/']
             done=subprocess.run(argv,capture_output=True,text=True,timeout=45,cwd='/',stdin=subprocess.DEVNULL)
             assert done.returncode==0,done.stderr[-600:]
             return json.loads(done.stdout)

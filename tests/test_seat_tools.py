@@ -158,11 +158,81 @@ def test_browse_refuses_anything_but_https(tools,url):
     assert _call(tools,'browse',url=url)['isError']
 
 
-def test_browse_records_host_and_path_only_and_quotes_the_url(tools,monkeypatch):
-    seen=[];monkeypatch.setattr(tools,'_shell',lambda c,timeout_s:(seen.append(c),T._result('{}'))[1])
-    _call(tools,'browse',url="https://a.test/p?secret=1';id;'")
+def test_browse_records_host_and_path_only(tools, monkeypatch):
+    seen = []
+    monkeypatch.setattr(tools, '_run_tool', lambda command, timeout_s: seen.append(command) or T.result('{}'))
+    url = 'https://a.test/p?private=one%20two&mode=literal'
+    _call(tools, 'browse', url=url)
     row=_db(tools).execute("SELECT text,web_tainted FROM office_v2_events WHERE kind='browser_visit'").fetchone()
-    assert row==('a.test/p',1) and "'\"'\"'" in seen[0]
+    assert row == ('a.test/p', 1) and seen[0][-2] == url
+
+
+def test_browse_starts_both_helpers_as_isolated_direct_argv(tools, monkeypatch):
+    seen = []
+    monkeypatch.setattr(T.B, 'unit_args', lambda unit, *, runtime_s: ['fixture-unit', unit, str(runtime_s)])
+    monkeypatch.setattr(T.B, 'tool_args', lambda actor, workspace, *, bridge: ['fixture-sandbox'])
+
+    def child(argv, **options):
+        seen.append((argv, options))
+        return dict(outcome='success', stdout=b'{}', stderr=b'')
+
+    monkeypatch.setattr(T, 'run_child', child)
+    url = 'https://a.test/page?name=one%20two&mode=literal'
+    assert not _call(tools, 'browse', url=url, offset=12000)['isError']
+    [(argv, options)] = seen
+    assert argv[0] == 'fixture-unit' and argv[1].startswith(T.UNIT_PREFIX + tools.actor + '-tool-')
+    assert argv[2:] == [
+        '100', 'fixture-sandbox',
+        '/opt/runtime/bin/python3', '-I', T.RELEASE + 'seat_forward.py',
+        '/opt/runtime/bin/python3', '-I', T.RELEASE + 'seat_browse.py', url, '12000',
+    ]
+    assert options == dict(timeout_s=110, cwd='/', env=None, max_output_bytes=T.MAX_OUTPUT, input_bytes=b'')
+
+
+def test_browse_trusted_helpers_ignore_modules_in_the_seat_home(tools, monkeypatch, tmp_path):
+    import shlex
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    python = sys._base_executable
+    sandbox_python = '/opt/runtime/bin/python3'
+    env = {'HOME': str(tools.workspace), 'PATH': os.defpath}
+    user_site = Path(subprocess.check_output(
+        [python, '-S', '-c', 'import site; print(site.getusersitepackages())'],
+        env=env, text=True, timeout=5,
+    ).strip())
+    assert user_site.is_relative_to(tools.workspace)
+    user_site.mkdir(parents=True)
+    for name in ('usercustomize', 'sitecustomize'):
+        marker = tmp_path / (name + '-ran')
+        (user_site / (name + '.py')).write_text(f'from pathlib import Path\nPath({str(marker)!r}).touch()\n')
+    release = tmp_path / 'trusted'
+    release.mkdir()
+    (release / 'seat_forward.py').write_text('import subprocess, sys\nraise SystemExit(subprocess.call(sys.argv[1:]))\n')
+    (release / 'seat_browse.py').write_text('import json, sys\nprint(json.dumps(sys.argv[1:]))\n')
+    monkeypatch.setattr(T, 'RELEASE', str(release) + '/')
+    monkeypatch.setattr(T.B, 'tool_args', lambda *args, **kwargs: [])
+    monkeypatch.setattr(T.B, 'unit_args', lambda *args, **kwargs: [])
+    run_child = T.run_child
+
+    def local_child(argv, **options):
+        # Launch synthetic helpers with real CPython startup and the seat's HOME.
+        local = []
+        for arg in argv:
+            if arg == sandbox_python:
+                arg = python
+            elif arg.startswith(sandbox_python + ' '):
+                arg = shlex.quote(python) + arg[len(sandbox_python):]
+            local.append(arg)
+        return run_child(local, **dict(options, cwd=str(tools.workspace), env=env))
+
+    monkeypatch.setattr(T, 'run_child', local_child)
+    url = 'https://a.test/page?name=one%20two&mode=literal'
+    reply = _call(tools, 'browse', url=url, offset=12)
+    assert not reply['isError'] and json.loads(reply['content'][0]['text']) == [url, '12']
+    assert not (tmp_path / 'usercustomize-ran').exists()
+    assert not (tmp_path / 'sitecustomize-ran').exists()
 
 
 def test_web_search_quotes_and_bounds_the_query(tools,monkeypatch):
@@ -386,12 +456,11 @@ def test_browse_pages_long_text_with_an_offset():
     assert len(last['text'])==6000 and last['next_offset'] is None and not last['truncated']
 
 
-def test_browse_passes_the_offset_and_refuses_a_bad_one(tools,monkeypatch):
-    seen=[]
-    monkeypatch.setattr(tools,'_shell',lambda command,timeout_s=None:seen.append(command) or {'content':[{'type':'text','text':'{}'}],'isError':False})
-    tools._browse('https://example.com/a',offset=12000)
-    assert seen[-1].endswith("seat_browse.py https://example.com/a 12000")
-    with pytest.raises(ValueError):tools._browse('https://example.com/a',offset=-1)
+@pytest.mark.parametrize('offset', [-1, True, '12000'])
+def test_browse_refuses_a_bad_offset_before_launch(tools, monkeypatch, offset):
+    monkeypatch.setattr(tools, '_run_tool', lambda *args, **kwargs: pytest.fail('invalid offset launched browse'))
+    with pytest.raises(ValueError, match='bad_arguments'):
+        tools._browse('https://example.com/a', offset=offset)
 
 
 @pytest.mark.parametrize('status', [200, None])
@@ -435,7 +504,8 @@ def test_browse_keeps_captured_fields_and_reports_navigation_response_url(tools,
     chromium = SimpleNamespace(launch=lambda **_: browser)
     playwright = SimpleNamespace(sync_playwright=lambda: nullcontext(SimpleNamespace(chromium=chromium)))
     monkeypatch.setitem(sys.modules, 'playwright.sync_api', playwright)
-    monkeypatch.setattr(tools, '_shell', lambda command, timeout_s: T.result(json.dumps(SB.browse(response_url, offset=9))))
+    monkeypatch.setattr(tools, '_run_tool', lambda command, timeout_s: T.result(
+        json.dumps(SB.browse(command[-2], offset=int(command[-1])))))
 
     result = _call(tools, 'browse', url=response_url, offset=9)
     assert not result['isError']

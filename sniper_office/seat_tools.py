@@ -28,6 +28,7 @@ NOTIFY_PAGE_S=3600
 MAX_RPC_LINE_BYTES=65536
 REQUEST_PING_MIN_S=300.
 RELEASE='/opt/release/sniper_office/'   # where the published package sits inside a sandbox
+SANDBOX_PYTHON='/opt/runtime/bin/python3'
 UNIT_PREFIX='office-seat-'               # transient unit names; the lifecycle check looks for this prefix
 _ping_state=dict(last=None,count=0)
 _ping_lock=threading.Lock()
@@ -196,9 +197,12 @@ class SeatTools:
     def _shell(self,command,timeout_s=120):
         self._taint()   # a shell can fetch anything through the proxy; conservative
         if not isinstance(command,str) or type(timeout_s) is not int or not 1<=timeout_s<=600:raise ValueError('bad_arguments')
+        return self._run_tool(['/bin/bash','-c',command],timeout_s=timeout_s)
+
+    def _run_tool(self,command,*,timeout_s):
         unit=UNIT_PREFIX+'%s-tool-%s'%(self.actor,uuid.uuid4().hex[:12])
         argv=B.unit_args(unit,runtime_s=timeout_s+10)+B.tool_args(self.actor,self.workspace,bridge=self.bridge)+[
-            '/opt/runtime/bin/python3',RELEASE+'seat_forward.py','/bin/bash','-c',command]
+            SANDBOX_PYTHON,'-I',RELEASE+'seat_forward.py',*command]
         done=run_child(argv,timeout_s=timeout_s+20,cwd='/',env=None,max_output_bytes=MAX_OUTPUT,input_bytes=b'')
         if done['outcome'] in ('timeout','output_limit'):return result(done['outcome'],True)
         text=(done['stdout']+done['stderr'])[-MAX_OUTPUT:].decode('utf-8','replace')
@@ -210,7 +214,7 @@ class SeatTools:
         self._taint()
         self._event('browser_visit',parts.hostname+parts.path[:200],refs=dict(host=parts.hostname,path=parts.path[:200]),web_tainted=1)
         if type(offset) is not int or offset<0:raise ValueError('bad_arguments')
-        return self._shell('/opt/runtime/bin/python3 '+RELEASE+'seat_browse.py '+shlex.quote(url)+' '+str(offset),timeout_s=90)
+        return self._run_tool([SANDBOX_PYTHON,'-I',RELEASE+'seat_browse.py',url,str(offset)],timeout_s=90)
 
     def _notify_operator(self,case,evidence,risks):
         parts=dict(case=case,evidence=evidence,risks=risks)
