@@ -40,7 +40,7 @@ console.log(JSON.stringify([omoCycleDiagnostics(cycle), omoCycleDiagnostics({id:
 """
     rendered, legacy = json.loads(subprocess.check_output(['node', '-e', js], text=True))
     assert rendered == [
-        'Normal cycle 19 · Candidates: J7 armed 2 · J7 watch 1 · J7 tracked 5 · Screen 4 · Trigger 2 · Scanner 3',
+        'Normal cycle 19 · Candidates: J7 armed 2 · J7 watch 1 · J7 tracked 5 · Screen 4 · Trigger 2',
         {'rows': [
             'Evidence by coin (2)',
             'COIN · sol · FOMO theses 15m 0 / 60m at least 2 / all-time at least 12 · Traders 3 · Story matches 0 · Included: Research, Dossier',
