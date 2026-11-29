@@ -153,6 +153,19 @@ def by_key(conn, idempotency_key):
     return None
 
 
+def revision_decided(conn, *, thesis_seq, network=None, mint=None, order_id=None):
+    """Check an exact earlier action before obtaining new evidence."""
+    if not _installed(conn):
+        return False
+    if order_id is not None:
+        cursor = conn.execute("SELECT 1 FROM invest_decisions WHERE op='sell' AND order_id=? AND thesis_seq=?",
+                              (order_id, thesis_seq))
+    else:
+        cursor = conn.execute("SELECT 1 FROM invest_decisions WHERE op='buy' AND network=? AND mint=? AND thesis_seq=?",
+                              (network, _address(mint), thesis_seq))
+    return cursor.fetchone() is not None
+
+
 def active_decisions(conn, *, actor_id, book_id, limit=50):
     if not _installed(conn):
         return []

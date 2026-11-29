@@ -11,6 +11,7 @@ import re
 import sqlite3
 import subprocess
 import threading
+from types import MappingProxyType
 import uuid
 
 from . import claude_seat_auth as A,model_proxy as M,plugins as P,seat_retention as R,quota_measurement as Q,search_broker as S,seat_events as E,seat_sandbox as B,seat_tools as T,skills as K
@@ -538,6 +539,25 @@ class Seat:
             except Exception:
                 LOG.exception('wake_prepare_release_failed actor=%s', self.actor)
 
+    def _stamp_invest_wake_leases(self, tools, scope, bindings):
+        if not self._invest_admission() or type(bindings) is not tuple or not bindings:
+            return
+        current = (self.actor, self.cfg['epoch'], self.cfg['generation'], self.state['incarnation'])
+        if scope != current or scope != (tools.actor, tools.epoch, tools.generation, tools.incarnation):
+            return
+        owner = f'{tools.actor}:{tools.incarnation}'
+        if not all(isinstance(binding, MappingProxyType) and isinstance(binding.get('lease'), MappingProxyType)
+                   and binding['lease'].get('owner') == owner for binding in bindings):
+            return
+        try:
+            roster = self.office.execute('SELECT epoch_id,generation,incarnation FROM office_v2_roster '
+                                         'WHERE actor_id=? AND role=? AND sealed=0', (self.actor, self.cfg['role'])).fetchone()
+        except sqlite3.Error:
+            LOG.warning('wake_lease_roster_unavailable actor=%s', self.actor)
+            return
+        if roster is not None and tuple(roster) == current[1:]:
+            tools.plugin_state['invest_wake_leases'] = bindings
+
     def wake(self,wake_type,*,note=None,extra=None):
         with ExitStack() as abort:
             return self._wake(wake_type, note, extra, abort)
@@ -549,6 +569,7 @@ class Seat:
         prepare = None
         release = None
         prepared_prompt = None
+        lease_scope = lease_bindings = None
         if invest:
             if wake_type == 'swap':
                 raise ValueError('swap_disabled:invest_admission')
@@ -581,6 +602,7 @@ class Seat:
                         release = prepared['release']
                         abort.callback(self._release_prepared, release)
                         prepared_prompt = prepared.get('prompt')
+                        lease_scope, lease_bindings = prepared.get('lease_scope'), prepared.get('lease_bindings')
                 else:
                     prepared_prompt = prepared
                 if not isinstance(prepared_prompt, str) or not prepared_prompt:
@@ -640,6 +662,8 @@ class Seat:
         launched = not invest
         try:
             if invest:
+                if lease_bindings is not None:
+                    self._stamp_invest_wake_leases(tools, lease_scope, lease_bindings)
                 tools.start()
             watcher.start()
             input_bytes = (json.dumps(request)+'\n').encode()

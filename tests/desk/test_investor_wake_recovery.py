@@ -57,7 +57,8 @@ def invest_admission_seat(tmp_path, monkeypatch):
     monkeypatch.setattr(H.M, 'read_token', lambda path: ('test', 'account'))
     monkeypatch.setattr(H.T, 'stop_unit', lambda *a: True)
     monkeypatch.setattr(H.T, 'SeatTools', lambda **kw: SimpleNamespace(
-        start=lambda: None, stop=lambda: True, sleep_until=None, tainted=False, operator_mail=False))
+        start=lambda: None, stop=lambda: True, sleep_until=None, tainted=False, operator_mail=False,
+        actor=kw['actor'], epoch=kw['epoch'], generation=kw['generation'], incarnation=kw['incarnation'], plugin_state={}))
     launches = []
 
     def child(argv, *, input_bytes, **kwargs):
@@ -240,6 +241,57 @@ def test_investor_provider_lock_releases_exact_old_lease_and_retry_reclaims(inve
         assert len(launches) == 2 and launches[1]['session_id'] is None
         assert [(lease['owner'], lease['epoch']) for lease in leases] == [('investor:1', 1), ('investor:2', 2)]
         assert leases[0]['token'] != leases[1]['token']
+
+
+@pytest.mark.parametrize('mismatch', [None, 'actor', 'epoch', 'generation', 'incarnation', 'roster'])
+def test_investor_passes_only_exact_post_recovery_lease_bindings_to_host_tools(
+        invest_admission_seat, tmp_path, monkeypatch, mismatch):
+    s, _, launches = invest_admission_seat
+    journal_path = tmp_path / 'invest.sqlite'
+    s.cfg['omo_pipeline_db'] = str(journal_path)
+    s.state['session_id'] = 'missing-session'
+    s._read_note = lambda: 'saved handover'
+    monkeypatch.setattr(H.R, 'session_exists', lambda *a, **kw: False)
+    s.plugins.add_wake_source(invest_wake.wake_source)
+
+    started = []
+    original_tools = H.T.SeatTools
+
+    def tools(**kwargs):
+        tool = original_tools(**kwargs)
+        if mismatch in ('actor', 'epoch', 'generation', 'incarnation'):
+            current = getattr(tool, mismatch)
+            setattr(tool, mismatch, current + 1 if isinstance(current, int) else 'different')
+        tool.start = lambda: started.append(dict(tool.plugin_state))
+        return tool
+
+    monkeypatch.setattr(H.T, 'SeatTools', tools)
+    if mismatch == 'roster':
+        def prompt(*args):
+            s.office.execute('UPDATE office_v2_roster SET epoch_id=? WHERE actor_id=?', ('changed', s.actor))
+            return 'host prompt'
+
+        s._prompt = prompt
+
+    with closing(sqlite3.connect(journal_path)) as journal:
+        item = queue.enqueue(journal, source_key='watch:one', kind='held_review', priority=0, tier='health_check',
+                             network='bsc', mint='0x'+'ab'*20, now=NOW)
+        assert s.tick() == 'wake:invest_queue:off'
+        assert s.state['incarnation'] == 2 and len(launches) == 1
+        claimed, = queue.claimed(journal, owner=f'{s.actor}:2', now=NOW)
+        snapshot, = started
+        if mismatch is None:
+            binding, = snapshot['invest_wake_leases']
+            assert binding['item_id'] == item['id']
+            assert dict(binding['lease']) == claimed['lease']
+            assert (binding['network'], binding['mint'], binding['claimed_at'], binding['baseline_seq']) == (
+                claimed['network'], claimed['mint'], claimed['claimed_at'], claimed['baseline_seq'],
+            )
+        else:
+            assert 'invest_wake_leases' not in snapshot
+        assert all(value not in json.dumps(launches[0]) for value in (
+            claimed['lease']['token'], claimed['lease']['owner'], claimed['mint'], 'lease_bindings',
+        ))
 
 
 @pytest.mark.parametrize('path', ['final_park', 'skip', 'setup_error', 'launched'])

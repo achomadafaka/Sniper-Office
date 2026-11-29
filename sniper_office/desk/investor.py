@@ -6,7 +6,7 @@ import sqlite3
 from sys import float_info
 
 from ..ledger_voids import active_orders
-from ..services import invest_auth as IA, invest_thesis as T
+from ..services import invest_auth as IA, invest_queue as Q, invest_thesis as T
 from ..services import invest_traders as TR
 from ..store import canonical_json, write_transaction
 from . import chains as CH, copydesk as CD, j7, j7_roster_audit, market as M, paper as P
@@ -258,6 +258,8 @@ def _buy(tools, conn, now, *, network, mint, pool, thesis_seq, strategy, idempot
             return _refusal('idempotency_key_reused')
         doc = _known_thesis(conn, network, mint, thesis_seq, now, age_s=BUY_AGE_S, action='buy')
         return _deliver(tools, conn, prior, now, doc, retry=True)
+    if IA.revision_decided(conn, network=network, mint=mint, thesis_seq=thesis_seq):
+        return _refusal('decision_exists')
 
     def recheck(journal, at):
         return _buy_refusal(journal, tools, network, mint, thesis_seq, strategy, at)
@@ -335,6 +337,8 @@ def _sell(tools, conn, now, *, order_id, thesis_seq, idempotency_key):
             return _refusal('idempotency_key_reused')
         doc = _exit_thesis(conn, frozen['position'], order_id, thesis_seq, now)
         return _deliver(tools, conn, prior, now, doc, retry=True)
+    if IA.revision_decided(conn, order_id=order_id, thesis_seq=thesis_seq):
+        return _refusal('decision_exists')
     with closing(_ledger(tools)) as ledger:
         rows = _open_positions(ledger, order_id=order_id)
     if not rows:
@@ -383,9 +387,16 @@ def _thesis_write(tools, conn, now, network, mint, expected_seq, revision):
             return dict(state='unknown', reason='position_basis_unavailable')
         response = T.append(conn, network=network, mint=mint, actor_id=tools.actor, expected_seq=expected_seq,
                             revision=revision, now=now, positions=positions)
-        if response['state'] != 'appended' or response['doc']['action'] == 'exit':
+        if response['state'] != 'appended':
             return response
+        for binding in tools.plugin_state.get('invest_wake_leases', ()):
+            if binding['network'] == network and CH.same_address(binding['mint'], mint):
+                Q.record_revision(conn, item_id=binding['item_id'], lease=dict(binding['lease']), network=network,
+                                  mint=mint, seq=response['seq'], actor_id=tools.actor, now=now)
+                break
         doc = response['doc']
+        if doc['action'] == 'exit':
+            return response
         for row in positions:
             basis = row['basis']
             if doc['strategy'] == basis['strategy']:

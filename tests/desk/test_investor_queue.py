@@ -78,6 +78,45 @@ def test_prepared_wake_does_not_replace_changed_selection(bridge):
     ]
 
 
+def test_prepared_wake_freezes_only_the_leases_from_its_selection(bridge):
+    wake_source, host, _, journal = bridge
+    old = enqueue(journal, source='other-active', mint=ANOTHER_MINT, priority=3)
+    owner = f'{host.actor}:1'
+    assert queue.claim(journal, owner=owner, now=NOW, limit=1, lease_s=60)[0]['id'] == old['id']
+    item = enqueue(journal)
+
+    prepared = wake_source(host, True)['prepare'](host)
+    assert prepared['lease_scope'] == (host.actor, host.cfg['epoch'], host.cfg['generation'], 1)
+    binding, = prepared['lease_bindings']
+    assert binding['item_id'] == item['id'] and binding['network'] == 'bsc' and binding['mint'] == MINT.lower()
+    live = next(row for row in queue.claimed(journal, owner=owner, now=NOW) if row['id'] == item['id'])
+    assert binding['claimed_at'] == live['claimed_at'] == NOW
+    assert binding['baseline_seq'] == live['baseline_seq'] == 0
+    assert dict(binding['lease']) == live['lease']
+    assert not any(data in prepared['prompt'] for data in (MINT, owner, live['lease']['token']))
+    with pytest.raises(TypeError):
+        binding['item_id'] = old['id']
+    with pytest.raises(TypeError):
+        binding['lease']['token'] = 'changed'
+
+    prepared['release']()
+    replacement, = wake_source(host, True)['prepare'](host)['lease_bindings']
+    assert dict(binding['lease']) == live['lease'] and replacement['lease']['token'] != live['lease']['token']
+
+
+@pytest.mark.parametrize('field', ['actor', 'epoch', 'generation'])
+def test_selected_work_cannot_produce_frozen_bindings_under_another_scope(bridge, field):
+    wake_source, host, _, journal = bridge
+    item = enqueue(journal)
+    selected = wake_source(host, True)
+    if field == 'actor':
+        host.actor = 'other-investor'
+    else:
+        host.cfg[field] = 'foreign-epoch' if field == 'epoch' else 2
+    assert selected['prepare'](host) is None
+    assert queue.select_candidates(journal, now=NOW, limit=1)[0]['id'] == item['id']
+
+
 def test_prepared_release_returns_exact_leases_without_discarding_alerts(bridge):
     wake_source, host, _, journal = bridge
     first = enqueue(journal)

@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 import re
 import sqlite3
+from types import MappingProxyType
 
 from ..services import invest_queue as Q
 from ..services.omo_prefetch import identity
@@ -117,7 +118,14 @@ def wake_source(seat, urgent):
                              if type(value) in (int, float)}
                     prompt = json.dumps(dict(items=[Q.prompt_item(item) for item in claimed], stats=stats), allow_nan=False)
                     leases = tuple((item['id'], item['lease']) for item in claimed)
-                    return dict(prompt=prompt, release=lambda: _release_unstarted(path, current, leases))
+                    # Keep authority separate from the plain-text prompt and the release callback.
+                    bindings = tuple(MappingProxyType(dict(
+                        item_id=item['id'], network=item['network'], mint=item['mint'],
+                        claimed_at=item['claimed_at'], baseline_seq=item['baseline_seq'],
+                        lease=MappingProxyType(dict(item['lease'])),
+                    )) for item in claimed)
+                    return dict(prompt=prompt, release=lambda: _release_unstarted(path, current, leases),
+                                lease_scope=(*scope, incarnation), lease_bindings=bindings)
         except (OSError, sqlite3.Error, ValueError):
             LOG.warning('invest_queue_prepare_unavailable actor=%s', current.actor)
         return None
@@ -254,7 +262,9 @@ def register(host, call):
          {}, []),
         (invest_queue_renew, 'Renew work using the exact item ID and lease from invest_queue_claimed.',
          dict(item_id=integer, lease=lease), ['item_id', 'lease']),
-        (invest_queue_done, 'Complete the exact leased item. Supply a new thesis sequence or a health check result.',
+        (invest_queue_done, 'Complete the exact leased item with a thesis sequence or health check result. '
+         'For a replacement review, try the latest matching-tier thesis first. The journal credits earlier work '
+         'only when it proves the preempted lease produced it. Investigate new evidence and revise when work remains.',
          dict(item_id=integer, lease=lease, thesis_seq=integer, check=check), ['item_id', 'lease']),
         (invest_candidate_add, 'Queue research for an exact coin and pool within the daily candidate cap.',
          dict(network=string, mint=string, pool=string, why=string), ['network', 'mint', 'pool', 'why']),

@@ -45,7 +45,7 @@ def thesis(conn, seq, at, tier='full_reassessment', mint=MINT):
     with write_transaction(conn):
         T.ensure_schema(conn)
         conn.execute('INSERT INTO invest_theses VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-                     ('bsc', mint, seq, at, OWNER, 'tech', 'investment', 'hold', 'researching', None,
+                     ('bsc', mint, seq, at, OWNER.rsplit(':', 1)[0], 'tech', 'investment', 'hold', 'researching', None,
                       'fixture review', json.dumps(dict(review_tier=tier))))
 
 
@@ -148,7 +148,7 @@ def test_new_p0_preempts_live_lease_but_replayed_p0_keeps_new_lease(journal):
 
     alert = enqueue(journal, 'claim:urgent', priority=0, kind='claim_contradicted',
                     tier='full_reassessment', now=NOW + 21.)
-    assert alert['state'] == 'pending' and alert['attempts'] == 0
+    assert alert['state'] == 'pending' and alert['attempts'] == 2
     assert Q.renew(journal, old['id'], old['lease'], now=NOW + 21., lease_s=10.)['state'] == 'lease_lost'
     assert Q.complete(journal, old['id'], old['lease'], now=NOW + 21., check=health())['state'] == 'lease_lost'
     [select] = Q.select_candidates(journal, now=NOW + 21., limit=1, urgent=True)
@@ -160,10 +160,13 @@ def test_new_p0_preempts_live_lease_but_replayed_p0_keeps_new_lease(journal):
     assert enqueue(journal, 'claim:urgent', priority=0, now=NOW + 22.) is None
     assert [row['lease'] for row in Q.claimed(journal, owner=OWNER, now=NOW + 22.)] == [urgent['lease']]
 
-    # A distinct critical source preempts even when the ongoing review was already P0.
-    enqueue(journal, 'claim:other-critical', priority=0, now=NOW + 23.)
-    assert Q.claimable(journal, now=NOW + 23., urgent=True)
-    assert Q.release(journal, urgent['id'], urgent['lease'], now=NOW + 23.)['state'] == 'lease_lost'
+    newer = enqueue(journal, 'claim:other-critical', priority=0, now=NOW + 23.)
+    assert newer['version'] == 3 and newer['state'] == 'processing' and newer['attempts'] == 2
+    assert newer['lease'] == urgent['lease']
+    assert not Q.claimable(journal, now=NOW + 23., urgent=True)
+    assert Q.reap(journal, now=NOW + 31.) == 1
+    [next_work] = Q.select_candidates(journal, now=NOW + 31., limit=1, urgent=True)
+    assert next_work['id'] != old['id'] and next_work['priority'] == 0
 
 
 def test_last_expiry_rolls_newer_evidence_into_fresh_urgent_work(journal):
@@ -189,6 +192,120 @@ def test_last_expiry_rolls_newer_evidence_into_fresh_urgent_work(journal):
     }
     assert enqueue(journal, 'late-risk', priority=1, now=NOW + 30.) is None
     assert Q.release(journal, carried['id'], old['lease'], now=NOW + 31.)['state'] == 'lease_lost'
+
+
+def test_unseen_routine_evidence_waits_for_next_normal_item(journal):
+    first = enqueue(journal, 'old-critical', priority=0, kind='danger')
+    for retry in range(3):
+        claim(journal, now=NOW + retry * 10.)
+    enqueue(journal, 'late-routine', priority=2, kind='milestone_due', now=NOW + 25.)
+    assert Q.reap(journal, now=NOW + 30.) == 1
+    assert not Q.claimable(journal, now=NOW + 30.)
+    assert Q.stats(journal, NOW + 30.)['deferred_routine'] == 1
+    assert enqueue(journal, 'late-routine', now=NOW + 31.) is None
+    queued = enqueue(journal, 'fresh-routine', now=NOW + 32.)
+
+    assert queued['id'] != first['id'] and queued['priority'] == 2
+    assert queued['refs'] == [{'event_id': 'late-routine'}, {'event_id': 'fresh-routine'}]
+    assert journal.execute('SELECT state FROM invest_queue WHERE id=?', (first['id'],)).fetchone() == ('failed',)
+    assert Q.ref_counts(journal, queued['id']) == {'milestone_due': dict(events=1, refs=1),
+                                                   'held_review': dict(events=1, refs=1)}
+    assert Q.stats(journal, NOW + 32.)['deferred_routine'] == 0
+
+
+def test_allowed_urgent_rollover_leaves_unseen_routine_for_normal_seed(journal):
+    original = enqueue(journal, 'initial')
+    for retry in range(3):
+        claim(journal, now=NOW + retry * 10.)
+    enqueue(journal, 'later-urgent', priority=1, kind='mark_move', now=NOW + 24.)
+    enqueue(journal, 'later-routine', priority=2, kind='milestone_due', now=NOW + 25.)
+    assert Q.reap(journal, now=NOW + 30.) == 1
+    [renewed] = claim(journal, now=NOW + 30., urgent=True)
+    assert renewed['claimed_refs'] == [{'event_id': 'initial'}, {'event_id': 'later-urgent'}]
+    assert renewed['claimed_priority'] == 1
+    assert Q.ref_counts(journal, renewed['id']) == {'held_review': dict(events=1, refs=1),
+                                                  'mark_move': dict(events=1, refs=1)}
+    assert Q.complete(journal, renewed['id'], renewed['lease'], now=NOW + 31., check=health())['state'] == 'completed'
+    seeded = enqueue(journal, 'normal-seed', now=NOW + 32.)
+    assert seeded['refs'] == [{'event_id': 'later-routine'}, {'event_id': 'normal-seed'}]
+    assert journal.execute('SELECT previous_item_id,next_item_id FROM invest_queue_deferred_links').fetchone() == (
+        original['id'], seeded['id'],
+    )
+
+
+def test_urgent_rollovers_are_capped_for_exact_coin_and_reset_at_utc_midnight(journal):
+    def expire(base, symbol, sequence, *, open_item):
+        if not open_item:
+            enqueue(journal, f'initial:{sequence}', mint=symbol, now=base)
+        for retry in range(3):
+            [row] = claim(journal, now=base + retry * 10.)
+            assert row['mint'] == symbol and row['attempts'] == retry
+        enqueue(journal, f'late:{sequence}', priority=1, mint=symbol, now=base + 25.)
+        assert Q.reap(journal, now=base + 30.) == 1
+
+    for n in range(4):
+        base = NOW + 40. * n
+        expire(base, MINT, n, open_item=n != 0)
+        assert Q.claimable(journal, now=base + 30., urgent=True) == (n < 3)
+    assert journal.execute('SELECT count(*) FROM invest_queue_rollovers').fetchone() == (3,)
+    assert Q.stats(journal, NOW + 150.)['deferred_urgent'] == 1
+    expire(NOW + 200., OTHER, 4, open_item=False)
+    assert Q.claimable(journal, now=NOW + 230., urgent=True)
+    [other] = claim(journal, now=NOW + 230., urgent=True)
+    assert other['mint'] == OTHER
+    assert Q.complete(journal, other['id'], other['lease'], now=NOW + 231., check=health())['state'] == 'completed'
+    tomorrow = (int(NOW // 86400) + 1) * 86400
+    expire(tomorrow, MINT, 5, open_item=False)
+    assert Q.claimable(journal, now=tomorrow + 30., urgent=True)
+    assert journal.execute('SELECT count(*) FROM invest_queue_rollovers').fetchone() == (5,)
+
+
+@pytest.mark.parametrize("append_before_preemption", [True, False])
+def test_successor_credits_only_proven_work_of_preempted_lease(journal, append_before_preemption):
+    thesis(journal, 1, NOW - 1.)
+    item = enqueue(journal, tier='full_reassessment')
+    [old] = claim(journal)
+    old_at = NOW + (1. if append_before_preemption else 3.)
+
+    def merge_urgent():
+        enqueue(journal, 'new-p0', priority=0, tier='full_reassessment', now=NOW + 2.)
+
+    if not append_before_preemption:
+        merge_urgent()
+    with write_transaction(journal):
+        thesis(journal, 2, old_at)
+        assert Q.record_revision(journal, item_id=item['id'], lease=old['lease'], network='bsc', mint=MINT,
+                                 seq=2, actor_id=OWNER.rsplit(':', 1)[0], now=old_at)
+        thesis(journal, 3, old_at + .1)
+        assert not Q.record_revision(
+            journal, item_id=item['id'], lease=old['lease'] | {'token': 'untrusted'}, network='bsc',
+            mint=MINT, seq=3, actor_id=OWNER.rsplit(':', 1)[0], now=old_at + .1,
+        )
+    if append_before_preemption:
+        merge_urgent()
+    [new] = claim(journal, now=NOW + 4.)
+    assert new['baseline_seq'] == 3 and new['lease_epoch'] == old['lease_epoch'] + 1
+    assert Q.complete(journal, item['id'], old['lease'], now=NOW + 5., thesis_seq=2)['state'] == 'lease_lost'
+    assert Q.complete(journal, item['id'], new['lease'], now=NOW + 5., thesis_seq=3)['state'] == 'work_not_done'
+    reviewed = Q.complete(journal, item['id'], new['lease'], now=NOW + 5., thesis_seq=2)
+    assert reviewed['state'] == 'completed' and reviewed['result']['credited_lease_epoch'] == old['lease_epoch']
+
+
+@pytest.mark.parametrize(('owner', 'new_tier'), [
+    ('different-investor:3', 'targeted_investigation'),
+    (OWNER, 'full_reassessment'),
+    (OWNER.rsplit(':', 1)[0] + ':4', 'targeted_investigation'),
+])
+def test_preempted_revision_cannot_credit_different_owner_or_review_tier(journal, owner, new_tier):
+    item = enqueue(journal, tier='targeted_investigation')
+    [old] = claim(journal)
+    with write_transaction(journal):
+        thesis(journal, 1, NOW + 1., tier='targeted_investigation')
+        assert Q.record_revision(journal, item_id=item['id'], lease=old['lease'], network='bsc', mint=MINT,
+                                 seq=1, actor_id=OWNER.rsplit(':', 1)[0], now=NOW + 1.)
+    enqueue(journal, 'new-p0', priority=0, tier=new_tier, now=NOW + 2.)
+    [new] = claim(journal, now=NOW + 3., owner=owner)
+    assert Q.complete(journal, item['id'], new['lease'], now=NOW + 4., thesis_seq=1)['state'] == 'work_not_done'
 
 
 def test_release_keeps_new_version_and_does_not_consume_an_attempt(journal):
@@ -243,6 +360,28 @@ def test_ref_migration_preserves_legacy_work_and_marks_unknown_historical_counts
     assert Q.ref_counts(journal, first['id']) == {
         'legacy_unknown': dict(events=2, refs=None), 'held_review': dict(events=1, refs=1),
     }
+
+
+def test_queue_upgrade_keeps_unclassified_outstanding_sources_and_same_day_rollover_history(journal):
+    initial = enqueue(journal, 'old-initial')
+    [old] = claim(journal)
+    enqueue(journal, 'old-merge', priority=1, kind='mark_move', now=NOW + 1.)
+    earlier_rollover = enqueue(journal, 'old-rollover', mint=OTHER)
+    with write_transaction(journal):
+        journal.execute('INSERT INTO invest_queue_rollovers VALUES (?,?)', (1000, earlier_rollover['id']))
+        for table in ('invest_queue_revision_leases', 'invest_queue_preemptions', 'invest_queue_daily_rollovers',
+                      'invest_queue_deferred_links', 'invest_queue_unseen_counts', 'invest_queue_unseen'):
+            journal.execute(f'DROP TABLE {table}')
+
+    Q.ensure_schema(journal)
+    assert Q.claimed(journal, owner=OWNER, now=NOW + 1.)[0]['lease'] == old['lease']
+    assert journal.execute('SELECT network,mint,day,count FROM invest_queue_daily_rollovers').fetchall() == [
+        ('bsc', OTHER, int(NOW // 86400), 1),
+    ]
+    assert journal.execute('SELECT item_id,priority,refs FROM invest_queue_unseen').fetchall() == [
+        (initial['id'], 2, '[{"event_id":"old-merge"}]'),
+    ]
+    assert enqueue(journal, 'old-merge', now=NOW + 2.) is None
 
 
 def test_expired_lease_is_reaped_without_a_seat_wake(journal):

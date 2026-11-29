@@ -10,7 +10,7 @@ import pytest
 
 from sniper_office import plugins
 from sniper_office.desk import candidate_tickets as tickets, investor as I, paper as P
-from sniper_office.services import invest_auth as IA, invest_receipts as R, invest_thesis as T
+from sniper_office.services import invest_auth as IA, invest_queue as Q, invest_receipts as R, invest_thesis as T
 from test_desk_plugin import call
 from test_invest_book import BOOK, CONTROL, CONTROL_POOL, MINT, POOL, ROLE, add_ticket, books, place
 from test_invest_rails import request_rows
@@ -142,6 +142,33 @@ def sell(tools, order_id, *, key='sell-one', thesis_seq=2):
 
 def write_thesis(tools, expected_seq, doc):
     return call(tools, 'invest_thesis_write', network=NETWORK, mint=MINT, expected_seq=expected_seq, revision=doc)
+
+
+@pytest.mark.parametrize('host_bound', [True, False])
+def test_preempted_revision_requires_the_host_lease_for_credit(office, host_bound):
+    rig, tools, _ = office
+    owner = f'{tools.actor}:{tools.incarnation}'
+    tier = 'targeted_investigation'
+    scope = dict(network=NETWORK, mint=MINT, tier=tier, refs=[])
+    with connect(tools) as conn:
+        item = Q.enqueue(conn, source_key='initial', kind='held_review', priority=1, now=rig.now, **scope)
+        old, = Q.claim(conn, owner=owner, now=rig.now, limit=1, lease_s=60)
+        Q.enqueue(conn, source_key='p0', kind='held_review', priority=0, now=rig.now + 1, **scope)
+    if host_bound:
+        tools.plugin_state['invest_wake_leases'] = (dict(item_id=item['id'], network=NETWORK,
+                                                       mint=MINT, lease=old['lease']),)
+    rig.now += 2
+    doc = thesis(rig, tools, action='watch')
+    doc['review_tier'] = tier
+    error, written = write_thesis(tools, 0, doc)
+    assert not error and written['state'] == 'appended', written
+    with connect(tools) as conn:
+        current, = Q.claim(conn, owner=owner, now=rig.now + 1, limit=1, lease_s=60, urgent=True)
+        result = Q.complete(conn, item['id'], current['lease'], now=rig.now + 2, thesis_seq=written['seq'])
+    if host_bound:
+        assert result['state'] == 'completed' and result['result']['credited_lease_epoch'] == old['lease']['epoch']
+    else:
+        assert result == {'state': 'work_not_done'}
 
 
 def fill_buy(rig, tools, *, strategy='investment'):
@@ -747,6 +774,29 @@ def test_sell_binds_open_position_and_exit_revision(office, ticket_requests):
         (order_id, 'closed'), (control_id, 'open'),
     ]
     assert len([row for row in request_rows(tools) if row[1] == 'exit']) == 1
+
+
+def test_new_wake_cannot_repeat_a_buy_or_sell_for_the_same_revision(office, ticket_requests):
+    rig, tools, _ = office
+    order_id = fill_buy(rig, tools)
+
+    def next_wake():
+        tools.incarnation += 1
+        tools.plugin_state = {}
+        with closing(sqlite3.connect(tools.db_path)) as office, office:
+            office.execute('UPDATE office_v2_roster SET incarnation=? WHERE actor_id=?',
+                           (tools.incarnation, tools.actor))
+
+    next_wake()
+    assert buy(tools, key='repeat-buy') == (True, dict(state='refused', reason='decision_exists'))
+    assert len(ticket_requests) == 1
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    assert write_thesis(tools, 1, reviewed)[1]['state'] == 'appended'
+    assert sell(tools, order_id)[1]['state'] == 'queued'
+    rig.tick(1.)
+    next_wake()
+    assert sell(tools, order_id, key='repeat-sell') == (True, dict(state='refused', reason='decision_exists'))
+    assert [row[1] for row in request_rows(tools)] == ['order', 'exit']
 
 
 def test_sell_refuses_a_position_bound_exit_revision_after_900_seconds(office, ticket_requests):
