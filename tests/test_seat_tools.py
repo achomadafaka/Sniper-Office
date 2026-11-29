@@ -486,6 +486,12 @@ def test_browse_keeps_captured_fields_and_reports_navigation_response_url(tools,
             headers = {'x-office-refusal': refusal} if refusal else {}
             return SimpleNamespace(status=status, url=response_url, headers=headers) if status is not None else None
 
+        def route(self, pattern, handler):
+            events.append(('route', pattern))
+
+        def wait_for_load_state(self, state, *, timeout):
+            events.append(('settle', state, timeout))
+
         def wait_for_timeout(self, duration):
             events.append(('wait', duration))
             self.url = captured_url
@@ -520,7 +526,8 @@ def test_browse_keeps_captured_fields_and_reports_navigation_response_url(tools,
     assert doc == dict(state='known', url=captured_url, status=status, title='Captured title',
                        links=[captured_url + '/next'], text='body', offset=9, text_length=13,
                        next_offset=None, truncated=False)
-    assert events == [('goto', response_url, 'domcontentloaded', 30000), ('wait', 1500), ('close',)]
+    assert events == [('route', '**/*'), ('goto', response_url, 'domcontentloaded', 30000),
+                      ('settle', 'networkidle', SB.SETTLE_MS), ('wait', 500), ('close',)]
 
 
 def test_internal_json_capture_uses_same_tool_launcher(tools, monkeypatch):
