@@ -7,8 +7,9 @@ from sys import float_info
 
 from ..ledger_voids import active_orders
 from ..services import invest_auth as IA, invest_thesis as T
+from ..services import invest_traders as TR
 from ..store import canonical_json, write_transaction
-from . import chains as CH, market as M, paper as P
+from . import chains as CH, copydesk as CD, j7, j7_roster_audit, market as M, paper as P
 from .candidate_tickets import TicketWriter
 from .feed import finite
 
@@ -440,6 +441,87 @@ def invest_portfolio(tools):
     return _call(tools, observe)
 
 
+def _follow_status(tools, trader_id, now):
+    path = CD.j7_path(tools)
+    if path is None:
+        return 'unknown', None
+    try:
+        with closing(P.ro(path)) as conn:
+            conn.row_factory = sqlite3.Row
+            snapshots = j7_roster_audit._snapshots(conn, now, j7_roster_audit.DEFAULT_MAX_AGE_S)
+    except (OSError, sqlite3.Error, TypeError, ValueError, AttributeError):
+        return 'unknown', None
+    kind = 'pump' if trader_id.startswith('pump:') else 'fomo'
+    accounts = {snap['account'] for snap in snapshots}
+    complete = {snap['account']: snap['identities'] for snap in snapshots
+                if snap['kind'] == kind and snap['state'] == 'complete' and isinstance(snap['identities'], dict)}
+    for identities in complete.values():
+        if trader_id in identities:
+            return 'followed', identities[trader_id]
+    return ('absent', None) if accounts and accounts == complete.keys() else ('unknown', None)
+
+
+def invest_trader_set(tools, trader_id, action, reason, receipts=None):
+    def change(conn, now):
+        valid_id = isinstance(trader_id, str) and (
+            j7._PUMP_WALLET.fullmatch(trader_id.removeprefix('pump:')) if trader_id.startswith('pump:')
+            else j7._FOMO_ID.fullmatch(trader_id))
+        if not valid_id or action not in ('add', 'drop') or not (
+                isinstance(reason, str) and 0 < len(reason) <= 500 and reason.strip()):
+            return _refusal('trader_change_invalid')
+        handle = None
+        if action == 'add':
+            status, handle = _follow_status(tools, trader_id, now)
+            if status == 'unknown':
+                return dict(state='unknown', reason='j7_follow_unknown')
+            if status == 'absent':
+                request = tools._request(kind='j7_follow', detail=json.dumps(dict(trader_id=trader_id)), why=reason)
+                return _refusal('trader_not_followed', follow_request_recorded=not request.get('isError', True))
+        return TR.set_trader(conn, actor_id=tools.actor, trader_id=trader_id, handle=handle,
+                             action=action, reason=reason, receipts=[] if receipts is None else receipts, now=now)
+
+    return _call(tools, change, write=True)
+
+
+def invest_traders_read(tools, trader_id=None):
+    def read(conn, now):
+        if trader_id is not None and not _key(trader_id):
+            return _refusal('trader_id_invalid')
+        items = TR.traders(conn)
+        history = TR.trader_log(conn, trader_id=trader_id)
+        return dict(state='known', traders=items, history=history[-50:], history_limited=len(history) > 50)
+
+    return _call(tools, read)
+
+
+def invest_trader_observe(tools, signal_id):
+    def observe(conn, now):
+        if not _key(signal_id):
+            return _refusal('j7_signal_invalid')
+        path = CD.j7_path(tools)
+        if path is None:
+            return dict(state='unknown', reason='j7_signal_unavailable')
+        try:
+            with closing(P.ro(path)) as upstream:
+                row = upstream.execute('''SELECT trader_id,chain,token,side,trade_at,j7_at,recv_at
+                                          FROM j7_signals WHERE signal_id=? AND recv_at<=?''',
+                                       (signal_id, now)).fetchone()
+        except (OSError, sqlite3.Error):
+            return dict(state='unknown', reason='j7_signal_unavailable')
+        if row is None:
+            return _refusal('j7_signal_unavailable')
+        trader_id, network, mint, kind, trade, relayed, received = row
+        if not finite(received):
+            return _refusal('j7_signal_invalid')
+        observed = next((at for at in (trade, relayed, received) if finite(at) and at <= received), received)
+        with write_transaction(conn):
+            if not any(trader['trader_id'] == trader_id for trader in TR.traders(conn)):
+                return _refusal('trader_not_listed')
+            return TR.observe(conn, trader_id=trader_id, network=network, mint=mint, kind=kind, source_ref=signal_id, at=observed)
+
+    return _call(tools, observe, write=True)
+
+
 def register(host):
     if host.cfg.get('role') != P.INVEST_ROLE or host.cfg.get('ledger_epoch') != P.INVEST_BOOK:
         return
@@ -448,11 +530,13 @@ def register(host):
     for name in _RAW_TOOLS:
         host.tools.pop(name, None)
     invest_research.register(host)
-    strings = ('network', 'mint', 'pool', 'strategy', 'idempotency_key', 'order_id', 'claim_id')
+    strings = ('network', 'mint', 'pool', 'strategy', 'idempotency_key', 'order_id', 'claim_id',
+               'trader_id', 'action', 'reason', 'signal_id')
     numbers = ('thesis_seq', 'expected_seq', 'seq', 'seq_a', 'seq_b')
     properties = {key: {'type': 'string'} for key in strings}
     properties.update({key: {'type': 'integer'} for key in numbers})
     properties['revision'] = {'type': 'object'}
+    properties['receipts'] = {'type': 'array', 'items': {'type': 'string'}}
     definitions = (
         (invest_buy, 'Paper buy for the latest explicit thesis decision on an exact pool. Reuse the same key for retries.',
          ('network', 'mint', 'pool', 'thesis_seq', 'strategy', 'idempotency_key'), ()),
@@ -464,6 +548,10 @@ def register(host):
         (invest_thesis_diff, 'Read the change between two saved thesis revisions.', ('network', 'mint', 'seq_a', 'seq_b'), ()),
         (invest_claim_history, 'Read the saved history for one claim.', ('network', 'mint', 'claim_id'), ()),
         (invest_portfolio, 'Read open paper positions, mark coverage, and pending decisions.', (), ()),
+        (invest_trader_set, 'Add an exactly followed trader with receipts or drop a trader with a reason.',
+         ('trader_id', 'action', 'reason'), ('receipts',)),
+        (invest_traders_read, 'Read the Investor trader list and recorded reasons.', (), ('trader_id',)),
+        (invest_trader_observe, 'Append an unscored observation from an exact stored J7 signal.', ('signal_id',), ()),
     )
     for handler, description, required, optional in definitions:
         host.add_tool(handler.__name__, description, {key: properties[key] for key in required + optional}, list(required),
