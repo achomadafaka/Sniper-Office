@@ -1157,7 +1157,9 @@ def test_exit_refuses_an_old_adverse_sentence_with_a_volatile_line(db, line):
 
 
 @pytest.mark.parametrize('mirror, new_claim', [(False, False), (True, False), (False, True), (True, True)])
-def test_render_line_cannot_revive_adverse_evidence_after_a_restoration(db, mirror, new_claim):
+@pytest.mark.parametrize('line', ['Rendered at 12:01:33.', 'Request ID: 9a8b7c6d.', 'Server clock shows Monday afternoon.'],
+                         ids=['render-time', 'request-id', 'server-clock'])
+def test_volatile_metadata_cannot_revive_adverse_evidence_after_a_restoration(db, mirror, new_claim, line):
     _, [adverse] = exit_evidence(db, topic='catalyst')
     held = [position('C1')]
     assert append(db, thesis(adverse, action='hold'), 1, now=NOW+2, positions=held)['state'] == 'appended'
@@ -1167,7 +1169,7 @@ def test_render_line_cannot_revive_adverse_evidence_after_a_restoration(db, mirr
     assert append(db, thesis(restored, action='hold'), 2, now=NOW+4, positions=held)['state'] == 'appended'
 
     date = 'Updated November 30, 2026.'
-    passage = adverse['citations'][0]['passage'] + '\nRendered at 12:01:33.'
+    passage = adverse['citations'][0]['passage'] + '\n' + line
     now = NOW+DAY+1
     url = 'https://mirror.example/incident' if mirror else 'https://harbor.example/docs'
     refetch = make_receipt(db, url=url, text=f'{ABOUT}\n{date}\n{passage}', observed=None, retrieved=now)
@@ -1175,6 +1177,55 @@ def test_render_line_cannot_revive_adverse_evidence_after_a_restoration(db, mirr
     doc = relabeled_exit(update, now=now) if new_claim else exit_revision(update)
     reply = append(db, doc, 3, now=now+1, positions=held)
     assert reply.get('reason') == 'exit_needs_new_observation', reply
+
+
+@pytest.mark.parametrize('before, after', [
+    ('Request ID: 550e8400-e29b-41d4-a716-446655440000.', 'Request ID: f47ac10b-58cc-4372-a567-0e02b2c3d479.'),
+    ('Gateway trace ID: ab12cd34.', 'Gateway trace ID: f47ac10b.'),
+    ('Server clock shows Monday afternoon.', 'Server clock shows Thurs. afternoon.'),
+    ('Rendered at 12:01 PM EST.', 'Rendered at 11:59 AM EST.'),
+    ('Cache buster v=ab12cd34.', 'Cache buster v=9a8b7c6d.'),
+    ('The 3rd settlement instance stopped processing production requests.',
+     'The 12th settlement instance stopped processing production requests.'),
+    ('The production settlement gateway halted a moment ago.', 'The production settlement gateway halted an hour ago.'),
+    ('Eligible users fell to 1,234 during the settlement suspension.',
+     'Eligible users fell to 12,345,678 during the settlement suspension.'),
+    ('The settlement suspension affected 1.234 listed accounts.',
+     'The settlement suspension affected 12.345.678 listed accounts.'),
+], ids=['uuid', 'hex-trace', 'weekday', 'ampm-zone', 'cache-buster', 'ordinal', 'indefinite-time', 'commas', 'dots'])
+def test_exit_refuses_when_only_a_volatile_token_changed(db, before, after):
+    _, [adverse] = exit_evidence(db)
+    sentence = adverse['citations'][0]['passage']
+    make_receipt(db, text=f'{ABOUT}\n{sentence}\n{before}', observed=NOW+2, retrieved=NOW+2)
+    passage = sentence + '\n' + after
+    key = make_receipt(db, text=f'{ABOUT}\n{passage}', observed=NOW+3, retrieved=NOW+3)
+    updated = dict(adverse, citations=[cite(key, passage=passage, stance='contradicts')])
+    reply = append(db, exit_revision(updated), 1, now=NOW+4, positions=[position('C1')])
+    assert reply.get('reason') == 'exit_needs_new_observation', reply
+
+
+@pytest.mark.parametrize('token', [
+    '550e8400-e29b-41d4-a716-446655440000', 'ab12cd34', '0x123456', 'Monday', 'Thurs.',
+    'AM', 'p.m.', 'UTC', 'GMT', 'EST', 'EDT', 'PST', 'PDT', 'CET', 'CEST', '3rd', '12th',
+    'a moment ago', 'an hour ago', 'moments ago', '1,234', '12.345.678', '123456.7',
+])
+def test_each_volatile_identifier_or_time_token_masks_to_one_placeholder(token):
+    assert T._masked_exit_text(token) == '#'
+
+
+@pytest.mark.parametrize('update', [
+    'Liquidity was removed by the deployer wallet.',
+    'The deployer withdrew 12,345,678 units of initial liquidity.',
+    'Deployer paused Sep. activation.',
+], ids=['new-liquidity', 'new-wording-with-amount', 'abbreviated-month'])
+def test_exit_accepts_new_adverse_wording_beside_old_text(db, update):
+    _, [adverse] = exit_evidence(db)
+    sentence = adverse['citations'][0]['passage']
+    passage = sentence + '\n' + update
+    key = make_receipt(db, text=f'{ABOUT}\n{passage}', observed=NOW+3, retrieved=NOW+3)
+    updated = dict(adverse, citations=[cite(key, passage=passage, stance='contradicts')])
+    reply = append(db, exit_revision(updated), 1, now=NOW+4, positions=[position('C1')])
+    assert reply['state'] == 'appended', reply
 
 
 @pytest.mark.parametrize('variant', ['number-only', 'month-only', 'relative-only', 'today', 'just-now',

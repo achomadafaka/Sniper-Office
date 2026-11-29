@@ -47,11 +47,25 @@ _EXIT_DATE = re.compile(
     r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[t ]+[0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:\s*utc|z|[+-][0-9]{2}:?[0-9]{2})?)?'
     rf'|{_EXIT_MONTH}\.?\s+(?:{_EXIT_DAY}(?:,?\s+[0-9]{{4}})?|[0-9]{{4}})'
     rf'|{_EXIT_DAY}\s+{_EXIT_MONTH}\.?\s*(?:[0-9]{{4}})?)(?![\w-])')
-_EXIT_SENTENCE = re.compile(rf'(?P<month>\b{_EXIT_MONTH_ABBR}\.(?!\w))|[.!?]+(?=\s|$)|[\r\n]+|\Z', re.IGNORECASE)
-_EXIT_MONTH_TOKEN = re.compile(rf'\b{_EXIT_MONTH}\.(?!\w)|\b{_EXIT_MONTH}\b')
-_EXIT_RELATIVE_TIME = re.compile(r'\b(?:\d+\s+(?:second|minute|hour|day|week)s?\s+ago|just\s+now|today|yesterday)\b')
-_EXIT_DIGITS = re.compile(r'\d+')
+_EXIT_WEEKDAY_ABBR = r'(?:mon|tues?|weds?|thu(?:rs?)?|fri|sat|sun)'
+_EXIT_WEEKDAY = rf'(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|{_EXIT_WEEKDAY_ABBR})'
+_EXIT_DOTTED_ABBR = rf'(?:{_EXIT_MONTH_ABBR}|{_EXIT_WEEKDAY_ABBR}|[ap]\.m)'
+_EXIT_SENTENCE = re.compile(rf'(?P<abbr>\b{_EXIT_DOTTED_ABBR}\.(?!\w))|[.!?]+(?=\s|$)|[\r\n]+|\Z', re.IGNORECASE)
+_EXIT_TIME_WORD = rf'(?:{_EXIT_MONTH}|{_EXIT_WEEKDAY}|[ap]\.?m|utc|gmt|est|edt|pst|pdt|cet|cest)'
+_EXIT_TIME_TOKEN = re.compile(rf'\b{_EXIT_TIME_WORD}\.(?!\w)|\b{_EXIT_TIME_WORD}\b')
+_EXIT_RELATIVE_TIME = re.compile(
+    r'\b(?:(?:\d+|an?)\s+(?:second|minute|hour|day|week|month|year|moment)s?\s+ago'
+    r'|moments\s+ago|just\s+now|today|yesterday)\b')
+_EXIT_IDENTIFIER = re.compile(
+    r'\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+    r'|0x(?=[0-9a-f]*[0-9])[0-9a-f]{6,}'
+    r'|(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{6,})\b')
+_EXIT_DIGITS = re.compile(r'\d+(?:[,.]\d+)*(?:(?:st|nd|rd|th)\b)?')
 _EXIT_VOLATILE_LABEL = re.compile(r'\b(?:rendered|generated|(?:last\s+)?updated|posted|published|as\s+of|at)\b')
+_EXIT_METADATA_LINE = re.compile(
+    r'(?:request\s+(?:id|uuid)|trace(?:\s+id)?|cache[-\s]+buster)\s*[:=]?\s*(?:v\s*=\s*)?#'
+    r'|v\s*=\s*#'
+    r'|server\s+clock(?:\s+shows)?\s*[:=]?\s*#(?:\s+(?:morning|afternoon|evening|night))?')
 _CORE_EVIDENCE_FIELDS = ('identity', 'assessment', 'modules', 'valuation', 'milestones', 'traders')
 
 _FIRM = ('strengthening', 'intact')
@@ -599,7 +613,8 @@ def _normalized_passage(text):
 def _masked_exit_text(text):
     text = _EXIT_DATE.sub(' ', text.casefold())
     text = _EXIT_RELATIVE_TIME.sub('#', text)
-    text = _EXIT_MONTH_TOKEN.sub('#', text)
+    text = _EXIT_TIME_TOKEN.sub('#', text)
+    text = _EXIT_IDENTIFIER.sub('#', text)
     return _normalized_passage(_EXIT_DIGITS.sub('#', text))
 
 
@@ -607,13 +622,15 @@ def _exit_sentences(text):
     start = 0
     sentences = []
     for boundary in _EXIT_SENTENCE.finditer(text):
-        if boundary.lastgroup == 'month':
+        if boundary.lastgroup == 'abbr':
             continue
         sentence = _normalized_passage(text[start:boundary.start()].strip(' \t:;,-—'))
         start = boundary.end()
         if len(sentence) < PASSAGE_MIN:
             continue
         masked = _masked_exit_text(sentence).strip(' \t:;,-—')
+        if _EXIT_METADATA_LINE.fullmatch(masked):
+            continue
         if any(char.isalpha() for char in _EXIT_VOLATILE_LABEL.sub('', masked)):
             sentences.append(masked)
     return sentences

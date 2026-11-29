@@ -111,6 +111,29 @@ def test_replay_receipts_order_by_capture_time_even_when_imported_later(db):
     assert [row[0] for row in rows] == [captures[0], captures[2], captures[1]]
 
 
+def test_history_yields_older_valid_receipt_before_reporting_first_unverifiable_capture(db):
+    db.execute('PRAGMA reverse_unordered_selects=ON')
+    body = ASSOCIATION.ljust(R.EXTRACT_MAX + 1, 'x')
+    wake = {'wake_id': 'host-wake', 'leases': []}
+    record(db, now=NOW, text=body, wake_context=wake)
+    earliest = record(db, now=NOW-5)
+    first_bad = record(db, now=NOW-2, text=body, wake_context=wake)
+    rows = R.prior_coin_receipts(db, actor_id='investor', identity=IDENTITY, through=NOW)
+    assert next(rows)[0] == earliest
+    with pytest.raises(R.ExitHistoryUnverifiable, match=first_bad):
+        next(rows)
+
+
+@pytest.mark.parametrize('wake', [False, True], ids=['legacy-prefix', 'verified-wake'])
+def test_large_page_history_accepts_a_legacy_prefix_or_a_verified_wake_capture(db, wake):
+    content = ASSOCIATION.ljust(R.EXTRACT_MAX + 1, 'x')
+    key = record(db, text=content, structured={'text': content} if wake else None,
+                 wake_context={'wake_id': 'host-wake', 'leases': []} if wake else None)
+    [row] = R.prior_coin_receipts(db, actor_id='investor', identity=IDENTITY, through=NOW)
+    assert row == (key, NOW, hashlib.sha256(content.encode()).hexdigest(),
+                   content if wake else content[:R.EXTRACT_MAX])
+
+
 @pytest.mark.parametrize('variant', ['available', 'missing', 'legacy'])
 def test_long_chain_receipt_preserves_its_prefix_with_or_without_structured_data(db, variant):
     body = 'Stored token account balances. ' * 180
