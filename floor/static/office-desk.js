@@ -45,7 +45,7 @@
   detail.addEventListener('cancel', event => { event.preventDefault(); close(); });
   grid.setAttribute('aria-label', 'Office rooms');
   let data = {}, failed = false, active = null, opener = null, busy = false;
-  let scannerTickets = null, storyWatches = null, ticketDecisions = new Map(), copyDecisions = new Map();
+  let storyWatches = null, ticketDecisions = new Map(), copyDecisions = new Map();
   let seen = null, incoming = new Set(), changedRooms = new Set();
   const eventKey = event => JSON.stringify([event.kind, event.room, event.item_id, event.at]);
   const placeholders = [
@@ -360,9 +360,8 @@
     }
     const coin = data.sources?.orders;
     const starts = (data.floor?.capital ?? []).filter(row => row.kind === 'initial');
-    const hasBook = id => Boolean(data.floor?.capital?.some(row => row.book_id === id && row.kind === 'initial'));
-    const coinSeats = [['scout', data.office?.epoch, 'Coin desk paper'], ['omo', 'omo-1', 'omo'], ['scalp', 'scalp-1', 'Scalp rules']]
-      .filter(([role, id]) => role === 'omo' ? hasOmoDesk() : role === 'scalp' ? hasBook(id) : activeRoles().has(role));
+    const coinSeats = [['scout', data.office?.epoch, 'Coin desk paper'], ['omo', 'omo-1', 'omo']]
+      .filter(([role]) => role === 'omo' ? hasOmoDesk() : activeRoles().has(role));
     const current = coinSeats.flatMap(([role, id, title]) => {
       const matched = starts.filter(row => row.book_id === id);
       if (!matched.length) books.push({title, role, open: [], closes: [], known: false});
@@ -424,7 +423,6 @@
     const isOmo = book.role === 'omo';
     const card = el(isOmo ? 'div' : 'button', null, 'od-pnl-card');
     if (isOmo) card.append(omoPipelineLine('od-omo-runtime'));
-    if (book.role === 'scalp') card.append(el('span', runtimeText(runtime('office-scalp')), 'od-pnl-note'));
     const opener = isOmo ? el('button', 'Positions and closes') : card;
     opener.type = 'button';
     opener.dataset.bookDrawer = book.title;
@@ -866,7 +864,7 @@
     const counts = cycle?.candidate_source_counts;
     if (counts) {
       const sources = [['j7_armed', 'J7 armed'], ['j7_watch', 'J7 watch'], ['j7_tracked', 'J7 tracked'],
-        ['screen', 'Screen'], ['trigger', 'Trigger'], ['scanner', 'Scanner']];
+        ['screen', 'Screen'], ['trigger', 'Trigger']];
       details.push(el('span', 'Normal cycle ' + cycle.id + ' · Candidates: ' +
         sources.map(([key, label]) => label + ' ' + (counts[key] ?? 0)).join(' · ')));
     }
@@ -1621,29 +1619,6 @@
       floorTime(board?.as_of)));
     marketsStrip.replaceChildren(...prices);
   }
-  function scannerBoard() {
-    const rows = scannerTickets ?? data.floor?.tickets;
-    const byId = Array.isArray(rows) ? new Map() : null;
-    for (const row of rows ?? []) {
-      if (!byId.has(row.ticket_id)) byId.set(row.ticket_id, row);
-    }
-    return floorBoard('tickets', 'Scanner tickets', byId ? [...byId].slice(0, 16) : null, row => {
-      const decision = ticketDecisions.get(row.ticket_id);
-      const pass = /^(pass|passed|allow|accepted)$/i.test(row.verdict ?? '');
-      const skip = /^(skip|skipped|refused|fail|failed|reject|rejected)$/i.test(row.verdict ?? '');
-      const name = window.OfficeNames.text(row.network_id, row.mint, row.symbol);
-      const href = row.fomo_url ?? row.link ?? row.dexscreener_url;
-      const at = row.at ?? (typeof row.ts === 'string' ? Date.parse(row.ts) / 1000 : row.ts);
-      return floorLine(displayLink(name, href), liveChip(row.network_id || 'Chain unavailable'),
-        liveChip(pass ? 'PASS' : skip ? 'SKIP' : humanValue(row.verdict) || 'Awaiting verdict', pass ? 'good' : skip ? 'bad' : ''),
-        humanValue(row.reason), amtLabel(row.liquidity_usd, 'liquidity'),
-        Number.isFinite(row.pool_share_pct) ? row.pool_share_pct.toFixed(1) + '% pool share' : '',
-        Number.isFinite(row.holder_count) ? row.holder_count.toLocaleString() + ' holders' : '', floorTime(row.holder_count_at, 'Holder read'),
-        decision?.seat === 'omo' ? liveChip(decision.decision === 'ordered' ? 'omo ordered' : 'omo skipped',
-          decision.decision === 'ordered' ? 'good' : 'bad') : '',
-        decision?.seat === 'omo' ? humanValue(visibleOmoReason(decision.reason)) : '', floorTime(at, 'Ticket'));
-    }, 'No scanner tickets recorded.');
-  }
   function copyBoard() {
     const signals = window.OfficeLive?.state().signals?.filter(signal => signal.side === 'buy');
     return floorBoard('copy', 'Copy signals', keyed(signals, 'signal_id', 12), signal => {
@@ -1999,7 +1974,7 @@
   }
   function liveRoomBoards(room) {
     const box = el('div', null, 'od-live-boards');
-    if (room === 'memes') box.append(scannerBoard(), copyBoard(), watchBoard());
+    if (room === 'memes') box.append(copyBoard(), watchBoard());
     else if (room === 'trading') box.append(...tradeBoards());
     else if (room === 'newsroom') box.append(floorBoard('wire', 'Latest headlines', keyed(window.OfficeLive?.liveHeadlines(data.mk?.newsroom?.wire), 'news_id', 7), row =>
       floorLine(displayLink(row.title, row.url), row.source, ...window.OfficeLive.headlineTags(row).map(tag => liveChip(tag)),
@@ -2352,13 +2327,11 @@
     try {
       const response = await fetch('/api/office/decisions', {cache: 'no-store', signal: AbortSignal.timeout(2000)});
       const snapshot = response.ok ? await response.json() : null;
-      scannerTickets = snapshot?.tickets?.state === 'known' && Array.isArray(snapshot.tickets.rows) ? snapshot.tickets.rows : null;
       storyWatches = snapshot?.stories?.state === 'known' && Array.isArray(snapshot.stories.rows) ? snapshot.stories.rows : null;
       ticketDecisions = new Map((snapshot?.decisions?.rows ?? []).map(row => [row.ticket_id, row]));
       copyDecisions = new Map((snapshot?.copy?.rows ?? []).map(row =>
         [row.signal_id, {...ticketDecisions.get(row.ticket_id), ...row, decision: row.decision ?? ticketDecisions.get(row.ticket_id)?.decision}]));
     } catch {
-      scannerTickets = null;
       storyWatches = null;
       ticketDecisions = new Map();
       copyDecisions = new Map();

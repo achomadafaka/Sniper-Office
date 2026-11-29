@@ -197,9 +197,8 @@ def guard_state(path, *, now):
 OMO_UNIT = 'office-omo-pipeline'
 SEAT_ROLES = ('head', 'scout', 'omo', 'pm_trader', 'perps_trader', 'stocks_trader', 'newsdesk',
               'researcher', 'coach', 'judge', 'judge_gpt', 'explorer', 'forensics', 'narrative', 'copy_desk')
-UNITS = ('office-j7-listener', 'office-j7-ticks', 'office-paper-filler', 'office-desk-feed', 'office-bsc-feed',
-         'office-network-feed', 'office-story-watch', 'office-cluster-watch', 'office-narrative', 'office-xcap',
-         'office-host-watchdog', 'office-creator-collect', 'office-creator-venue', 'office-scalp', OMO_UNIT,
+UNITS = ('office-j7-listener', 'office-j7-ticks', 'office-paper-filler', 'office-story-watch', 'office-cluster-watch', 'office-narrative', 'office-xcap',
+         'office-host-watchdog', 'office-creator-collect', 'office-creator-venue', OMO_UNIT,
          'office-crew-host', 'office-crew-bridge', 'office-markets-intel-hl', 'office-ui', 'office-clock'
          ) + tuple('office-markets-feed@' + name for name in
                    ('polymarket', 'perps', 'stocks', 'news', 'sports', 'books', 'rules', 'gemini_sports')

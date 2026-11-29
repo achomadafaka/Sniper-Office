@@ -165,13 +165,13 @@ def test_services_route_joins_guard_j7_ticks_and_crew(fx):
 def test_runtime_projection_distinguishes_active_disabled_and_stopped_seats(tmp_path):
     def runner(argv):
         assert '--timestamp=unix' in argv
-        assert {'office-seat@head.service', 'office-markets-feed@rules.service', 'office-scalp.service'} <= set(argv)
+        assert {'office-seat@head.service', 'office-markets-feed@rules.service', 'office-creator-venue.service'} <= set(argv)
         return (
             'Id=office-seat@head.service\nLoadState=loaded\nActiveState=active\n'
             'UnitFileState=disabled\nStateChangeTimestamp=@990\nActiveEnterTimestamp=@970\n\n'
             'Id=office-seat@researcher.service\nLoadState=loaded\nActiveState=inactive\n'
             'UnitFileState=disabled\nInactiveEnterTimestamp=@995\n\n'
-            'Id=office-scalp.service\nLoadState=loaded\nUnitFileState=disabled\n\n'
+            'Id=office-creator-venue.service\nLoadState=loaded\nUnitFileState=disabled\n\n'
             'Id=office-markets-feed@rules.service\nLoadState=loaded\nActiveState=active\n'
             'UnitFileState=enabled\nActiveEnterTimestamp=@980\n'
         )
@@ -180,7 +180,7 @@ def test_runtime_projection_distinguishes_active_disabled_and_stopped_seats(tmp_
     assert doc['runtime_units']['office-seat@head'] == dict(state='running', since=970)
     assert doc['runtime_units']['office-seat@researcher'] == dict(state='stopped', since=995)
     assert doc['runtime_units']['office-markets-feed@rules'] == dict(state='running', since=980)
-    assert doc['runtime_units']['office-scalp'] == dict(state='unknown', since=None)
+    assert doc['runtime_units']['office-creator-venue'] == dict(state='unknown', since=None)
 
 
 def test_the_floors_new_queries_read_the_service_databases_and_say_unknown_for_the_missing_ones(fx):

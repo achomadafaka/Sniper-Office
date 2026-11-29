@@ -17,7 +17,7 @@
     return reading ?? {state: 'unknown'};
   }
   function seatRuntime(data, row) {
-    const unit = row.role === 'scalp' ? 'office-scalp' : 'office-seat@' + row.role;
+    const unit = 'office-seat@' + row.role;
     const at = row.last_activity_at;
     if (row.status === 'working') return runtime(data, unit, at, 900);
     if (row.status === 'sleeping' && fin(row.sleep_until) && Date.now() / 1000 - row.sleep_until > 90) {
