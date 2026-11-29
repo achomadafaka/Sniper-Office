@@ -64,6 +64,7 @@ _SHARED_PLATFORMS = frozenset((
     'notion.so', 'notion.site', 'substack.com', 'wordpress.com', 'blogspot.com', 'wixsite.com', 'webflow.io',
     'vercel.app', 'netlify.app', 'pages.dev', 'gitbook.io', 'mirror.xyz', 'paragraph.xyz', 'tiktok.com',
     'bsky.app', 'threads.net', 'linkedin.com', 'patreon.com', 'tinyurl.com', 'bit.ly', 'pump.fun',
+    'dev.to', 'hashnode.com', 'warpcast.com', 'four.meme', 'telegra.ph', 'bio.link', 'pastebin.com',
 ))
 _CHAINS = {'bsc': ('bsc', 'bnb chain', 'bnb smart chain', 'binance smart chain'),
            'base': ('on base', 'base chain', 'base network', 'base mainnet')}

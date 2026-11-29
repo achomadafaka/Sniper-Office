@@ -257,7 +257,8 @@ def test_parameterized_or_ambiguous_provider_homepage_never_anchors(db, path):
 
 @pytest.mark.parametrize('host', ['t.me', 'telegram.me', 'm.twitter.com', 'www.x.com', 'gitlab.com',
                                    'discord.gg', 'river.medium.com', 'linktr.ee', 'youtu.be', 'docs.google.com',
-                                   'instagram.com', 'mobile.facebook.com', 'old.reddit.com', 'river.github.io'])
+                                   'instagram.com', 'mobile.facebook.com', 'old.reddit.com', 'river.github.io',
+                                   'dev.to', 'hashnode.com', 'warpcast.com', 'four.meme', 'telegra.ph', 'bio.link', 'pastebin.com'])
 def test_shared_platform_aliases_reject_roots_and_one_segment_listings(db, host):
     url = 'https://' + host
     identity = dict(IDENTITY, site=url)

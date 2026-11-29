@@ -460,13 +460,13 @@ def test_reconcile_will_not_confirm_close_outside_its_ledger_time_window(dbs, cl
         assert A.get(journal, entry['decision_id'])['state'] == 'accepted'
 
 
-@pytest.mark.parametrize('invalid', ['position', 'before_decision', 'closed'])
+@pytest.mark.parametrize('invalid', ['position', 'before_decision', 'future_fill', 'closed'])
 def test_exit_only_basis_refuses_mismatched_position_time_or_state(dbs, invalid):
     with closing(sqlite3.connect(dbs['journal'])) as journal:
         entry = reserve(journal)
         order_id = queued(dbs, entry)
         assert A.advance(journal, entry['decision_id'], 'reserved', 'queued', request_id=order_id, now=NOW + 1)
-        filled = NOW - 1 if invalid == 'before_decision' else NOW + 2
+        filled = {'before_decision': NOW - 1, 'future_fill': NOW + 5}.get(invalid, NOW + 2)
         ledger_order(dbs, order_id=order_id, filled_at=filled, state='closed' if invalid == 'closed' else 'open')
         outcome(dbs, order_id, 'order', 'filled', filled)
         with closing(paper.ro(dbs['ledger'])) as ledger:
