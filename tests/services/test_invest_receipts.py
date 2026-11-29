@@ -16,6 +16,7 @@ IDENTITY = dict(network='bsc', mint=ALPHA, name='River Project', ticker='RIVR',
 ASSOCIATION = f'River Project launched on BNB Smart Chain at {ALPHA}.'
 GITHUB_REPOSITORY = 'https://github.com/river/repo'
 GITHUB_API = 'https://api.github.com/repos/river/repo'
+NOW = 1_800_000_000
 
 
 @pytest.fixture
@@ -26,15 +27,17 @@ def db():
 
 def record(conn, source_url=None, **kwargs):
     fields = dict(actor_id='investor', kind='web', source_url=source_url, text=ASSOCIATION,
-                  now=1_800_000_000, query={'offset': 0}, scope={}, http_status=200 if source_url else None)
+                  now=NOW, query={'offset': 0}, scope={}, http_status=200 if source_url else None)
     fields.update(kwargs)
     return R.record(conn, **fields)
 
 
 def market_anchor(conn, *urls, **kwargs):
     claims = dict(reserves=dict(base_token=ALPHA), listed_links=[dict(kind='website', url=url) for url in urls])
+    observed = kwargs.get('observed_at', kwargs.get('now', NOW))
     options = dict(kind='market', scope=dict(network='bsc', mint=ALPHA), text='market listing',
-                   structured=dict(provider='dexscreener', provider_claim=claims))
+                   structured=dict(provider='dexscreener', provider_claim=claims), observed_at=observed,
+                   observed_basis='measured' if observed is not None else 'unknown')
     return record(conn, **(options | kwargs))
 
 
@@ -128,13 +131,13 @@ def test_primary_only_for_host_confirmed_paths(db):
     impostor = record(db, 'https://mirror.example/copy')
     faked = dict(IDENTITY, verified_paths={('mirror.example', '/')})
     item = R.get(db, [page, subdomain, sibling, impostor])
-    assert R.primary_paths(db, faked) == set()
+    assert R.primary_paths(db, faked, now=NOW) == set()
     assert R.source_type(item[impostor], faked) == 'secondary'
     proof = record(db, 'https://river.example/protocol/docs')
     assert R.source_type(R.get(db, [proof])[proof], IDENTITY) == 'secondary'
-    assert R.primary_paths(db, IDENTITY) == set()
-    market_anchor(db, 'https://river.example', 'https://river.example/protocol')
-    paths = R.primary_paths(db, IDENTITY)
+    assert R.primary_paths(db, IDENTITY, now=NOW) == set()
+    market_anchor(db, 'https://river.example/protocol')
+    paths = R.primary_paths(db, IDENTITY, now=NOW)
     assert paths == {('river.example', '/protocol')}
     assert R.source_type(item[page], IDENTITY, verified_paths=paths) == 'primary'
     assert R.source_type(item[subdomain], IDENTITY, verified_paths=paths) == 'secondary'
@@ -151,7 +154,7 @@ def test_another_repository_under_the_verified_owner_stays_secondary(db):
     other = record(db, 'https://github.com/river/other-repo/blob/main/README.md', kind='repo',
                    text='Unrelated repository.', requested_url='https://github.com/river/repo/old-path')
     items = R.get(db, [official, other])
-    paths = R.primary_paths(db, IDENTITY)
+    paths = R.primary_paths(db, IDENTITY, now=NOW)
     assert paths == {('github.com', '/river/repo')}
     assert R.source_type(items[official], IDENTITY, verified_paths=paths, default_branches=branches) == 'primary'
     assert R.source_type(items[other], IDENTITY, verified_paths=paths, default_branches=branches) == 'secondary'
@@ -161,7 +164,7 @@ def test_unreserved_path_encoding_keeps_the_exact_repository(db):
     key = record(db, 'https://github.com/%52iver/%72epo', kind='repo')
     market_anchor(db, GITHUB_REPOSITORY)
     assert R.identity_paths(R.get(db, [key]).values(), IDENTITY) == {'repo': ('github.com', '/river/repo')}
-    assert R.primary_paths(db, IDENTITY) == {('github.com', '/river/repo')}
+    assert R.primary_paths(db, IDENTITY, now=NOW) == {('github.com', '/river/repo')}
 
 
 @pytest.mark.parametrize('path', ('issues/1', 'discussions/1', '%69ssues/1', 'pull/1', 'wiki',
@@ -197,17 +200,72 @@ def test_ambiguous_repository_paths_never_verify(db, path):
     key = record(db, 'https://github.com' + path, kind='repo')
     items = R.get(db, [key])
     assert R.identity_paths(items.values(), IDENTITY) == {}
-    assert R.source_type(items[key], IDENTITY, verified_paths=R.primary_paths(db, IDENTITY)) == 'secondary'
+    assert R.source_type(items[key], IDENTITY, verified_paths=R.primary_paths(db, IDENTITY, now=NOW)) == 'secondary'
 
 
-def test_market_anchor_rejects_a_bare_host_and_tracks_segment_boundaries(db):
-    listed = market_anchor(db, 'https://river.example/', 'https://river.example/protocol')
+def test_market_anchor_tracks_segment_boundaries(db):
+    listed = market_anchor(db, 'https://river.example/protocol')
     market = R.get(db, [listed])[listed]
     assert R.market_link_paths(market, IDENTITY) == {('river.example', '/protocol')}
     witness = record(db, 'https://river.example/protocol-v2/docs')
-    assert R.anchored_source_paths(R.get(db, [listed, witness]).values(), IDENTITY) == set()
+    assert R.anchored_source_paths(R.get(db, [listed, witness]).values(), IDENTITY, now=NOW) == set()
     witness = record(db, 'https://river.example/protocol/docs')
-    assert R.anchored_source_paths(R.get(db, [listed, witness]).values(), IDENTITY) == {('river.example', '/protocol')}
+    assert R.anchored_source_paths(R.get(db, [listed, witness]).values(), IDENTITY, now=NOW) == {('river.example', '/protocol')}
+
+
+def test_own_domain_root_anchors_only_the_declared_exact_host(db):
+    listed = market_anchor(db, 'https://river.example/')
+    witness = record(db, 'https://river.example/witness')
+    subdomain = record(db, 'https://docs.river.example/witness')
+    page = record(db, 'https://river.example/product', text='Extra product evidence.')
+    rows = R.get(db, [listed, witness, subdomain, page])
+    assert R.market_link_paths(rows[listed], IDENTITY) == {('river.example', '/')}
+    assert R.anchored_source_paths((rows[listed], rows[subdomain]), IDENTITY, now=NOW) == set()
+    site = dict(IDENTITY, site='https://docs.river.example')
+    assert R.market_link_paths(rows[listed], site) == set()
+    paths = R.primary_paths(db, IDENTITY, now=NOW)
+    assert paths == {('river.example', '/')}
+    assert R.source_type(rows[page], IDENTITY, verified_paths=paths) == 'primary'
+    assert R.source_type(rows[subdomain], IDENTITY, verified_paths=paths) == 'secondary'
+
+
+@pytest.mark.parametrize('host', ['t.me', 'telegram.me', 'm.twitter.com', 'www.x.com', 'gitlab.com',
+                                   'discord.gg', 'river.medium.com', 'linktr.ee', 'youtu.be', 'docs.google.com',
+                                   'instagram.com', 'mobile.facebook.com', 'old.reddit.com', 'river.github.io'])
+def test_shared_platform_aliases_reject_roots_and_one_segment_listings(db, host):
+    url = 'https://' + host
+    identity = dict(IDENTITY, site=url)
+    listed = market_anchor(db, url + '/', url + '/s')
+    witness = record(db, url + '/s/river')
+    rows = R.get(db, [listed, witness])
+    assert R.market_link_paths(rows[listed], identity) == set()
+    assert R.anchored_source_paths(rows.values(), identity, now=NOW) == set()
+    assert R.source_type(rows[witness], identity, verified_paths={(host, '/')}) == 'secondary'
+
+
+@pytest.mark.parametrize('site,account', [('https://t.me', 'https://t.me/s/river'),
+                                          ('https://github.com', GITHUB_REPOSITORY)])
+def test_a_listed_shared_platform_path_can_anchor_its_exact_account(db, site, account):
+    identity = dict(IDENTITY, site=site, accounts=[account])
+    listed = market_anchor(db, site, account)
+    witness = record(db, account)
+    rows = R.get(db, [listed, witness])
+    host, prefix = account.removeprefix('https://').split('/', 1)
+    assert R.market_link_paths(rows[listed], identity) == {(host, '/' + prefix)}
+    assert R.anchored_source_paths(rows.values(), identity, now=NOW) == {(host, '/' + prefix)}
+
+
+@pytest.mark.parametrize('observed,retrieved,accepted', [
+    (NOW - 86400, NOW - 10, True), (NOW - 86401, NOW, False), (NOW - 1, NOW - 2, False),
+    (NOW - 1, NOW + 1, False), (NOW + 1, NOW + 2, False), (None, NOW, False),
+], ids=['boundary', 'stale-observation', 'after-retrieval', 'future-retrieval', 'future-observation', 'missing'])
+def test_primary_proof_age_uses_its_observation_and_retrieval_order(db, observed, retrieved, accepted):
+    listed = market_anchor(db, 'https://river.example/protocol', now=retrieved, observed_at=observed)
+    witness = record(db, 'https://river.example/protocol/docs')
+    rows = R.get(db, [listed, witness])
+    expected = {('river.example', '/protocol')} if accepted else set()
+    assert R.anchored_source_paths(rows.values(), IDENTITY, now=NOW) == expected
+    assert R.primary_paths(db, IDENTITY, now=NOW) == expected
 
 
 def test_stored_primary_paths_require_successful_witnesses_and_visible_anchors(db):
@@ -274,6 +332,36 @@ def test_default_branch_provenance_uses_latest_known_receipt_and_fails_closed_on
         'river/repo': dict(default_branch='stable/release', receipt_id=newest, retrieved_at=1_800_000_000),
     }
     assert R.github_default_branches(items.values()) == {}
+
+
+def test_github_proof_rejects_changed_structured_branch_with_original_digest(db):
+    key = branch_proof(db, branch='main')
+    row = R.get(db, [key])[key]
+    assert R.github_default_branches([row])['river/repo']['default_branch'] == 'main'
+    page = row['structured']
+    payload = json.loads(page['text'])
+    replacement = json.dumps(dict(payload, default_branch='evil'))
+    assert len(replacement) == page['text_length']
+    changed = dict(row, structured=dict(page, text=replacement))
+    assert changed['sha256'] == row['sha256']
+    assert R.github_default_branches([changed]) == {}
+
+
+def test_journal_reconciles_branch_proof_for_named_repositories_as_of_cutoff(db):
+    old = branch_proof(db, branch='main', at=NOW - 5)
+    new = branch_proof(db, branch='stable/release', at=NOW)
+    branch_proof(db, endpoint=GITHUB_API.rsplit('/', 1)[0] + '/unrelated',
+                 full_name='River/Unrelated', branch='other', at=NOW)
+    assert R.github_default_branches(R.get(db, [old]).values())['river/repo']['default_branch'] == 'main'
+    assert R.journal_github_default_branches(db, [IDENTITY], now=NOW - 1) == {
+        'river/repo': dict(default_branch='main', receipt_id=old, retrieved_at=NOW - 5),
+    }
+    assert R.journal_github_default_branches(db, [IDENTITY], now=NOW) == {
+        'river/repo': dict(default_branch='stable/release', receipt_id=new, retrieved_at=NOW),
+    }
+    branch_proof(db, branch='unknown-new', at=NOW + 1, truncated=True)
+    assert R.journal_github_default_branches(db, [IDENTITY], now=NOW)['river/repo']['receipt_id'] == new
+    assert R.journal_github_default_branches(db, [IDENTITY], now=NOW + 1) == {}
 
 
 def test_dated_passage_parses_only_exact_substrings():

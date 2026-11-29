@@ -375,6 +375,31 @@ def _ledger_match(order, decision):
     return order['epoch_id'] == decision['epoch_id'] and all(position[k] == decision[k] for k in ('network', 'mint', 'pool'))
 
 
+def proven_open_entry_basis(journal, ledger, *, actor_id, order_id, expected_position, now):
+    """Recover an exit-only basis from the actor's frozen buy link and exact ledger fill."""
+    if not _installed(journal):
+        return None
+    row = journal.execute(_LATEST + """ WHERE d.actor_id=? AND d.book_id=? AND d.op='buy'
+        AND s.request_id=? AND s.state IN ('queued','filled')""", (actor_id, INVEST_BOOK, order_id)).fetchone()
+    if row is None:
+        return None
+    decision = _decoded(row)['decision']
+    with _snapshot(ledger):
+        order = _ledger_order(ledger, order_id)
+        if not _ledger_match(order, decision) or order['state'] != 'open':
+            return None
+        at = order['filled_at']
+        position = _position(dict(network=order['network_id'], mint=order['mint'], pool=order['pool'], filled_at=at))
+        if position != _position(expected_position) or not decision['created_at'] <= at <= now:
+            return None
+        outcome = ledger.execute('SELECT kind,outcome,at FROM request_outcomes WHERE request_id=?', (order_id,)).fetchone()
+        if outcome != ('order', 'filled', at):
+            return None
+    return dict(order_id=order_id, seq=1, at=at, strategy=decision['strategy'],
+                material_supporting_claims=decision['basis']['material_supporting_claims'],
+                bull_at=decision['basis']['bull_at'], thesis_seq=decision['thesis_seq'], reason='entry_filled')
+
+
 def _move(journal, entry, state, now, report, *, request_id=None, note=None):
     _advance(journal, entry, entry['state'], state, request_id=request_id, now=now, note=note)
     report['advanced'] += 1

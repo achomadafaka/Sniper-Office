@@ -1,6 +1,7 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import json
 from threading import Barrier
 
 import pytest
@@ -31,9 +32,9 @@ def db():
 
 
 def make_receipt(conn, *, url='https://harbor.example/docs', text=ABOUT, kind='web',
-                 scope=None, observed=NOW - 30, retrieved=NOW - 1, query=None, structured=None):
+                 scope=None, observed=NOW - 30, retrieved=NOW - 1, query=None, structured=None, http_status=None):
     return R.record(conn, actor_id='test', kind=kind, source_url=url, text=text, now=retrieved,
-                    query=query or {}, scope=scope or {}, structured=structured,
+                    query=query or {}, scope=scope or {}, structured=structured, http_status=http_status,
                     observed_at=observed, observed_basis='published' if observed is not None else 'unknown')
 
 
@@ -284,11 +285,12 @@ def test_journal_time_cannot_move_back_past_existing_revision(db):
     assert receipt['state'] == 'refused' and receipt['reason'] == 'clock_regressed'
 
 
-def market_links(db, *, network='bsc', mint=MINT, base=MINT, provider='dexscreener', url=IDENTITY['site'] + '/docs'):
+def market_links(db, *, network='bsc', mint=MINT, base=MINT, provider='dexscreener', url=IDENTITY['site'] + '/docs',
+                 observed=NOW - 30, retrieved=NOW - 1):
     return make_receipt(db, kind='market', url=None, text='', scope=dict(network=network, mint=mint),
                         structured=dict(provider=provider, provider_claim=dict(
                             reserves=dict(base_token=base, quote_token=MINT),
-                            listed_links=[dict(kind='website', url=url)])))
+                            listed_links=[dict(kind='website', url=url)])), observed=observed, retrieved=retrieved)
 
 
 def test_verified_identity_needs_two_distinct_paths_and_upstream_sources(db):
@@ -310,7 +312,7 @@ def test_verified_identity_needs_two_distinct_paths_and_upstream_sources(db):
 @pytest.mark.parametrize('mismatch', [
     {'network': 'base'}, {'mint': OTHER}, {'base': OTHER}, {'provider': 'other'},
     {'url': 'http://harbor.example/docs'}, {'url': 'https://harbor.example/open-community'},
-    {'url': 'https://harbor.example/'}, {'url': 'https://harbor.example/doc'},
+    {'url': 'https://harbor.example/doc'},
     {'url': 'https://fake.harbor.example'}, {'url': 'https://harbor.example.evil.test'},
 ])
 def test_unrelated_market_link_cannot_anchor_project_identity(db, mismatch):
@@ -330,6 +332,47 @@ def test_social_platform_root_does_not_anchor_an_arbitrary_account(db):
     identity = dict(IDENTITY, accounts=['https://x.com/evil'], receipts=[market])
     row = claim(citations=[cite(site), cite(account)])
     assert append(db, thesis(row, identity=identity))['doc']['identity_verified'] is False
+
+
+def test_site_root_anchors_only_the_declared_own_host(db):
+    site = make_receipt(db)
+    repo = make_receipt(db, url=IDENTITY['repo'], kind='repo', text=ABOUT + ' Repository notes.')
+    market = market_links(db, url=IDENTITY['site'])
+    identity = dict(IDENTITY, receipts=[market])
+    row = claim(citations=[cite(site), cite(repo)])
+    assert append(db, thesis(row, identity=identity))['doc']['identity_verified']
+
+
+def test_identity_anchor_refuses_an_observation_newer_than_its_fetch(db):
+    site = make_receipt(db)
+    repo = make_receipt(db, url=IDENTITY['repo'], kind='repo', text=ABOUT + ' Repository notes.')
+    market = market_links(db, observed=NOW)
+    identity = dict(IDENTITY, receipts=[market])
+    row = claim(citations=[cite(site), cite(repo)])
+    assert append(db, thesis(row, identity=identity))['doc']['identity_anchor_receipts'] == []
+
+
+def test_thesis_uses_newest_host_repo_default_even_when_old_metadata_is_cited(db):
+    api = 'https://api.github.com/repos/harbor/project'
+
+    def metadata(branch, at):
+        raw = json.dumps(dict(full_name='harbor/project', default_branch=branch))
+        return make_receipt(db, kind='repo', url=api, text=raw, observed=None, retrieved=at, http_status=200,
+                            structured=dict(status=200, url=api, response_url=api, text=raw, offset=0,
+                                            truncated=False, next_offset=None, text_length=len(raw)))
+
+    old = metadata('main', NOW - 30)
+    latest = metadata('trunk', NOW - 20)
+    site = make_receipt(db)
+    market = market_links(db)
+    identity = dict(IDENTITY, receipts=[market, old])
+    prior = make_receipt(db, url=IDENTITY['repo'] + '/blob/main/README.md', kind='repo', text=ABOUT + ' Old notes.')
+    current = make_receipt(db, url=IDENTITY['repo'] + '/blob/trunk/README.md', kind='repo', text=ABOUT + ' New notes.')
+    first = append(db, thesis(claim(citations=[cite(site), cite(prior)]), identity=identity))['doc']
+    assert not first['identity_verified']
+    assert latest not in identity['receipts']
+    second = append(db, thesis(claim(citations=[cite(site), cite(current)]), identity=identity), 1)['doc']
+    assert second['identity_verified']
 
 
 def test_one_anchored_path_does_not_make_another_witness_primary(db):

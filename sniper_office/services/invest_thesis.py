@@ -314,7 +314,8 @@ def _claim(row, *, before, explanations, identity, evidence, paths, branches, no
                  'claim_repurposed:' + cid)
         if row['scope'] == 'comparative':
             _require(_identity(target) == _identity(before['compared_to']), 'claim_repurposed:' + cid)
-    target_paths = paths if target is identity else R.anchored_source_paths(evidence.values(), target, default_branches=branches)
+    target_paths = paths if target is identity else R.anchored_source_paths(
+        evidence.values(), target, now=now, default_branches=branches)
     citations = [_citation(item, subject=cid, identity=target, evidence=evidence, paths=target_paths, branches=branches)
                  for item in _list(row, 'citations')]
     _require(all(item['about'] != 'other' for item in citations) or row['scope'] == 'comparative',
@@ -642,7 +643,7 @@ def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
             _readiness(doc, now, strategy)
 
 
-def _validate(revision, identity, previous, previous_at, receipts, now, positions):
+def _validate(revision, identity, previous, previous_at, receipts, now, positions, default_branches):
     _require(_time(now), 'clock_unavailable')
     _require(isinstance(revision, dict), 'revision_invalid:doc')
     _doc_bytes(revision)
@@ -685,8 +686,8 @@ def _validate(revision, identity, previous, previous_at, receipts, now, position
     _require(all(_text(key) and key in claims for key in class_claims), 'revision_invalid:class_claims')
     _require(doc['class'] == 'unknown' or bool(class_claims), 'class_needs_evidence')
     doc['class_claims'] = class_claims
-    branches = R.github_default_branches(evidence.values())
-    paths = R.anchored_source_paths(evidence.values(), identity, default_branches=branches)
+    branches = R.github_default_branches(evidence.values()) if default_branches is None else default_branches
+    paths = R.anchored_source_paths(evidence.values(), identity, now=now, default_branches=branches)
     doc['claims'] = [_claim(row, before=prior_claims.get(key), explanations=explanations, identity=identity,
                             evidence=evidence, paths=paths, branches=branches, now=now) for key, row in claims.items()]
     milestones = _row_map(_list(revision, 'milestones'), prefix='M', field='milestones')
@@ -706,12 +707,12 @@ def _validate(revision, identity, previous, previous_at, receipts, now, position
     return doc
 
 
-def validate(revision, *, identity, previous, receipts, now, positions=()):
+def validate(revision, *, identity, previous, receipts, now, positions=(), default_branches=None):
     """Validate host receipts and build a normalized revision suitable for persistence."""
     try:
         previous_at = previous.get('at') if previous and 'doc' in previous else None
         prior = previous.get('doc', previous) if previous else {}
-        return _validate(revision, identity, prior, previous_at, receipts, now, positions), None
+        return _validate(revision, identity, prior, previous_at, receipts, now, positions, default_branches), None
     except _Invalid as err:
         return None, str(err)
 
@@ -769,8 +770,13 @@ def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positi
             return dict(state='refused', reason='stale_seq')
         if before and now < before['at']:
             return dict(state='refused', reason='clock_regressed')
+        claims = revision.get('claims')
+        comparisons = [claim.get('compared_to') for claim in claims if isinstance(claim, dict)
+                       and claim.get('scope') == 'comparative'] if isinstance(claims, list) else []
+        branches = R.journal_github_default_branches(conn, [identity, *comparisons], now=now)
         doc, refusal = validate(revision, identity=dict(identity, network=key[0], mint=key[1]), previous=before,
-                                receipts=R.get(conn, _refs(revision)), now=now, positions=positions)
+                                receipts=R.get(conn, _refs(revision)), now=now, positions=positions,
+                                default_branches=branches)
         if refusal:
             return dict(state='refused', reason=refusal)
         seq = current + 1

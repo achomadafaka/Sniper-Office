@@ -297,7 +297,16 @@ def _exit_thesis(conn, position, order_id, seq, now):
     return doc if doc and doc.get('exit', {}).get('order_id') == order_id else None
 
 
-def queue_thesis_refusal(conn, decision, now):
+def _exit_basis(conn, tools, order_id, position, now):
+    basis = IA.position_basis(conn, order_id)
+    if basis is not None:
+        return basis
+    with closing(_ledger(tools)) as ledger:
+        return IA.proven_open_entry_basis(conn, ledger, actor_id=tools.actor, order_id=order_id,
+                                          expected_position=position, now=now)
+
+
+def queue_thesis_refusal(conn, decision, now, tools):
     """Check the recorded decision against current evidence under the queue's journal lock."""
     if decision['op'] == 'buy':
         doc = _known_thesis(conn, decision['network'], decision['mint'], decision['thesis_seq'], now,
@@ -306,7 +315,7 @@ def queue_thesis_refusal(conn, decision, now):
     order_id = decision['order_id']
     if _exit_thesis(conn, decision['position'], order_id, decision['thesis_seq'], now) is None:
         return 'exit_revision_required'
-    basis = IA.position_basis(conn, order_id)
+    basis = _exit_basis(conn, tools, order_id, decision['position'], now)
     if basis is None or basis['strategy'] != decision['strategy']:
         return 'position_basis_changed'
     return None
@@ -334,14 +343,14 @@ def _sell(tools, conn, now, *, order_id, thesis_seq, idempotency_key):
     doc = _exit_thesis(conn, position, order_id, thesis_seq, now)
     if doc is None:
         return _refusal('exit_revision_required')
-    basis = IA.position_basis(conn, order_id)
+    basis = _exit_basis(conn, tools, order_id, position, now)
     if basis is None:
         return dict(state='unknown', reason='position_basis_unavailable')
 
     def recheck(journal, at):
         if _exit_thesis(journal, position, order_id, thesis_seq, at) is None:
             return 'exit_revision_required'
-        if IA.position_basis(journal, order_id) != basis:
+        if _exit_basis(journal, tools, order_id, position, at) != basis:
             return 'position_basis_changed'
         with closing(_ledger(tools)) as live:
             current = _open_positions(live, order_id=order_id)
@@ -361,11 +370,16 @@ def invest_sell(tools, order_id, thesis_seq, idempotency_key):
 def _thesis_write(tools, conn, now, network, mint, expected_seq, revision):
     if not _token(network, mint):
         return _refusal('revision_invalid:identity')
+    exit_request = revision.get('exit') if isinstance(revision, dict) and revision.get('action') == 'exit' else None
+    exit_order = exit_request.get('order_id') if isinstance(exit_request, dict) else None
     with write_transaction(conn), closing(_ledger(tools)) as ledger:
         positions = _open_positions(ledger, network=network, mint=mint)
         for row in positions:
             row['basis'] = IA.position_basis(conn, row['order_id'])
-        if any(row['basis'] is None for row in positions):
+            if row['order_id'] == exit_order and row['basis'] is None:
+                row['basis'] = IA.proven_open_entry_basis(conn, ledger, actor_id=tools.actor, order_id=exit_order,
+                                                         expected_position=_frozen_position(row), now=now)
+        if any(row['basis'] is None for row in positions if exit_order is None or row['order_id'] == exit_order):
             return dict(state='unknown', reason='position_basis_unavailable')
         response = T.append(conn, network=network, mint=mint, actor_id=tools.actor, expected_seq=expected_seq,
                             revision=revision, now=now, positions=positions)

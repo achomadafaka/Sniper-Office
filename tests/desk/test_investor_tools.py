@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
+from time import monotonic
 
 import pytest
 
@@ -357,12 +358,16 @@ def test_reconcile_mismatch_fences_only_its_coin_and_is_visible_in_portfolio(off
                           strategy='investment', idempotency_key='blocked-coin')
     assert error and blocked['reason'] == 'decision_reconcile_mismatch'
     assert not ticket_requests
+    error, other_network = call(tools, 'invest_buy', network='base', mint=OTHER_MINT, pool=POOL, thesis_seq=1,
+                                 strategy='investment', idempotency_key='other-network')
+    assert error and other_network['reason'] == 'buy_revision_required'
 
     seed_thesis(rig, tools)
     error, result = buy(tools)
     assert not error and result['state'] == 'queued', result
     error, portfolio = call(tools, 'invest_portfolio')
     assert not error and portfolio['reconcile_pending'] is False
+    assert portfolio['reconcile_mismatch_count'] == 1
     assert portfolio['reconcile_mismatches'] == [
         dict(decision_id=mismatched['decision_id'], source='office', reason='reconcile_mismatch',
              network=NETWORK, mint=OTHER_MINT, pool=POOL, order_id=None, request_id=None),
@@ -416,11 +421,71 @@ def test_portfolio_reads_open_positions_through_a_busy_journal(office, ticket_re
     with connect(tools) as locked:
         locked.execute('BEGIN IMMEDIATE')
         try:
+            started = monotonic()
             error, portfolio = call(tools, 'invest_portfolio')
+            assert monotonic() - started < 1.
             assert not error and portfolio['reconcile_pending'] is True
             assert portfolio['positions'][0]['order_id'] == order_id
         finally:
             locked.rollback()
+
+
+def owned_fill_with_mismatched_entry(rig, tools):
+    seed_thesis(rig, tools)
+    error, queued = buy(tools)
+    assert not error and queued['state'] == 'queued'
+    assert 'filled' in rig.tick(1.)['results']
+    with closing(sqlite3.connect(tools.db_path)) as office, office:
+        office.execute('UPDATE desk_paper_requests SET incarnation=incarnation+1 WHERE request_id=?',
+                       (queued['request_id'],))
+    with connect(tools) as journal:
+        assert IA.position_basis(journal, queued['request_id']) is None
+    return queued['request_id']
+
+
+def test_sell_recovers_basis_from_its_own_exact_fill_when_entry_reconcile_mismatches(office, ticket_requests):
+    rig, tools, _ = office
+    order_id = owned_fill_with_mismatched_entry(rig, tools)
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    error, saved = write_thesis(tools, 1, reviewed)
+    assert not error and saved['state'] == 'appended', saved
+    error, queued = sell(tools, order_id)
+    assert not error and queued['state'] == 'queued', queued
+    with connect(tools) as journal:
+        assert IA.position_basis(journal, order_id) is None
+        assert IA.by_key(journal, 'sell-one')['decision']['strategy'] == 'investment'
+
+
+@pytest.mark.parametrize('invalid', ['pool', 'outcome'])
+def test_exit_basis_recovery_refuses_inexact_ledger_proof(office, ticket_requests, invalid):
+    rig, tools, _ = office
+    order_id = owned_fill_with_mismatched_entry(rig, tools)
+    with rig.f.ledger:
+        if invalid == 'pool':
+            rig.f.ledger.execute('UPDATE orders SET pool=? WHERE order_id=?', (CONTROL_POOL, order_id))
+        else:
+            rig.f.ledger.execute('UPDATE request_outcomes SET at=at-1 WHERE request_id=?', (order_id,))
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    error, refused = write_thesis(tools, 1, reviewed)
+    assert error and refused['reason'] == 'position_basis_unavailable'
+
+
+def test_queue_boundary_rechecks_the_exit_only_basis_proof(office, ticket_requests, monkeypatch):
+    rig, tools, _ = office
+    order_id = owned_fill_with_mismatched_entry(rig, tools)
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    assert write_thesis(tools, 1, reviewed)[1]['state'] == 'appended'
+    submit = P._paper_exit
+
+    def lose_fill_outcome(*args, **kwargs):
+        with rig.f.ledger:
+            rig.f.ledger.execute('DELETE FROM request_outcomes WHERE request_id=?', (order_id,))
+        return submit(*args, **kwargs)
+
+    monkeypatch.setattr(P, '_paper_exit', lose_fill_outcome)
+    error, blocked = sell(tools, order_id)
+    assert error and blocked['reason'] == 'position_basis_changed'
+    assert [row[1] for row in request_rows(tools)] == ['order']
 
 
 def test_buy_requires_an_explicit_decision(office, ticket_requests):

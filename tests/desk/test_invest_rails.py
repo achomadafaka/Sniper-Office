@@ -71,6 +71,9 @@ def test_ordinary_book_never_calls_investor_thesis_check(tmp_path, monkeypatch):
     order = place(control, 'ordinary-ticket', rig.now, pool=CONTROL_POOL)
     assert order['state'] == 'queued', order
     assert 'filled' in rig.tick(1.)['results']
+    monkeypatch.setattr(I.IA, 'proven_open_entry_basis', lambda *a, **kw: pytest.fail('ordinary exit reached Investor basis'))
+    error, exit_request = call(control, 'paper_exit', order_id=order['request_id'], reason='Ordinary paper review.')
+    assert not error and exit_request['state'] == 'queued'
 
 
 def test_investor_cannot_call_paper_order_or_paper_exit(tmp_path, monkeypatch):

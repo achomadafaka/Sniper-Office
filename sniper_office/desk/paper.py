@@ -770,7 +770,7 @@ def _queued(tools, kind, seal=None, retry_ticket_at=None, reentry=False, *, inve
                 raise InvestAuthorizationUnavailable('clock_unavailable')
             if not decision['created_at'] <= now < decision['expires_at']:
                 raise InvestAuthorizationRefusal('invest_authorization_expired')
-            if refusal := queue_thesis_refusal(journal, decision, now):
+            if refusal := queue_thesis_refusal(journal, decision, now, tools):
                 raise InvestAuthorizationRefusal(refusal)
         conn.execute("""INSERT INTO desk_paper_requests
                         (request_id,kind,epoch_id,actor_id,incarnation,at,ticket_id,network_id,mint,pool,order_id,reason,detail_json)
