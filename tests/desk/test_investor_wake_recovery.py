@@ -3,11 +3,13 @@
 from contextlib import closing, nullcontext
 import json
 import sqlite3
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from sniper_office import quota_measurement as Q, seat_host as H, seat_main, work
+from sniper_office.model_proxy import ModelProxy
 from sniper_office.desk import invest_wake
 from sniper_office.services import invest_queue as queue
 
@@ -109,6 +111,49 @@ def test_usage_limit_ends_wake_and_parks_investor_and_eval_until_one_hour(invest
             admission(at=now[0])
             assert s.gate() == ('provider_usage_limit' if offset < 3600 else None)
     assert len(launches) == 1
+
+
+def test_live_seat_main_parks_next_launch_on_memory_only_proxy_stop(tmp_path, monkeypatch, caplog):
+    actor = 'investor'
+    quota = tmp_path / 'quota.sqlite'
+    guard = tmp_path / 'admission.json'
+    guard.write_text(json.dumps(dict(state='ready', reason=None, at=NOW)))
+    with closing(sqlite3.connect(quota, isolation_level=None)) as conn:
+        Q.ensure_schema(conn)
+        Q.record_account_snapshot(conn, snapshot_id='fresh', provider='codex', account_alias='codex-main',
+                                  observed_at=NOW, raw={})
+    cfg = dict(role='omo_investor', actor=actor, family='codex', invest_admission_enforced=True,
+               epoch='ep', generation=1, account_alias='codex-main', account_max_age_s=900, uncapped=True,
+               wakes_per_hour=6, host_state=str(tmp_path / 'state.json'), host_guard_file=str(guard),
+               office_db=str(tmp_path / 'office.sqlite'), quota_db=str(quota), bridge=str(tmp_path))
+    config = tmp_path / 'seat.json'
+    config.write_text(json.dumps(cfg))
+    proxy = ModelProxy(str(tmp_path / 'proxy'), peer_uid=0, deny=frozenset(), ca=('c', 'k'),
+                       actor=actor, account_alias='codex-main', quota_db=quota, auth_file='unopened',
+                       provider_limit_db=quota)
+    proxy.provider_limited_until = time.time() + 3600
+
+    class Finished(Exception):
+        pass
+
+    def finish(_seconds):
+        raise Finished
+
+    monkeypatch.setattr(seat_main, 'time', SimpleNamespace(time=lambda: NOW, sleep=finish))
+    monkeypatch.setattr(seat_main, 'prepare', lambda _: tmp_path)
+    monkeypatch.setattr(seat_main, 'start_proxies', lambda *args: (None, proxy))
+    monkeypatch.setattr(seat_main, 'threading', SimpleNamespace(Thread=lambda **_: SimpleNamespace(start=lambda: None)))
+    monkeypatch.setattr(seat_main.R, 'run', lambda *a, **kw: [])
+    monkeypatch.setattr(H, 'lifecycle', lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(H.Seat, '_token_reason', lambda self: None)
+    monkeypatch.setattr(H.Seat, '_cap_reason', lambda self: None)
+    monkeypatch.setattr(H.Seat, 'wake', lambda *a, **kw: pytest.fail('provider stop allowed a live wake'))
+
+    with pytest.raises(Finished):
+        seat_main.main(['--config', str(config)])
+    assert 'parked:provider_usage_limit' in caplog.text
+    with closing(sqlite3.connect(quota)) as conn:
+        assert Q.provider_limit_reason(conn, account_alias='codex-main', now=NOW) is None
 
 
 @pytest.mark.parametrize('settings, reason', [

@@ -21,7 +21,7 @@ USAGE_ROUTE='/backend-api/wham/usage'
 CREDENTIAL_HEADERS=(b'authorization',b'cookie',b'chatgpt-account-id',b'openai-organization',b'x-api-key',b'expect',b'accept-encoding')
 DROPPED_RESPONSE=(b'set-cookie',b'location',b'connection')
 UPSTREAM_IDLE_S=300
-MAX_ERROR_FRAME=65536
+ERROR_TAIL_HOLD=65536
 
 
 def read_token(path):
@@ -66,40 +66,53 @@ def dechunk(source):
 
 
 class _ProviderLimitBody:
-    """Read bounded provider error envelopes and SSE data lines across network reads."""
+    """Inspect one complete SSE frame or JSON envelope within the transport body bound."""
     def __init__(self, *, sse):
         self.sse = sse
         self.pending = bytearray()
-        self.skipping = False
+        self.frame = bytearray()
+        self.event_name = None
 
-    def _append(self, part):
-        if len(self.pending) + len(part) > MAX_ERROR_FRAME:
-            self.pending.clear()
-            self.skipping = True
-        if not self.skipping:
-            self.pending.extend(part)
-
-    def finish(self):
-        if self.skipping or (self.sse and not self.pending.startswith(b'data:')):
-            return False
+    def _inspect(self, body):
         try:
-            event = json.loads(self.pending[5:] if self.sse else self.pending)
+            event = json.loads(body)
         except (ValueError, RecursionError):
             return False
+        if self.event_name in provider_limits.TERMINAL_EVENTS and isinstance(event, dict):
+            event.setdefault('type', self.event_name)
         return provider_limits.is_limit_error(event, http_error=not self.sse)
+
+    def _line(self):
+        line = self.pending.rstrip(b'\r')
+        self.pending.clear()
+        if not line:
+            limited = bool(self.frame) and self._inspect(self.frame)
+            self.frame.clear()
+            self.event_name = None
+            return limited
+        if line.startswith(b'data:'):
+            if self.frame:
+                self.frame.append(10)
+            self.frame.extend(line[5:].lstrip(b' '))
+        elif line.startswith(b'event:') and len(line) < 40:
+            self.event_name = line[6:].lstrip(b' ').decode('utf-8', errors='replace')
+        return False
+
+    def finish(self):
+        if not self.sse:
+            return self._inspect(self.pending)
+        return self._line() or bool(self.frame) and self._inspect(self.frame)
 
     def feed(self, part):
         if not self.sse:
-            self._append(part)
+            self.pending.extend(part)
             return False
         lines = part.split(b'\n')
         for line in lines[:-1]:
-            self._append(line)
-            if self.finish():
+            self.pending.extend(line)
+            if self._line():
                 return True
-            self.pending.clear()
-            self.skipping = False
-        self._append(lines[-1])
+        self.pending.extend(lines[-1])
         return False
 
 
@@ -108,17 +121,20 @@ class ModelProxy(P.Proxy):
                  provider_limit_db=None):
         super().__init__(path,peer_uid=peer_uid,deny=deny,ca=ca,rate_per_min=rate_per_min,log=log)
         self.actor,self.account_alias,self.quota_db,self.auth_file,self.connect=actor,account_alias,quota_db,auth_file,connect
-        self.provider_limit_db = Path(provider_limit_db).resolve().as_uri() if provider_limit_db is not None else None
+        self.provider_limit_db = Path(provider_limit_db).resolve() if provider_limit_db is not None else None
         self.provider_limited_until = 0.
 
     def local_provider_limit(self):
-        return Q.PROVIDER_USAGE_LIMIT if time.time() < self.provider_limited_until else None
+        now = time.time()
+        with self.lock:
+            self.provider_limited_until = min(self.provider_limited_until, now + Q.PROVIDER_LIMIT_PAUSE_S)
+            return Q.PROVIDER_USAGE_LIMIT if now < self.provider_limited_until else None
 
     def _provider_limit(self):
         if reason := self.local_provider_limit():
             return reason
         try:
-            conn = sqlite3.connect(self.provider_limit_db + '?mode=ro', uri=True, timeout=1)
+            conn = sqlite3.connect(self.provider_limit_db.as_uri() + '?mode=ro', uri=True, timeout=1)
             try:return Q.provider_limit_reason(conn, account_alias=self.account_alias, now=time.time())
             finally:conn.close()
         except sqlite3.Error:
@@ -129,11 +145,10 @@ class ModelProxy(P.Proxy):
         with self.lock:
             self.provider_limited_until = max(self.provider_limited_until, now + Q.PROVIDER_LIMIT_PAUSE_S)
         try:
-            conn = sqlite3.connect(self.provider_limit_db + '?mode=rw', uri=True, timeout=1, isolation_level=None)
-            try:Q.record_provider_limit(conn, actor_id=self.actor, account_alias=self.account_alias, at=now)
-            finally:conn.close()
-        except (sqlite3.Error, ValueError):
+            Q.persist_provider_limit(self.provider_limit_db, actor_id=self.actor, account_alias=self.account_alias, at=now)
+        except (sqlite3.Error, OSError, ValueError) as exc:
             self._record(HOST,'provider_limit_accounting_unavailable')
+            raise netguard.Denied('provider_limit_state_unknown') from exc
 
     def decide(self,host,count=True):
         return 'denied_not_allowed' if host!=HOST else super().decide(host,count)
@@ -195,9 +210,11 @@ class ModelProxy(P.Proxy):
                 if not part:raise netguard.Denied('request_framing')
                 upstream.sendall(part);sent+=len(part)
             limit_enabled = self.provider_limit_db is not None and path.partition(b'?')[0] != USAGE_ROUTE.encode()
-            status,rest,chunked,sse=self._response_head(tls,upstream,token.encode(),stop_on_limit=limit_enabled)
+            status,rest,chunked,content_type=self._response_head(tls,upstream,token.encode(),stop_on_limit=limit_enabled)
             self._finish(request_id,'status_%d'%status)
-            monitor = _ProviderLimitBody(sse=sse) if limit_enabled and status != 429 and (sse or status >= 400) else None
+            sse = content_type == b'text/event-stream'
+            json_body = content_type in (b'', b'application/json') or content_type.endswith(b'+json')
+            monitor = _ProviderLimitBody(sse=sse) if limit_enabled and status != 429 and (sse or json_body or status >= 400) else None
             self._stream(tls,upstream,rest,token.encode(),chunked,monitor=monitor)
         except netguard.Denied as exc:
             self._finish(request_id,str(exc));raise
@@ -222,12 +239,11 @@ class ModelProxy(P.Proxy):
         coding=[l.partition(b':')[2].strip().lower() for l in lines[1:] if l.partition(b':')[0].strip().lower()==b'transfer-encoding']
         length=any(l.partition(b':')[0].strip().lower()==b'content-length' for l in lines[1:])
         if coding and (coding!=[b'chunked'] or length):raise netguard.Denied('upstream_framing')
-        sse = stop_on_limit and any(n.strip().lower() == b'content-type'
-                                   and v.partition(b';')[0].strip().lower() == b'text/event-stream'
-                                   for n,_,v in (l.partition(b':') for l in lines[1:]))
+        content_type = next((v.partition(b';')[0].strip().lower() for n,_,v in (l.partition(b':') for l in lines[1:])
+                             if n.strip().lower() == b'content-type'), b'') if stop_on_limit else b''
         kept=[l for l in lines[1:] if l.partition(b':')[0].strip().lower() not in DROPPED_RESPONSE+(b'transfer-encoding',)]
         tls.sendall(b'\r\n'.join([lines[0]]+kept+[b'Connection: close',b'',b'']))
-        return status,rest,bool(coding),sse
+        return status,rest,bool(coding),content_type
 
     def _stream(self,tls,upstream,rest,secret,chunked=False,*,monitor=None):
         """Holds back one byte less than the token, so no part of it leaves before the scan can see all of it. Ends with an upstream close."""
@@ -236,7 +252,7 @@ class ModelProxy(P.Proxy):
             while part:=upstream.recv(65536):yield part
         total,held,keep=0,b'',len(secret)-1
         if monitor is not None and not monitor.sse:
-            keep = max(keep, MAX_ERROR_FRAME)
+            keep = max(keep, ERROR_TAIL_HOLD)
         for part in dechunk(raw()) if chunked else raw():
             total+=len(part)
             if total>P.MAX_BODY:raise netguard.Denied('response_too_large')

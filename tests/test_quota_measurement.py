@@ -1,3 +1,4 @@
+from contextlib import closing
 import sqlite3
 
 import pytest
@@ -39,6 +40,33 @@ def test_exact_replay_and_zero_are_known_but_conflicting_identity_refuses(db):
 def test_unknown_never_becomes_zero_and_parks_day(db, changes):
     assert wake(db, **changes)['state'] == 'unknown'
     assert Q.wake_budget(db, actor_id='head', now=1002., limit=100)['state'] == 'unknown'
+
+
+def test_future_provider_stop_uses_a_stable_one_hour_bound_across_readers(tmp_path):
+    path = tmp_path / 'quota.sqlite'
+    start = 10_000.
+    future = start + 10_000
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        Q.ensure_schema(conn)
+        Q.record_provider_limit(conn, actor_id='seat', account_alias='a', at=future)
+    for now, expected in ((start, 'provider_usage_limit'), (start + 3599, 'provider_usage_limit'),
+                          (start + 3600, None), (future + 1, None)):
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as reader:
+            assert Q.provider_limit_reason(reader, account_alias='a', now=now) == expected
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute('SELECT at FROM quota_model_requests').fetchone() == (future,)
+
+
+def test_fallback_stop_is_scoped_to_the_account_and_ends_after_clock_correction(tmp_path):
+    path = tmp_path / 'quota.sqlite'
+    now = 10000.
+    with closing(sqlite3.connect(path)) as conn:
+        Q.ensure_schema(conn)
+    Q.provider_stops.record_fallback(path, 'a', now + 7200)
+    for offset, expected in ((0, 'provider_usage_limit'), (3599, 'provider_usage_limit'), (3600, None)):
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as reader:
+            assert Q.provider_limit_reason(reader, account_alias='a', now=now + offset) == expected
+            assert Q.provider_limit_reason(reader, account_alias='b', now=now + offset) is None
 
 
 def test_duplicate_result_is_unknown_not_another_charge(db):

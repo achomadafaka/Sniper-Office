@@ -386,19 +386,23 @@ class Seat:
     def _park_now(self):
         return self.guard.check(self.clock()) or self.extra_park() or self._token_reason()
 
-    def _invest_provider_quota(self, *, write=False, worker=False):
+    def _invest_provider_quota(self, *, worker=False):
         # Trusted eval launches keep counters local and share the provider stop with subsequent runs.
         path = replay_provider_quota_db(self.cfg)
         if path is None and worker:
             path = self.cfg['quota_db']
         if path is None:
             return nullcontext(self.quota)
-        uri = Path(path).resolve().as_uri() + ('?mode=rw' if write else '?mode=ro')
+        uri = Path(path).resolve().as_uri() + '?mode=ro'
         return closing(sqlite3.connect(uri, uri=True, timeout=1, isolation_level=None))
 
     def _invest_provider_reason(self, *, check_account=False):
         now = self.clock()
-        if now < self.state.get('provider_limited_until', 0):
+        until = self.state.get('provider_limited_until', 0)
+        if until > now + Q.PROVIDER_LIMIT_PAUSE_S:
+            until = self.state['provider_limited_until'] = now + Q.PROVIDER_LIMIT_PAUSE_S
+            self._save()
+        if now < until:
             return Q.PROVIDER_USAGE_LIMIT
         try:
             with self._invest_provider_quota() as quota:
@@ -413,10 +417,13 @@ class Seat:
     def _invest_record_provider_limit(self):
         now = self.clock()
         self.state['provider_limited_until'] = now + Q.PROVIDER_LIMIT_PAUSE_S
+        stop = dict(actor_id=self.actor, account_alias=self.cfg['account_alias'], at=now)
         try:
-            with self._invest_provider_quota(write=True) as quota:
-                Q.record_provider_limit(quota, actor_id=self.actor, account_alias=self.cfg['account_alias'], at=now)
-        except (sqlite3.Error, ValueError):
+            if path := replay_provider_quota_db(self.cfg) or self.cfg.get('quota_db'):
+                Q.persist_provider_limit(path, **stop)
+            else:
+                Q.record_provider_limit(self.quota, **stop)
+        except (OSError, sqlite3.Error, ValueError):
             LOG.warning('provider_limit_accounting_unavailable actor=%s', self.actor)
 
     def _host_guard_reason(self, *, operator_mail_id=None, require_selected=False):

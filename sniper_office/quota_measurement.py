@@ -4,14 +4,18 @@ All four counters are stored; counted usage excludes cache reads, per the proof 
 verifies per-wake scope and owns admission serialization and crash receipts.
 Standalone observations retain 30 days; call prune off the wake path.
 """
+from contextlib import closing
 from datetime import datetime
 import json
 import math
+from pathlib import Path
+import time
 import uuid
 import sqlite3
 
 from .store import canonical_json, write_transaction
 from .runtime_observations import _insert
+from . import provider_stops
 
 COUNTERS = ('input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens')
 RETENTION_S = 30 * 86400
@@ -257,15 +261,48 @@ def record_provider_limit(conn, *, actor_id, account_alias, at):
                              at=at, route=PROVIDER_USAGE_LIMIT, counted=0, outcome=PROVIDER_USAGE_LIMIT)
 
 
+def persist_provider_limit(database, *, actor_id, account_alias, at):
+    if not _id(actor_id) or not _id(account_alias) or not _number(at):
+        raise ValueError('provider_limit_invalid')
+    path = Path(database).resolve()
+    uri = path.as_uri() + '?mode=rw'
+    deadline = time.monotonic() + 3.
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=min(.25, remaining), isolation_level=None)) as conn:
+                record_provider_limit(conn, actor_id=actor_id, account_alias=account_alias, at=at)
+            return
+        except sqlite3.Error:
+            time.sleep(max(0., min(.05, deadline - time.monotonic())))
+    provider_stops.record_fallback(path, account_alias, at)
+
+
+def _memory_provider_limit(conn, rows, now):
+    if not rows:
+        return False
+    # Ephemeral journals can keep corrections local to their only connection.
+    future = [(key, now) for key, at in rows if at > now]
+    if future:
+        with write_transaction(conn):
+            conn.execute('CREATE TEMP TABLE IF NOT EXISTS provider_stop_bounds (id TEXT PRIMARY KEY, at REAL NOT NULL)')
+            conn.executemany('INSERT INTO provider_stop_bounds VALUES(?,?) ON CONFLICT(id) DO UPDATE SET at=min(at,excluded.at)', future)
+    present = conn.execute("SELECT 1 FROM sqlite_temp_master WHERE name='provider_stop_bounds'").fetchone()
+    bounds = dict(conn.execute('SELECT id,at FROM provider_stop_bounds')) if present else {}
+    return any(now < bounds.get(key, at) + PROVIDER_LIMIT_PAUSE_S for key, at in rows)
+
+
 def provider_limit_reason(conn, *, account_alias, now):
     if not _id(account_alias) or not _number(now):
         return 'provider_limit_state_unknown'
     try:
-        stopped = conn.execute('SELECT 1 FROM quota_model_requests WHERE account_alias=? AND at>? AND route=? LIMIT 1',
-                               (account_alias, now - PROVIDER_LIMIT_PAUSE_S, PROVIDER_USAGE_LIMIT)).fetchone()
-    except sqlite3.Error:
+        rows = conn.execute('SELECT request_id,at FROM quota_model_requests WHERE account_alias=? AND at>? AND route=?',
+                            (account_alias, now - PROVIDER_LIMIT_PAUSE_S, PROVIDER_USAGE_LIMIT)).fetchall()
+        database = next(row[2] for row in conn.execute('PRAGMA database_list') if row[1] == 'main')
+        stopped = (provider_stops.active(database, account_alias, rows, now=now, duration=PROVIDER_LIMIT_PAUSE_S)
+                   if database else _memory_provider_limit(conn, rows, now))
+    except (OSError, sqlite3.Error, ValueError, StopIteration, RecursionError):
         return 'provider_limit_state_unknown'
-    return PROVIDER_USAGE_LIMIT if stopped is not None else None
+    return PROVIDER_USAGE_LIMIT if stopped else None
 
 
 def investor_account_guard(conn, *, account_alias, now, max_age_s):

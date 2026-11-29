@@ -1,5 +1,6 @@
 """GPT seat model proxy: fake-token swap, route wall, request accounting. All values are fabricated."""
 import dataclasses
+from contextlib import closing
 import json
 import socket
 import sqlite3
@@ -23,6 +24,8 @@ class Upstream:
             try:
                 while b'\r\n\r\n' not in self.got:self.got+=a.recv(65536)
                 a.sendall(self.reply)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # Scripted proxy reads can close the real fixture socket first.
             finally:a.close()
         self.thread=threading.Thread(target=serve);self.thread.start()
         return b
@@ -174,12 +177,57 @@ def test_quota_probe_429_does_not_record_a_model_wake_pause(seat):
     assert rows(db) == [(M.USAGE_ROUTE, 0, 'status_429')]
 
 
+def test_locked_quota_writes_a_stop_file_that_survives_proxy_restart(seat):
+    make, db, _ = seat
+    first, _ = make(provider_limit_db=str(db))
+    started = time.monotonic()
+    with closing(sqlite3.connect(db, isolation_level=None)) as locked:
+        locked.execute('BEGIN IMMEDIATE')
+        first._pause_provider()
+        assert 2.8 < time.monotonic() - started < 6.
+        assert Q.provider_limit_reason(locked, account_alias='gpt', now=time.time()) == 'provider_usage_limit'
+        locked.rollback()
+    assert rows(db) == []
+    restarted, upstream = make(provider_limit_db=str(db))
+    assert restarted.local_provider_limit() is None
+    assert run(restarted, post())[0] == 'provider_usage_limit' and upstream.got == b''
+
+
+def test_durable_stop_retries_a_transient_sqlite_failure(seat, monkeypatch):
+    make, db, _ = seat
+    proxy, _ = make(provider_limit_db=str(db))
+    record = Q.record_provider_limit
+    attempts = []
+
+    def transient(conn, **mark):
+        attempts.append(mark)
+        if len(attempts) == 1:
+            raise sqlite3.OperationalError('database is locked')
+        return record(conn, **mark)
+
+    monkeypatch.setattr(Q, 'record_provider_limit', transient)
+    proxy._pause_provider()
+    assert attempts == [attempts[0], attempts[0]]
+    assert rows(db) == [('provider_usage_limit', 0, 'provider_usage_limit')]
+
+
 @pytest.mark.parametrize('headers, first, last', [
     (b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n',
      b'data: {"type":"response.failed","response":{"error":{"code":"usage_limit_', b'reached"}}}\n\n'),
     (b'HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n',
      b'{"error":{"code":"usage_exhau', b'sted"}}'),
-])
+    (b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n',
+     b'data: {"type":"response.failed",\r\ndata: "response":{"error":{"detail":{',
+     b'"code":"usage_limit_reached"}}}}\r\n\r\n'),
+    (b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n',
+     b'{"detail":{"message":"' + b'x' * 70_000, b'","error":{"code":"usage_exhausted"}}}'),
+    (b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n',
+     b'data: {"type":"error","message":"' + b'x' * 70_000, b'","code":"usage_limit_reached"}\n\n'),
+    (b'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n',
+     b'event: error\ndata: {"detail":', b'{"code":"usage_limit_reached"}}\n\n'),
+    (b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n',
+     b'{"type":"error","code":', b'"usage_limit_reached"}'),
+], ids=['split-sse', 'http-error', 'multiline-sse-detail', 'ok-json-tail', 'sse-tail', 'named-sse', 'typed-json'])
 def test_provider_usage_error_blocks_retry_even_when_cli_does_not_parse_it(seat, headers, first, last):
     make, db, _ = seat
     proxy, upstream = make(provider_limit_db=str(db))
