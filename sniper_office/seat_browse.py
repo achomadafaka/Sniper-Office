@@ -8,6 +8,12 @@ PROXY='http://127.0.0.1:3128'
 MAX_TEXT=12000
 MAX_LINKS=40
 MAX_WIRE=16384  # the host shell output limit
+PROXY_REFUSALS=frozenset((
+    'request_denied','request_framing','denied_host_mismatch','denied_non_http','denied_funded_lane',
+    'denied_not_allowed','denied_rate','denied_ip_literal','denied_sni_mismatch','denied_read_only_host',
+    'response_too_large','url_denied','address_denied','dns_denied','search_config_unknown',
+    'search_store_unknown','search_clock_unknown','budget_exhausted','search_stopped','search_paced',
+))
 
 
 def window(text,offset=0):
@@ -38,8 +44,10 @@ def browse(url,offset=0):
             links=page.eval_on_selector_all('a[href]','els=>els.map(e=>e.href)')[:MAX_LINKS]
             doc=dict(state='known',url=page.url,status=response.status if response else None,
                      response_url=response.url if response else None,title=page.title(),links=links,**window(text,offset))
-            if response and response.status==403 and (refusal:=response.headers.get('x-office-refusal')):
-                doc['proxy_refusal']=refusal
+            if response and response.status==403:
+                refusal=response.headers.get('x-office-refusal','')
+                if len(refusal)<=64 and refusal in PROXY_REFUSALS:
+                    doc['proxy_refusal']=refusal
             return doc
         finally:browser.close()
 

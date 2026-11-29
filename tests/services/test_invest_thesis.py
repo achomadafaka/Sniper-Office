@@ -1434,6 +1434,36 @@ def test_exit_requires_new_exact_coin_contradiction_and_deteriorated_status(db, 
     assert result.get('reason') == 'exit_needs_new_observation', result
 
 
+def test_fx_posters_date_cannot_authorize_an_exit(db):
+    _, [adverse] = exit_evidence(db)
+    passage = 'The foundation has stopped servicing every settlement interface.'
+    update = 'Updated December 1, 2026.'
+    raw = json.dumps(dict(tweet=dict(text=f'Harbor Tech on BSC at {MINT}. {passage} {update}')))
+    source = make_receipt(db, url='https://api.fxtwitter.com/anonymous/status/123', observed=None,
+                          retrieved=NOW+2*DAY+1, text=raw, structured=dict(text=raw))
+    revision = dict(adverse, review_by=NOW+4*DAY,
+                    citations=[cite(source, stance='contradicts', passage=passage, date_passage=update)])
+    outcome = append(db, exit_revision(revision), 1, now=NOW+2*DAY+10, positions=[position('C1')])
+    assert outcome.get('reason') == 'exit_claim_not_material', outcome
+
+
+@pytest.mark.parametrize('numeric', [False, True])
+def test_only_api_timestamp_from_a_captured_fx_post_can_authorize_exit(db, numeric):
+    _, [adverse] = exit_evidence(db)
+    passage = 'The foundation has stopped servicing every settlement interface.'
+    text = f'Harbor Tech on BSC at {MINT}. {passage}'
+    stored = dict(post_text=text, created_timestamp=int(NOW+1)) if numeric else dict(text=text)
+    source = make_receipt(db, url='https://api.fxtwitter.com/anonymous/status/123', observed=NOW+1,
+                          retrieved=NOW+2, text=json.dumps(stored) if numeric else text,
+                          structured=stored, fx_capture=numeric)
+    revision = dict(adverse, citations=[cite(source, stance='contradicts', passage=passage)])
+    outcome = append(db, exit_revision(revision), 1, now=NOW+3, positions=[position('C1')])
+    if numeric:
+        assert outcome['state'] == 'appended', outcome
+    else:
+        assert outcome.get('reason') == 'exit_needs_new_observation', outcome
+
+
 @pytest.mark.parametrize('interim_action', ['watch', 'hold'])
 def test_omitting_a_claim_cannot_reset_exit_observation_or_importance(db, interim_action):
     _, [new] = exit_evidence(db)

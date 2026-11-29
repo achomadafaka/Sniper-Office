@@ -463,8 +463,11 @@ def test_browse_refuses_a_bad_offset_before_launch(tools, monkeypatch, offset):
         tools._browse('https://example.com/a', offset=offset)
 
 
-@pytest.mark.parametrize('status, refusal', [(200, None), (403, None), (403, 'denied_rate'), (None, None)])
-def test_browse_keeps_captured_fields_and_reports_navigation_response_url(tools, monkeypatch, status, refusal):
+@pytest.mark.parametrize('status, refusal, expected', [
+    (200, None, None), (403, None, None), (403, 'denied_rate', 'denied_rate'),
+    (403, 'denied_origin_made_this_up', None), (403, 'denied_rate' + 'x'*100, None), (None, None, None),
+])
+def test_browse_keeps_captured_fields_and_reports_navigation_response_url(tools, monkeypatch, status, refusal, expected):
     from contextlib import nullcontext
     import sys
     from types import SimpleNamespace
@@ -513,7 +516,7 @@ def test_browse_keeps_captured_fields_and_reports_navigation_response_url(tools,
     doc = json.loads(result['content'][0]['text'])
 
     assert doc.pop('response_url') == (response_url if status is not None else None)
-    assert doc.pop('proxy_refusal', None) == refusal
+    assert doc.pop('proxy_refusal', None) == expected
     assert doc == dict(state='known', url=captured_url, status=status, title='Captured title',
                        links=[captured_url + '/next'], text='body', offset=9, text_length=13,
                        next_offset=None, truncated=False)

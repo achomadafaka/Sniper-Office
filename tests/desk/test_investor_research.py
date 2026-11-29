@@ -98,10 +98,16 @@ def test_browse_uses_final_document_url_and_its_status(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('host', ['x.com', 'www.twitter.com', 'mobile.x.com', 'fxtwitter.com', 'www.vxtwitter.com'])
-@pytest.mark.parametrize('created_at, observed', [('2023-11-13', 1699833600),
-                                                ('Mon Nov 13 20:10:00 +0000 2023', None),
-                                                ('2033-11-13', None)])
-def test_x_status_browse_records_actual_response_and_structures_post(tmp_path, monkeypatch, host, created_at, observed):
+@pytest.mark.parametrize('created_at, timestamp, observed', [
+    ('Mon Nov 30 20:10:00 +0000 2026', 1796069400, 1796069400),
+    ('Mon Nov 30 20:10:00 +0000 2026', 1796069401, None),
+    ('Mon Nov 30 20:10:00 +0000 2026', None, None),
+    ('2023-11-13', None, None),
+    (None, 1796069400, 1796069400),
+    (None, NOW+10, None),
+    (None, True, None),
+])
+def test_x_status_browse_records_actual_response_and_structures_post(tmp_path, monkeypatch, host, created_at, timestamp, observed):
     tools, _ = configured(tmp_path, monkeypatch)
     url = f'https://{host}/Harbor/status/123?s=20#linked'
     target = 'https://api.fxtwitter.com/Harbor/status/123'
@@ -109,6 +115,8 @@ def test_x_status_browse_records_actual_response_and_structures_post(tmp_path, m
     tweet = dict(id='123', text=text, created_at=created_at, author=dict(screen_name='Harbor', name='Harbor Labs'),
                  quote=dict(text='Quoted release.'), reply=dict(text='Parent announcement.'),
                  media=dict(all=[dict(alt_text='Screenshot of the release.')]), likes=0, retweets=12, views=901)
+    if timestamp is not None:
+        tweet['created_timestamp'] = timestamp
     raw = json.dumps(dict(code=200, tweet=tweet), indent=1)
     visits = []
 
@@ -128,8 +136,12 @@ def test_x_status_browse_records_actual_response_and_structures_post(tmp_path, m
     assert (receipt['source_url'], receipt['requested_url'], receipt['http_status']) == (target, url, 200)
     assert receipt['sha256'] == hashlib.sha256(raw.encode()).hexdigest()
     assert receipt['entities'] == [MINT_B]
-    assert receipt['structured'] == dict(url=target, response_url=target, status=200, text=raw, **post)
-    assert (receipt['observed_at'], receipt['observed_basis']) == (observed, 'dated_passage' if observed else 'unknown')
+    saved = dict(receipt['structured'])
+    assert len(saved.pop('fx_capture_sha256')) == 64
+    if type(timestamp) is int:
+        assert saved.pop('created_timestamp') == timestamp
+    assert saved == dict(url=target, response_url=target, status=200, **post)
+    assert (receipt['observed_at'], receipt['observed_basis']) == (observed, 'published' if observed else 'unknown')
     identity = dict(network='bsc', mint=MINT_B, site='https://api.fxtwitter.com/Harbor')
     assert R.source_type(receipt, identity, verified_paths={('api.fxtwitter.com', '/Harbor')}) == 'secondary'
 
@@ -156,6 +168,37 @@ def test_x_profile_uses_public_profile_and_no_publisher_witness(tmp_path, monkey
     assert response['result']['author_handle'] == 'harbor'
     assert receipt['observed_at'] is None
     assert R._official_path(R._url(target)) is None
+
+
+def test_large_fx_post_keeps_verifiable_full_text_and_raw_digest_without_the_response_body(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    url = 'https://x.com/Harbor/status/123'
+    target = 'https://api.fxtwitter.com/Harbor/status/123'
+    post = f'Harbor on BSC at {MINT_B}. ' + 'a'*8100 + ' End of the captured post.'
+    raw = json.dumps(dict(code=200, tweet=dict(id='123', text=post, author=dict(screen_name='Harbor', name='Harbor'))))
+    monkeypatch.setattr(tools, '_browse', lambda url, offset=0: browser_page(url, status=403))
+    monkeypatch.setattr(tools, '_browse_json', lambda url: browser_page(url, text=raw))
+    error, response = call(tools, 'browse', url=url)
+    assert not error
+    receipt = load_receipt(tools, response)
+    assert 'text' not in receipt['structured'] and receipt['structured']['post_text'] == post
+    assert receipt['sha256'] == hashlib.sha256(raw.encode()).hexdigest()
+    scope = dict(actor_id=tools.actor, identity=dict(network='bsc', mint=MINT_B, name='Harbor'), through=NOW)
+    with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as conn:
+        assert list(R.prior_coin_receipts(conn, **scope)) == [(receipt['id'], NOW, receipt['sha256'], post)]
+        conn.execute('DROP TRIGGER invest_receipts_immutable_update')
+        conn.execute("UPDATE invest_receipts SET structured=json_set(structured,'$.post_text',?)", (post+' Different tail.',))
+        with pytest.raises(R.ExitHistoryUnverifiable):
+            list(R.prior_coin_receipts(conn, **scope))
+
+
+@pytest.mark.parametrize('control', ['\t', '\r', '\n'])
+def test_browse_refuses_raw_url_controls_before_fetch_or_receipt(tmp_path, monkeypatch, control):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(tools, '_browse', lambda *_a, **_kw: pytest.fail('URL with controls reached browse'))
+    error, response = call(tools, 'browse', url=f'https://x.com/Har{control}bor/status/123')
+    assert error and response['result']['reason'] == 'https_url_and_offset_required'
+    assert not tmp_path.joinpath('journal.sqlite').exists()
 
 
 @pytest.mark.parametrize('status, refusal', [(403, 'denied_funded_lane'), (403, 'denied_rate'), (429, None)])

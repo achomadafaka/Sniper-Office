@@ -1,6 +1,7 @@
 """Host-recorded research receipts for Investor Omo's paper book."""
 
 from contextlib import closing
+from datetime import datetime
 from functools import wraps
 import json
 import re
@@ -10,7 +11,6 @@ from urllib.parse import urldefrag, urlsplit
 from .. import desk as market
 from ..seat_tools import MAX_OUTPUT, result
 from ..services import invest_receipts as R, invest_thesis as T, omo_dossiers
-from ..store import canonical_json
 from . import chain_data as C, chains as CH, copydesk as CD, fomo_reader as FR, paper as P, seals
 from .feed import finite
 
@@ -104,9 +104,11 @@ def _record(tools, doc, *, kind, query, scope=None, source_url=None, text=None, 
 
 
 def _https_url(value):
+    if not isinstance(value, str) or re.search(r'[\x00-\x1f\x7f]', value):
+        return None
     try:
-        parts = urlsplit(value) if isinstance(value, str) else None
-        if parts is not None and parts.scheme == 'https' and parts.hostname and parts.username is None and parts.password is None:
+        parts = urlsplit(value)
+        if parts.scheme == 'https' and parts.hostname and parts.username is None and parts.password is None:
             _ = parts.port
             return parts
     except ValueError:
@@ -210,6 +212,20 @@ def _x_fields(payload, handle, status_id):
                 media_alt_text=_media_alt_text(tweet.get('media')), **counts)
 
 
+def _x_observed_at(timestamp, created_at, now):
+    if type(timestamp) is not int or now is None or not 0 < timestamp <= now:
+        return None
+    if created_at:
+        try:
+            corroborated = datetime.strptime(created_at, '%a %b %d %H:%M:%S %z %Y')
+        except ValueError:
+            pass  # Unrecognized display dates cannot set the observation time.
+        else:
+            if corroborated.timestamp() != timestamp:
+                return None
+    return timestamp
+
+
 def _read_x(tools, url, offset, subject, handle, status_id):
     target = f'{_FX_ORIGIN}/{handle}' + (f'/status/{status_id}' if status_id else '')
     page, error = _response(tools._browse_json(target))
@@ -223,21 +239,19 @@ def _read_x(tools, url, offset, subject, handle, status_id):
         if fields is None:
             return None
         fields['original_url'] = url
-        capture = dict(url=target, response_url=target, status=page['status'], text=raw, **fields)
-        if len(canonical_json(capture)) > R.STRUCTURED_MAX:
-            return None  # The journal needs the original body to verify the digest.
+        capture = dict(url=target, response_url=target, status=page['status'], **fields)
     except (ValueError, RecursionError):
         return None
-    observation = R.dated_observed_at(raw, fields.get('created_at'))
-    now = P._now(tools)
-    if now is None or observation is not None and observation > now:
-        observation = None
+    timestamp = _fields(payload.get('tweet')).get('created_timestamp') if status_id else None
+    if type(timestamp) is int:
+        capture['created_timestamp'] = timestamp
+    observation = _x_observed_at(timestamp, fields.get('created_at'), P._now(tools))
     return _record(tools, dict(state='known', url=target, status=page['status'], **fields),
                    kind='web', source_url=target, text=raw, structured=capture,
-                   query=dict(url=url, offset=offset), scope=dict(entities=_web_entities(raw)),
+                   query=dict(url=url, offset=offset), scope=dict(entities=_web_entities(R.fx_evidence_text(capture))),
                    requested_url=url, http_status=page['status'], caller_subject=subject,
-                   observed_at=observation, observed_basis='dated_passage' if observation is not None else 'unknown',
-                   evidence_cutoff=observation)
+                   observed_at=observation, observed_basis='published' if observation is not None else 'unknown',
+                   evidence_cutoff=observation, fx_capture=True)
 
 
 @_research_tool
@@ -448,7 +462,8 @@ def register(host):
         return
     string = {'type': 'string'}
     specs = (
-        ('browse', 'Read an HTTPS page and record the final document receipt on a verified 2xx response.',
+        ('browse', 'Read an HTTPS page and record the final document receipt on a verified 2xx response. '
+                   'For FxTwitter receipts, use the API publication time and omit date_passage.',
          dict(url=string, offset={'type': 'integer'}, subject=string), ['url'], browse),
         ('web_search', 'Search by project name, site and exact contract. Results have unknown observation time.',
          dict(query=string, subject=string), ['query'], web_search),

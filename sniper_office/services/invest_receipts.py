@@ -163,9 +163,26 @@ def _finite(value):
     return type(value) in (float, int) and math.isfinite(value)
 
 
+def is_fx_reader(source_url):
+    source = _url(source_url)
+    return bool(source and source[1].split(':', 1)[0] == 'api.fxtwitter.com')
+
+
+def fx_evidence_text(fields):
+    values = [fields.get(key) for key in ('post_text', 'bio', 'quoted_text', 'replied_text')]
+    media = fields.get('media_alt_text')
+    if isinstance(media, list):
+        values.extend(media)
+    return '\n'.join(value for value in values if isinstance(value, str) and value)
+
+
+def _fx_capture_digest(raw_digest, fields):
+    return sha256(canonical_json([raw_digest, fields])).hexdigest()
+
+
 def record(conn, *, actor_id, kind, source_url, text, now, query, scope, structured=None,
            observed_at=None, observed_basis='unknown', requested_url=None, http_status=None,
-           discovery=None, caller_subject=None, wake_context=None):
+           discovery=None, caller_subject=None, wake_context=None, fx_capture=False):
     """Persist host scope and timestamps. Caller subject is an audit label."""
     if kind not in KINDS or observed_basis not in OBSERVED_BASIS or not _finite(now):
         raise ValueError('receipt_metadata_invalid')
@@ -184,9 +201,16 @@ def record(conn, *, actor_id, kind, source_url, text, now, query, scope, structu
     publisher = _publisher((source[0], *normalized) if normalized else source)
     if kind in ('chain', 'market') and isinstance(provider, str) and provider:
         publisher = provider
-    packed = canonical_json(structured) if structured is not None else None
     text = text or ''
     digest = sha256(text.encode('utf-8')).hexdigest() if text else None
+    if fx_capture:
+        if kind != 'web' or not is_fx_reader(source_url) or not digest or not isinstance(structured, dict):
+            raise ValueError('fx_capture_invalid')
+        text = fx_evidence_text(structured)
+        structured = dict(structured, fx_capture_sha256=_fx_capture_digest(digest, structured))
+    packed = canonical_json(structured) if structured is not None else None
+    if fx_capture and len(packed) > STRUCTURED_MAX:
+        raise ValueError('fx_capture_too_large')
     key = uuid.uuid4().hex
     with write_transaction(conn):
         for statement in _DDL:
@@ -251,10 +275,11 @@ def prior_coin_receipts(conn, *, actor_id, identity, through, replay_run_id=None
              'id IN (SELECT receipt_id FROM invest_replay_receipt_sources WHERE run_id=?)')
     rows = conn.execute(f'''SELECT id, kind, network, mint, retrieved_at, sha256, extract, entities, windows,
         json_extract(query,'$._invest_wake'),
-        CASE WHEN kind IN (?,?,?) THEN json_extract(structured,'$.text') END
+        CASE WHEN kind IN (?,?,?) THEN json_extract(structured,'$.text') END, source_url,
+        CASE WHEN json_type(structured,'$.fx_capture_sha256') IS NOT NULL THEN structured END
         FROM invest_receipts WHERE {owner} AND retrieved_at<=?
         ORDER BY retrieved_at,rowid''', (*_PAGE_CAPTURE_KINDS, actor_id if replay_run_id is None else replay_run_id, through))
-    for key, kind, network, mint, at, digest, extract, entities, windows, wake, captured in rows:
+    for key, kind, network, mint, at, digest, extract, entities, windows, wake, captured, source_url, fx_capture in rows:
         context = json.loads(wake) if wake is not None else {}
         leased = any(_same_scope(_scope(item), scope) for item in context.get('leases', ()))
         row = dict(network=network, mint=mint, extract=extract, entities=json.loads(entities),
@@ -262,19 +287,28 @@ def prior_coin_receipts(conn, *, actor_id, identity, through, replay_run_id=None
         if not (replay_run_id is not None or leased or about(row, identity) in ('coin', 'mentions')
                 or (network is None and binding_of(row, identity) == 'mentions_contract')):
             continue
-        prefix_len = len(extract or '')
-        full = isinstance(captured, str) and len(captured) > prefix_len
-        verified_capture = full or (wake is not None and captured is not None)
-        complete = captured if verified_capture else extract if prefix_len < EXTRACT_MAX else None
-        # A clipped page receipt from a wake needs the original captured slice.
-        missing_capture = (kind in _PAGE_CAPTURE_KINDS and wake is not None
-                           and prefix_len >= EXTRACT_MAX and captured is None)
-        if (missing_capture or (complete is not None and (not isinstance(complete, str)
-                or (sha256(complete.encode()).hexdigest() if complete else None) != digest))
-                or (verified_capture and captured[:EXTRACT_MAX] != extract)):
+        fx_source = is_fx_reader(source_url)
+        if fx_source and fx_capture is not None:
+            fields = json.loads(fx_capture)
+            saved = fields.pop('fx_capture_sha256')
+            history_text = fx_evidence_text(fields)
+            unverifiable = (saved != _fx_capture_digest(digest, fields) or history_text[:EXTRACT_MAX] != extract)
+        else:
+            prefix_len = len(extract or '')
+            full = isinstance(captured, str) and len(captured) > prefix_len
+            verified_capture = full or (wake is not None and captured is not None)
+            complete = captured if verified_capture else extract if prefix_len < EXTRACT_MAX else None
+            # A clipped page receipt from a wake needs the original captured slice.
+            missing_capture = (kind in _PAGE_CAPTURE_KINDS and (wake is not None or fx_source)
+                               and prefix_len >= EXTRACT_MAX and captured is None)
+            unverifiable = (missing_capture or (complete is not None and (not isinstance(complete, str)
+                            or (sha256(complete.encode()).hexdigest() if complete else None) != digest))
+                            or (verified_capture and captured[:EXTRACT_MAX] != extract))
+            history_text = captured if full else extract
+        if unverifiable:
             LOG.warning('invest_exit_history_unverifiable actor=%s receipt=%s', actor_id, key)
             raise ExitHistoryUnverifiable(key)
-        yield key, at, digest, captured if full else extract
+        yield key, at, digest, history_text
 
 
 def _term(value, *, flags=re.IGNORECASE):
