@@ -283,6 +283,36 @@ def test_add_is_queued_once_and_a_failed_pool_is_not_retried_inside_retry_s():
     assert oc.todo.qsize() == 1
 
 
+def test_new_selected_pool_resolves_without_waiting_on_the_failed_pool():
+    clock, rpc = [NOW], FakeEvm()
+    oc = O.OnChain(dict(evm_rpc={'base': 'https://rpc.invalid/'}, retry_s=300), rpc=rpc, start=False, clock=lambda: clock[0])
+    key = ('base', FakeEvm.COIN)
+    first = dict(evm_dex_pair(), pairAddress='0x' + 'ab' * 20)
+    other = dict(evm_dex_pair(), pairAddress='0x' + 'cd' * 20)
+    oc.sync({key: first['pairAddress']})
+    rpc.down = True
+    oc.add(*key, first)
+    oc._resolve_queued(*oc.todo.get_nowait())
+    assert oc.read(*key) is None and rpc.calls == 1
+
+    rpc.down = False
+    oc.add(*key, dict(first, pairAddress='0x' + 'AB' * 20))
+    assert oc.todo.empty()
+    oc.sync({key: other['pairAddress']})
+    oc.add(*key, other)
+    assert oc.todo.qsize() == 1
+    oc._resolve_queued(*oc.todo.get_nowait())
+    assert oc.read(*key)['pair'] == other['pairAddress'] and rpc.calls == 3
+
+    oc.sync({key: first['pairAddress']})
+    oc.add(*key, first)
+    assert oc.todo.empty()
+    clock[0] += 300
+    oc.add(*key, first)
+    oc._resolve_queued(*oc.todo.get_nowait())
+    assert oc.read(*key)['pair'] == first['pairAddress'] and rpc.calls == 5
+
+
 # ---- recorder: on-chain first, provider fallback ----------------------------------------------------------------------------------------------------------------------------------------
 
 class StubOC:

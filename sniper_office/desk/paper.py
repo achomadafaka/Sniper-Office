@@ -368,11 +368,13 @@ def book_policy_read(tools):
         return unknown('book_policy_unreadable')
     if not isinstance(policy, dict):
         return unknown('book_policy_unreadable')
-    frozen = pol_of(policy, {})
+    book = book_id(tools)
+    frozen = pol_of(policy, {}, book_id=book)
     return out(dict(state='known', label=doc.get('label'), evaluation=doc.get('evaluation'), note=doc.get('note'),
-                    version=hashlib.sha256(raw).hexdigest()[:16], book_id=book_id(tools),
+                    version=hashlib.sha256(raw).hexdigest()[:16], book_id=book,
                     exits=dict(max_hold_s=frozen['max_hold_s'], catastrophe_pct=frozen['catastrophe_pct'], sl_pct=frozen['sl_pct'], tp_pct=frozen['tp_pct'], trail_pct=frozen['trail_pct'],
-                               entry_timeout_s=frozen['entry_timeout_s'], mark_max_age_s=frozen['mark_max_age_s']),
+                               entry_timeout_s=frozen['entry_timeout_s'], mark_max_age_s=frozen['mark_max_age_s'],
+                               unpriced_writeoff_s=frozen['unpriced_writeoff_s']),
                     seat_rail_bounds=policy.get('rail_bounds'), sizing=dict(clip_usd=frozen['clip_usd'], max_concurrent=frozen['max_concurrent'], daily_loss_usd=frozen['daily_loss_usd']),
                     costs=dict(fill_model_version=frozen['fill_model_version'], slippage_bps=frozen['slippage_bps'], fee_bps=frozen['fee_bps'], max_impact_bps=frozen['max_impact_bps']),
                     rug_rails=dict(RUG_DEFAULTS, **policy['rug_rails']) if isinstance(policy.get('rug_rails'), dict) else None, defaulted=frozen['defaulted'],

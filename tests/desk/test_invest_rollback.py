@@ -1,5 +1,6 @@
 import sqlite3
 import subprocess
+from pathlib import Path
 
 from sniper_office.desk import invest_rollback as rollback
 
@@ -14,9 +15,14 @@ def test_unsupported_filler_cannot_reopen_a_ledger_with_open_investor_orders(tmp
     repo = tmp_path / 'repo'
     repo.mkdir()
     git(repo, 'init', '-q')
-    git(repo, 'commit', '-q', '--allow-empty', '-m', 'legacy')
+    filler = repo / rollback.FILLER_PATH
+    filler.parent.mkdir(parents=True)
+    filler.write_text('pass\n')
+    git(repo, 'add', rollback.FILLER_PATH)
+    git(repo, 'commit', '-qm', 'legacy')
     legacy = git(repo, 'rev-parse', 'HEAD')
-    git(repo, 'commit', '-q', '--allow-empty', '-m', 'supported')
+    filler.write_bytes(Path(rollback.__file__).with_name('filler.py').read_bytes())
+    git(repo, 'commit', '-qam', 'supported')
     floor = git(repo, 'rev-parse', 'HEAD')
     ledger = tmp_path / 'ledger.sqlite'
     with sqlite3.connect(ledger) as conn:

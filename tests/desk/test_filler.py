@@ -483,6 +483,22 @@ def test_only_investor_can_freeze_zero_unpriced_writeoff():
     assert 'unpriced_writeoff_s' not in investor['defaulted']
 
 
+def test_ordinary_order_with_frozen_zero_uses_the_default_writeoff_window(tmp_path):
+    r = Rig(tmp_path, dict(POLICY, max_hold_s=0.), book_id='ordinary-paper')
+    r.request()
+    assert r.tick(1.)['results'] == ['filled', 'marked']
+    with sqlite3.connect(r.cfg['ledger_db']) as conn:
+        conn.execute("UPDATE orders SET policy_json=json_set(policy_json,'$.unpriced_writeoff_s',0)")
+    r.market.status = 503
+    default_interval = F.DEFAULTS['unpriced_writeoff_s']
+    assert r.tick(default_interval - 1)['results'] == ['unpriced']
+    assert r.q('SELECT state FROM orders') == [('open',)]
+    assert r.tick(1.)['results'] == ['closed:written_off_unpriced']
+    [(state, kind, proceeds, proof)] = r.q('SELECT state,exit_fill_kind,exit_usd,exit_proof FROM orders')
+    assert (state, kind, proceeds) == ('closed', 'write_off', 0.)
+    assert json.loads(proof)['unpriced_writeoff_s'] == default_interval
+
+
 def test_restart_does_not_fill_or_exit_twice(tmp_path):
     r = Rig(tmp_path)
     r.request()

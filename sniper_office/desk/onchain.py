@@ -207,7 +207,7 @@ class OnChain:
         self.cfg.update(cfg or {})
         self.url = self.cfg.get('sol_rpc_url')
         self.lock = threading.Lock()
-        self.entries, self.skip, self.pools, self.accts = {}, {}, {}, {}   # coin -> entry/retry; Solana account -> ref count / (bytes, slot, seen_at)
+        self.entries, self.skip, self.pools, self.accts = {}, {}, {}, {}   # coin -> entry; coin and pool -> retry; Solana account -> ref count / state
         self.selected, self.pending = None, set()
         self.todo, self.stats, self.ws_ok, self.evm_ok, self.stop = queue.Queue(), dict(sol_rpc=0, evm_rpc=0, ws_msgs=0, ws_bytes=0), False, {}, threading.Event()
         self.ws_factory, self.sub, self.ws, self.sendlock = ws_factory or (lambda url: WS.WebSocket(url)), {}, None, threading.Lock()
@@ -225,12 +225,18 @@ class OnChain:
         return self.selected is None or (key in self.selected and (
             self.selected[key] is None or CH.same_address(self.selected[key], pair)))
 
+    @staticmethod
+    def _retry_key(key, address):
+        return (*key, address if key[0] == 'solana' else address.lower())
+
     def add(self, chain, token, pair):
         """Offer a DexScreener pair dict (dexId, pairAddress, quoteToken, priceUsd, priceNative, liquidity) for on-chain resolution; resolved in the background."""
         key, address = (chain, token), pair.get('pairAddress')
+        if not isinstance(address, str) or not address:
+            return
         with self.lock:
             current = self.entries.get(key)
-            if not address or not self._wanted(key, address) or key in self.pending or self.skip.get(key, 0) > self.clock():
+            if not self._wanted(key, address) or key in self.pending or self.skip.get(self._retry_key(key, address), 0) > self.clock():
                 return
             if current and CH.same_address(current.pool['pk'], address):
                 return
@@ -252,6 +258,9 @@ class OnChain:
         """Retire unwatched and superseded pools before accepting another quote for the token."""
         with self.lock:
             self.selected = dict(selected)
+            if self.skip:
+                now = self.clock()
+                self.skip = {key: deadline for key, deadline in self.skip.items() if deadline > now}
             for k in [k for k, entry in self.entries.items() if not self._wanted(k, entry.pool['pk'])]:
                 e = self.entries.pop(k)
                 if e.chain == 'solana':
@@ -315,7 +324,7 @@ class OnChain:
             with self.lock:
                 self.pending.discard(key)
                 if not ok and self._wanted(key, address):
-                    self.skip[key] = self.clock() + self.cfg['retry_s']
+                    self.skip[self._retry_key(key, address)] = self.clock() + self.cfg['retry_s']
 
     def resolve(self, chain, token, pair):
         usd, nat = _f(pair.get('priceUsd')), _f(pair.get('priceNative'))
@@ -355,7 +364,7 @@ class OnChain:
             else:
                 self.evm_ok[chain] = self.clock()
             self.entries[key] = e
-            self.skip.pop(key, None)
+            self.skip.pop(self._retry_key(key, e.pool['pk']), None)
         if chain == 'solana':
             self._sync_subscriptions()
         return True

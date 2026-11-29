@@ -186,6 +186,15 @@ def test_book_policy_read_shows_the_frozen_exit_policy_to_any_seat(tmp_path, mon
     assert j(P.book_policy_read(seat(tmp_path, monkeypatch, role='researcher', cfg=cfg)))['reason'] == 'book_policy_unreadable'
 
 
+@pytest.mark.parametrize('book,writeoff_s', [('omo-invest', 0), ('ordinary-paper', 1800.)])
+def test_book_policy_read_resolves_zero_writeoff_for_its_book(tmp_path, monkeypatch, book, writeoff_s):
+    cfg = dict(ledger_epoch=book, book_policy=write_json(tmp_path / 'bp.json', dict(policy=dict(unpriced_writeoff_s=0))))
+    resolved = j(P.book_policy_read(seat(tmp_path, monkeypatch, role='researcher', cfg=cfg)))
+    assert resolved['book_id'] == book
+    assert resolved['exits']['unpriced_writeoff_s'] == writeoff_s
+    assert ('unpriced_writeoff_s' in resolved['defaulted']) is (writeoff_s != 0)
+
+
 def test_a_ticket_holder_count_older_than_90_s_is_refetched_and_evm_chains_use_the_network_counter(tmp_path, monkeypatch):
     ev = fresh(real('yaranaika'), 600)
     ev['checks']['holders']['holder_count_at'] = NOW - 120

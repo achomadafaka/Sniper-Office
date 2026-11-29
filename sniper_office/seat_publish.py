@@ -77,10 +77,21 @@ def _swap(new,dest):
     if old.exists():shutil.rmtree(old)
 
 
-def publish_release(repo,sha,bridge,*,running=seats_running):
+def _check_filler_publish(repo,sha,filler_ledger):
+    if repo is None and filler_ledger is None:return
+    from .desk import invest_rollback
+
+    result=invest_rollback.check(repo,sha,filler_ledger,
+                                  package_filler=Path(__file__).resolve().parent/'desk'/'filler.py',
+                                  allow_other_projects=True)
+    if result['state']!='allowed':raise ValueError('publish_filler_check:'+result['reason'])
+
+
+def publish_release(repo,sha,bridge,*,running=seats_running,filler_ledger=None):
     """This package, plus a project's git-tracked files at a full SHA when repo is given (so seats can read the code they work on). The `.env.example` is left out rather than allowed through."""
     if repo is not None and not re.fullmatch(r'[0-9a-f]{40}',str(sha)):raise ValueError('publish_sha')
     if running():raise ValueError('publish_seats_running')
+    _check_filler_publish(repo,sha,filler_ledger)
     bridge=Path(bridge);new=bridge/('release.new')
     if new.exists():shutil.rmtree(new)
     new.mkdir()
@@ -134,13 +145,20 @@ def publish_runtime(bridge,*,running=seats_running):
     _swap(new,bridge/'runtime')
 
 
-if __name__=='__main__':
+def main(argv=None):
     import argparse
     parser=argparse.ArgumentParser()
     parser.add_argument('--repo');parser.add_argument('--sha');parser.add_argument('--bridge',default=str(B.BRIDGE))
-    args=parser.parse_args()
-    behind=stale_pins()
-    if behind:print('publish_pins_not_latest',behind)
+    parser.add_argument('--filler-ledger',type=Path,help='exact ledger the target filler will open')
+    args=parser.parse_args(argv)
     from sniper_office.seat_host import lifecycle
     with lifecycle(args.bridge):   # the lock a wake holds for its whole run
-        publish_runtime(args.bridge);publish_release(args.repo,args.sha,args.bridge)
+        _check_filler_publish(args.repo,args.sha,args.filler_ledger)
+        behind=stale_pins()
+        if behind:print('publish_pins_not_latest',behind)
+        publish_runtime(args.bridge)
+        publish_release(args.repo,args.sha,args.bridge,filler_ledger=args.filler_ledger)
+
+
+if __name__=='__main__':
+    main()
