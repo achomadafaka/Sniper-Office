@@ -308,8 +308,9 @@ def _market_history(rpc, curve):
         seen.add(sig)
         previous_slot = slot
         if row['err'] is None:
-            # Do not mix an older reserve snapshot with a partial m5 window.
-            if slot > curve.slot and at > curve.fetched_at:
+            # Block times have whole-second precision. Within the snapshot's
+            # second, the slot decides whether a transaction was still ahead.
+            if slot > curve.slot and at >= int(curve.fetched_at):
                 continue
             if slot > curve.slot or at > curve.fetched_at:
                 return None, 'curve_history_unknown'

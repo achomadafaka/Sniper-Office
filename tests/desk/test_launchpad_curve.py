@@ -18,6 +18,36 @@ def _curve(venue):
     return C.decode_curve(f['mint'], f['pool'], f['account'], f['slot'], 100., config_account=f.get('config'))
 
 
+def _edit_account(account, offset, value):
+    raw = bytearray(base64.b64decode(account['data'][0]))
+    if isinstance(value, int):
+        value = struct.pack('<Q', value)
+    raw[offset:offset + len(value)] = value
+    return dict(account, data=[base64.b64encode(raw).decode(), 'base64'])
+
+
+@pytest.mark.parametrize(('venue', 'offset', 'value'), [
+    ('launchlab', 17, b'\x03'),
+    ('launchlab', 18, b'\x13'),
+    ('launchlab', 19, b'\x08'),
+    ('launchlab', 21, 732_499_999_999_999),  # supply below sell target
+    ('launchlab', 29, 60_793_084_452_211),   # sell target below sold amount
+    ('launchlab', 37, 60_793_084_452_212),   # virtual base equals sold amount
+    ('launchlab', 45, 0),
+    ('launchlab', 69, 12_657_575_936),       # quote target below real quote
+    ('launchlab', 205, bytes(32)),
+    ('launchlab', 237, bytes(32)),
+    ('pumpfun', 48, b'\x02'),
+    ('pumpfun', 83, bytes([1]) * 32),
+    ('pumpfun', 24, 445_920_245_263_347),    # real base equals virtual base
+    ('pumpfun', 32, 72_187_799_521),        # real quote equals virtual quote
+])
+def test_invalid_account_field_cannot_decode_into_a_curve(venue, offset, value):
+    f = CAPTURES[venue]
+    account = _edit_account(f['account'], offset, value)
+    assert C.decode_curve(f['mint'], f['pool'], account, f['slot'], 100.) is None
+
+
 @pytest.mark.parametrize('venue', CAPTURES)
 def test_live_curve_is_bound_to_its_exact_address_and_program(venue):
     f = CAPTURES[venue]
@@ -219,6 +249,103 @@ def test_missing_or_unbound_market_evidence_cannot_supply_a_pair(broken):
         rpc.txs[recent]['slot'] = rpc.slot + 1
     pair, why = C.read_market_pair(rpc, rpc.mint, sol_usd=100., clock=lambda: rpc.now)
     assert pair is None and why
+
+
+def test_newer_slot_in_same_second_does_not_enter_the_snapshot_activity():
+    rpc = MarketRPC()
+    rpc.now = 1000.7
+    rpc.history.insert(0, dict(signature=onchain.b58(bytes([4]) * 64), slot=rpc.slot + 1,
+                               blockTime=1000, err=None))
+    pair, reason = C.read_market_pair(rpc, rpc.mint, sol_usd=100., clock=lambda: rpc.now)
+    assert reason is None
+    assert pair['txns']['m5'] == {'buys': 1, 'sells': 1}
+
+
+@pytest.mark.parametrize(('offset', 'value'), [(44, b'\x07'), (45, b'\0'), (36, 1_000_000_000_000_001)])
+def test_market_requires_the_exact_initialized_mint_and_bounded_supply(offset, value):
+    rpc = MarketRPC()
+    rpc.mint_account = _edit_account(rpc.mint_account, offset, value)
+    assert C.read_curve(rpc, rpc.mint, verify_mint=True) == (None, 'curve_mint_unverified')
+
+
+def test_market_rejects_a_token_2022_account_disguised_as_a_mint():
+    rpc = MarketRPC()
+    rpc.mint_account['owner'] = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
+    rpc.mint_account = _edit_account(rpc.mint_account, 82, bytes(83) + b'\x02')
+    assert C.read_curve(rpc, rpc.mint, verify_mint=True) == (None, 'curve_mint_unverified')
+
+
+def test_launchlab_market_requires_verified_constant_product_config():
+    rpc = MarketRPC('launchlab')
+    rpc.f = dict(rpc.f, config=_edit_account(rpc.f['config'], 16, b'\x01'))
+    curve, reason = C.read_curve(rpc, rpc.mint, verify_mint=True)
+    assert reason == 'curve_type_unsupported' and curve.spot_quote is None
+
+
+def test_discovery_never_chooses_between_two_active_curves():
+    f = CAPTURES['pumpfun']
+    launchlab = CAPTURES['launchlab']
+    addresses = C.curve_addresses(f['mint'])
+    accounts = {
+        addresses['launchlab']: _edit_account(launchlab['account'], 205, C._decode(f['mint'])),
+        addresses['pumpfun']: f['account'],
+        _curve('launchlab').config: launchlab['config'],
+    }
+
+    def rpc(_method, params):
+        return dict(context=dict(slot=f['slot']), value=[accounts[key] for key in params[0]]), None
+
+    assert C.read_curve(rpc, f['mint']) == (None, 'curve_ambiguous')
+
+
+@pytest.mark.parametrize('field', ['slot', 'blockTime', 'signature', 'meta_error', 'mint', 'pool', 'quote'])
+def test_market_refuses_a_transaction_that_does_not_match_its_history_and_pool(field):
+    rpc = MarketRPC('launchlab')
+    newest = rpc.history[0]
+    tx = rpc.txs[newest['signature']]
+    accounts = tx['meta']['innerInstructions'][0]['instructions'][0]['accounts']
+    if field in ('slot', 'blockTime'):
+        tx[field] -= 1
+    elif field == 'signature':
+        tx['transaction']['signatures'] = [rpc.history[-1]['signature'], newest['signature']]
+    elif field == 'meta_error':
+        tx['meta']['err'] = {'InstructionError': [0, 'Custom']}
+    elif field == 'mint':
+        accounts[9] = C.SYSTEM_PROGRAM
+    elif field == 'pool':
+        accounts[4], accounts[8] = accounts[8], accounts[4]
+    else:
+        accounts[10] = C.SYSTEM_PROGRAM
+    assert C.read_market_pair(rpc, rpc.mint, sol_usd=100., clock=lambda: rpc.now) == (None, 'curve_activity_unknown')
+
+
+@pytest.mark.parametrize(('case', 'reason'), [
+    ('order', 'curve_history_unknown'),
+    ('duplicate', 'curve_history_unknown'),
+    ('tx_limit', 'curve_history_limit'),
+])
+def test_market_rejects_inconsistent_or_over_budget_history_before_looking_up_transactions(case, reason):
+    rpc = MarketRPC()
+    if case == 'order':
+        rpc.history[:2] = rpc.history[1::-1]
+    elif case == 'duplicate':
+        rpc.history.insert(1, dict(rpc.history[0]))
+    else:
+        rpc.history[:0] = [dict(rpc.history[0], signature=onchain.b58(bytes([i]) * 64)) for i in range(4, 12)]
+    assert C.read_market_pair(rpc, rpc.mint, sol_usd=100., clock=lambda: rpc.now) == (None, reason)
+    assert 'getTransaction' not in rpc.methods
+
+
+def test_market_stops_scheduling_rpc_when_the_deadline_is_reached():
+    rpc = MarketRPC()
+
+    def slow_rpc(method, params):
+        reply = rpc(method, params)
+        rpc.now += C.READ_MAX_S
+        return reply
+
+    assert C.read_market_pair(slow_rpc, rpc.mint, sol_usd=100., clock=lambda: rpc.now) == (None, 'curve_deadline')
+    assert rpc.methods == ['getMultipleAccounts']
 
 
 class DiscoveryWire:
