@@ -14,8 +14,6 @@ from sniper_office.desk import invest_replay as R
 @pytest.fixture
 def proxy_start(tmp_path, monkeypatch):
     real_class = M.P.Proxy
-    monkeypatch.setattr(M.P, 'load_denylist', lambda _: ({'private.example'}, 'fixture'))
-    monkeypatch.setattr(M.P, 'load_read_only_hosts', lambda _: frozenset({'issuer.example'}))
     monkeypatch.setattr(M.P.S, 'from_config', lambda _: None)
     monkeypatch.setattr(M.B, 'office_uid', lambda: 12)
     events = []
@@ -38,10 +36,13 @@ def proxy_start(tmp_path, monkeypatch):
     monkeypatch.setattr(M.P, 'Proxy', Proxy)
     monkeypatch.setattr(M.MP, 'ModelProxy', Proxy)
 
-    def start(cfg, host, *, real_tool=False):
+    def start(cfg, host, *, real_tool=False, policy=None):
         seat = tmp_path / 'seat'
         seat.mkdir(exist_ok=True)
-        cfg.update(denylist='fixture-list', codex_auth='unopened-auth-path',
+        source = tmp_path / 'policy.json'
+        source.write_text(json.dumps(policy if policy is not None else dict(
+            domains=['private.example'], read_only_host_exceptions=['docs.issuer.example'])))
+        cfg.update(denylist=str(source), codex_auth='unopened-auth-path',
                    account_alias='codex-main', family='codex')
         if real_tool:
             monkeypatch.setattr(M.P, 'Proxy', real_class)
@@ -61,7 +62,7 @@ def test_live_role_keeps_original_proxy_options(tmp_path, proxy_start, role):
     options = proxy_start(cfg, plugins.Host(cfg))
     assert set(options['tool-proxy.sock']) == {'peer_uid','deny','ca','log','search_broker','read_only_hosts'}
     assert options['tool-proxy.sock']['deny'] == {'private.example'}
-    assert options['tool-proxy.sock']['read_only_hosts'] == frozenset({'issuer.example'})
+    assert options['tool-proxy.sock']['read_only_hosts'] == frozenset({'docs.issuer.example'})
     model_keys = {'peer_uid','deny','ca','actor','account_alias','quota_db','auth_file','log'}
     if role == 'omo_investor':
         model_keys.add('provider_limit_db')
@@ -69,6 +70,23 @@ def test_live_role_keeps_original_proxy_options(tmp_path, proxy_start, role):
     assert set(options['model-proxy.sock']) == model_keys
     assert options['model-proxy.sock']['account_alias'] == 'codex-main'
     assert options['model-proxy.sock']['auth_file'] == 'unopened-auth-path'
+
+
+def test_read_only_policy_is_tool_only_and_preserves_live_funded_sources(tmp_path, proxy_start):
+    cfg = dict(role='omo_investor', actor='ag_fixture', ca_dir=str(tmp_path/'ca'), proxy_log_dir=str(tmp_path/'logs'),
+               quota_db=str(tmp_path/'quota.db'), invest_admission_enforced=True)
+    host = plugins.Host(cfg)
+    host.add_deny_hosts(lambda: {'funded.jup.ag', 'fomo.family'})
+    policy = dict(domains=['jup.ag', 'trade.jup.ag', 'fomo.family'],
+                  read_only_domains=['jup.ag', 'fomo.family', 'li.quest'])
+    options = proxy_start(cfg, host, policy=policy)
+    assert options['tool-proxy.sock']['read_only_domains'] == frozenset(policy['read_only_domains'])
+    assert 'read_only_domains' not in options['model-proxy.sock']
+    assert {'jup.ag', 'li.quest', 'funded.jup.ag', 'fomo.family'} <= options['model-proxy.sock']['deny']
+    tool = proxy_start(cfg, host, policy=policy, real_tool=True)
+    assert tool.decide('www.jup.ag') is None
+    for name in ('trade.jup.ag', 'funded.jup.ag', 'fomo.family', 'api.fomo.family'):
+        assert tool.decide(name) == 'denied_funded_lane'
 
 
 def test_verified_eval_has_an_empty_tool_allowlist_and_keeps_model_proxy(tmp_path, proxy_start):

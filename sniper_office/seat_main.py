@@ -71,7 +71,10 @@ class DenyRefresher:
             LOG.warning('deny_hosts_refresh_failed %s',type(exc).__name__)
             if self.failing_since is None:self.failing_since=self.clock()
             return
-        for proxy in self.proxies:proxy.deny=frozenset(proxy.deny|added)
+        for proxy in self.proxies:
+            entries=(frozenset(host.lower().rstrip('.') for host in added)
+                     if getattr(proxy,'read_only_domains',()) else added)
+            proxy.deny=frozenset(proxy.deny|entries)
         self.failing_since=None
 
     def park_reason(self):
@@ -85,20 +88,27 @@ class DenyRefresher:
 
 def start_proxies(cfg,seat,host,*,model_tunnel_idle_s=P.IDLE_S):
     replay = H.offline_replay_enabled(cfg)
-    deny,version=P.load_denylist(cfg['denylist'])
+    live=read_only_domains=frozenset()
+    if replay:
+        static_deny,version=P.load_denylist(cfg['denylist'])
+    else:
+        static_deny,version,read_only_hosts,read_only_domains=P.load_tool_denylist(cfg['denylist'])
     if host.deny_host_sources:
         # Fails closed if a plug-in's hosts cannot be read. Only the count is logged: hostnames can carry keys.
         live=live_hosts(host)
         if not live:raise SystemExit('deny_hosts_empty')
-        deny=deny|live
         LOG.warning('deny_hosts_loaded count=%d',len(live))
+    deny=static_deny|live
     ca=P.load_or_create_ca(cfg['ca_dir'],cfg['actor'])
     (seat/'ca.pem').write_bytes(Path(cfg['ca_dir'],'ca.pem').read_bytes())
     uid=B.office_uid();log=Path(cfg['proxy_log_dir']);log.mkdir(parents=True,exist_ok=True)
     # An empty tunnel allowlist rejects CONNECT before DNS or TLS. Do not construct a TLS terminator for it.
     tool_options = dict(deny=frozenset(), allow=frozenset()) if replay else dict(
-        deny=deny, ca=ca, search_broker=P.S.from_config(cfg), read_only_hosts=P.load_read_only_hosts(cfg['denylist']))
+        deny=deny, ca=ca, search_broker=P.S.from_config(cfg), read_only_hosts=read_only_hosts)
+    if read_only_domains:
+        tool_options.update(deny=static_deny,read_only_domains=read_only_domains,live_deny=live)
     tool=P.Proxy(str(seat/'tool-proxy.sock'),peer_uid=uid,log=str(log/'tool-%Y%m%d.jsonl'),**tool_options);tool.start()
+    deny=deny|read_only_domains   # model proxies never get the tool's read-only exception
     if cfg.get('family')=='codex':
         model_opts = {}
         if H.invest_admission_enabled(cfg):

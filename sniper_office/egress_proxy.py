@@ -23,21 +23,50 @@ IDLE_S=120
 MAX_CONNECTIONS=64
 MAX_BODY=16*1024**2
 HOP=(b'connection',b'proxy-connection',b'keep-alive',b'te',b'upgrade',b'proxy-authorization')
+_DNS_LABEL=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
+
+
+def _load_denylist(path):
+    with open(path,'rb') as source:raw=source.read()
+    return json.loads(raw),hashlib.sha256(raw).hexdigest()
 
 
 def load_denylist(path):
-    raw=open(path,'rb').read()
-    return frozenset(json.loads(raw)['domains']),hashlib.sha256(raw).hexdigest()
+    doc,version=_load_denylist(path)
+    return frozenset(doc['domains']),version
 
 
 READ_ONLY_HEADERS=frozenset({b'host',b'accept',b'accept-language',b'accept-encoding',b'user-agent',b'range',b'if-none-match',b'if-modified-since',b'cache-control',b'pragma'})
 
 
-def load_read_only_hosts(path):
+def _read_only_hosts(doc):
     """Exact hosts a domain on the denylist still allows: GET and HEAD only, no credentials, tool sandbox only. Never a wildcard."""
-    hosts=json.loads(open(path,'rb').read()).get('read_only_host_exceptions',[])
+    hosts=doc.get('read_only_host_exceptions',[])
     if not isinstance(hosts,list) or not all(isinstance(h,str) and h==h.lower() and not h.startswith(('.','*')) and h.count('.')>=2 for h in hosts):raise ValueError('read_only_hosts_invalid')
     return frozenset(hosts)
+
+
+def load_read_only_hosts(path):
+    doc,_=_load_denylist(path)
+    return _read_only_hosts(doc)
+
+
+def _valid_read_only_domain(domain):
+    if not isinstance(domain,str) or len(domain)>253 or '.' not in domain:return False
+    labels=domain.split('.')
+    if labels[-1].isdigit() or not all(_DNS_LABEL.fullmatch(label) for label in labels):return False
+    try:socket.inet_aton(domain)   # IPv4 also has abbreviated and hexadecimal forms.
+    except OSError:return True
+    return False
+
+
+def load_tool_denylist(path):
+    """Read both deny and read-only policy from the same version of the file."""
+    doc,version=_load_denylist(path)
+    domains=doc.get('read_only_domains',[])
+    if not isinstance(domains,list) or not all(map(_valid_read_only_domain,domains)):
+        raise ValueError('read_only_domains_invalid')
+    return frozenset(doc['domains']),version,_read_only_hosts(doc),frozenset(domains)
 
 
 def load_or_create_ca(directory,name):
@@ -154,7 +183,7 @@ def parse_connect(head):
     if host.startswith('[') and host.endswith(']'):
         try:host=str(ipaddress.IPv6Address(host[1:-1]))
         except ValueError:raise netguard.Denied('request_denied') from None
-    elif len(host)>253 or not all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',label) for label in host.split('.')):
+    elif len(host)>253 or not all(_DNS_LABEL.fullmatch(label) for label in host.split('.')):
         raise netguard.Denied('request_denied')
     return host
 
@@ -162,13 +191,22 @@ def parse_connect(head):
 class Proxy:
     """`allow` set means model-harness mode: only those domains. `deny` always applies first."""
 
-    def __init__(self,path,*,peer_uid,deny,allow=None,ca=None,rate_per_min=120,log=None,clock=time.monotonic,search_broker=None,read_only_hosts=frozenset(),tunnel_idle_s=IDLE_S):
+    def __init__(self,path,*,peer_uid,deny,allow=None,ca=None,rate_per_min=120,log=None,clock=time.monotonic,
+                 search_broker=None,read_only_hosts=frozenset(),read_only_domains=frozenset(),live_deny=frozenset(),
+                 tunnel_idle_s=IDLE_S):
         if (ca is None)==(allow is None):raise ValueError('egress_mode')
-        self.path,self.peer_uid,self.deny,self.allow,self.rate=path,peer_uid,deny,allow,rate_per_min
+        self.path,self.peer_uid,self.allow,self.rate=path,peer_uid,allow,rate_per_min
         self.log,self.clock,self.ca=log,clock,ca
         self.search_broker=search_broker
         self.tunnel_idle_s=tunnel_idle_s
         self.read_only_hosts=read_only_hosts if ca is not None else frozenset()   # a tunnel cannot see the method
+        self.read_only_domains=read_only_domains if ca is not None else frozenset()
+        self.deny=deny
+        if read_only_domains or live_deny:
+            # An identical static root moves to read-only. Funded hosts stay denied, even at that root.
+            static=frozenset(deny)
+            hard_deny=(static-read_only_domains) if ca is not None else (static|read_only_domains)
+            self.deny=frozenset(host.lower().rstrip('.') for host in hard_deny|live_deny)
         self.hits=defaultdict(deque);self.lock=threading.Lock();self.slots=threading.BoundedSemaphore(MAX_CONNECTIONS)
         self.sock=None
 
@@ -189,8 +227,9 @@ class Proxy:
         return None
 
     def _read_only(self,host):
-        """An exact exception, unless the funded config itself names that host."""
         host=host.lower().rstrip('.')
+        if on_list(host,self.read_only_domains):
+            return not on_list(host,self.deny)
         return host in self.read_only_hosts and host not in self.deny
 
     def _record(self,host,outcome,sent=0,received=0):
@@ -261,10 +300,12 @@ class Proxy:
             raw+=part
         head,_,body=raw.partition(b'\r\n\r\n')
         method,path,headers,length=parse_request(head,host)
-        if len(body)>length:raise netguard.Denied('request_framing')
-        if self._read_only(host) and (method not in (b'GET',b'HEAD') or length or body or any(n in (b'authorization',b'cookie') for n,_ in headers)):
+        read_only=self._read_only(host)
+        domain_read_only=read_only and on_list(host,self.read_only_domains)
+        if len(body)>length and not domain_read_only:raise netguard.Denied('request_framing')
+        if read_only and (method not in (b'GET',b'HEAD') or length or body or any(n in (b'authorization',b'cookie') for n,_ in headers)):
             raise netguard.Denied('denied_read_only_host')
-        if self._read_only(host):
+        if read_only:
             # Naming two credential headers is not enough: a key can ride in any header. Only plain read headers go upstream; the rest are dropped.
             headers=[(n,v) for n,v in headers if n in READ_ONLY_HEADERS]
         refusal=self.decide(host)
@@ -285,7 +326,7 @@ class Proxy:
                 if not part:break
                 if received+len(part)>MAX_BODY:raise netguard.Denied('response_too_large')
                 tls.sendall(part);received+=len(part)
-            self._record(host,'ok',sent,received)
+            self._record(host,'read_only_ok' if domain_read_only else 'ok',sent,received)
         finally:upstream.close()
 
     def _refuse(self,client,host,reason):

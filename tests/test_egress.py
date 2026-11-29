@@ -279,6 +279,7 @@ def test_docs_get_and_head_pass(tmp_path,monkeypatch,method):
         t.sendall(method+b' /guide HTTP/1.1\r\nHost: docs.vendor.test\r\n\r\n')
         assert b'200 OK' in _read(t);t.close()
     assert seen[0].startswith(method+b' /guide')
+    assert json.loads((tmp_path/'log').read_text())['outcome'] == 'ok'
 
 
 def test_docs_request_forwards_only_plain_read_headers(tmp_path,monkeypatch):
@@ -321,3 +322,109 @@ def test_a_funded_docs_host_and_the_harness_proxy_get_no_exception(tmp_path):
         assert p.decide('docs.vendor.test')=='denied_funded_lane'
     with _proxy(tmp_path,deny=frozenset({'vendor.test'}),allow=frozenset({'docs.vendor.test'}),read_only_hosts=DOCS) as m:
         assert m.decide('docs.vendor.test')=='denied_funded_lane'
+
+
+def test_tool_denylist_loads_both_exception_types_with_one_policy(tmp_path):
+    path = tmp_path/'policy.json'
+    path.write_text(json.dumps(dict(domains=['jup.ag'], read_only_host_exceptions=['docs.vendor.test'],
+                                    read_only_domains=['jup.ag', 'fomo.family'])))
+    deny, version, hosts, domains = E.load_tool_denylist(path)
+    assert (deny, version) == E.load_denylist(path)
+    assert hosts == DOCS and domains == {'jup.ag', 'fomo.family'}
+    assert E.load_tool_denylist(DENY)[3] == frozenset()
+
+
+@pytest.mark.parametrize('bad', [
+    'jup.ag', None, [123], ['Jup.ag'], ['*.jup.ag'], ['jup.*'], ['.jup.ag'], ['jup.ag.'], ['jup..ag'],
+    ['vendor'], ['jup.ag:443'], [' jup.ag'], ['api_jup.ag'], ['-jup.ag'], ['a'*64+'.ag'],
+    ['127.0.0.1'], ['127.1'], ['0x7f.0x1'], ['::1'], ['[::1]'], ['ab.c\n'],
+])
+def test_invalid_read_only_domains_refuse_to_load(tmp_path, bad):
+    path = tmp_path/'policy.json'
+    path.write_text(json.dumps(dict(domains=[], read_only_domains=bad)))
+    with pytest.raises(ValueError, match='read_only_domains_invalid'):
+        E.load_tool_denylist(path)
+
+
+@pytest.mark.parametrize('host, method', [('jup.ag', b'GET'), ('www.jup.ag', b'GET'), ('api.jup.ag', b'HEAD')])
+def test_read_only_domain_get_and_head_reach_origin_with_plain_headers(tmp_path, monkeypatch, host, method):
+    seen = _fake_upstream(monkeypatch, b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n')
+    with _proxy(tmp_path, ca=_ca(tmp_path), deny=frozenset({'jup.ag'}), read_only_domains=frozenset({'jup.ag'})) as p:
+        t = _tls(p, tmp_path, host, host)
+        t.sendall(method + b' /guide HTTP/1.1\r\nHost: ' + host.encode() +
+                  b'\r\nAccept: text/html\r\nX-Api-Key: discarded\r\n\r\n')
+        assert b'200 OK' in _read(t)
+        t.close()
+    assert len(seen) == 1 and seen[0].startswith(method+b' /guide')
+    assert b'accept: text/html' in seen[0] and b'discarded' not in seen[0]
+    assert json.loads((tmp_path/'log').read_text())['outcome'] == 'read_only_ok'
+
+
+@pytest.mark.parametrize('method, trailer', [
+    (b'POST', b'\r\n'), (b'GET', b'Content-Length: 1\r\n\r\n'), (b'GET', b'\r\nx'),
+    (b'GET', b'Authorization: Bearer value\r\n\r\n'), (b'HEAD', b'Cookie: a=b\r\n\r\n'),
+])
+def test_read_only_domain_rejects_writes_and_credentials_before_origin_dial(tmp_path, monkeypatch, method, trailer):
+    seen = _fake_upstream(monkeypatch, b'')
+    with _proxy(tmp_path, ca=_ca(tmp_path), deny=frozenset(), read_only_domains=frozenset({'jup.ag'})) as p:
+        t = _tls(p, tmp_path, 'www.jup.ag', 'www.jup.ag')
+        t.sendall(method+b' /guide HTTP/1.1\r\nHost: www.jup.ag\r\n'+trailer)
+        assert b'403' in _read(t)
+        t.close()
+    assert not seen
+    assert json.loads((tmp_path/'log').read_text())['outcome'] == 'denied_read_only_host'
+
+
+def test_read_only_domain_never_clears_static_descendant_or_live_denials(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from sniper_office import seat_main
+
+    def no_dns(*_):
+        pytest.fail('hard denial reached DNS')
+
+    monkeypatch.setattr(netguard, 'resolve', no_dns)
+    with _proxy(tmp_path, ca=_ca(tmp_path), deny=frozenset({'jup.ag', 'private.jup.ag', 'Static.JUP.AG.'}),
+                read_only_domains=frozenset({'jup.ag'}), live_deny=frozenset({'live.ag', 'Live.JUP.AG.'})) as p:
+        assert p.decide('jup.ag', count=False) is None
+        assert p.decide('myjup.ag', count=False) is None
+        assert not p._read_only('myjup.ag')
+        for host in ('private.jup.ag', 'a.private.jup.ag', 'static.jup.ag', 'live.jup.ag', 'sub.live.jup.ag', 'live.ag'):
+            client, reply = _connect(p, host)
+            client.close()
+            assert 'denied_funded_lane' in reply
+        source = SimpleNamespace(deny_host_sources=[lambda: {'JUP.AG.'}])
+        seat_main.DenyRefresher(source, [p]).refresh()
+        client, reply = _connect(p, 'www.jup.ag')
+        client.close()
+        assert 'denied_funded_lane' in reply
+
+
+def test_read_only_domain_blocks_tunnel_even_if_the_allowlist_permits_it(tmp_path, monkeypatch):
+    def no_dns(*_):
+        pytest.fail('tunnel reached DNS for a read-only domain')
+
+    monkeypatch.setattr(netguard, 'resolve', no_dns)
+    with _proxy(tmp_path, deny=frozenset(), allow=frozenset({'jup.ag'}), read_only_domains=frozenset({'jup.ag'})) as p:
+        for name in ('jup.ag', 'www.jup.ag'):
+            client, reply = _connect(p, name)
+            client.close()
+            assert 'denied_funded_lane' in reply
+
+
+def test_funded_refresh_rechecks_a_read_only_request_after_tls_connect(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from sniper_office import seat_main
+
+    host = 'live.jup.ag'
+    target = netguard.Target(host, 443, True, '/', socket.AF_INET, ('127.0.0.1', 443))
+    monkeypatch.setattr(netguard, 'resolve', lambda _: target)
+    dials = []
+    monkeypatch.setattr(netguard, 'connect', lambda *args: dials.append(args))
+    source = SimpleNamespace(deny_host_sources=[lambda: {host}])
+    with _proxy(tmp_path, ca=_ca(tmp_path), deny=frozenset({'jup.ag'}), read_only_domains=frozenset({'jup.ag'})) as p:
+        t = _tls(p, tmp_path, host, host)
+        seat_main.DenyRefresher(source, [p]).refresh()
+        t.sendall(b'GET /guide HTTP/1.1\r\nHost: live.jup.ag\r\n\r\n')
+        assert b'denied_funded_lane' in _read(t)
+        t.close()
+    assert not dials
