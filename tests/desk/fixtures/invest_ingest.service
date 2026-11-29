@@ -1,0 +1,15 @@
+# Task 12 fixture. Alpha substitutes the seat config path during rollout.
+[Unit]
+Description=Office Investor Omo ingest and admission
+After=office-host-watchdog.service
+Wants=office-host-watchdog.service
+
+[Service]
+Type=simple
+WorkingDirectory=/srv/sniper-office/release
+ExecStart=/usr/bin/python3 -m sniper_office.services.invest_ingest --config /path/to/run/config/seat_omo_investor.json
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
