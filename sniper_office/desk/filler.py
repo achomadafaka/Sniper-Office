@@ -38,6 +38,7 @@ SOURCE = 'dexscreener:provider_claim'
 DEFAULTS = dict(fill_model_version='desk-paper-v1', slippage_bps=50., fee_bps=100., max_impact_bps=1000., mark_max_age_s=120., entry_timeout_s=60., max_hold_s=3600.,
                 unpriced_writeoff_s=1800., catastrophe_pct=60., sl_pct=30., tp_pct=100., trail_pct=20., liq_pull_pct=0.)
 MAX_SLIP_BPS = 9500.
+_INVEST_BOOK = 'omo-invest'
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS orders(order_id TEXT PRIMARY KEY, book_id TEXT NOT NULL, epoch_id TEXT NOT NULL, network_id TEXT, mint TEXT NOT NULL, pool TEXT, state TEXT NOT NULL,
   reason TEXT, requested_at REAL NOT NULL, filled_at REAL, closed_at REAL, spend_usd REAL, exit_usd REAL, costs_usd REAL NOT NULL DEFAULT 0, exit_reason TEXT, exit_fill_kind TEXT,
@@ -123,12 +124,15 @@ def slip_bps(pol, notional_usd, liquidity_usd):
     return min(MAX_SLIP_BPS, pol['slippage_bps'] + impact), impact
 
 
-def pol_of(policy, rails):
+def pol_of(policy, rails, *, book_id=None):
     """The frozen per-order policy: book_policy values where present, else DEFAULTS; seat rails override sl/tp/trail. 'defaulted' names what the book policy did not state."""
     pol, defaulted = {}, []
     for k, d in DEFAULTS.items():
         v = policy.get(k)
-        if not (isinstance(v, str) if k == 'fill_model_version' else finite(v)) or (k == 'unpriced_writeoff_s' and v < 0):
+        valid = isinstance(v, str) if k == 'fill_model_version' else finite(v)
+        if valid and k == 'unpriced_writeoff_s':
+            valid = v > 0 or (v == 0 and book_id == _INVEST_BOOK)
+        if not valid:
             v = d
             defaulted.append(k)
         pol[k] = v
@@ -284,7 +288,7 @@ class Filler:
                     or not RR.valid_sell_override(override, book=book, network=req['network_id'], mint=req['mint'], pool=req['pool'])):
                 self.outcome(req, 'refused', 'operator_override_not_verified', now)
                 return 'refused'
-        pol = pol_of(self.policies[book], detail.get('rails') or {})
+        pol = pol_of(self.policies[book], detail.get('rails') or {}, book_id=book)
         if isinstance(detail.get('omo_exit'), dict):
             pol['omo_exit'] = detail['omo_exit']   # frozen at order time with the rest of the policy
         if now_host - req['at'] > pol['entry_timeout_s']:
@@ -493,7 +497,9 @@ class Filler:
     def write_off_if_due(self, row, pol, now, now_host, unpriced_reason):
         interval = pol.get('unpriced_writeoff_s', DEFAULTS['unpriced_writeoff_s'])
         if interval == 0:
-            return 'unpriced'
+            if row['book_id'] == _INVEST_BOOK:
+                return 'unpriced'
+            interval = DEFAULTS['unpriced_writeoff_s']
         if pol['max_hold_s'] > 0 and now - row['filled_at'] < pol['max_hold_s']:   # with no time limit, the unpriced window alone decides
             return 'unpriced'
         mark = self.ledger.execute("""SELECT at,price_usd,value_usd,source FROM marks

@@ -163,20 +163,53 @@ def test_account_notifications_move_the_price_by_slot_and_a_stale_slot_is_ignore
     before = oc.price(e)
     base_vault = p['vaults'][0]
     oc.sub = {7: base_vault}
-    subid = {}
-    oc.on_message(json.dumps(dict(jsonrpc='2.0', result=55, id=7)), subid)
-    assert subid == {55: base_vault}
+    oc.on_message(json.dumps(dict(jsonrpc='2.0', result=55, id=7)))
+    assert oc.subids == {55: base_vault}
 
     def note(slot, base_amount):
         raw = bytearray(RAW[key][base_vault])
         struct.pack_into('<Q', raw, 64, base_amount)
         return json.dumps(dict(method='accountNotification', params=dict(subscription=55, result=dict(context=dict(slot=slot), value=dict(data=[base64.b64encode(bytes(raw)).decode(), 'base64'])))))
     orig = O.token_amount(RAW[key][base_vault])
-    oc.on_message(note(2000, orig // 2), subid)                 # half the base in the pool: the base token is worth twice as much in quote
+    oc.on_message(note(2000, orig // 2))                        # half the base in the pool: the base token is worth twice as much in quote
     assert oc.price(e) == pytest.approx(before * 2, rel=1e-6) and e.slot == 2000
-    oc.on_message(note(1500, orig * 10), subid)                 # an older slot arriving late
+    oc.on_message(note(1500, orig * 10))                        # an older slot arriving late
     assert oc.price(e) == pytest.approx(before * 2, rel=1e-6) and e.slot == 2000
-    oc.on_message('not json', subid), oc.on_message(json.dumps([1]), subid)   # junk frames are dropped
+    oc.on_message('not json'), oc.on_message(json.dumps([1]))   # junk frames are dropped
+
+
+def test_solana_retirement_unsubscribes_after_the_last_vault_reference():
+    key = next(k for k in FIX if k.startswith('raydium_v4'))
+    raw = pool_of(key)
+    base, quote = raw['base'], raw['quote']
+    native = FIX[key]['expect_ratio']
+    oc = O.OnChain(dict(sol_rpc_url='https://rpc.invalid/'), rpc=FakeSolRpc(key), start=False)
+
+    class Socket:
+        def __init__(self):
+            self.commands = []
+
+        def send(self, command):
+            self.commands.append(json.loads(command))
+
+    oc.ws = ws = Socket()
+    for token, other, price in ((base, quote, native), (quote, base, 1 / native)):
+        assert oc.resolve('solana', token, dict(dex_pair(key), quoteToken={'address': other},
+                                               priceUsd=str(price * 100.), priceNative=str(price)))
+    subscribes = ws.commands[:]
+    assert sorted(cmd['params'][0] for cmd in subscribes) == sorted(raw['vaults'])
+    oc.on_message(json.dumps(dict(jsonrpc='2.0', result=100, id=subscribes[0]['id'])))
+
+    oc.sync({('solana', quote): raw['pk']})
+    oc._sync_subscriptions()
+    assert ws.commands == subscribes and len(oc.accts) == 2
+    oc.sync({})
+    oc._sync_subscriptions()
+    oc.on_message(json.dumps(dict(jsonrpc='2.0', result=101, id=subscribes[1]['id'])))
+    oc._sync_subscriptions()
+    unsubs = ws.commands[len(subscribes):]
+    assert sorted(cmd['params'][0] for cmd in unsubs if cmd['method'] == 'accountUnsubscribe') == [100, 101]
+    assert not oc.accts
 
 
 def evm_reply(results, block=123, ts=1_700_000_000):
@@ -397,6 +430,62 @@ def test_single_book_keeps_exact_onchain_ticks_and_reference_cadence(tmp_path):
     rows = rec.db.execute('SELECT pair,price_usd,source,slot,changed FROM ticks ORDER BY id').fetchall()
     assert rows == [(OTHER_POOL, pytest.approx(.06), 'onchain:v2', 123, 1),
                     (OTHER_POOL, pytest.approx(.06), 'onchain:v2', 123, 0)]
+
+
+def test_selected_pool_rebind_resumes_its_onchain_ticks_and_reference_cadence(tmp_path):
+    rec, ledger, clock, _ = pool_recorder(tmp_path, 'omo-invest')
+    assert rec.cycle()['requests'] == 1 and rec.flush() == 1
+    open_pool_order(ledger, 'copy-book', OTHER_POOL)
+    clock[0] += 1.
+    assert rec.cycle()['ticks'] == 1 and rec.flush() == 0
+    assert rec.oc.todo.qsize() == 1
+    rec.oc._resolve_queued(*rec.oc.todo.get_nowait())
+
+    clock[0] += 1.
+    assert rec.cycle()['requests'] == 1 and rec.flush() == 1
+    assert last_pool_tick(rec) == (OTHER_POOL, pytest.approx(.06), 'onchain:v2', 123)
+    clock[0] += 1.
+    assert rec.cycle()['requests'] == 0 and rec.flush() == 1
+    assert last_pool_tick(rec) == (OTHER_POOL, pytest.approx(.06), 'onchain:v2', 123)
+    assert rec.oc.stats['evm_rpc'] == 4
+
+
+def test_resolver_drops_a_pool_that_was_superseded_during_its_rpc_read(tmp_path):
+    rec, ledger, clock, _ = pool_recorder(tmp_path, 'omo-invest')
+    rec.cycle()
+    open_pool_order(ledger, 'copy-book', OTHER_POOL)
+    clock[0] += 1.
+    rec.cycle()
+    job = rec.oc.todo.get_nowait()
+    rpc = rec.oc.rpc
+
+    def switch_selection(url, body):
+        rec.oc.rpc = rpc
+        with sqlite3.connect(ledger) as conn:
+            conn.execute("UPDATE orders SET state='closed' WHERE book_id='copy-book'")
+        clock[0] += 1.
+        assert rec.cycle()['ticks'] == 1
+        assert rec.oc.todo.empty()
+        return rpc(url, body)
+
+    rec.oc.rpc = switch_selection
+    rec.oc._resolve_queued(*job)
+    assert rec.oc.read('base', FakeEvm.COIN) is None
+    clock[0] += 1.
+    rec.cycle()
+    rec.oc._resolve_queued(*rec.oc.todo.get_nowait())
+    assert rec.flush() == 1
+    assert last_pool_tick(rec) == (INVESTOR_POOL, pytest.approx(.03), 'onchain:v2', 123)
+
+
+def test_j7_without_a_pair_cache_keeps_the_legacy_null_pool_tick(tmp_path):
+    rec, _, clock, _ = pool_recorder(tmp_path, 'omo-invest')
+    rec.watched = {('base', FakeEvm.COIN): (1, None)}
+    assert rec.flush() == 1
+    assert last_pool_tick(rec) == (None, pytest.approx(.03), 'onchain:v2', 123)
+    rec.db.execute('INSERT INTO tick_pairs VALUES(?,?,NULL,NULL,?)', ('base', FakeEvm.COIN, clock[0]))
+    clock[0] += 1.
+    assert rec.flush() == 0
 
 
 def test_exit_path_records_price_source_slot_modeled_value_peak_and_drawdown_per_cycle(tmp_path):

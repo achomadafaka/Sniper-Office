@@ -472,6 +472,17 @@ def test_writeoff_uses_fill_time_when_no_priced_mark_exists(tmp_path):
     assert proof['unpriced_since'] == NOW + 1.
 
 
+def test_only_investor_can_freeze_zero_unpriced_writeoff():
+    explicit_zero = dict(POLICY, unpriced_writeoff_s=0)
+    assert F.pol_of(explicit_zero, {})['unpriced_writeoff_s'] == F.DEFAULTS['unpriced_writeoff_s']
+    ordinary = F.pol_of(explicit_zero, {}, book_id='ordinary-paper')
+    investor = F.pol_of(explicit_zero, {}, book_id='omo-invest')
+    assert ordinary['unpriced_writeoff_s'] == F.DEFAULTS['unpriced_writeoff_s']
+    assert 'unpriced_writeoff_s' in ordinary['defaulted']
+    assert investor['unpriced_writeoff_s'] == 0
+    assert 'unpriced_writeoff_s' not in investor['defaulted']
+
+
 def test_restart_does_not_fill_or_exit_twice(tmp_path):
     r = Rig(tmp_path)
     r.request()

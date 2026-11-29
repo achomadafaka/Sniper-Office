@@ -239,10 +239,8 @@ class Recorder:
         now = self.clock()
         watch = self.watch(now)
         self.watched = watch
-        if self.oc:
-            self.oc.sync(set(watch))
         reqs = resolves = polled = 0
-        todo = {}
+        todo, selected = {}, {}
         for (chain, token), (prio, hint) in sorted(watch.items(), key=lambda kv: (kv[1][0], kv[0])):
             row = self.pair_of(chain, token)
             pair = row[0] if row else None
@@ -255,10 +253,14 @@ class Recorder:
                 resolves += 1
                 reqs += 0 if hint else 1
                 pair = self.resolve(chain, token, hint, now)
-            if pair and self.oc and self.oc.healthy(chain, token, pair) and now - self.ref_at.get((chain, token), 0.) < self.cfg['ref_s']:
+            selected[(chain, token)] = pair
+            ref = self.ref_at.get((chain, token))
+            if pair and self.oc and self.oc.healthy(chain, token, pair) and ref and ref[0] == pair and now - ref[1] < self.cfg['ref_s']:
                 continue   # followed on chain: the provider is asked only every ref_s, for the quote token's USD
             if pair:
                 todo.setdefault((prio, chain), {})[pair] = token
+        if self.oc:
+            self.oc.sync(selected)
         batches = []
         for (prio, chain), m in sorted(todo.items()):
             pairs = sorted(m)
@@ -288,7 +290,7 @@ class Recorder:
                     if info is None:
                         self.oc.add(chain, token, p)   # resolved in the background; this poll's price is recorded below as before
                     else:
-                        self.ref_at[key] = at
+                        self.ref_at[key] = (pair, at)
                         self.db.execute('INSERT INTO onchain_ref(at,chain,token,onchain_usd,dex_usd,quote_usd,slot) VALUES(?,?,?,?,?,?,?)', (at, chain, token, info['onchain'], info['dex'], info['quote_usd'], info['slot']))
                     if self.oc.healthy(chain, token, pair):
                         self.miss[key] = 0
@@ -321,7 +323,7 @@ class Recorder:
         if not self.oc:
             return 0
         now, n = self.clock(), 0
-        for (chain, token), (_, hint) in self.watched.items():
+        for (chain, token), (prio, hint) in self.watched.items():
             r = self.oc.read(chain, token)
             if r is None:
                 continue
@@ -330,10 +332,12 @@ class Recorder:
             moved = prev is None or prev[1] != r['price_usd']
             if not moved and now - prev[0] < self.cfg['heartbeat_s']:
                 continue
-            selected = hint or (self.pair_of(chain, token) or (None,))[0]
-            if not CH.same_address(r['pair'], selected):
+            cached = self.pair_of(chain, token) if not hint else None
+            selected = hint or (cached[0] if cached else None)
+            unbound_signal = prio == 1 and selected is None and cached is None
+            if not unbound_signal and not CH.same_address(r['pair'], selected):
                 continue
-            pair = norm(r['pair'])
+            pair = None if unbound_signal else norm(r['pair'])
             self.db.execute('INSERT INTO ticks(at,chain,token,pair,price_usd,liquidity_usd,source,changed,slot,seen_at,chain_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                             (now, chain, token, pair, r['price_usd'], r['liquidity_usd'], r['source'], int(moved), r['slot'], r['seen_at'], r['chain_ts']))
             sample = r.get('reserve_sample')

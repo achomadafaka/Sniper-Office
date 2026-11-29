@@ -207,9 +207,11 @@ class OnChain:
         self.cfg.update(cfg or {})
         self.url = self.cfg.get('sol_rpc_url')
         self.lock = threading.Lock()
-        self.entries, self.skip, self.pools, self.accts = {}, {}, {}, {}   # (chain,token)->Entry / retry-at; pool pk -> pool; sol pubkey -> (bytes, slot, seen_at)
+        self.entries, self.skip, self.pools, self.accts = {}, {}, {}, {}   # coin -> entry/retry; Solana account -> ref count / (bytes, slot, seen_at)
+        self.selected, self.pending = None, set()
         self.todo, self.stats, self.ws_ok, self.evm_ok, self.stop = queue.Queue(), dict(sol_rpc=0, evm_rpc=0, ws_msgs=0, ws_bytes=0), False, {}, threading.Event()
         self.ws_factory, self.sub, self.ws, self.sendlock = ws_factory or (lambda url: WS.WebSocket(url)), {}, None, threading.Lock()
+        self.subids, self.ws_request_id = {}, 1000
         if start:
             for fn in (self._resolver, self._sol_ws, self._evm_poll):
                 threading.Thread(target=fn, daemon=True).start()
@@ -219,14 +221,21 @@ class OnChain:
         with self.lock:
             self.stats[key] = self.stats.get(key, 0) + n
 
-    def known(self, chain, token):
-        return (chain, token) in self.entries or self.skip.get((chain, token), 0) > self.clock()
+    def _wanted(self, key, pair):
+        return self.selected is None or (key in self.selected and (
+            self.selected[key] is None or CH.same_address(self.selected[key], pair)))
 
     def add(self, chain, token, pair):
         """Offer a DexScreener pair dict (dexId, pairAddress, quoteToken, priceUsd, priceNative, liquidity) for on-chain resolution; resolved in the background."""
-        if not self.known(chain, token):
-            self.skip[(chain, token)] = self.clock() + 30.   # in flight
-            self.todo.put((chain, token, pair))
+        key, address = (chain, token), pair.get('pairAddress')
+        with self.lock:
+            current = self.entries.get(key)
+            if not address or not self._wanted(key, address) or key in self.pending or self.skip.get(key, 0) > self.clock():
+                return
+            if current and CH.same_address(current.pool['pk'], address):
+                return
+            self.pending.add(key)
+        self.todo.put((chain, token, pair))
 
     def refresh_ref(self, chain, token, pair):
         """The provider's pair row, polled every ref_s: renews the quote USD reference and liquidity. Returns the (onchain, provider) prices for the cross-check log, or None."""
@@ -239,14 +248,21 @@ class OnChain:
         e.liq = _f((pair.get('liquidity') or {}).get('usd')) or e.liq
         return dict(onchain=self.price(e), dex=usd, quote_usd=e.ref, slot=e.slot)
 
-    def sync(self, keys):
-        """Drop coins no longer watched; a reconnect then resubscribes only what is still entered (ponytail: no accountUnsubscribe, a live socket keeps old subscriptions until it reconnects)."""
+    def sync(self, selected):
+        """Retire unwatched and superseded pools before accepting another quote for the token."""
         with self.lock:
-            for k in [k for k in self.entries if k not in keys]:
+            self.selected = dict(selected)
+            for k in [k for k, entry in self.entries.items() if not self._wanted(k, entry.pool['pk'])]:
                 e = self.entries.pop(k)
-                for a in keys_of(e.pool) if e.chain == 'solana' else ():
-                    self.pools.pop(a, None)
-                    self.accts.pop(a, None)
+                if e.chain == 'solana':
+                    for account in set(keys_of(e.pool)):
+                        self._release_account(account)
+
+    def _release_account(self, account):
+        self.pools[account] -= 1
+        if self.pools[account] == 0:
+            del self.pools[account]
+            self.accts.pop(account, None)
 
     def healthy(self, chain, token, pair=None):
         e = self.entries.get((chain, token))
@@ -265,7 +281,7 @@ class OnChain:
     def read(self, chain, token):
         """Price, timestamp and decoded pool identity of a healthy coin, else None."""
         e = self.entries.get((chain, token))
-        if e is None or not self.healthy(chain, token):
+        if e is None or not self.healthy(chain, token, e.pool['pk']):
             return None
         p = self.price(e)
         if p is None:
@@ -278,27 +294,43 @@ class OnChain:
     # -- resolver thread: decode a pool once, then it is followed by push / poll
     def _resolver(self):
         while not self.stop.is_set():
+            self._sync_subscriptions()
             try:
-                chain, token, pair = self.todo.get(timeout=.5)
+                job = self.todo.get(timeout=.5)
             except queue.Empty:
                 continue
-            try:
+            self._resolve_queued(*job)
+
+    def _resolve_queued(self, chain, token, pair):
+        key, address = (chain, token), pair.get('pairAddress')
+        ok = False
+        try:
+            with self.lock:
+                wanted = self._wanted(key, address)
+            if wanted:
                 ok = self.resolve(chain, token, pair)
-            except Exception:   # noqa: BLE001 - one bad pool must not end the resolver
-                log.exception('resolve failed')
-                ok = False
-            if not ok:
-                self.skip[(chain, token)] = self.clock() + self.cfg['retry_s']
+        except Exception:   # noqa: BLE001 - one bad pool must not end the resolver
+            log.exception('resolve failed')
+        finally:
+            with self.lock:
+                self.pending.discard(key)
+                if not ok and self._wanted(key, address):
+                    self.skip[key] = self.clock() + self.cfg['retry_s']
 
     def resolve(self, chain, token, pair):
         usd, nat = _f(pair.get('priceUsd')), _f(pair.get('priceNative'))
         quote = (pair.get('quoteToken') or {}).get('address')
         if not (usd and nat and quote and pair.get('pairAddress')):
             return False
+        liquidity = _f((pair.get('liquidity') or {}).get('usd'))
+        seeded = {}
         if chain == 'solana':
-            e = self._resolve_sol(token, pair['pairAddress'], quote, usd / nat, _f((pair.get('liquidity') or {}).get('usd')))
+            decoded = self._resolve_sol(token, pair['pairAddress'], quote, usd / nat, liquidity)
+            if decoded is None:
+                return False
+            e, seeded = decoded
         else:
-            e = self._evm_pool(chain, token, pair['pairAddress'], quote, usd / nat, _f((pair.get('liquidity') or {}).get('usd')))
+            e = self._evm_pool(chain, token, pair['pairAddress'], quote, usd / nat, liquidity)
         if e is None:
             return False
         p = self.price(e)
@@ -306,8 +338,26 @@ class OnChain:
             log.warning('decoded price off the provider on %s %s: refused', chain, e.pool['kind'])
             return False
         with self.lock:
-            self.entries[(chain, token)] = e
-        self.skip.pop((chain, token), None)
+            key = (chain, token)
+            if not self._wanted(key, e.pool['pk']):
+                return False
+            if chain == 'solana':
+                prior = self.entries.get(key)
+                before = set(keys_of(prior.pool)) if prior else set()
+                after = set(seeded)
+                for account in before - after:
+                    self._release_account(account)
+                for account in after - before:
+                    self.pools[account] = self.pools.get(account, 0) + 1
+                for account, snapshot in seeded.items():
+                    self._store_sol_account(account, snapshot)
+                self._update_sol(e)
+            else:
+                self.evm_ok[chain] = self.clock()
+            self.entries[key] = e
+            self.skip.pop(key, None)
+        if chain == 'solana':
+            self._sync_subscriptions()
         return True
 
     # Solana
@@ -361,35 +411,53 @@ class OnChain:
                 e.reserve_sample = self.pumpswap_sample(pk, keys, got2, slot=slot2, seen_at=now)
             except Exception:  # the optional evidence must not block pool pricing
                 log.warning('pumpswap_reserve_sample_unavailable')
-        with self.lock:
-            for k, a in zip(need, got2):
-                self.accts[k] = (a[1], slot2, now)
-        self._update_sol(e)
-        self._subscribe(need)
-        return e
+        seeded = {k: (a[1], slot2, now) for k, a in zip(need, got2)}
+        self._update_sol(e, seeded)
+        return e, seeded
 
-    def _update_sol(self, e):
+    def _update_sol(self, e, accounts=None):
+        accounts = self.accts if accounts is None else accounts
         keys = keys_of(e.pool)
-        if not all(k in self.accts for k in keys):
+        if not all(k in accounts for k in keys):
             return
-        r = ratio(e.pool, {k: self.accts[k][0] for k in keys})
+        r = ratio(e.pool, {k: accounts[k][0] for k in keys})
         if r is not None:
-            e.ratio, e.slot, e.seen_at = r, max(self.accts[k][1] or 0 for k in keys), max(self.accts[k][2] for k in keys)
+            e.ratio, e.slot, e.seen_at = r, max(accounts[k][1] or 0 for k in keys), max(accounts[k][2] for k in keys)
 
-    def _subscribe(self, keys):
-        with self.lock:
-            for k in keys:
-                self.pools.setdefault(k, 0)
-        ws = self.ws
-        if ws is not None:
-            for k in keys:
-                self._send_sub(ws, k)
+    def _store_sol_account(self, account, snapshot):
+        current = self.accts.get(account)
+        if current is not None and (current[1] or 0) > (snapshot[1] or 0):
+            return False
+        self.accts[account] = snapshot
+        return True
 
-    def _send_sub(self, ws, k):
-        rid = len(self.sub) + 1000 + int(self.clock() * 1000) % 1000000
-        self.sub[rid] = k
+    def _sync_subscriptions(self):
+        """Synchronize websocket subscriptions with retained account references."""
         with self.sendlock:
-            ws.send(json.dumps(dict(jsonrpc='2.0', id=rid, method='accountSubscribe', params=[k, dict(encoding='base64', commitment=self.cfg['commitment'])])))
+            with self.lock:
+                ws = self.ws
+                if ws is None:
+                    return True
+                retired = [sid for sid, account in self.subids.items() if account not in self.pools]
+                commands = []
+                for sid in retired:
+                    self.subids.pop(sid)
+                    self.ws_request_id += 1
+                    commands.append(dict(jsonrpc='2.0', id=self.ws_request_id, method='accountUnsubscribe', params=[sid]))
+                requested = set(self.sub.values()) | set(self.subids.values())
+                for account in sorted(self.pools.keys() - requested):
+                    self.ws_request_id += 1
+                    self.sub[self.ws_request_id] = account
+                    commands.append(dict(jsonrpc='2.0', id=self.ws_request_id, method='accountSubscribe',
+                                         params=[account, dict(encoding='base64', commitment=self.cfg['commitment'])]))
+            try:
+                for command in commands:
+                    ws.send(json.dumps(command))
+            except (OSError, WS.WsError):
+                self.ws_ok = False
+                ws.close()
+                return False
+        return True
 
     def _sol_ws(self):
         """Websocket loop: connect, subscribe every watched account, re-seed once by REST (no initial push exists), then apply each notification. Reconnects with backoff; ws_ok is False meanwhile."""
@@ -401,25 +469,27 @@ class OnChain:
             try:
                 ws = self.ws_factory(self.url.replace('https://', 'wss://', 1))
                 ws.settimeout(60.)
-                self.sub.clear()
-                self.ws = ws
-                for k in list(self.pools):
-                    self._send_sub(ws, k)
+                with self.lock:
+                    self.sub.clear()
+                    self.subids.clear()
+                    self.ws = ws
+                if not self._sync_subscriptions():
+                    raise WS.WsError('subscription_send_failed')
                 self._reseed()
                 self.ws_ok, back = True, 1.
                 pinger = threading.Thread(target=self._ping, args=(ws,), daemon=True)
                 pinger.start()
-                subid = {}
                 while not self.stop.is_set():
                     msg = ws.recv()
                     if msg is None:
                         continue
                     self.count('ws_msgs')
                     self.count('ws_bytes', len(msg))
-                    self.on_message(msg, subid)
+                    self.on_message(msg)
             except (WS.WsError, OSError, ValueError) as exc:
                 log.warning('solana ws down: %s', str(exc)[:60])
-            self.ws_ok, self.ws = False, None
+            with self.lock:
+                self.ws_ok, self.ws = False, None
             self.stop.wait(back)
             back = min(back * 2, 30.)
 
@@ -433,20 +503,22 @@ class OnChain:
                 return
 
     def _reseed(self):
-        keys = list(self.pools)
+        with self.lock:
+            keys = list(self.pools)
         for i in range(0, len(keys), 100):
             got, slot = self._get_accounts(keys[i:i + 100])
             now = self.clock()
             if got:
                 with self.lock:
                     for k, a in zip(keys[i:i + 100], got):
-                        if a:
-                            self.accts[k] = (a[1], slot, now)
-        for e in list(self.entries.values()):
-            if e.chain == 'solana':
-                self._update_sol(e)
+                        if a and k in self.pools:
+                            self._store_sol_account(k, (a[1], slot, now))
+        with self.lock:
+            for e in self.entries.values():
+                if e.chain == 'solana':
+                    self._update_sol(e)
 
-    def on_message(self, msg, subid):
+    def on_message(self, msg):
         """One websocket text frame: a subscribe ack (id -> subscription id) or an accountNotification. Stale slots never overwrite newer ones."""
         try:
             doc = json.loads(msg)
@@ -454,17 +526,19 @@ class OnChain:
             return
         if not isinstance(doc, dict):
             return
-        if 'id' in doc and isinstance(doc.get('result'), int):
-            if doc['id'] in self.sub:
-                subid[doc['result']] = self.sub[doc['id']]
+        if type(doc.get('id')) is int and type(doc.get('result')) is int:
+            with self.lock:
+                account = self.sub.pop(doc['id'], None)
+                if account is not None:
+                    self.subids[doc['result']] = account
             return
         p = doc.get('params') if doc.get('method') == 'accountNotification' else None
         if not isinstance(p, dict):
             return
-        k = subid.get(p.get('subscription'))
+        sid = p.get('subscription')
         res = p.get('result') or {}
         val, slot = res.get('value'), (res.get('context') or {}).get('slot')
-        if k is None or not isinstance(val, dict) or not isinstance(slot, int):
+        if type(sid) is not int or not isinstance(val, dict) or type(slot) is not int:
             return
         try:
             raw = base64.b64decode(val['data'][0])
@@ -472,10 +546,9 @@ class OnChain:
             return
         now = self.clock()
         with self.lock:
-            old = self.accts.get(k)
-            if old and old[1] and old[1] > slot:
+            k = self.subids.get(sid)
+            if k not in self.pools or not self._store_sol_account(k, (raw, slot, now)):
                 return
-            self.accts[k] = (raw, slot, now)
             for e in self.entries.values():
                 if e.chain == 'solana' and k in keys_of(e.pool):
                     self._update_sol(e)
@@ -509,7 +582,6 @@ class OnChain:
         e = Entry(chain, token.lower(), pool, quote.lower(), quote_usd, liq)
         e.invert = token.lower() != t0
         self._evm_apply(e, res[0][1], res[1][1], res[4][1] if kind == 'v2' else res[5][1])
-        self.evm_ok[chain] = self.clock()
         return e
 
     def _evm_apply(self, e, block, ts, ret):
