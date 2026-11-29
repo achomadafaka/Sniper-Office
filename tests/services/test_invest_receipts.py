@@ -96,26 +96,63 @@ def test_mirror_and_offset_share_content_root_discovery_does_not(db):
 
 
 def test_identity_paths_need_association_and_distinct_publishers(db):
-    ids = [record(db, 'https://docs.river.example/start'), record(db, 'https://github.com/river/repo/tree/main', kind='repo'),
+    ids = [record(db, 'https://river.example/start'), record(db, 'https://github.com/river/repo/tree/main', kind='repo'),
            record(db, 'https://social.example/river/posts/1', text=ALPHA),
            record(db, 'https://social.example/river-clone/posts/1'), record(db, 'https://github.com/river/another-repo')]
     paths = R.identity_paths(R.get(db, ids).values(), IDENTITY)
-    assert paths == {'project_site': 'river.example', 'repo': 'github.com/river'}
-    assert len(set(paths.values())) == 2
+    assert paths == {'project_site': ('river.example', '/'), 'repo': ('github.com', '/river/repo')}
 
 
-def test_primary_only_for_host_confirmed_publishers(db):
-    page = record(db, 'https://docs.river.example/product', text='product text without a mint')
+def test_primary_only_for_host_confirmed_paths(db):
+    page = record(db, 'https://river.example/product', text='product text without a mint')
+    subdomain = record(db, 'https://docs.river.example/product', text='product text without a mint')
     impostor = record(db, 'https://mirror.example/copy')
-    faked = dict(IDENTITY, primary_publishers={'mirror.example'})
-    item = R.get(db, [page, impostor])
-    assert R.primary_publishers(db, faked) == set()
+    faked = dict(IDENTITY, verified_paths={('mirror.example', '/')})
+    item = R.get(db, [page, subdomain, impostor])
+    assert R.primary_paths(db, faked) == set()
     assert R.source_type(item[impostor], faked) == 'secondary'
     record(db, 'https://river.example/docs')
-    publishers = R.primary_publishers(db, IDENTITY)
-    assert publishers == {'river.example'}
-    assert R.source_type(item[page], IDENTITY, publishers=publishers) == 'primary'
-    assert R.source_type(item[impostor], IDENTITY, publishers=publishers) == 'secondary'
+    paths = R.primary_paths(db, IDENTITY)
+    assert paths == {('river.example', '/')}
+    assert R.source_type(item[page], IDENTITY, verified_paths=paths) == 'primary'
+    assert R.source_type(item[subdomain], IDENTITY, verified_paths=paths) == 'secondary'
+    assert R.source_type(item[impostor], IDENTITY, verified_paths=paths) == 'secondary'
+
+
+def test_another_repository_under_the_verified_owner_stays_secondary(db):
+    record(db, 'https://github.com/river/repo/blob/main/README.md', kind='repo')
+    official = record(db, 'https://github.com/river/repo/docs/page', kind='repo', text='Another official page.')
+    other = record(db, 'https://github.com/river/other-repo/blob/main/README.md', kind='repo',
+                   text='Unrelated repository.', requested_url='https://github.com/river/repo/old-path')
+    items = R.get(db, [official, other])
+    paths = R.primary_paths(db, IDENTITY)
+    assert paths == {('github.com', '/river/repo')}
+    assert R.source_type(items[official], IDENTITY, verified_paths=paths) == 'primary'
+    assert R.source_type(items[other], IDENTITY, verified_paths=paths) == 'secondary'
+
+
+def test_unreserved_path_encoding_keeps_the_exact_repository(db):
+    key = record(db, 'https://github.com/%52iver/%72epo/docs', kind='repo')
+    assert R.identity_paths(R.get(db, [key]).values(), IDENTITY) == {'repo': ('github.com', '/river/repo')}
+    assert R.primary_paths(db, IDENTITY) == {('github.com', '/river/repo')}
+
+
+def test_github_host_alone_cannot_be_an_official_site(db):
+    key = record(db, 'https://github.com/river/repo/docs', kind='repo')
+    broad_site = dict(IDENTITY, site='https://github.com', repo=None)
+    assert R.identity_paths(R.get(db, [key]).values(), broad_site) == {}
+
+
+@pytest.mark.parametrize('path', [
+    '/river/repo/../evil', '/river/repo/./note', '/river/repo/%2e%2E/evil',
+    '/river/repo/docs%2F..%2fevil', '/river/repo/docs%5c..%5Cevil', '/river/repo/docs\\..\\evil',
+])
+def test_ambiguous_repository_paths_never_verify(db, path):
+    record(db, 'https://github.com/river/repo/docs', kind='repo')
+    key = record(db, 'https://github.com' + path, kind='repo')
+    items = R.get(db, [key])
+    assert R.identity_paths(items.values(), IDENTITY) == {}
+    assert R.source_type(items[key], IDENTITY, verified_paths=R.primary_paths(db, IDENTITY)) == 'secondary'
 
 
 def test_dated_passage_parses_only_exact_substrings():

@@ -45,6 +45,8 @@ SCHEMA = ';\n'.join(_DDL) + ';'
 _JSON_COLUMNS = ('caller_subject', 'entities', 'query', 'structured', 'windows')
 _ADDRESS = re.compile(r'(?<!\w)(?:0x[0-9a-fA-F]{1,64}(?:::[A-Za-z_]\w{0,63}){2}|[a-zA-Z0-9]{20,70})(?!\w|::)')
 _WORD_CHAR = re.compile(r'\w')
+_PERCENT = re.compile(r'%([0-9a-fA-F]{2})')
+_UNRESERVED = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~')
 _CHAINS = {'bsc': ('bsc', 'bnb chain', 'bnb smart chain', 'binance smart chain'),
            'base': ('on base', 'base chain', 'base network', 'base mainnet')}
 _MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
@@ -80,6 +82,26 @@ def _publisher(url):
         return 'github.com/' + path.split('/')[1].lower()
     # ponytail: no public-suffix list; add one if a co.uk-style host matters.
     return '.'.join(host.split('.')[-2:])
+
+
+def _evidence_path(url):
+    if not url:
+        return None
+    _, host, path = url
+    if '\\' in path or re.search(r'%(?:2f|5c|25)', path, re.IGNORECASE) or re.search(r'%(?![0-9a-fA-F]{2})', path):
+        return None
+
+    def unreserved(match):
+        char = chr(int(match[1], 16))
+        return char if char in _UNRESERVED else match[0].upper()
+
+    segments = _PERCENT.sub(unreserved, path).split('/')
+    # Reject dot segments before a fetcher or an origin can resolve a different path.
+    if any(segment in ('.', '..') for segment in segments):
+        return None
+    if host == 'github.com':
+        segments[1:3] = [segment.lower() for segment in segments[1:3]]
+    return host, '/'.join(segments).rstrip('/') or '/'
 
 
 def _scope(row):
@@ -126,8 +148,11 @@ def record(conn, *, actor_id, kind, source_url, text, now, query, scope, structu
         raise ValueError('receipt_scope_invalid')
     network, mint = _scope(scope) or (None, None)
     source = _url(source_url)
+    normalized = _evidence_path(source)
     provider = structured.get('provider') if isinstance(structured, dict) else None
-    publisher = provider if kind in ('chain', 'market') and isinstance(provider, str) and provider else _publisher(source)
+    publisher = _publisher((source[0], *normalized) if normalized else source)
+    if kind in ('chain', 'market') and isinstance(provider, str) and provider:
+        publisher = provider
     packed = canonical_json(structured) if structured is not None else None
     text = text or ''
     digest = sha256(text.encode('utf-8')).hexdigest() if text else None
@@ -233,44 +258,49 @@ def _paths(identity):
     accounts = identity.get('accounts')
     if isinstance(accounts, (tuple, list)):
         sources.extend(('dev_account', _url(account)) for account in accounts)
-    return [(path, url) for path, url in sources if url and (path != 'repo' or url[1] == 'github.com')]
+    for kind, url in sources:
+        if path := _evidence_path(url):
+            host, prefix = path
+            if kind == 'repo' and host != 'github.com':
+                continue
+            if host == 'github.com' and kind in ('project_site', 'repo') and prefix.count('/') < 2:
+                continue
+            if kind == 'dev_account' and prefix == '/':
+                continue
+            yield kind, path
 
 
-def _matches_path(kind, official, url):
-    _, official_host, official_path = official
-    _, host, path = url
-    if kind == 'project_site':
-        return host == official_host or host.endswith('.' + official_host)
-    if kind == 'repo':
-        official_path, path = official_path.lower(), path.lower()
-    base = official_path.rstrip('/')
-    return bool(base and host == official_host and (path == base or path.startswith(base + '/')))
+def _matches_path(official, requested):
+    official_host, prefix = official
+    host, path = requested
+    return host == official_host and (prefix == '/' or path == prefix or path.startswith(prefix + '/'))
 
 
 def identity_paths(receipts, identity):
     """Find official paths with a passage tying the project name to its exact mint and chain."""
     found = {}
-    paths = _paths(identity)
+    paths = tuple(_paths(identity))
     for receipt in receipts:
-        url = _url(receipt.get('source_url'))
-        if not url or not receipt.get('independent') or receipt.get('kind') not in ('web', 'repo', 'product_test'):
+        final = _evidence_path(_url(receipt.get('source_url')))
+        if not final or not receipt.get('independent') or receipt.get('kind') not in ('web', 'repo', 'product_test'):
             continue
         if binding_of(receipt, identity) != 'associates' or about(receipt, identity) != 'coin':
             continue
         for path, official in paths:
-            if _matches_path(path, official, url):
-                found.setdefault(path, receipt['publisher'])
+            if _matches_path(official, final):
+                found.setdefault(path, official)
     return found
 
 
-def primary_publishers(conn, identity):
-    publishers = {_publisher(url) for _, url in _paths(identity)}
+def primary_paths(conn, identity):
+    """Read the exact host and path prefixes confirmed by stored association receipts."""
+    publishers = {_publisher((None, *path)) for _, path in _paths(identity)}
     receipts = _read(conn, 'publisher', sorted(publishers))
-    return set(identity_paths(receipts.values(), identity).values())
+    return {path for receipt in receipts.values() for path in identity_paths((receipt,), identity).values()}
 
 
-def source_type(receipt, identity, *, publishers=None):
-    """Classify against a host-derived publisher set, never fields within the requested identity."""
+def source_type(receipt, identity, *, verified_paths=None):
+    """Classify the receipt's final URL against verified host and path prefixes."""
     kind = receipt.get('kind')
     if kind == 'chain':
         return 'chain'
@@ -278,9 +308,13 @@ def source_type(receipt, identity, *, publishers=None):
         return 'trader'
     if kind in ('search', 'market'):
         return 'aggregator'
-    if publishers is None:
-        publishers = identity_paths((receipt,), identity).values()
-    return 'primary' if kind in ('web', 'repo', 'product_test') and receipt.get('publisher') in publishers else 'secondary'
+    if kind in ('web', 'repo', 'product_test'):
+        final = _evidence_path(_url(receipt.get('source_url')))
+        if verified_paths is None:
+            verified_paths = identity_paths((receipt,), identity).values()
+        if final and any(_matches_path(path, final) for path in verified_paths):
+            return 'primary'
+    return 'secondary'
 
 
 def dated_observed_at(text, passage):
