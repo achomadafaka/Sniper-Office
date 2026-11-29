@@ -59,7 +59,13 @@ def sample(cfg, now, *, psi=read_psi, mem=read_mem):
         out['telemetry_error'] = True
     if cfg.get('pids_cgroup'):
         try:
-            out['pids'] = read_pids(cfg['pids_cgroup'])
+            cgroup = Path(cfg['pids_cgroup'])
+            try:
+                cgroup.stat()
+            except FileNotFoundError:
+                out['pids'] = [0, None]  # systemd has not created the seat slice yet
+            else:
+                out['pids'] = read_pids(cgroup)
         except (OSError, ValueError):
             out['telemetry_error'] = True
     for name in cfg.get('heartbeat_files', []):

@@ -131,6 +131,26 @@ def test_watchdog_pauses_when_the_seat_user_nears_its_task_cap_and_unreadable_co
     assert tick(cfg, HW.Guard(cfg), NOW + 905)['reason'] == 'telemetry_unknown'
 
 
+def test_watchdog_is_ready_before_the_pids_cgroup_exists(tmp_path):
+    cg = tmp_path / 'user-995.slice'
+    guard_file = tmp_path / 'guard.json'
+    cfg = dict(guard_file=str(guard_file), pids_cgroup=str(cg))
+    assert tick(cfg, HW.Guard(cfg), NOW)['state'] == 'ready'
+    assert json.loads(guard_file.read_text())['sample']['pids'] == [0, None]
+
+
+def test_watchdog_latches_when_an_existing_cgroup_has_garbage_pids(tmp_path):
+    cg = tmp_path / 'user-995.slice'
+    cg.mkdir()
+    (cg / 'pids.current').write_text('garbage\n')
+    (cg / 'pids.max').write_text('max\n')
+    guard_file = tmp_path / 'guard.json'
+    cfg = dict(guard_file=str(guard_file), pids_cgroup=str(cg))
+    tick(cfg, HW.Guard(cfg), NOW)
+    doc = json.loads(guard_file.read_text())
+    assert (doc['state'], doc['reason'], doc['latched']) == ('paused', 'telemetry_unknown', True)
+
+
 def test_real_proc_sample_reads_this_host():
     s = HW.sample({}, NOW)
     assert not s['telemetry_error'] and 0 <= s['cpu'] <= 1 and s['mem'] > 0
