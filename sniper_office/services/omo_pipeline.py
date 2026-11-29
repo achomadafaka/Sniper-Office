@@ -19,7 +19,7 @@ from ..desk import chains as CH, fomo_reader as FR
 from .omo_prompt import CLOSE_REVIEWS, DECISION_SHADOW, HELD_REVIEWS, SYSTEM
 from . import (
     omo_chart, omo_close_reviews, omo_dossiers, omo_events, omo_hold_reviews, omo_misses,
-    omo_pool_trades, omo_stalks, omo_summary, omo_theses,
+    omo_lessons, omo_pool_trades, omo_stalks, omo_summary, omo_theses,
 )
 
 BOOK = 'omo-1'
@@ -330,6 +330,24 @@ def _save(conn, doc):
         conn.execute('UPDATE cycles SET payload=? WHERE id=?', (_json(doc), doc['id']))
 
 
+def _lesson_call(doc, stage, call, *args, **kwargs):
+    receipt = doc['lessons']
+    started = time.monotonic()
+    try:
+        return call(*args, **kwargs)
+    except (sqlite3.Error, ValueError, KeyError, TypeError, OverflowError) as exc:
+        LOG.warning('omo_lessons_failed stage=%s %s', stage, type(exc).__name__)
+        receipt.update(state='failed', stage=stage)
+        return None
+    finally:
+        receipt['ms'] = round(receipt.get('ms', 0.) + (time.monotonic() - started) * 1000, 3)
+
+
+def _lesson_setup(conn):
+    conn.executescript(omo_lessons.SCHEMA)
+    return omo_lessons.backfill(conn)
+
+
 def _parse_failure(raw, exc):
     # Capture the raw boundary shape only. Text, addresses, numeric values and
     # token characters are masked before either the journal or logs see them.
@@ -527,7 +545,7 @@ def evidence_receipts(candidates, dossiers, now=None, flow=None, charts=None):
 
 def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=SYSTEM, stalk=False, charts=True, j7_db=None,
           ledger_db=None, shadow_check=None, close_review_seat=None, hold_review_seat=None, held_context=None,
-          pool_trade_get=None):
+          pool_trade_get=None, lessons_mode='off'):
     now = clock()
     conn.executescript(SCHEMA + omo_misses.SCHEMA + omo_dossiers.SCHEMA)
     triggers, expired = omo_events.reviewable(conn, triggers, now)
@@ -548,6 +566,10 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         conn.execute('UPDATE cycles SET payload=? WHERE id=?', (_json(doc), doc['id']))
         if triggers and not stalk:
             omo_events.consume(conn, triggers, now)
+    lessons_ready = False
+    if lessons_mode in ('shadow', 'live') and not stalk:
+        doc['lessons'] = dict(mode=lessons_mode, state='known')
+        lessons_ready = _lesson_call(doc, 'setup', _lesson_setup, conn) is not None
     review_facts = []
     held_facts = []
     try:
@@ -690,6 +712,10 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         doc['state'] = 'completed'
     _pair_shadow(doc)
     doc['completed_at'] = clock()
+    if lessons_ready and doc['state'] == 'completed':
+        recorded = _lesson_call(doc, 'record', omo_lessons.record, conn, doc, doc['completed_at'])
+        if recorded is not None:
+            doc['lessons']['recorded'] = len(recorded)
     _save(conn, doc)
     return doc
 
