@@ -153,6 +153,56 @@ def test_perp_and_stock_tools(dbs):
     assert call('perp_strategies', t)[0]['strategies'] and call('stock_strategy_register', t, hypothesis='a', entry_rule='b', exit_rule='c', kill_criterion='d')[0]['state'] == 'registered'
 
 
+@pytest.mark.parametrize(('tool', 'field'), [('perp_market', 'candles_1h'), ('perp_candles', 'candles')])
+def test_perp_hourly_reads_use_exact_completed_archive_rows_when_the_recorder_is_empty(dbs, tool, field):
+    from sniper_office.services.replay_history import writer
+
+    feed, _, tmp = dbs
+    put_perp(feed, coin='WLFI', mid=.016)
+    cut = int(NOW) // 3600 * 3600
+    archive = writer(tmp / 'history.db')
+    try:
+        archive.executemany('INSERT INTO bars VALUES (?,?,?,?,?,?,?,?,?,?,?)', [
+            (venue, coin, interval, start, end, .015, .019, .014, .017, 10, source)
+            for venue, coin, interval, start, end, source in [
+                ('hyperliquid', 'WLFI', '1h', cut - 8 * 3600, cut - 7 * 3600, 'hyperliquid:candleSnapshot'),
+                ('hyperliquid', 'WLFI', '1h', cut - 6 * 3600, cut - 5 * 3600, 'hyperliquid:candleSnapshot'),
+                ('hyperliquid', 'WLFI', '1h', cut, cut + 3600, 'hyperliquid:candleSnapshot'),
+                ('hyperliquid', 'WLFI', '1h', cut - 3600, cut - 60, 'hyperliquid:candleSnapshot'),
+                ('hyperliquid', 'WLFI', '1h', cut - 2 * 3600, cut - 3600, 'office:assembled'),
+                ('hyperliquid', 'WLFI', '5m', cut - 300, cut, 'hyperliquid:candleSnapshot'),
+                ('hyperliquid', 'BTC', '1h', cut - 3600, cut, 'hyperliquid:candleSnapshot'),
+                ('bybit', 'WLFI', '1h', cut - 3600, cut, 'hyperliquid:candleSnapshot'),
+            ]
+        ])
+    finally:
+        archive.close()
+
+    data, error = call(tool, FakeTools(tmp, role='perps_trader'), coin='WLFI')
+    assert not error
+    assert [row['start_ts'] for row in data[field]] == [cut - 8 * 3600, cut - 6 * 3600]
+    assert [row['age_s'] for row in data[field]] == [NOW - cut + 7 * 3600, NOW - cut + 5 * 3600]
+    assert data['candle_coverage'] == {
+        'source': 'native_archive', 'latest_close': cut - 5 * 3600, 'latest_age_s': NOW - cut + 5 * 3600,
+        'stale': True, 'missing_hours': 1,
+    }
+    assert 'perp_bars' in data['candle_note']
+
+
+def test_perp_hourly_reads_keep_the_recorder_and_leave_an_open_bar_out(dbs):
+    feed, _, tmp = dbs
+    put_perp(feed, coin='WLFI', mid=.016)
+    cut = int(NOW) // 3600 * 3600
+    feed.executemany("INSERT INTO mk_perp_candles VALUES('WLFI','1h',?,'ok',.015,.019,.014,.017,10,?,'hl',?)",
+                     [(t, NOW, NOW) for t in (cut - 3600, cut)])
+    data, error = call('perp_market', FakeTools(tmp, role='perps_trader'), coin='WLFI')
+    assert not error
+    assert [row['start_ts'] for row in data['candles_1h']] == [cut - 3600]
+    assert data['candle_coverage']['source'] == 'forward_recorder'
+    assert data['candle_coverage']['stale'] is False
+    assert not (tmp / 'history.db').exists()
+
+
 def seed_stories(feed):
     for i, (title, room, score) in enumerate([('Nvidia earnings beat', 'stocks', 80.), ('Fed cuts rates', 'perps', 70.), ('Hippo escapes', 'memes', 60.), ('Minor stock note', 'stocks', 40.)]):
         feed.execute('INSERT INTO mk_news VALUES(?,?,?,?,?,?,?,?,?)', ('n%d' % i, 'cnbc_top', 'https://ex.example/%d' % i, title, '', None, NOW - 60 * i, title.lower(), None))

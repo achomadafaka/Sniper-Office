@@ -2,6 +2,7 @@
 Paper only. An order is checked (role, plan, rails, halt, depth, fresh quote) and filled at once from the newest fetched tick, or refused with a reason; there is no queue. Unknown or stale is state 'unknown', never a default."""
 import contextlib
 import json
+from pathlib import Path
 import sqlite3
 import time
 import uuid
@@ -177,6 +178,46 @@ def pm_market(tools, feed, led, pol, role, now, condition_id):
 
 # ---- perps ----------------------------------------------------------------------------------------------------------------
 
+PERP_HOUR = 3600
+PERP_CANDLE_NOTE = (
+    "Hourly bars are from the forward recorder or native Hyperliquid archive. "
+    "The age is measured from each close. If stale or missing, call perp_bars with interval='1h' for recent venue candles. "
+    "Old bars cannot validate a current target."
+)
+
+
+def _hourly_perp_candles(tools, feed, coin, venue, now, limit):
+    latest_start = int(now) // PERP_HOUR * PERP_HOUR - PERP_HOUR
+    rows = []
+    source = None
+    if venue == 'hyperliquid':
+        rows = feed.execute("""SELECT * FROM mk_perp_candles WHERE coin=? AND interval='1h' AND start_ts<=?
+                               ORDER BY start_ts DESC LIMIT ?""", (coin, latest_start, limit)).fetchall()
+        source = 'forward_recorder' if rows else None
+        if not any(row['status'] == 'ok' for row in rows):
+            path = tools.cfg.get('history_db') or Path(tools.cfg['markets_db']).with_name('history.db')
+            try:
+                with contextlib.closing(C.ro(path)) as history:
+                    archived = history.execute("""SELECT symbol AS coin, timeframe AS interval, start AS start_ts,
+                                'ok' AS status, open, high, low, close, volume,
+                                NULL AS requested_at, source, NULL AS fetched_at
+                                FROM bars WHERE venue='hyperliquid' AND symbol=? AND timeframe='1h'
+                                  AND start<=? AND start % 3600=0 AND end=start+3600
+                                  AND source='hyperliquid:candleSnapshot'
+                                ORDER BY start DESC LIMIT ?""", (coin, latest_start, limit)).fetchall()
+            except (OSError, sqlite3.Error):
+                archived = []
+            if archived:
+                rows, source = archived, 'native_archive'
+    candles = [dict(row, age_s=age(now, row['start_ts'] + PERP_HOUR)) for row in reversed(rows)]
+    known = [row['start_ts'] for row in candles if row['status'] == 'ok']
+    latest = known[-1] + PERP_HOUR if known else None
+    gaps = (known[-1] - known[0]) // PERP_HOUR + 1 - len(known) if known else None
+    coverage = dict(source=source, latest_close=latest, latest_age_s=age(now, latest),
+                    stale=latest is None or now - latest > 2 * PERP_HOUR, missing_hours=gaps)
+    return candles, coverage
+
+
 @guarded
 def perp_markets(tools, feed, led, pol, role, now, venue='hyperliquid', min_day_volume=0, limit=25):
     rows = feed.execute('SELECT t.* FROM mk_perp_ticks t JOIN (SELECT coin,MAX(fetched_at) m FROM mk_perp_ticks WHERE venue=? GROUP BY coin) l ON t.coin=l.coin AND t.fetched_at=l.m WHERE t.venue=? AND IFNULL(t.day_vol,0)>=? ORDER BY t.day_vol DESC LIMIT ?',
@@ -191,11 +232,11 @@ def perp_market(tools, feed, led, pol, role, now, coin, venue='hyperliquid'):
     rows = feed.execute('SELECT * FROM mk_perp_ticks WHERE venue=? AND coin=? ORDER BY fetched_at DESC LIMIT 48', (venue, coin)).fetchall()
     if not rows:
         return unknown('coin_unknown_or_not_tracked', coin=coin)
-    candles = feed.execute("SELECT start_ts,status,open,high,low,close,volume FROM mk_perp_candles WHERE coin=? AND interval='1h' ORDER BY start_ts DESC LIMIT 24", (coin,)).fetchall()
+    candles, coverage = _hourly_perp_candles(tools, feed, coin, venue, now, 24)
     r = rows[0]
     return out(dict(state='known', coin=coin, venue=venue, latest=dict(r), age_s=age(now, r['fetched_at']), funding_history=[dict(at=x['fetched_at'], funding=x['funding'], oi=x['oi'], mid=x['mid']) for x in reversed(rows)][::4],
-                    candles_1h=[dict(c) for c in reversed(candles)], liquidation_note='liq price shown on a position is the venue maintenance rule at entry, moved by funding paid',
-                    candle_note='hourly candles exist only from when the recorder started; none is backfilled'))
+                    candles_1h=candles, candle_coverage=coverage, liquidation_note='liq price shown on a position is the venue maintenance rule at entry, moved by funding paid',
+                    candle_note=PERP_CANDLE_NOTE))
 
 
 PERP_SPAN = {'5m': 300, '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400}
@@ -333,8 +374,9 @@ def video_transcript(tools, video_id, offset=0):
 
 @guarded
 def perp_candles(tools, feed, led, pol, role, now, coin='BTC', limit=48):
-    rows = feed.execute("SELECT * FROM mk_perp_candles WHERE coin=? AND interval='1h' ORDER BY start_ts DESC LIMIT ?", (coin, min(int(limit or 48), 500))).fetchall()
-    return out(dict(state='known' if rows else 'unknown', coin=coin, recorder=health(feed, 'intel_hl', now), candles=[dict(c) for c in reversed(rows)]))
+    candles, coverage = _hourly_perp_candles(tools, feed, coin, 'hyperliquid', now, max(1, min(int(limit or 48), 500)))
+    return out(dict(state='known' if candles else 'unknown', coin=coin, recorder=health(feed, 'intel_hl', now),
+                    candles=candles, candle_coverage=coverage, candle_note=PERP_CANDLE_NOTE))
 
 
 # ---- stocks ---------------------------------------------------------------------------------------------------------------
@@ -786,7 +828,7 @@ TOOLS = (
                 'Paper entry on a perpetual at the newest fetched mid plus slippage, taker fee on notional. Leverage is capped (config, the coin\'s max, and a stop may cost at most half the margin: leverage is cut to fit and the applied value is returned). Needs thesis, disproof, exit_plan, tp_pct, sl_pct (percent of price). Funding accrues, liquidation price is returned; max hold applies.',
                 [('perps', 'perp_markets', 'Tracked perpetuals by day volume: mid, mark, funding (and its annualised pct), open interest, 24h change, max leverage, age.', dict(venue=S, min_day_volume=N, limit=N), [], perp_markets),
                  ('perps', 'perp_market', 'One coin: latest tick, funding and open-interest history, the last 24 hourly candles.', dict(coin=S, venue=S), ['coin'], perp_market),
-                 ('perps', 'perp_candles', 'Hourly candles from the venue recorder (forward only, a missed hour is a recorded gap).', dict(coin=S, limit=N), [], perp_candles),
+                 ('perps', 'perp_candles', 'Completed native Hyperliquid hourly candles from the recorder or local archive, with ages and gaps. For current candles when stored data is stale, use perp_bars.', dict(coin=S, limit=N), [], perp_candles),
                  ('perps', 'perp_bars', 'Completed Hyperliquid perp bars fetched live, up to 300, oldest first, UTC: interval 5m, 15m, 1h, 4h or 1d. Gaps reported, never filled; includes paper fee, slippage and leverage policy.', dict(coin=S, interval=S, n=N), [], perp_bars)]) +
     _lane_tools('stocks', 'stock', dict(symbol=S, side=dict(S, enum=['long', 'short']), margin_usd=N, leverage=N, tp_pct=N, sl_pct=N, **PLAN),
                 'Paper entry on a US stock or ETF at the newest fetched last price plus 2 bps per side. Regular session only, nothing in the last 30 minutes, flat 5 minutes before the close; leverage at most 5 and a stop may cost at most half the margin. Needs thesis, disproof, exit_plan, tp_pct, sl_pct. No borrow cost or halts are modelled.',
