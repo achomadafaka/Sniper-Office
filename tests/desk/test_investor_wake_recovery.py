@@ -3,6 +3,7 @@
 from contextlib import closing, nullcontext
 import json
 import sqlite3
+import threading
 import time
 from types import SimpleNamespace
 
@@ -111,6 +112,39 @@ def test_usage_limit_ends_wake_and_parks_investor_and_eval_until_one_hour(invest
             admission(at=now[0])
             assert s.gate() == ('provider_usage_limit' if offset < 3600 else None)
     assert len(launches) == 1
+
+
+def test_terminal_revision_reply_stops_the_running_unit_without_parking_next_wake(invest_admission_seat, monkeypatch):
+    s, _, launches = invest_admission_seat
+    launch = H.run_child
+    build = H.T.SeatTools
+    created, events = [], []
+    stopped = threading.Event()
+    s._event = lambda kind, name, **data: events.append((kind, name, data))
+
+    def create(**kwargs):
+        tools = build(**kwargs)
+        created.append(tools)
+        return tools
+
+    def stop_unit(argv, **_kwargs):
+        assert argv[-2] == 'stop'
+        stopped.set()
+
+    def child(*args, **kwargs):
+        created[-1].wake_end_reason = 'revision_attempts_exhausted'
+        created[-1].on_wake_end()
+        assert stopped.wait(1), 'host did not stop the current unit'
+        return launch(*args, **kwargs)
+
+    monkeypatch.setattr(H.T, 'SeatTools', create)
+    monkeypatch.setattr(H.subprocess, 'run', stop_unit)
+    monkeypatch.setattr(H, 'run_child', child)
+    assert s.wake('standup')['outcome'] == 'failed'
+    assert len(launches) == 1
+    assert s.parked is None
+    end = next(data for kind, name, data in events if kind == 'lifecycle' and name == 'wake_end')
+    assert end['refs']['reason'] == 'revision_attempts_exhausted'
 
 
 def test_live_seat_main_parks_next_launch_on_memory_only_proxy_stop(tmp_path, monkeypatch, caplog):

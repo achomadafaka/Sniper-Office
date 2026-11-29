@@ -49,6 +49,9 @@ _CLAIM_FIELDS = ('id', 'text', 'label', 'topic', 'importance', 'scope', 'compare
 _MATERIAL = ('material', 'critical')
 _VALUE_DRIVERS = ('utility', 'revenue')
 _READY_TEXT = ('edge', 'why_buy_anyway', 'why_now', 'alternative', 'risk_acceptance')
+_CAPTURE_STATES = ('proven', 'none', 'unknown')
+_VALUATION_FIELDS = ('mcap_usd', 'fdv_usd', 'circulating_supply', 'price_usd')
+_CASES = ('bear', 'base', 'bull')
 _DDL = (
     '''CREATE TABLE IF NOT EXISTS invest_theses(
         network TEXT NOT NULL, mint TEXT NOT NULL, seq INTEGER NOT NULL, at REAL NOT NULL,
@@ -409,12 +412,15 @@ def _receipt_ids(row, reason):
     return list(dict.fromkeys(references))
 
 
-def _assessment(revision):
-    entries = revision.get('assessment')
-    _require(isinstance(entries, dict) and set(entries) == set(DIMENSIONS), 'assessment_incomplete')
+def _assessment(revision, *, full):
+    entries = revision.get('assessment', None if full else {})
+    _require(isinstance(entries, dict) and entries.keys() <= set(DIMENSIONS)
+             and (not full or len(entries) == len(DIMENSIONS)), 'assessment_incomplete')
     result = {}
     for dim in DIMENSIONS:
-        item = entries[dim]
+        item = entries.get(dim, 'unknown')
+        if not full and item == 'unknown':
+            item = dict(score='unknown', state='unknown')
         reason = 'revision_invalid:assessment.' + dim
         _require(isinstance(item, dict), reason)
         score = item.get('score')
@@ -422,18 +428,22 @@ def _assessment(revision):
         refs = _receipt_ids(item, reason)
         _require(score == 'unknown' or refs, 'dimension_unsupported:' + dim)
         result[dim] = dict(score=score, receipts=refs)
-    capture = entries['token_value_capture'].get('state')
-    _require(capture in ('proven', 'none', 'unknown'), 'revision_invalid:assessment.token_value_capture')
-    result['token_value_capture']['state'] = capture
+        if dim == 'token_value_capture':
+            capture = item.get('state', 'unknown' if not full and score == 'unknown' else None)
+            _require(capture in _CAPTURE_STATES, reason)
+            result[dim]['state'] = capture
     return result
 
 
-def _modules(revision, evidence, *, require_search, previous_at):
-    entries = revision.get('modules')
-    _require(isinstance(entries, dict) and set(entries) == set(MODULES), 'modules_incomplete')
+def _modules(revision, evidence, *, full, require_search, previous_at):
+    entries = revision.get('modules', None if full else {})
+    _require(isinstance(entries, dict) and entries.keys() <= set(MODULES)
+             and (not full or len(entries) == len(MODULES)), 'modules_incomplete')
     result = {}
     for name in MODULES:
-        item = entries[name]
+        item = entries.get(name, 'unknown')
+        if not full and item == 'unknown':
+            item = dict(status='unavailable', reason='Not assessed in this revision.')
         reason = 'module_invalid:' + name
         _require(isinstance(item, dict) and item.get('status') in MODULE_STATES, reason)
         status, note = item['status'], item.get('reason')
@@ -482,8 +492,7 @@ def _scenario(value, previous_price, name):
 def _valuation(revision, prior, *, evidence, identity, now):
     value = revision.get('valuation')
     _require(isinstance(value, dict), 'revision_invalid:valuation')
-    fields = ('mcap_usd', 'fdv_usd', 'circulating_supply', 'price_usd')
-    numbers = {field: value.get(field, 'unknown') for field in fields}
+    numbers = {field: value.get(field, 'unknown') for field in _VALUATION_FIELDS}
     _require(all(item == 'unknown' or _positive(item) for item in numbers.values()), 'revision_invalid:valuation')
     refs = _receipt_ids(value, 'revision_invalid:valuation')
     if any(_positive(item) for item in numbers.values()):
@@ -493,8 +502,8 @@ def _valuation(revision, prior, *, evidence, identity, now):
     if price == 'unknown' and _positive(numbers['mcap_usd']) and _positive(numbers['circulating_supply']):
         price = numbers['mcap_usd'] / numbers['circulating_supply']
     scenarios = value.get('cases')
-    _require(isinstance(scenarios, dict) and set(scenarios) == {'bear', 'base', 'bull'}, 'revision_invalid:valuation.cases')
-    cases = {name: _scenario(scenarios[name], price, name) for name in ('bear', 'base', 'bull')}
+    _require(isinstance(scenarios, dict) and set(scenarios) == set(_CASES), 'revision_invalid:valuation.cases')
+    cases = {name: _scenario(scenarios[name], price, name) for name in _CASES}
     old_bull = prior.get('cases', {}).get('bull')
     prior_history = prior.get('bull_history', [])
     trail = _list(value, 'bull_history')
@@ -602,13 +611,34 @@ def _exit(revision, doc, prior, *, positions, previous_at, evidence, now):
                 impact_on_expected_outcome=proposed['impact_on_expected_outcome'])
 
 
+def _converts_strategy(revision, positions):
+    strategy = revision.get('strategy')
+    return revision.get('action') != 'exit' and any(
+        (row.get('basis') or {}).get('strategy') not in (None, strategy) for row in positions)
+
+
+def _full_assessment(revision, positions):
+    return (revision.get('action') == 'buy' or _converts_strategy(revision, positions)
+            or revision.get('strategy') == 'investment' and revision.get('action') in ('hold', 'exit'))
+
+
+def _demand_options(revision):
+    if revision.get('strategy') == 'investment':
+        return _VALUE_DRIVERS
+    return DEMAND if revision.get('action') == 'buy' else (*DEMAND, 'unknown')
+
+
 def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
     tier, demand = revision.get('review_tier'), revision.get('demand_driver')
     _require(tier in TIERS, 'revision_invalid:review_tier')
-    _require(demand in DEMAND, 'revision_invalid:demand_driver')
     strategy, action = doc['strategy'], doc['action']
+    full = _full_assessment(revision, positions)
+    if 'demand_driver' not in revision and not full and strategy == 'trade':
+        demand = 'unknown'
+    _require(demand in _demand_options(revision) or strategy == 'investment' and demand in DEMAND,
+             'revision_invalid:demand_driver')
     _require(strategy != 'investment' or demand in _VALUE_DRIVERS, 'investment_needs_value_driver')
-    doc['assessment'] = _assessment(revision)
+    doc['assessment'] = _assessment(revision, full=full)
     capture = doc['assessment']['token_value_capture']['state']
     _require(capture != 'proven' or demand in _VALUE_DRIVERS, 'value_capture_needs_value_driver')
     score = doc['conviction']
@@ -621,13 +651,20 @@ def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
         drivers, deductions = _list(explain, 'drivers'), _list(explain, 'deductions')
         _require(drivers and all(map(_text, drivers + deductions)), 'conviction_explain_required')
         doc.update(conflicts=revision['conflicts'], conviction_explain=dict(drivers=drivers, deductions=deductions, cause=explain['cause']))
-    nudge = revision.get('chart_nudge')
+    nudge = revision.get('chart_nudge', None if full else 0)
     _require(type(nudge) is int and -CHART_NUDGE_MAX <= nudge <= CHART_NUDGE_MAX, 'chart_nudge_invalid')
     proven = any(row['label'] in ('verified_fact', 'directly_tested') for row in doc['claims'])
     _require((score != 'unknown' and proven) or doc['open_questions'], 'open_questions_required')
     doc.update(chart_nudge=nudge, demand_driver=demand, review_tier=tier)
-    doc['modules'] = _modules(revision, evidence, require_search=tier == 'full_reassessment' or action == 'buy', previous_at=previous_at)
-    doc['valuation'] = _valuation(revision, prior.get('valuation', {}), evidence=evidence, identity=doc['identity'], now=now)
+    doc['modules'] = _modules(revision, evidence, full=full, require_search=tier == 'full_reassessment' or action == 'buy',
+                              previous_at=previous_at)
+    prior_valuation = prior.get('valuation', {})
+    if full or 'valuation' in revision:
+        doc['valuation'] = _valuation(revision, prior_valuation, evidence=evidence, identity=doc['identity'], now=now)
+    else:
+        doc['valuation'] = dict.fromkeys(_VALUATION_FIELDS, 'unknown')
+        doc['valuation'].update(receipts=[], cases=prior_valuation.get('cases', {}),
+                                bull_history=prior_valuation.get('bull_history', []))
     if 'price_note' in revision:
         _require(_text(revision['price_note']), 'revision_invalid:price_note')
         doc['price_note'] = revision['price_note']
@@ -637,8 +674,7 @@ def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
     if action == 'exit':
         doc['exit'] = _exit(revision, doc, prior, positions=positions, previous_at=previous_at, evidence=evidence, now=now)
         return
-    held_strategies = {(row.get('basis') or {}).get('strategy') for row in positions}
-    if held_strategies - {None, strategy}:
+    if _converts_strategy(revision, positions):
         _require(_text(doc.get('strategy_reason')), 'strategy_change_needs_reason')
         if strategy == 'investment':
             _require(doc['readiness']['state'] == 'ready_invest', 'strategy_change_needs_readiness')
@@ -719,6 +755,210 @@ def validate(revision, *, identity, previous, receipts, now, positions=(), defau
         return None, str(err)
 
 
+def watch_example():
+    return dict(identity={'name': 'Example project'}, action='watch', strategy='trade', **{'class': 'unknown'},
+                conviction='unknown', demand_driver='unknown', review_tier='health_check', readiness={'state': 'watch'},
+                reason='The publisher has not confirmed this contract.',
+                open_questions=['Which official source lists this contract?'],
+                invalidators=['The publisher disclaims this contract.'])
+
+
+def _enum(values):
+    return {'type': 'string', 'enum': list(values)}
+
+
+def _object(properties, required=()):
+    return {'type': 'object', 'properties': properties, 'required': list(required)}
+
+
+def revision_schema():
+    text = {'type': 'string', 'minLength': 1, 'maxLength': TEXT_MAX}
+    strings = {'type': 'array', 'items': text, 'maxItems': LIST_MAX}
+    score = {'anyOf': [_enum(('unknown',)), {'type': 'integer', 'minimum': 0, 'maximum': 100}]}
+    dimension = _object(dict(score=score, receipts=strings), ('score',))
+    capture = _object(dict(dimension['properties'], state=_enum(_CAPTURE_STATES)), ('score',))
+    module = _object(dict(status=_enum(MODULE_STATES), reason=text, receipts=strings), ('status',))
+    properties = dict(action=_enum(ACTIONS), strategy=_enum(STRATEGIES), **{'class': _enum(CLASSES)},
+                      review_tier=_enum(TIERS), demand_driver=_enum((*DEMAND, 'unknown')), conviction=score,
+                      identity=_object(dict(name=text, ticker=text, site=text, repo=text, accounts=strings, receipts=strings)),
+                      reason=text, open_questions=strings, invalidators=strings, strengtheners=strings,
+                      readiness=_object(dict.fromkeys(_READY_TEXT, text) | dict(
+                          state=_enum(READINESS), material_supporting_claims=strings, critical_uncertainties=strings,
+                          horizon_days={'type': 'integer', 'minimum': 1}), ('state',)),
+                      assessment=dict(_object({name: {'anyOf': [
+                          capture if name == 'token_value_capture' else dimension, _enum(('unknown',))]}
+                          for name in DIMENSIONS}), additionalProperties=False),
+                      modules=dict(_object({name: {'anyOf': [module, _enum(('unknown',))]} for name in MODULES}),
+                                   additionalProperties=False),
+                      valuation=_object(dict(cases=_object(dict.fromkeys(_CASES, {'type': 'object'})), receipts=strings)),
+                      claims={'type': 'array', 'items': _object(dict(id=text, text=text, label=_enum(LABELS),
+                          topic=_enum(LIFETIME_S), importance=_enum(IMPORTANCE), status=_enum(STATUSES),
+                          scope=_enum(('subject', 'comparative'))))})
+    properties['demand_driver']['description'] = (
+        'Investment requires utility or revenue. Unknown is only valid for trade without a buy.')
+    properties['assessment']['description'] = 'Buys, conversions and investment holds/exits require every dimension.'
+    properties['modules']['description'] = 'Use a fresh contradicting_search receipt for a buy or full_reassessment.'
+    properties['valuation']['description'] = 'May be omitted on a watch. Full assessments require bear, base and bull.'
+    return dict(_object(properties, ('identity', 'action', 'strategy', 'class', 'review_tier', 'conviction',
+                                    'readiness', 'reason', 'invalidators')), examples=[watch_example()])
+
+
+def _repair(field, expected, allowed=()):
+    item = dict(field=field, expected=expected)
+    if allowed:
+        item['allowed'] = list(allowed)
+    return item
+
+
+_REPAIRS = {
+    'stale_seq': ('expected_seq', 'Read the latest sequence for this exact coin, or use 0 for its first revision.'),
+    'clock_unavailable': ('host_clock', 'Retry on a later wake after the host clock becomes available.'),
+    'clock_regressed': ('host_clock', 'Wait until the host clock reaches the last saved revision.'),
+    'invalidators_required': ('invalidators', 'Supply a non-empty list of conditions that invalidate the thesis.'),
+    'open_questions_required': ('open_questions', 'List what you still need to verify when conviction is unknown or unproven.'),
+    'class_needs_evidence': ('class_claims', 'List saved or supplied claim IDs supporting the class, or use class unknown.'),
+    'conflicts_required': ('conflicts', 'Describe conflicting evidence when conviction is numeric.'),
+    'conviction_explain_required': ('conviction_explain', 'Supply cause text, a non-empty drivers list, and a deductions list.'),
+    'conviction_exceeds_value_capture': ('conviction', 'Use unknown or an integer from 0 to 30 when token value capture is none.'),
+    'chart_nudge_invalid': ('chart_nudge', 'Use an integer from -5 to 5.'),
+    'contradicting_search_required': ('modules.contradicting_search.receipts',
+        'Use a search receipt obtained after the previous revision, with module status completed or partial.'),
+    'readiness_needs_numeric_conviction': ('conviction', 'Supply an evidence-backed integer from 0 to 100.'),
+    'readiness_claims_invalid': ('readiness.material_supporting_claims', 'Supply unique material claim IDs with fresh exact-coin support.'),
+    'strategy_change_needs_readiness': ('readiness.state', 'Use ready_invest and supply investment readiness evidence.'),
+    'strategy_change_needs_reason': ('strategy_reason', 'Explain the change to the strategy governing the open position.'),
+    'valuation_needs_exact_coin': ('valuation.receipts', 'Cite dated market, source, product, or chain evidence bound to this exact coin.'),
+    'valuation_implied_price_mismatch': ('valuation.cases', 'Set implied_token_price to mcap_usd divided by future_supply.'),
+    'valuation_multiple_mismatch': ('valuation.cases', 'Set dilution_adjusted_multiple to implied_token_price divided by price_usd, or unknown.'),
+    'bull_change_unexplained': ('valuation.bull_history', 'Keep the saved history and append a dated reason when the bull case changes.'),
+    'exit_position_unknown': ('exit.order_id', 'Use the exact open order ID from invest_portfolio.'),
+    'exit_needs_deteriorated_claims': ('exit.claims', 'List distinct deteriorated claim IDs, at least two for cumulative deterioration.'),
+    'exit_missing_expected_impact': ('exit.impact_on_expected_outcome', 'Explain how the deterioration changes the expected outcome.'),
+    'exit_claim_not_material': ('exit.claims', 'Use material or critical subject claims from the frozen basis, or explain new material claims.'),
+    'exit_claim_promoted': ('claims.importance', 'Keep the prior importance when using this claim to support an exit.'),
+    'exit_needs_new_observation': ('claims.citations', 'Cite a fresh exact-coin observation showing deterioration after the previous revision.'),
+    'exit_valuation_below_frozen_bull': ('valuation.price_usd', 'Supply evidenced price above the frozen bull value.'),
+    'exit_milestone_missing': ('milestones', 'Record a missed material or critical milestone and its dated evidence.'),
+    'catalyst_exit_needs_trade_strategy': ('exit.kind', 'Use catalyst_gone only for a trade position with a material catalyst claim.'),
+    'trader_exit_needs_thesis_evidence': ('claims.citations', 'Include fresh exact-coin evidence independent of the trader signal.'),
+}
+
+
+def _field_repair(field, revision):
+    enums = {'strategy': STRATEGIES, 'action': ACTIONS, 'class': CLASSES, 'review_tier': TIERS,
+             'readiness': READINESS, 'demand_driver': _demand_options(revision), 'exit.kind': CONVICTION_LOSS,
+             'claims.label': LABELS, 'claims.topic': LIFETIME_S, 'claims.status': STATUSES,
+             'claims.scope': ('subject', 'comparative'), 'claims.importance': IMPORTANCE,
+             'claims.detail': _DURABLE_DETAILS}
+    if field == 'readiness':
+        return _repair('readiness.state', 'Pass readiness as an object, for example {"state":"watch"}.', READINESS)
+    if field in enums:
+        detail = 'Use one of the allowed values.'
+        if field == 'demand_driver':
+            detail = ('Use utility or revenue for investment.' if revision.get('strategy') == 'investment'
+                      else 'Use a demand driver from the trade enum. Unknown is allowed on a watch.')
+        return _repair(field, detail, enums[field])
+    expected = {
+        'identity': 'Pass network and contract as the top-level subject and pass identity as an object for that coin.',
+        'arguments': 'Pass exactly network, mint, expected_seq and revision as the tool arguments.',
+        'doc': f'Pass revision as a JSON object no larger than {DOC_MAX_BYTES} bytes.',
+        'conviction': 'Use unknown or an integer from 0 to 100.',
+        'claims': 'Pass an array of claims with unique IDs such as C1.',
+        'milestones': 'Pass milestone objects with M1-style IDs, deadlines, status, importance and verification.',
+        'changes': 'Pass objects with claim and why fields for the changed claims.',
+        'class_claims': 'Pass an array of valid claim IDs.',
+        'citations': 'Pass citations as objects with a host receipt ID in receipt.',
+        'valuation': 'Pass an object with positive numbers or unknown, receipts, and bear, base and bull cases.',
+        'valuation.cases': 'Provide all three cases as objects.',
+        'valuation.cases.bear': 'Supply positive values or unknown, horizon_days, what_must_happen and uncertainty.',
+        'valuation.cases.base': 'Supply positive values or unknown, horizon_days, what_must_happen and uncertainty.',
+        'valuation.cases.bull': 'Supply positive values or unknown, horizon_days, what_must_happen and uncertainty.',
+        'exit.new_material': 'Pass objects with claim and why_material for new exit claims.',
+        'claims.compared_to': 'Provide a different exact coin identity for a comparative claim only.',
+        'milestones.history': 'Pass ordered events with timestamp, deadline and reason.',
+        'traders': 'Pass a list of tool-backed trader observations.',
+    }
+    if field.startswith('assessment.'):
+        if field.endswith('.token_value_capture'):
+            return _repair(field, 'Supply score (unknown or 0–100), receipts, and state from the allowed values.',
+                           _CAPTURE_STATES)
+        return _repair(field + '.score', 'Supply an object with score (unknown or 0–100) and receipt IDs for a score.')
+    if field in ('open_questions', 'invalidators', 'strengtheners', 'identity.accounts'):
+        return _repair(field, 'Pass an array of non-empty strings.')
+    return _repair(field, expected.get(field, f'Use non-empty text of at most {TEXT_MAX} characters.'))
+
+
+def _reason_repairs(reason, revision, positions):
+    code, _, subject = reason.partition(':')
+    if code in _REPAIRS:
+        return [_repair(*_REPAIRS[code])]
+    if code == 'revision_invalid':
+        return [_field_repair(subject, revision)]
+    if code in ('assessment_incomplete', 'modules_incomplete'):
+        field, allowed = ('assessment', DIMENSIONS) if code == 'assessment_incomplete' else ('modules', MODULES)
+        entries = revision.get(field)
+        if isinstance(entries, dict):
+            missing = [name for name in allowed if name not in entries] if _full_assessment(revision, positions) else []
+            extra = [name for name in entries if name not in allowed]
+            errors = [_repair(field + '.' + name, 'Supply this required field as an object.') for name in missing]
+            if extra:
+                errors.append(_repair(field, 'Remove these unsupported keys: ' + ', '.join(str(name)[:50] for name in extra[:10]), allowed))
+            if errors:
+                return errors
+        return [_repair(field, 'Pass an object keyed by the allowed names.', allowed)]
+    if code == 'readiness_incomplete':
+        ready = revision.get('readiness', {})
+        fields = [_repair('readiness.' + field, 'Supply a non-empty explanation.')
+                  for field in _READY_TEXT if not _text(ready.get(field))]
+        if not isinstance(ready.get('critical_uncertainties'), list) or not all(map(_text, ready['critical_uncertainties'])):
+            fields.append(_repair('readiness.critical_uncertainties', 'Pass an array of uncertainty texts.'))
+        if type(ready.get('horizon_days')) is not int or ready['horizon_days'] <= 0:
+            fields.append(_repair('readiness.horizon_days', 'Use a positive integer.'))
+        return fields
+    if code == 'readiness_mismatch':
+        return [_repair('readiness.state', 'Match readiness to the chosen strategy.',
+                        ('ready_trade' if revision.get('strategy') == 'trade' else 'ready_invest',))]
+    if code in ('investment_needs_value_driver', 'value_capture_needs_value_driver'):
+        return [_repair('demand_driver', 'A proven value-capture or investment thesis needs a utility or revenue driver.', _VALUE_DRIVERS)]
+    if code == 'exit_reason_not_conviction_loss':
+        return [_field_repair('exit.kind', revision)]
+    if code == 'module_invalid':
+        return [_repair(f'modules.{subject}', 'Use a status from the enum. Completed needs receipts. Other statuses need a reason.', MODULE_STATES)]
+    if code == 'dimension_unsupported':
+        return [_repair(f'assessment.{subject}.receipts', 'Supply host receipt IDs for the score or use score unknown.')]
+    if code.startswith('receipt_') and code != 'receipt_other_subject':
+        return [_repair('receipts', f'Replace {subject[:120]!r} with an existing host receipt retrieved by this wake or earlier.')]
+    if code in ('claim_dropped', 'claim_repurposed', 'milestone_dropped', 'milestone_original_changed'):
+        field = 'claims' if code.startswith('claim_') else 'milestones'
+        return [_repair(f'{field}[{subject}]', 'Carry forward the saved entry with its original ID and scope.')]
+    if code == 'claim_change_unexplained':
+        return [_repair('changes', f'Add an object with claim={subject!r} and explain why it changed.')]
+    if code == 'review_by_invalid':
+        return [_repair(f'claims[{subject}].review_by', 'Use a UTC epoch second within the evidence lifetime for the topic.')]
+    if code == 'citation_invalid':
+        return [_repair(f'citations[{subject.split(":", 1)[0]}]',
+                        'Use the exact receipt and passage, observation or chain_query. Give stance, proves and does_not_prove.',
+                        ('supports', 'contradicts'))]
+    if code in ('directly_tested_needs_product_receipt', 'label_unsupported', 'receipt_other_subject', 'claim_unverifiable_freshness'):
+        return [_repair(f'claims[{subject}].citations', 'Use fresh exact-subject receipts that support the label, or lower the claim to an inference.')]
+    if code.startswith('milestone_'):
+        return [_repair(f'milestones[{subject}]', 'Keep prior deadline history and cite dated evidence for a met or missed status.')]
+    return [_repair('traders', 'Use stored trader and thesis receipt IDs that bind the observation to this coin.')]
+
+
+def revision_refusal(reason, revision=None, *, positions=()):
+    revision = revision if isinstance(revision, dict) else {}
+    errors = _reason_repairs(reason, revision, positions)
+    ready = revision.get('readiness')
+    if (reason not in ('revision_invalid:readiness', 'revision_invalid:doc', 'revision_invalid:identity', 'stale_seq')
+            and (not isinstance(ready, dict) or ready.get('state') not in READINESS)):
+        errors.append(_field_repair('readiness', revision))
+    message = ' '.join(f"{item['field']}: {item['expected']}" +
+                       (f" Allowed: {', '.join(item['allowed'])}." if item.get('allowed') else '')
+                       for item in errors)
+    return dict(state='refused', reason=reason, message=message, errors=errors)
+
+
 def ensure_schema(conn):
     for statement in _DDL:
         conn.execute(statement)
@@ -754,24 +994,24 @@ def revision(conn, network, mint, seq):
 def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positions=()):
     key = _identity(dict(network=network, mint=mint))
     if key is None or not isinstance(revision, dict):
-        return dict(state='refused', reason='revision_invalid:identity' if key is None else 'revision_invalid:doc')
+        return revision_refusal('revision_invalid:identity' if key is None else 'revision_invalid:doc', revision)
     identity = revision.get('identity')
     if not isinstance(identity, dict) or any(identity.get(field) is not None for field in ('network', 'mint')) and _identity(identity) != key:
-        return dict(state='refused', reason='revision_invalid:identity')
+        return revision_refusal('revision_invalid:identity', revision)
     if not _time(now):
-        return dict(state='refused', reason='clock_unavailable')
+        return revision_refusal('clock_unavailable', revision)
     try:
         _doc_bytes(revision)
     except _Invalid as err:
-        return dict(state='refused', reason=str(err))
+        return revision_refusal(str(err), revision)
     with write_transaction(conn):
         ensure_schema(conn)
         before = latest(conn, *key)
         current = before['seq'] if before else 0
         if type(expected_seq) is not int or expected_seq != current:
-            return dict(state='refused', reason='stale_seq')
+            return revision_refusal('stale_seq', revision)
         if before and now < before['at']:
-            return dict(state='refused', reason='clock_regressed')
+            return revision_refusal('clock_regressed', revision)
         claims = revision.get('claims')
         comparisons = [claim.get('compared_to') for claim in claims if isinstance(claim, dict)
                        and claim.get('scope') == 'comparative'] if isinstance(claims, list) else []
@@ -780,7 +1020,7 @@ def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positi
                                 receipts=R.get(conn, _refs(revision)), now=now, positions=positions,
                                 default_branches=branches)
         if refusal:
-            return dict(state='refused', reason=refusal)
+            return revision_refusal(refusal, revision, positions=positions)
         seq = current + 1
         conviction = doc['conviction'] if type(doc['conviction']) is int else None
         conn.execute('INSERT INTO invest_theses VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',

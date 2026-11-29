@@ -113,6 +113,7 @@ class SeatTools:
         self.page_operator=plugins.pager if plugins is not None else None
         self.groups=frozenset(groups)
         self.plugin_state={}                      # per wake; a plug-in keeps what its handlers share here
+        self.wake_end_reason=None;self.on_wake_end=None
         self.peer_tainted=False;self.denied=frozenset()
         self.operator_mail=False;self.operator_prior=False;self.on_operator_read=None   # the host sets both after construction
         self.db_hashes=[]
@@ -134,6 +135,7 @@ class SeatTools:
     def call(self,name,args):
         with self.lock:
             if self.closed:return result('incarnation_closed',True)   # a stale harness cannot act after its wake ended
+            if self.wake_end_reason:return result(self.wake_end_reason,True)
             self.inflight+=1;self.idle.clear()
         try:return self._call(name,args)
         finally:
@@ -343,6 +345,8 @@ class SeatTools:
                 if answer is not None:
                     try:f.write(json.dumps(answer).encode()+b'\n');f.flush()
                     except OSError:return   # the harness died or the incarnation ended
+                    finally:
+                        if self.wake_end_reason and self.on_wake_end is not None:self.on_wake_end()
 
     def start(self):
         if os.path.exists(self.path):os.unlink(self.path)

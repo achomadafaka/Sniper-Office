@@ -447,11 +447,37 @@ def exit_evidence(db, *, topic='deployed', kind='web', count=1):
 def test_assessment_needs_every_dimension_with_receipts(db):
     doc = thesis()
     missing = doc['assessment'].pop('community_quality_organic_adoption')
-    assert append(db, doc).get('reason') == 'assessment_incomplete'
+    buy = dict(doc, action='buy')
+    assert append(db, buy).get('reason') == 'assessment_incomplete'
+    sparse = append(db, doc)
+    assert sparse['doc']['assessment']['community_quality_organic_adoption'] == {'score': 'unknown', 'receipts': []}
     doc['assessment']['community_quality_organic_adoption'] = dict(missing, score=75)
-    assert append(db, doc).get('reason') == 'dimension_unsupported:community_quality_organic_adoption'
+    assert append(db, doc, 1).get('reason') == 'dimension_unsupported:community_quality_organic_adoption'
     doc['assessment']['community_quality_organic_adoption']['receipts'] = [make_receipt(db)]
-    assert append(db, doc)['state'] == 'appended'
+    assert append(db, doc, 1)['state'] == 'appended'
+
+
+def test_minimal_trade_watch_accepts_unknowns_without_a_valuation(db):
+    doc = dict(identity={'name': 'Harbor Tech'}, strategy='trade', action='watch', conviction='unknown',
+               **{'class': 'unknown'}, review_tier='health_check', readiness={'state': 'watch'}, demand_driver='unknown',
+               reason='I cannot bind the project to this exact contract.',
+               open_questions=['Which public source links this contract?'],
+               invalidators=['The publisher disclaims this contract.'],
+               assessment={'technology': 'unknown'}, modules={'technical': 'unknown'})
+    output = append(db, doc)
+    assert output['state'] == 'appended', output
+    saved = output['doc']
+    assert saved['conviction'] == 'unknown' and saved['readiness']['state'] == 'watch'
+    assert all(item['score'] == 'unknown' for item in saved['assessment'].values())
+    assert all(item['status'] == 'unavailable' for item in saved['modules'].values())
+    assert not saved['valuation']['cases']
+    revised = dict(doc, review_tier='full_reassessment')
+    refused = append(db, revised, 1, now=NOW+2)
+    assert refused['reason'] == 'contradicting_search_required'
+    assert refused['errors'][0]['field'] == 'modules.contradicting_search.receipts'
+    revised['modules']['contradicting_search'] = dict(status='partial', reason='First query yielded no reliable match.',
+                                                       receipts=[make_receipt(db, kind='search', observed=None, retrieved=NOW+1)])
+    assert append(db, revised, 1, now=NOW+2)['state'] == 'appended'
 
 
 def test_case2_product_without_value_capture_caps_conviction(db):

@@ -1,5 +1,8 @@
 from contextlib import closing
+import fcntl
 import sqlite3
+import threading
+import time
 
 import pytest
 
@@ -67,6 +70,47 @@ def test_fallback_stop_is_scoped_to_the_account_and_ends_after_clock_correction(
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as reader:
             assert Q.provider_limit_reason(reader, account_alias='a', now=now + offset) == expected
             assert Q.provider_limit_reason(reader, account_alias='b', now=now + offset) is None
+
+
+@pytest.mark.parametrize('tamper', ['file_symlink', 'file_mode', 'directory_symlink'])
+def test_untrusted_provider_stop_files_fail_closed(tmp_path, tamper):
+    path = tmp_path / 'quota.sqlite'
+    stops = Q.provider_stops
+    with closing(sqlite3.connect(path)) as conn:
+        Q.ensure_schema(conn)
+        stops.record_fallback(path, 'a', 10_000.)
+        record = stops._path(path, 'a')
+        if tamper == 'file_symlink':
+            contents = record.rename(record.with_suffix('.real'))
+            record.symlink_to(contents)
+        elif tamper == 'file_mode':
+            record.chmod(0o644)
+        else:
+            real = record.parent.rename(tmp_path / 'other')
+            record.parent.symlink_to(real, target_is_directory=True)
+            with pytest.raises(OSError):
+                stops.record_fallback(path, 'a', 10_001.)
+        assert Q.provider_limit_reason(conn, account_alias='a', now=10_001.) == 'provider_limit_state_unknown'
+
+
+def test_provider_stop_flock_contention_times_out_and_fails_closed(tmp_path):
+    path = tmp_path / 'quota.sqlite'
+    stops = Q.provider_stops
+    with closing(sqlite3.connect(path)) as conn:
+        Q.ensure_schema(conn)
+        stops.record_fallback(path, 'a', 11_000.)
+        with stops._path(path, 'a').with_suffix('.lock').open('wb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            release = threading.Timer(1.2, fcntl.flock, (lock, fcntl.LOCK_UN))
+            release.start()
+            try:
+                start = time.monotonic()
+                assert Q.provider_limit_reason(conn, account_alias='a', now=10_000.) == 'provider_limit_state_unknown'
+                assert time.monotonic() - start < 1.
+            finally:
+                release.cancel()
+                release.join()
+        assert Q.provider_limit_reason(conn, account_alias='a', now=10_000.) == 'provider_usage_limit'
 
 
 def test_duplicate_result_is_unknown_not_another_charge(db):

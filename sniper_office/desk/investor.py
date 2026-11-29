@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import sqlite3
 from sys import float_info
+from threading import Lock
 
 from ..ledger_voids import active_orders
 from ..services import invest_auth as IA, invest_queue as Q, invest_thesis as T
@@ -18,6 +19,8 @@ SELL_AGE_S = 900.
 IDENTITY_ANCHOR_MAX_AGE_S = 86400.
 _RAW_TOOLS = ('paper_order', 'paper_exit', 'book_halt', 'feed_filter_set')
 _POSITION_FIELDS = ('order_id', 'network', 'mint', 'pool', 'filled_at')
+_THESIS_REFUSAL_LIMIT = 12
+_THESIS_EXHAUSTED = 'revision_attempts_exhausted'
 
 
 def pricing_state(ledger_conn, order_id, now, *, max_age_s=300.):
@@ -373,7 +376,7 @@ def invest_sell(tools, order_id, thesis_seq, idempotency_key):
 
 def _thesis_write(tools, conn, now, network, mint, expected_seq, revision):
     if not _token(network, mint):
-        return _refusal('revision_invalid:identity')
+        return T.revision_refusal('revision_invalid:identity', revision)
     exit_request = revision.get('exit') if isinstance(revision, dict) and revision.get('action') == 'exit' else None
     exit_order = exit_request.get('order_id') if isinstance(exit_request, dict) else None
     with write_transaction(conn), closing(_ledger(tools)) as ledger:
@@ -402,8 +405,34 @@ def _thesis_write(tools, conn, now, network, mint, expected_seq, revision):
         return response
 
 
-def invest_thesis_write(tools, network, mint, expected_seq, revision):
-    return _call(tools, lambda conn, now: _thesis_write(tools, conn, now, network, mint, expected_seq, revision), write=True)
+def bounded_thesis_write(tools, write):
+    """Count rejected writes once at the tool boundary in both live and replay wakes."""
+    attempts = tools.plugin_state.setdefault('thesis_attempts', dict(lock=Lock(), refused=0, final=None))
+    with attempts['lock']:
+        if attempts['final'] is not None:
+            return attempts['final']
+        response = write()
+        body = _paper_result(response)
+        if body['state'] == 'appended':
+            return response
+        attempts['refused'] += 1
+        if attempts['refused'] < _THESIS_REFUSAL_LIMIT:
+            return response
+        hint = body.get('message', 'Check the last refusal and repair the revision in a later wake.')
+        attempts['final'] = P.out(_refusal(_THESIS_EXHAUSTED, last_reason=body.get('reason'), message=hint,
+                                          errors=body.get('errors', [])), True)
+        tools.wake_end_reason = _THESIS_EXHAUSTED
+        return attempts['final']
+
+
+def invest_thesis_write(tools, network=None, mint=None, expected_seq=None, revision=None, **extra):
+    def write():
+        if extra:
+            return P.out(T.revision_refusal('revision_invalid:arguments', revision), True)
+        return _call(tools, lambda conn, now: _thesis_write(tools, conn, now, network, mint, expected_seq, revision),
+                     write=True)
+
+    return bounded_thesis_write(tools, write)
 
 
 def _read(tools, network, mint, read):
@@ -570,14 +599,16 @@ def register(host):
     numbers = ('thesis_seq', 'expected_seq', 'seq', 'seq_a', 'seq_b')
     properties = {key: {'type': 'string'} for key in strings}
     properties.update({key: {'type': 'integer'} for key in numbers})
-    properties['revision'] = {'type': 'object'}
+    properties['revision'] = T.revision_schema()
     properties['receipts'] = {'type': 'array', 'items': {'type': 'string'}}
     definitions = (
         (invest_buy, 'Paper buy for the latest explicit thesis decision on an exact pool. Reuse the same key for retries.',
          ('network', 'mint', 'pool', 'thesis_seq', 'strategy', 'idempotency_key'), ()),
         (invest_sell, 'Paper sell for an open position and its exact latest conviction-loss revision. A price move alone cannot authorize a sell.',
          ('order_id', 'thesis_seq', 'idempotency_key'), ()),
-        (invest_thesis_write, 'Append a thesis with host receipt IDs and exact passages. Put exact-mint market link receipt IDs in identity.receipts.',
+        (invest_thesis_write, 'Append an exact-coin thesis using host receipt IDs. Use watch with a reason for a no-trade decision. '
+         'Minimal watch revision: ' + json.dumps(T.watch_example(), separators=(',', ':')) +
+         '. Use revision field enums from the schema. A full reassessment still needs a fresh contradicting search.',
          ('network', 'mint', 'expected_seq', 'revision'), ()),
         (invest_thesis_read, 'Read the latest or a specified saved thesis revision.', ('network', 'mint'), ('seq',)),
         (invest_thesis_diff, 'Read the change between two saved thesis revisions.', ('network', 'mint', 'seq_a', 'seq_b'), ()),

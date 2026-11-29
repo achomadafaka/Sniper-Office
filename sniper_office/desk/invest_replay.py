@@ -526,6 +526,8 @@ def _local(conn, tools, case, tool, args, now, run_id):
             return dict(state='known',positions=rows,deferred_urgent=Q.deferred_urgent(conn))
     if tool in ('invest_thesis_write','invest_thesis_read','invest_thesis_diff','invest_claim_history','invest_candidate_add'):
         if not _matches(ident,args.get('network'),args.get('mint'),args.get('pool')):
+            if tool == 'invest_thesis_write':
+                return T.revision_refusal('revision_invalid:identity', args.get('revision'))
             return _absent()
         network,mint = ident['network'],ident['mint']
         if tool == 'invest_thesis_write':
@@ -636,7 +638,8 @@ def replay_mode(host, case):
                 except (ValueError,TypeError,OverflowError,RecursionError):
                     packed,valid = '{}',False
                 if not valid:
-                    body,served = _absent(),False
+                    body = T.revision_refusal('revision_invalid:arguments', args.get('revision')) if name == 'invest_thesis_write' else _absent()
+                    served = False
                     packed = '{}'
                 else:
                     try:
@@ -645,11 +648,13 @@ def replay_mode(host, case):
                                 body,served = _research(conn,doc,sources,name,args,tools.actor,run_id)
                             else:
                                 body = _local(conn,tools,doc,name,args,now,run_id)
-                                served = body.get('reason') != 'replay_source_absent'
+                                served = body.get('reason') not in ('replay_source_absent', 'revision_invalid:identity')
                     except (ValueError,TypeError,KeyError,OverflowError,RecursionError):
                         body,served = _absent(),False
                 conn.execute('INSERT INTO invest_replay_requests VALUES(?,?,?,?,?)',(run_id,now,name,packed,int(served)))
                 return P.out(body,body['state'] in ('unknown','refused','lease_lost','work_not_done'))
+        if name == 'invest_thesis_write':
+            return lambda tools, **args: investor.bounded_thesis_write(tools, lambda: call(tools, **args))
         return call
 
     for name in tuple(host.tools):

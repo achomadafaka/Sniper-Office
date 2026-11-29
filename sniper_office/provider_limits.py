@@ -6,7 +6,8 @@ import re
 _CODES = frozenset(('usage_limit_reached', 'usage_limit_exceeded', 'usage_exhausted', 'rate_limit_exceeded',
                     'insufficient_quota', 'billing_hard_limit_reached', 'subscription_sharing_usage_limit_exceeded'))
 TERMINAL_EVENTS = ('error', 'turn.failed', 'response.failed')
-_MESSAGE = re.compile(r'\b(?:unexpected status|http(?: status)?)\s*[:=]?\s*429\b'
+_MESSAGE_MAX = 4096
+_MESSAGE = re.compile(r'\b(?:unexpected status|http(?: status)?)\s{0,8}[:=]?\s{0,8}429\b'
                       r'|\busage_limit_reached\b|\busage limit (?:has been )?(?:reached|exceeded)\b'
                       r'|\b(?:hit|reached|exceeded) (?:your|the) (?:chatgpt )?usage limit\b', re.IGNORECASE)
 
@@ -31,7 +32,7 @@ def is_limit_error(event, *, http_error=False):
                 return True
             if any(isinstance(part.get(key), str) and part[key] in _CODES for key in ('code', 'type')):
                 return True
-            if isinstance(part.get('message'), str) and _MESSAGE.search(part['message']):
+            if isinstance(part.get('message'), str) and _MESSAGE.search(part['message'][:_MESSAGE_MAX]):
                 return True
             nested.extend((part.get('error'), part.get('detail')))
         if not nested:

@@ -675,9 +675,16 @@ class Seat:
             wake_refs['operator_message_id'] = mail_id
         self._event('lifecycle','wake_start',refs=wake_refs)
         stop=threading.Event()
+        wake_signal=threading.Event() if invest else stop
+        if invest:
+            tools.on_wake_end=wake_signal.set
         def watch():
-            while not stop.wait(self.guard.spacing_s):
-                reason=self._park_now()
+            while True:
+                wake_signal.wait(self.guard.spacing_s)
+                if stop.is_set():
+                    return
+                end_reason=getattr(tools, 'wake_end_reason', None) if invest and wake_signal.is_set() else None
+                reason=end_reason or self._park_now()
                 if cold_codex and not reason:
                     # SQLite connections owned by the wake thread cannot be read here.
                     try:
@@ -686,7 +693,8 @@ class Seat:
                     except sqlite3.Error:
                         reason = 'provider_limit_state_unknown'
                 if reason:
-                    self.parked=reason
+                    if not end_reason:
+                        self.parked=reason
                     subprocess.run(['sudo','-n','-u',B.USER,'env','XDG_RUNTIME_DIR=/run/user/%d'%B.office_uid(),'systemctl','--user','stop',unit],capture_output=True,timeout=30,cwd='/')
                     return
         watcher=threading.Thread(target=watch,daemon=True)
@@ -708,6 +716,7 @@ class Seat:
             code=-1 if done['outcome']=='timeout' else done['returncode'] if done['outcome'] in ('success','child_error') else -2
         finally:
             stop.set()
+            wake_signal.set()
             if watcher.ident is not None:
                 watcher.join()
             # run_child ends only the local client; the unit it started is separately managed and holds the credential.
@@ -728,6 +737,9 @@ class Seat:
             self.state['session_wakes']=self.state.get('session_wakes',0)+1
         auth_failed=not codex and (result or {}).get('auth_error')=='claude_auth_failed'
         outcome='auth_expired' if auth_failed else 'ok' if code==0 and result and not result.get('is_error') else 'timeout' if code==-1 else 'failed'
+        end_reason=getattr(tools, 'wake_end_reason', None) if invest else None
+        if end_reason:
+            outcome='failed'
         provider_limited = False
         if cold_codex:
             provider_limited = self._invest_provider_reason() == Q.PROVIDER_USAGE_LIMIT
@@ -766,6 +778,8 @@ class Seat:
         end_refs = dict(wake_id=wake_id, outcome=outcome, code=code)
         if provider_limited:
             end_refs['reason'] = Q.PROVIDER_USAGE_LIMIT
+        elif end_reason:
+            end_refs['reason'] = end_reason
         self._event('lifecycle','wake_end',state='known' if result else 'unknown',refs=end_refs)
         if operator_notes and outcome=='ok':
             try:acknowledge()

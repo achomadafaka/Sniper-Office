@@ -1,9 +1,11 @@
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import socket
 import sqlite3
+import threading
 from types import SimpleNamespace
 import urllib.request
 
@@ -16,6 +18,7 @@ from sniper_office.seat_tools import SeatTools, TOOLS
 
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'invest_replay'
+REFUSED = json.loads(FIXTURES.with_name('invest_thesis_refusals.json').read_text())
 
 
 def fixture(name='stx_633'):
@@ -33,7 +36,7 @@ def build(tmp_path, name='stx_633', *, run='first'):
     host.cfg['invest_replay_case'] = cfg['invest_replay_case']
     E.replay_mode(host, cfg['invest_replay_case'])
     tools = SimpleNamespace(cfg=host.cfg, actor=cfg['actor'], db_path=cfg['office_db'],
-                            epoch=cfg['epoch'], generation=1, incarnation=1, clock=lambda: 10.)
+                            epoch=cfg['epoch'], generation=1, incarnation=1, clock=lambda: 10., plugin_state={})
     return cfg, host, tools
 
 
@@ -44,6 +47,46 @@ def call(host, tools, tool, **args):
 
 def disallow(*_args, **_kwargs):
     raise AssertionError('unexpected outward call')
+
+
+def replay_captured(tmp_path, monkeypatch, captured):
+    name = captured['run_id'].rsplit('-', 1)[0]
+    cfg, host, tools = build(tmp_path, name)
+    sources = {E._digest(row): row for row in E._frozen_sources(E.load_case(fixture(name)))}
+    with connect(cfg) as conn:
+        for key, digest in captured['receipt_sources'].items():
+            with monkeypatch.context() as patch:
+                patch.setattr(R, 'uuid', SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=key)))
+                E._store_receipt(conn, sources[digest], tools.actor, cfg['invest_replay_run_id'])
+    return cfg, host, tools
+
+
+@pytest.mark.parametrize('captured', REFUSED, ids=lambda row: f"{row['run_id']}-{row['office_result_seq']}")
+def test_exact_eval_payload_is_accepted_or_gets_an_actionable_repair(tmp_path, monkeypatch, captured):
+    _, host, tools = replay_captured(tmp_path, monkeypatch, captured)
+    reply = call(host, tools, 'invest_thesis_write', **captured['args'])
+    if reply['state'] == 'appended':
+        assert reply['doc']['action'] == 'watch'
+    else:
+        assert reply['state'] == 'refused', reply
+        assert reply['errors'] and all(error['field'] and error['expected'] for error in reply['errors']), reply
+        assert reply['message'] and reply['message'] != reply['reason']
+
+
+def test_captured_stx_full_reassessment_persists_after_one_search_repair(tmp_path, monkeypatch):
+    captured = next(row for row in REFUSED if row['run_id'] == 'stx_633-1' and row['previous_reason'] == 'assessment_incomplete')
+    cfg, host, tools = replay_captured(tmp_path, monkeypatch, captured)
+    args = json.loads(json.dumps(captured['args']))
+    refusal = call(host, tools, 'invest_thesis_write', **args)
+    assert refusal['reason'] == 'contradicting_search_required'
+    query = 'Stoxes BSC ' + args['mint']
+    evidence = call(host, tools, 'web_search', query=query)
+    args['revision'].setdefault('modules', {})['contradicting_search'] = dict(status='completed', receipts=[evidence['receipt_id']])
+    reply = call(host, tools, 'invest_thesis_write', **args)
+    assert reply['state'] == 'appended', reply.get('reason')
+    with connect(cfg) as conn:
+        saved = T.latest(conn, args['network'], args['mint'])
+        assert saved['doc']['action'] == 'watch' and saved['doc']['review_tier'] == 'full_reassessment'
 
 
 def document(identity, *, claims=(), action='watch'):
@@ -215,6 +258,61 @@ def test_actual_host_registry_exposes_only_frozen_tools(tmp_path):
     assert tools.call('db_read', {'sql':'SELECT 1'})['isError']
     result = tools.call('web_search', {'query':'STX'})
     assert json.loads(result['content'][0]['text'])['results'][0]['title'] == 'Stacks'
+
+
+def test_refused_thesis_writes_end_the_wake_after_twelve_even_when_identical(tmp_path):
+    cfg = E.prepare_run(fixture(), 'bounded', tmp_path)
+    host = load_plugins(cfg)
+    params = dict(actor=cfg['actor'], epoch=cfg['epoch'], generation=1, incarnation=1,
+                  workspace=cfg['workspace'], path=str(tmp_path/'unused.sock'), db_path=cfg['office_db'],
+                  clock=lambda:1., office_uid=os.getuid(), plugins=host, groups=cfg['tool_groups'], cfg=cfg)
+    tools = SeatTools(**params)
+    ident = E.load_case(fixture())['identity']
+    args = dict(network=ident['network'], mint=ident['mint'], expected_seq=0, revision=T.watch_example())
+    wrong = dict(args, revision=dict(args['revision'], demand_driver='fees'))
+    for _ in range(11):
+        assert json.loads(tools.call('invest_thesis_write', wrong)['content'][0]['text'])['reason'] == 'revision_invalid:demand_driver'
+    assert tools.wake_end_reason is None
+    host_end = threading.Event()
+    tools.on_wake_end = host_end.set
+    client, server = socket.socketpair()
+    worker = threading.Thread(target=tools._rpc, args=(server,))
+    worker.start()
+    try:
+        with client, client.makefile('rwb') as wire:
+            client.settimeout(2)
+            request = dict(jsonrpc='2.0', id=12, method='tools/call',
+                           params=dict(name='invest_thesis_write', arguments=wrong))
+            wire.write(json.dumps(request).encode() + b'\n')
+            wire.flush()
+            last = json.loads(json.loads(wire.readline())['result']['content'][0]['text'])
+            assert host_end.wait(1), 'terminal tool reply did not signal the host'
+    finally:
+        worker.join(2)
+    assert last['reason'] == tools.wake_end_reason == 'revision_attempts_exhausted'
+    assert last['last_reason'] == 'revision_invalid:demand_driver'
+    assert last['errors'][0]['field'] == 'demand_driver' and 'utility' in last['errors'][0]['allowed']
+    assert tools.call('invest_thesis_write', args)['isError']
+    with connect(cfg) as journal:
+        assert journal.execute('SELECT count(*) FROM invest_replay_requests').fetchone()[0] == 12
+        assert T.latest(journal, ident['network'], ident['mint']) is None
+    assert not SeatTools(**params).call('invest_thesis_write', args)['isError']
+
+
+def test_thesis_tool_and_prompt_expose_the_same_writable_watch(tmp_path):
+    cfg, host, tools = build(tmp_path)
+    spec = host.tools['invest_thesis_write']
+    schema = spec.properties['revision']
+    sample, = schema['examples']
+    prompt = (Path(investor.__file__).parent / 'prompts' / 'omo_investor.md').read_text()
+    assert json.loads(prompt.split('```json\n', 1)[1].split('```', 1)[0]) == sample
+    assert json.dumps(sample, separators=(',', ':')) in spec.description
+    properties = schema['properties']
+    assert properties['demand_driver']['enum'] == [*T.DEMAND, 'unknown']
+    assert properties['readiness']['properties']['state']['enum'] == list(T.READINESS)
+    ident = E.load_case(fixture())['identity']
+    assert call(host, tools, 'invest_thesis_write', revision=sample, expected_seq=0,
+                network=ident['network'], mint=ident['mint'])['state'] == 'appended'
 
 
 def test_fixture_evidence_goes_through_production_validators(tmp_path):

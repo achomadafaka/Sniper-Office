@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from sniper_office import model_proxy as M,netguard,quota_measurement as Q
+from sniper_office import model_proxy as M,netguard,provider_limits,quota_measurement as Q
 
 SECRET='real.SECRET.token'
 
@@ -209,6 +209,29 @@ def test_durable_stop_retries_a_transient_sqlite_failure(seat, monkeypatch):
     proxy._pause_provider()
     assert attempts == [attempts[0], attempts[0]]
     assert rows(db) == [('provider_usage_limit', 0, 'provider_usage_limit')]
+
+
+def test_message_limit_classifier_bounds_whitespace_and_scan_length():
+    start = time.monotonic()
+    assert not provider_limits.is_limit_error(dict(type='error', message='HTTP ' + ' ' * 64_000 + 'xyz'))
+    assert time.monotonic() - start < .5
+    assert not provider_limits.is_limit_error(dict(type='error', message='HTTP' + ' ' * 20 + '429'))
+    assert not provider_limits.is_limit_error(dict(type='error', message='x' * 4096 + ' HTTP 429'))
+    assert provider_limits.is_limit_error(dict(type='error', message='Unexpected status: 429'))
+    assert provider_limits.is_limit_error(dict(type='error', message='HTTP status = 429'))
+
+
+def test_provider_limit_denies_when_fallback_persistence_fails(seat, monkeypatch):
+    make, db, _ = seat
+    proxy, _ = make(provider_limit_db=str(db))
+
+    def fail(*_args, **_kwargs):
+        raise OSError('fallback unavailable')
+
+    monkeypatch.setattr(Q, 'persist_provider_limit', fail)
+    with pytest.raises(netguard.Denied, match='provider_limit_state_unknown'):
+        proxy._pause_provider()
+    assert proxy.local_provider_limit() == 'provider_usage_limit'
 
 
 @pytest.mark.parametrize('headers, first, last', [

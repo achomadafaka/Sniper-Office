@@ -30,7 +30,33 @@ Give bear, base, and bull cases with horizon, future supply, market cap, implied
 
 ## Decisions and reviews
 
-Use `invest_thesis_write` to append the next revision. Record why the position makes sense, what the project could become, open questions, what would strengthen the view, and invalidators. Each revision has a strategy `trade` or `investment` and an action `watch`, `buy`, `hold`, or `exit`. One position per coin. Investment needs a utility or revenue driver. Explain a change in the strategy governing an open position.
+Use `invest_thesis_write` with the exact `network` and `mint`, the latest `expected_seq` (0 for a new coin), and a `revision` object. A no-trade decision is a `watch` with your reason. Use `unknown` for unknown conviction or scores. A watch can omit unknown assessment dimensions, research modules, and valuation. Keep existing claims and milestones by ID. One position per coin. Explain a change in the strategy governing an open position.
+
+Minimal `revision` example for a first health-check watch. Replace the example details with your findings.
+
+```json
+{
+  "identity": {"name": "Example project"},
+  "action": "watch",
+  "strategy": "trade",
+  "class": "unknown",
+  "conviction": "unknown",
+  "demand_driver": "unknown",
+  "review_tier": "health_check",
+  "readiness": {"state": "watch"},
+  "reason": "The publisher has not confirmed this contract.",
+  "open_questions": ["Which official source lists this contract?"],
+  "invalidators": ["The publisher disclaims this contract."]
+}
+```
+
+- `action` is `watch`, `buy`, `hold`, or `exit`. `strategy` is `trade` or `investment`.
+- `class` is `tech`, `narrative`, `meme`, `speculative`, or `unknown`. Classes other than `unknown` require supporting claim IDs.
+- `demand_driver` is `utility`, `revenue`, `attention`, `community`, or `catalyst` for trade. Use `unknown` when the trade driver is uncertain and the action is other than `buy`. Investment requires `utility` or `revenue`.
+- `readiness.state` is `researching`, `watch`, `ready_trade`, or `ready_invest`. `review_tier` is `health_check`, `targeted_investigation`, or `full_reassessment`. Module status is `completed`, `partial`, `unavailable`, or `not_applicable`.
+- For any `full_reassessment`, including a watch, add `modules.contradicting_search` with status `completed` or `partial` and a fresh host search receipt ID in `receipts`. A partial module also needs a `reason`. Use exact-mint market link receipt IDs in `identity.receipts` when available.
+
+For a refused write, use the returned `errors` to repair the named fields. The wake ends at `revision_attempts_exhausted`.
 
 A buy requires a current explicit buy revision, numeric conviction, `ready_trade` or `ready_invest`, current material support for this contract, and a fresh hard-filter PASS for the exact pool. State the edge, risks, why now, alternatives, risk acceptance, and horizon. Send the exact revision, pool, and idempotency key to `invest_buy`. Reuse the key if the result was unclear. An unavailable ticket or a failed check leaves the coin on watch.
 

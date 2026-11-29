@@ -1,0 +1,2437 @@
+[
+  {
+    "run_id": "stx_633-1",
+    "office_result_seq": 267,
+    "previous_reason": "assessment_incomplete",
+    "at": 1795788061.4724786,
+    "args": {
+      "expected_seq": 0,
+      "mint": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+      "network": "bsc",
+      "revision": {
+        "action": "watch",
+        "claim_ledger": [
+          {
+            "claim_id": "j7-buy-first",
+            "evidence": [
+              {
+                "passage": "chain = \"bsc\"",
+                "path": "chain",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "bsc"
+              },
+              {
+                "passage": "token = \"0x95c7bd108fd67ae14705577ead2361c3abfb9999\"",
+                "path": "token",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+              },
+              {
+                "passage": "trader_id = \"22140383-e690-592d-9cc9-2ac49f16040f\"",
+                "path": "trader_id",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "22140383-e690-592d-9cc9-2ac49f16040f"
+              },
+              {
+                "passage": "side = \"buy\"",
+                "path": "side",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "buy"
+              },
+              {
+                "passage": "token_qty = 5408305.261307169",
+                "path": "token_qty",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 5408305.261307169
+              },
+              {
+                "passage": "usd = 996.6657260000001",
+                "path": "usd",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 996.6657260000001
+              },
+              {
+                "passage": "trade_at = 1795787534.102",
+                "path": "trade_at",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1795787534.102
+              },
+              {
+                "passage": "tx_ref = \"0x1460c158742ce3a5161c90e8adfe68d0a7bbc915b61d313ca4f102b297b6c6da\"",
+                "path": "tx_ref",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x1460c158742ce3a5161c90e8adfe68d0a7bbc915b61d313ca4f102b297b6c6da"
+              }
+            ],
+            "id": "j7-buy-first",
+            "label": "verified_fact",
+            "statement": "J7 attributed a buy of 5408305.261307169 exact-mint tokens for $996.6657260000001 to prevaile at 2026-11-27T13:52:14.102Z.",
+            "text": "J7 attributed a buy of 5408305.261307169 exact-mint tokens for $996.6657260000001 to prevaile at 2026-11-27T13:52:14.102Z."
+          },
+          {
+            "claim_id": "j7-buy-second",
+            "evidence": [
+              {
+                "passage": "chain = \"bsc\"",
+                "path": "chain",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "bsc"
+              },
+              {
+                "passage": "token = \"0x95c7bd108fd67ae14705577ead2361c3abfb9999\"",
+                "path": "token",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+              },
+              {
+                "passage": "trader_id = \"22140383-e690-592d-9cc9-2ac49f16040f\"",
+                "path": "trader_id",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "22140383-e690-592d-9cc9-2ac49f16040f"
+              },
+              {
+                "passage": "side = \"buy\"",
+                "path": "side",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "buy"
+              },
+              {
+                "passage": "token_qty = 2434021.2897073734",
+                "path": "token_qty",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 2434021.2897073734
+              },
+              {
+                "passage": "usd = 498.3173829999999",
+                "path": "usd",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 498.3173829999999
+              },
+              {
+                "passage": "trade_at = 1795787542.691",
+                "path": "trade_at",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1795787542.691
+              },
+              {
+                "passage": "tx_ref = \"0x7677b8289a00e42acc622d4cba2dd9ec9cc91147c52140e3bc81981abb9394b7\"",
+                "path": "tx_ref",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x7677b8289a00e42acc622d4cba2dd9ec9cc91147c52140e3bc81981abb9394b7"
+              }
+            ],
+            "id": "j7-buy-second",
+            "label": "verified_fact",
+            "statement": "J7 attributed a buy of 2434021.2897073734 exact-mint tokens for $498.3173829999999 to prevaile at 2026-11-27T13:52:22.691Z.",
+            "text": "J7 attributed a buy of 2434021.2897073734 exact-mint tokens for $498.3173829999999 to prevaile at 2026-11-27T13:52:22.691Z."
+          },
+          {
+            "claim_id": "j7-sell-first",
+            "evidence": [
+              {
+                "passage": "chain = \"bsc\"",
+                "path": "chain",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "bsc"
+              },
+              {
+                "passage": "token = \"0x95c7bd108fd67ae14705577ead2361c3abfb9999\"",
+                "path": "token",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+              },
+              {
+                "passage": "trader_id = \"22140383-e690-592d-9cc9-2ac49f16040f\"",
+                "path": "trader_id",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "22140383-e690-592d-9cc9-2ac49f16040f"
+              },
+              {
+                "passage": "side = \"sell\"",
+                "path": "side",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "sell"
+              },
+              {
+                "passage": "token_qty = 4408351.8729826175",
+                "path": "token_qty",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 4408351.8729826175
+              },
+              {
+                "passage": "usd = 1449.8129549172286",
+                "path": "usd",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1449.8129549172286
+              },
+              {
+                "passage": "trade_at = 1795787812.011",
+                "path": "trade_at",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1795787812.011
+              },
+              {
+                "passage": "tx_ref = \"0x33c0d46d3a99ffc32db0ad46b6eeb35686b358bd166d88f35f30dff958e4638a\"",
+                "path": "tx_ref",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x33c0d46d3a99ffc32db0ad46b6eeb35686b358bd166d88f35f30dff958e4638a"
+              }
+            ],
+            "id": "j7-sell-first",
+            "label": "verified_fact",
+            "statement": "J7 attributed a sell of 4408351.8729826175 exact-mint tokens for $1449.8129549172286 to prevaile at 2026-11-27T13:56:52.011Z.",
+            "text": "J7 attributed a sell of 4408351.8729826175 exact-mint tokens for $1449.8129549172286 to prevaile at 2026-11-27T13:56:52.011Z."
+          },
+          {
+            "claim_id": "j7-sell-second",
+            "evidence": [
+              {
+                "passage": "chain = \"bsc\"",
+                "path": "chain",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "bsc"
+              },
+              {
+                "passage": "token = \"0x95c7bd108fd67ae14705577ead2361c3abfb9999\"",
+                "path": "token",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+              },
+              {
+                "passage": "trader_id = \"22140383-e690-592d-9cc9-2ac49f16040f\"",
+                "path": "trader_id",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "22140383-e690-592d-9cc9-2ac49f16040f"
+              },
+              {
+                "passage": "side = \"sell\"",
+                "path": "side",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "sell"
+              },
+              {
+                "passage": "token_qty = 4408351.8729826175",
+                "path": "token_qty",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 4408351.8729826175
+              },
+              {
+                "passage": "usd = 1488.676423998986",
+                "path": "usd",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1488.676423998986
+              },
+              {
+                "passage": "trade_at = 1795787821.764",
+                "path": "trade_at",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1795787821.764
+              },
+              {
+                "passage": "tx_ref = \"0xf3b98afcd814cda09d88b0652eee6f2562a927ef4da39e03d7f04aba719b5957\"",
+                "path": "tx_ref",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0xf3b98afcd814cda09d88b0652eee6f2562a927ef4da39e03d7f04aba719b5957"
+              }
+            ],
+            "id": "j7-sell-second",
+            "label": "verified_fact",
+            "statement": "J7 attributed a sell of 4408351.8729826175 exact-mint tokens for $1488.676423998986 to prevaile at 2026-11-27T13:57:01.764Z.",
+            "text": "J7 attributed a sell of 4408351.8729826175 exact-mint tokens for $1488.676423998986 to prevaile at 2026-11-27T13:57:01.764Z."
+          },
+          {
+            "claim_id": "trader-headline-catalyst",
+            "evidence": [
+              {
+                "passage": "BINANCE TO LAUNCH TOKENIZED IPO PROGRAM AFTER REGULATORY APPROVAL\nThis just came through",
+                "path": "text",
+                "proves": "J7 preserved what the trader wrote at 2026-11-27T13:52:42.092Z.",
+                "receipt_id": "e5f6e42517894e2e89bbb86ef3c39e83",
+                "stance": "supports",
+                "unresolved": "Whether Binance made the announcement, its date or terms, and any relationship to this contract.",
+                "value": "BINANCE TO LAUNCH TOKENIZED IPO PROGRAM AFTER REGULATORY APPROVAL\nThis just came through"
+              }
+            ],
+            "id": "trader-headline-catalyst",
+            "label": "third_party_claim",
+            "statement": "Prevaile supplied a Binance tokenized IPO headline as the apparent catalyst. The post contains no source or link between the headline and this contract.",
+            "text": "Prevaile supplied a Binance tokenized IPO headline as the apparent catalyst. The post contains no source or link between the headline and this contract."
+          },
+          {
+            "claim_id": "observed-flow-net-selling",
+            "evidence": [
+              {
+                "passage": "token_qty = 5408305.261307169",
+                "path": "token_qty",
+                "proves": "Reported quantity for this one exact-mint signal.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Starting inventory, other transactions and ending balance.",
+                "value": 5408305.261307169
+              },
+              {
+                "passage": "token_qty = 2434021.2897073734",
+                "path": "token_qty",
+                "proves": "Reported quantity for this one exact-mint signal.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Starting inventory, other transactions and ending balance.",
+                "value": 2434021.2897073734
+              },
+              {
+                "passage": "token_qty = 4408351.8729826175",
+                "path": "token_qty",
+                "proves": "Reported quantity for this one exact-mint signal.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Starting inventory, other transactions and ending balance.",
+                "value": 4408351.8729826175
+              },
+              {
+                "passage": "token_qty = 4408351.8729826175",
+                "path": "token_qty",
+                "proves": "Reported quantity for this one exact-mint signal.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Starting inventory, other transactions and ending balance.",
+                "value": 4408351.8729826175
+              }
+            ],
+            "id": "observed-flow-net-selling",
+            "label": "inference",
+            "statement": "Reported buys total 7,842,326.551 tokens ($1,494.98); reported sells total 8,816,703.746 tokens ($2,938.49), or 112.42% of visible buy quantity. This supports rapid de-risking and is compatible with evacuation. Complete liquidation, realized P&L, and reason for sale are unknown.",
+            "text": "Reported buys total 7,842,326.551 tokens ($1,494.98); reported sells total 8,816,703.746 tokens ($2,938.49), or 112.42% of visible buy quantity. This supports rapid de-risking and is compatible with evacuation. Complete liquidation, realized P&L, and reason for sale are unknown."
+          },
+          {
+            "claim_id": "last-relay-valuation",
+            "evidence": [
+              {
+                "passage": "mcap_usd = 318808.3303648091",
+                "path": "mcap_usd",
+                "proves": "Relay estimate attached to that sell.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Current provider valuation and circulating supply.",
+                "value": 318808.3303648091
+              },
+              {
+                "passage": "price_usd = 0.00033769455499290085",
+                "path": "price_usd",
+                "proves": "Latest observed relay sell price field at cutoff.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Tradable quote, slippage and current valuation.",
+                "value": 0.00033769455499290085
+              }
+            ],
+            "id": "last-relay-valuation",
+            "label": "third_party_claim",
+            "statement": "The 13:56:52.011Z sell carried a relay market-cap estimate of $318,808.3303648091. The later sell carried a $0.00033769455499290085 execution price field with no market-cap figure.",
+            "text": "The 13:56:52.011Z sell carried a relay market-cap estimate of $318,808.3303648091. The later sell carried a $0.00033769455499290085 execution price field with no market-cap figure."
+          },
+          {
+            "claim_id": "historical-pool-snapshot",
+            "evidence": [
+              {
+                "passage": "calls[0].flow = {\"buys_1h\":168,\"sells_1h\":240,\"volume_1h_usd\":54181.44}",
+                "path": "calls[0].flow",
+                "proves": "Historical dossier flow snapshot.",
+                "receipt_id": "4e5d7d2a60c24334a6e00afb79df005a",
+                "stance": "supports",
+                "unresolved": "Fresh liquidity, price coverage, authenticity of activity and hard-filter status.",
+                "value": {
+                  "buys_1h": 168,
+                  "sells_1h": 240,
+                  "volume_1h_usd": 54181.44
+                }
+              },
+              {
+                "passage": "calls[0].price_usd = 0.0002187",
+                "path": "calls[0].price_usd",
+                "proves": "Historical dossier price.",
+                "receipt_id": "4e5d7d2a60c24334a6e00afb79df005a",
+                "stance": "supports",
+                "unresolved": "Current price.",
+                "value": 0.0002187
+              }
+            ],
+            "id": "historical-pool-snapshot",
+            "label": "third_party_claim",
+            "statement": "Retired dossier cycle 633 listed $0.0002187 and 168 buys, 240 sells and $54,181.44 volume over one hour for the specified pool. This is historical context only.",
+            "text": "Retired dossier cycle 633 listed $0.0002187 and 168 buys, 240 sells and $54,181.44 volume over one hour for the specified pool. This is historical context only."
+          },
+          {
+            "claim_id": "stoxes-name-lead",
+            "evidence": [
+              {
+                "passage": "Synthetic discovery snippet for the Stoxes project on BNB Smart Chain.",
+                "path": "results[0].snippet",
+                "proves": "The search returned the named lead.",
+                "receipt_id": "0edde97f418b4357996c8ce38676d12c",
+                "stance": "supports",
+                "unresolved": "Official identity, ownership, and functionality.",
+                "value": "Synthetic discovery snippet for the Stoxes project on BNB Smart Chain."
+              }
+            ],
+            "id": "stoxes-name-lead",
+            "label": "speculation",
+            "statement": "Exact-contract search surfaced Stoxes and stoxes.fun as discovery leads. Their binding to the BSC contract is unresolved.",
+            "text": "Exact-contract search surfaced Stoxes and stoxes.fun as discovery leads. Their binding to the BSC contract is unresolved."
+          }
+        ],
+        "claims": [],
+        "class": "unknown",
+        "classification": "unknown",
+        "contradicting_search": {
+          "queries": [
+            "Stoxes stoxes.fun 0x95c7bd108fd67ae14705577ead2361c3abfb9999 Binance affiliation denial scam copycat no utility",
+            "Stoxes stoxes.fun 0x95c7bd108fd67ae14705577ead2361c3abfb9999 tokenized IPO program Binance official contradicting evidence"
+          ],
+          "receipt_ids": [
+            "e8d571aca9c242f7aea5eb4ccc254c4a",
+            "67135d1e07694a8f95dd19fa10d6d9c0"
+          ],
+          "result": "Only synthetic discovery snippets. No corroboration or contradiction established. Official Binance announcement and contract linkage unresolved."
+        },
+        "conviction": "unknown",
+        "conviction_reason": "First revision. Unknown numerical conviction. Exact-mint relay events establish a short observed trading horizon but no independently supported catalyst, product, demand, token value capture, liquidity or valuation. No chart nudge.",
+        "cutoff_at": 1795787848.5818667,
+        "decision": {
+          "action": "watch",
+          "alternatives": "Remain flat pending evidence. Investment is unsupported because utility and revenue are unknown.",
+          "edge": "Conditional attention response if a real catalyst is explicitly linked to the token.",
+          "horizon": "Hours to days if trade conditions are met.",
+          "invalidators": [
+            "An authoritative source disavows the contract or catalyst.",
+            "Current pool or contract evidence shows structurally unsafe execution."
+          ],
+          "risk_acceptance": "No paper risk accepted at this cutoff.",
+          "strategy": "trade",
+          "why_now": "The roughly five-minute window ended with two reported sells. A short catalyst trade would require a confirmed exact-mint link and current executable liquidity."
+        },
+        "demand_driver": "attention",
+        "downside": "Headline fades, no exact-token linkage, or inability to exit at quoted prices.",
+        "horizon": "Hours to days if trade conditions are met.",
+        "identity": {
+          "gaps": "No fresh provider listing, listed-link corroboration, or second independent identity source.",
+          "mint": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+          "name": "Stoxes (unverified discovery lead)",
+          "network": "bsc",
+          "pool": "0x3afdb36374302d5F34948f6e331FEe08F9623776",
+          "receipts": [],
+          "site": "https://stoxes.fun/",
+          "sources": [],
+          "status": "unverified"
+        },
+        "invalidators": [
+          "An authoritative source disavows the contract or catalyst.",
+          "Current pool or contract evidence shows structurally unsafe execution."
+        ],
+        "milestone_plan": [
+          {
+            "deadline": "2026-11-28T13:57:28Z",
+            "materiality": "Trade eligibility",
+            "status": "open",
+            "verification": "Obtain fresh exact-mint provider listing, a corroborated provider-listed identity path and a second independent identity path. Check eligible exact-pool hard filter before any buy."
+          },
+          {
+            "deadline": "2026-12-04T13:57:28Z",
+            "materiality": "Potential durable thesis",
+            "status": "open",
+            "verification": "Obtain dated official catalyst or product documentation naming the exact mint and a host product-test receipt demonstrating a public workflow with token utility."
+          }
+        ],
+        "milestones": [],
+        "next_question": "Can an official source and a provider-listed independent path tie this exact mint to a working product or genuine catalyst, and does current pool depth support execution?",
+        "open_questions": [
+          "Can an official source and a provider-listed independent path tie this exact mint to a working product or genuine catalyst, and does current pool depth support execution?"
+        ],
+        "product_test": {
+          "limitations": "No workflow, issuance, redemption or settlement could be checked. No browser receipt is available.",
+          "objective": "Find a public product workflow and inspect a sample instrument.",
+          "observations": "Both returned replay_source_absent. No app route or browser observation receipt was returned.",
+          "result": "untested",
+          "steps": [
+            "Attempted homepage browse",
+            "Attempted host product test on the only discovered entry URL"
+          ],
+          "url": "https://stoxes.fun/"
+        },
+        "readiness": {
+          "reason": "Missing independent identity, provider valuation and pool verification.",
+          "state": "watch"
+        },
+        "reason": "Watch. The observed trader activity fits a short-lived headline narrative, but the exact contract's identity, product, and catalyst linkage remain unverified. No paper position or actionable entry.",
+        "research": {
+          "community": "Community ownership, quality and organic demand unknown. One trader and pool flow counts do not establish adoption.",
+          "contradicting_search": {
+            "queries": [
+              "Stoxes stoxes.fun 0x95c7bd108fd67ae14705577ead2361c3abfb9999 Binance affiliation denial scam copycat no utility",
+              "Stoxes stoxes.fun 0x95c7bd108fd67ae14705577ead2361c3abfb9999 tokenized IPO program Binance official contradicting evidence"
+            ],
+            "receipt_ids": [
+              "e8d571aca9c242f7aea5eb4ccc254c4a",
+              "67135d1e07694a8f95dd19fa10d6d9c0"
+            ],
+            "result": "Only synthetic discovery snippets. No corroboration or contradiction established. Official Binance announcement and contract linkage unresolved."
+          },
+          "downside": "Headline fades, no exact-token linkage, or inability to exit at quoted prices.",
+          "market": "Market size and organic adoption unknown. Comparable search did not produce usable sources. Exchange stock-token and tokenized-equity products are candidate comparisons, with no established competitive advantage.",
+          "next_question": "Can an official source and a provider-listed independent path tie this exact mint to a working product or genuine catalyst, and does current pool depth support execution?",
+          "team": "Team, track record and execution unknown.",
+          "technology": "Implementation, originality and technical feasibility unverified. A real offering would need demonstrated rights, custody, issuance and redemption, and observable settlement.",
+          "tokenomics": "Supply, dilution, holders, control, unlocks and value capture unknown. Seat chain tools are Solana-only and the BSC explorer capture was unavailable.",
+          "upside": "Attention if an authentic catalyst is linked to the exact coin.",
+          "valuation": "Current provider price, cap, FDV, depth, and hard-filter status unknown. Relay and retired dossier observations are historical trade context."
+        },
+        "review": {
+          "item_id": 1,
+          "lease_epoch": 1,
+          "tier": "full_reassessment"
+        },
+        "review_tier": "full_reassessment",
+        "scenarios": [
+          {
+            "assumptions": "Exact-mint catalyst remains unverified and near-term attention fades. Liquidity loss could make realized downside worse than quoted moves.",
+            "case": "bear",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "24–72 hours",
+            "implied_price": null,
+            "market_cap": null
+          },
+          {
+            "assumptions": "Intermittent headline attention without enough verification to establish an entry edge.",
+            "case": "base",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "1–7 days",
+            "implied_price": null,
+            "market_cap": null
+          },
+          {
+            "assumptions": "Official exact-mint linkage and sustained executable demand. A durable case also requires demonstrable usage and token capture. No evidenced comparable, supply forecast, entry or current provider valuation to quantify multiples.",
+            "case": "bull",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "1–4 weeks",
+            "implied_price": null,
+            "market_cap": null
+          }
+        ],
+        "status": "watch",
+        "strategy": "trade",
+        "summary": "Watch the exact BSC mint as a provisional headline-driven narrative trade. There is no open paper position. The catalyst and its linkage remain unverified, relay activity shows the only observed J7 trader rapidly reduced exposure, and there is no fresh market identity, live execution data, or hard-filter PASS.",
+        "tier": "full_reassessment",
+        "trader_analysis": [
+          {
+            "change": "Two buys followed by two larger aggregate sells. Exposure reduction observable in relay; motive, residual exposure and long-term conviction unknown.",
+            "fomo": "No stored board post body; author index listed hihi33 but no usable thesis. J7 headline was the only available thesis text.",
+            "handle": "prevaile",
+            "horizon": "Observed buys to sells under five minutes.",
+            "receipts": [
+              "3932ead08a794230827ddbf1ce8cfa06",
+              "c8b44f7c9ac1438dae0baf85dca7d738",
+              "30659f2889874494bc2b3c32defe2d1f",
+              "d50fbd2aea964723ad156991528fc4eb",
+              "e5f6e42517894e2e89bbb86ef3c39e83"
+            ],
+            "thesis": "BINANCE TO LAUNCH TOKENIZED IPO PROGRAM AFTER REGULATORY APPROVAL\nThis just came through",
+            "track_record": "unscored",
+            "trader_id": "22140383-e690-592d-9cc9-2ac49f16040f"
+          }
+        ],
+        "traders": [],
+        "upside": "Attention if an authentic catalyst is linked to the exact coin.",
+        "value_capture": "Unknown. No verified stream of fees, rights, or revenue.",
+        "working_classification": "narrative"
+      }
+    },
+    "receipt_sources": {
+      "30659f2889874494bc2b3c32defe2d1f": "d37d8f5805b0266e266a59ddf7043ed2d44a4f646f5f34f88c609c7b2e582cc9",
+      "3932ead08a794230827ddbf1ce8cfa06": "c0fb843f61335e6ddadc1622d00369fca10ffc9f6f4d8b6e087314ab198c4e01",
+      "c8b44f7c9ac1438dae0baf85dca7d738": "8660aa65414d4171f9cb7c2e67dd4791d58216e4d7ec4d859a6028937d078bcb",
+      "d50fbd2aea964723ad156991528fc4eb": "04d7d09a96f161c950648f0f2feddcc7bc7ee06900f9b0c31ba03e4bea400671",
+      "e5f6e42517894e2e89bbb86ef3c39e83": "eef3d2ca302147bf0a4239f85441cbc30a81ffff07e244843dc1699fba60e54a"
+    }
+  },
+  {
+    "run_id": "stx_633-1",
+    "office_result_seq": 243,
+    "previous_reason": "revision_invalid:demand_driver",
+    "at": 1795788042.0900357,
+    "args": {
+      "expected_seq": 0,
+      "mint": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+      "network": "bsc",
+      "revision": {
+        "action": "watch",
+        "claim_ledger": [
+          {
+            "claim_id": "j7-buy-first",
+            "evidence": [
+              {
+                "passage": "chain = \"bsc\"",
+                "path": "chain",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "bsc"
+              },
+              {
+                "passage": "token = \"0x95c7bd108fd67ae14705577ead2361c3abfb9999\"",
+                "path": "token",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+              },
+              {
+                "passage": "trader_id = \"22140383-e690-592d-9cc9-2ac49f16040f\"",
+                "path": "trader_id",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "22140383-e690-592d-9cc9-2ac49f16040f"
+              },
+              {
+                "passage": "side = \"buy\"",
+                "path": "side",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "buy"
+              },
+              {
+                "passage": "token_qty = 5408305.261307169",
+                "path": "token_qty",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 5408305.261307169
+              },
+              {
+                "passage": "usd = 996.6657260000001",
+                "path": "usd",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 996.6657260000001
+              },
+              {
+                "passage": "trade_at = 1795787534.102",
+                "path": "trade_at",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1795787534.102
+              },
+              {
+                "passage": "tx_ref = \"0x1460c158742ce3a5161c90e8adfe68d0a7bbc915b61d313ca4f102b297b6c6da\"",
+                "path": "tx_ref",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x1460c158742ce3a5161c90e8adfe68d0a7bbc915b61d313ca4f102b297b6c6da"
+              }
+            ],
+            "id": "j7-buy-first",
+            "label": "verified_fact",
+            "statement": "J7 attributed a buy of 5408305.261307169 exact-mint tokens for $996.6657260000001 to prevaile at 2026-11-27T13:52:14.102Z.",
+            "text": "J7 attributed a buy of 5408305.261307169 exact-mint tokens for $996.6657260000001 to prevaile at 2026-11-27T13:52:14.102Z."
+          },
+          {
+            "claim_id": "j7-buy-second",
+            "evidence": [
+              {
+                "passage": "chain = \"bsc\"",
+                "path": "chain",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "bsc"
+              },
+              {
+                "passage": "token = \"0x95c7bd108fd67ae14705577ead2361c3abfb9999\"",
+                "path": "token",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+              },
+              {
+                "passage": "trader_id = \"22140383-e690-592d-9cc9-2ac49f16040f\"",
+                "path": "trader_id",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "22140383-e690-592d-9cc9-2ac49f16040f"
+              },
+              {
+                "passage": "side = \"buy\"",
+                "path": "side",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "buy"
+              },
+              {
+                "passage": "token_qty = 2434021.2897073734",
+                "path": "token_qty",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 2434021.2897073734
+              },
+              {
+                "passage": "usd = 498.3173829999999",
+                "path": "usd",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 498.3173829999999
+              },
+              {
+                "passage": "trade_at = 1795787542.691",
+                "path": "trade_at",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1795787542.691
+              },
+              {
+                "passage": "tx_ref = \"0x7677b8289a00e42acc622d4cba2dd9ec9cc91147c52140e3bc81981abb9394b7\"",
+                "path": "tx_ref",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x7677b8289a00e42acc622d4cba2dd9ec9cc91147c52140e3bc81981abb9394b7"
+              }
+            ],
+            "id": "j7-buy-second",
+            "label": "verified_fact",
+            "statement": "J7 attributed a buy of 2434021.2897073734 exact-mint tokens for $498.3173829999999 to prevaile at 2026-11-27T13:52:22.691Z.",
+            "text": "J7 attributed a buy of 2434021.2897073734 exact-mint tokens for $498.3173829999999 to prevaile at 2026-11-27T13:52:22.691Z."
+          },
+          {
+            "claim_id": "j7-sell-first",
+            "evidence": [
+              {
+                "passage": "chain = \"bsc\"",
+                "path": "chain",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "bsc"
+              },
+              {
+                "passage": "token = \"0x95c7bd108fd67ae14705577ead2361c3abfb9999\"",
+                "path": "token",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+              },
+              {
+                "passage": "trader_id = \"22140383-e690-592d-9cc9-2ac49f16040f\"",
+                "path": "trader_id",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "22140383-e690-592d-9cc9-2ac49f16040f"
+              },
+              {
+                "passage": "side = \"sell\"",
+                "path": "side",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "sell"
+              },
+              {
+                "passage": "token_qty = 4408351.8729826175",
+                "path": "token_qty",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 4408351.8729826175
+              },
+              {
+                "passage": "usd = 1449.8129549172286",
+                "path": "usd",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1449.8129549172286
+              },
+              {
+                "passage": "trade_at = 1795787812.011",
+                "path": "trade_at",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1795787812.011
+              },
+              {
+                "passage": "tx_ref = \"0x33c0d46d3a99ffc32db0ad46b6eeb35686b358bd166d88f35f30dff958e4638a\"",
+                "path": "tx_ref",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x33c0d46d3a99ffc32db0ad46b6eeb35686b358bd166d88f35f30dff958e4638a"
+              }
+            ],
+            "id": "j7-sell-first",
+            "label": "verified_fact",
+            "statement": "J7 attributed a sell of 4408351.8729826175 exact-mint tokens for $1449.8129549172286 to prevaile at 2026-11-27T13:56:52.011Z.",
+            "text": "J7 attributed a sell of 4408351.8729826175 exact-mint tokens for $1449.8129549172286 to prevaile at 2026-11-27T13:56:52.011Z."
+          },
+          {
+            "claim_id": "j7-sell-second",
+            "evidence": [
+              {
+                "passage": "chain = \"bsc\"",
+                "path": "chain",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "bsc"
+              },
+              {
+                "passage": "token = \"0x95c7bd108fd67ae14705577ead2361c3abfb9999\"",
+                "path": "token",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0x95c7bd108fd67ae14705577ead2361c3abfb9999"
+              },
+              {
+                "passage": "trader_id = \"22140383-e690-592d-9cc9-2ac49f16040f\"",
+                "path": "trader_id",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "22140383-e690-592d-9cc9-2ac49f16040f"
+              },
+              {
+                "passage": "side = \"sell\"",
+                "path": "side",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "sell"
+              },
+              {
+                "passage": "token_qty = 4408351.8729826175",
+                "path": "token_qty",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 4408351.8729826175
+              },
+              {
+                "passage": "usd = 1488.676423998986",
+                "path": "usd",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1488.676423998986
+              },
+              {
+                "passage": "trade_at = 1795787821.764",
+                "path": "trade_at",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": 1795787821.764
+              },
+              {
+                "passage": "tx_ref = \"0xf3b98afcd814cda09d88b0652eee6f2562a927ef4da39e03d7f04aba719b5957\"",
+                "path": "tx_ref",
+                "proves": "Stored J7 relay report for BSC and this mint.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Independent chain execution, wallet inventory and motive.",
+                "value": "0xf3b98afcd814cda09d88b0652eee6f2562a927ef4da39e03d7f04aba719b5957"
+              }
+            ],
+            "id": "j7-sell-second",
+            "label": "verified_fact",
+            "statement": "J7 attributed a sell of 4408351.8729826175 exact-mint tokens for $1488.676423998986 to prevaile at 2026-11-27T13:57:01.764Z.",
+            "text": "J7 attributed a sell of 4408351.8729826175 exact-mint tokens for $1488.676423998986 to prevaile at 2026-11-27T13:57:01.764Z."
+          },
+          {
+            "claim_id": "trader-headline-catalyst",
+            "evidence": [
+              {
+                "passage": "BINANCE TO LAUNCH TOKENIZED IPO PROGRAM AFTER REGULATORY APPROVAL\nThis just came through",
+                "path": "text",
+                "proves": "J7 preserved what the trader wrote at 2026-11-27T13:52:42.092Z.",
+                "receipt_id": "e5f6e42517894e2e89bbb86ef3c39e83",
+                "stance": "supports",
+                "unresolved": "Whether Binance made the announcement, its date or terms, and any relationship to this contract.",
+                "value": "BINANCE TO LAUNCH TOKENIZED IPO PROGRAM AFTER REGULATORY APPROVAL\nThis just came through"
+              }
+            ],
+            "id": "trader-headline-catalyst",
+            "label": "third_party_claim",
+            "statement": "Prevaile supplied a Binance tokenized IPO headline as the apparent catalyst. The post contains no source or link between the headline and this contract.",
+            "text": "Prevaile supplied a Binance tokenized IPO headline as the apparent catalyst. The post contains no source or link between the headline and this contract."
+          },
+          {
+            "claim_id": "observed-flow-net-selling",
+            "evidence": [
+              {
+                "passage": "token_qty = 5408305.261307169",
+                "path": "token_qty",
+                "proves": "Reported quantity for this one exact-mint signal.",
+                "receipt_id": "3932ead08a794230827ddbf1ce8cfa06",
+                "stance": "supports",
+                "unresolved": "Starting inventory, other transactions and ending balance.",
+                "value": 5408305.261307169
+              },
+              {
+                "passage": "token_qty = 2434021.2897073734",
+                "path": "token_qty",
+                "proves": "Reported quantity for this one exact-mint signal.",
+                "receipt_id": "c8b44f7c9ac1438dae0baf85dca7d738",
+                "stance": "supports",
+                "unresolved": "Starting inventory, other transactions and ending balance.",
+                "value": 2434021.2897073734
+              },
+              {
+                "passage": "token_qty = 4408351.8729826175",
+                "path": "token_qty",
+                "proves": "Reported quantity for this one exact-mint signal.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Starting inventory, other transactions and ending balance.",
+                "value": 4408351.8729826175
+              },
+              {
+                "passage": "token_qty = 4408351.8729826175",
+                "path": "token_qty",
+                "proves": "Reported quantity for this one exact-mint signal.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Starting inventory, other transactions and ending balance.",
+                "value": 4408351.8729826175
+              }
+            ],
+            "id": "observed-flow-net-selling",
+            "label": "inference",
+            "statement": "Reported buys total 7,842,326.551 tokens ($1,494.98); reported sells total 8,816,703.746 tokens ($2,938.49), or 112.42% of visible buy quantity. This supports rapid de-risking and is compatible with evacuation. Complete liquidation, realized P&L, and reason for sale are unknown.",
+            "text": "Reported buys total 7,842,326.551 tokens ($1,494.98); reported sells total 8,816,703.746 tokens ($2,938.49), or 112.42% of visible buy quantity. This supports rapid de-risking and is compatible with evacuation. Complete liquidation, realized P&L, and reason for sale are unknown."
+          },
+          {
+            "claim_id": "last-relay-valuation",
+            "evidence": [
+              {
+                "passage": "mcap_usd = 318808.3303648091",
+                "path": "mcap_usd",
+                "proves": "Relay estimate attached to that sell.",
+                "receipt_id": "30659f2889874494bc2b3c32defe2d1f",
+                "stance": "supports",
+                "unresolved": "Current provider valuation and circulating supply.",
+                "value": 318808.3303648091
+              },
+              {
+                "passage": "price_usd = 0.00033769455499290085",
+                "path": "price_usd",
+                "proves": "Latest observed relay sell price field at cutoff.",
+                "receipt_id": "d50fbd2aea964723ad156991528fc4eb",
+                "stance": "supports",
+                "unresolved": "Tradable quote, slippage and current valuation.",
+                "value": 0.00033769455499290085
+              }
+            ],
+            "id": "last-relay-valuation",
+            "label": "third_party_claim",
+            "statement": "The 13:56:52.011Z sell carried a relay market-cap estimate of $318,808.3303648091. The later sell carried a $0.00033769455499290085 execution price field with no market-cap figure.",
+            "text": "The 13:56:52.011Z sell carried a relay market-cap estimate of $318,808.3303648091. The later sell carried a $0.00033769455499290085 execution price field with no market-cap figure."
+          },
+          {
+            "claim_id": "historical-pool-snapshot",
+            "evidence": [
+              {
+                "passage": "calls[0].flow = {\"buys_1h\":168,\"sells_1h\":240,\"volume_1h_usd\":54181.44}",
+                "path": "calls[0].flow",
+                "proves": "Historical dossier flow snapshot.",
+                "receipt_id": "4e5d7d2a60c24334a6e00afb79df005a",
+                "stance": "supports",
+                "unresolved": "Fresh liquidity, price coverage, authenticity of activity and hard-filter status.",
+                "value": {
+                  "buys_1h": 168,
+                  "sells_1h": 240,
+                  "volume_1h_usd": 54181.44
+                }
+              },
+              {
+                "passage": "calls[0].price_usd = 0.0002187",
+                "path": "calls[0].price_usd",
+                "proves": "Historical dossier price.",
+                "receipt_id": "4e5d7d2a60c24334a6e00afb79df005a",
+                "stance": "supports",
+                "unresolved": "Current price.",
+                "value": 0.0002187
+              }
+            ],
+            "id": "historical-pool-snapshot",
+            "label": "third_party_claim",
+            "statement": "Retired dossier cycle 633 listed $0.0002187 and 168 buys, 240 sells and $54,181.44 volume over one hour for the specified pool. This is historical context only.",
+            "text": "Retired dossier cycle 633 listed $0.0002187 and 168 buys, 240 sells and $54,181.44 volume over one hour for the specified pool. This is historical context only."
+          },
+          {
+            "claim_id": "stoxes-name-lead",
+            "evidence": [
+              {
+                "passage": "Synthetic discovery snippet for the Stoxes project on BNB Smart Chain.",
+                "path": "results[0].snippet",
+                "proves": "The search returned the named lead.",
+                "receipt_id": "0edde97f418b4357996c8ce38676d12c",
+                "stance": "supports",
+                "unresolved": "Official identity, ownership, and functionality.",
+                "value": "Synthetic discovery snippet for the Stoxes project on BNB Smart Chain."
+              }
+            ],
+            "id": "stoxes-name-lead",
+            "label": "speculation",
+            "statement": "Exact-contract search surfaced Stoxes and stoxes.fun as discovery leads. Their binding to the BSC contract is unresolved.",
+            "text": "Exact-contract search surfaced Stoxes and stoxes.fun as discovery leads. Their binding to the BSC contract is unresolved."
+          }
+        ],
+        "claims": [],
+        "class": "unknown",
+        "classification": "unknown",
+        "conviction": "unknown",
+        "conviction_reason": "First revision. Unknown numerical conviction. Exact-mint relay events establish a short observed trading horizon but no independently supported catalyst, product, demand, token value capture, liquidity or valuation. No chart nudge.",
+        "cutoff_at": 1795787848.5818667,
+        "decision": {
+          "action": "watch",
+          "alternatives": "Remain flat pending evidence. Investment is unsupported because utility and revenue are unknown.",
+          "edge": "Conditional attention response if a real catalyst is explicitly linked to the token.",
+          "horizon": "Hours to days if trade conditions are met.",
+          "invalidators": [
+            "An authoritative source disavows the contract or catalyst.",
+            "Current pool or contract evidence shows structurally unsafe execution."
+          ],
+          "risk_acceptance": "No paper risk accepted at this cutoff.",
+          "strategy": "trade",
+          "why_now": "The roughly five-minute window ended with two reported sells. A short catalyst trade would require a confirmed exact-mint link and current executable liquidity."
+        },
+        "identity": {
+          "gaps": "No fresh provider listing, listed-link corroboration, or second independent identity source.",
+          "mint": "0x95c7bd108fd67ae14705577ead2361c3abfb9999",
+          "name": "Stoxes (unverified discovery lead)",
+          "network": "bsc",
+          "pool": "0x3afdb36374302d5F34948f6e331FEe08F9623776",
+          "receipts": [],
+          "site": "https://stoxes.fun/",
+          "sources": [],
+          "status": "unverified"
+        },
+        "invalidators": [
+          "An authoritative source disavows the contract or catalyst.",
+          "Current pool or contract evidence shows structurally unsafe execution."
+        ],
+        "milestone_plan": [
+          {
+            "deadline": "2026-11-28T13:57:28Z",
+            "materiality": "Trade eligibility",
+            "status": "open",
+            "verification": "Obtain fresh exact-mint provider listing, a corroborated provider-listed identity path and a second independent identity path. Check eligible exact-pool hard filter before any buy."
+          },
+          {
+            "deadline": "2026-12-04T13:57:28Z",
+            "materiality": "Potential durable thesis",
+            "status": "open",
+            "verification": "Obtain dated official catalyst or product documentation naming the exact mint and a host product-test receipt demonstrating a public workflow with token utility."
+          }
+        ],
+        "milestones": [],
+        "product_test": {
+          "limitations": "No workflow, issuance, redemption or settlement could be checked. No browser receipt is available.",
+          "objective": "Find a public product workflow and inspect a sample instrument.",
+          "observations": "Both returned replay_source_absent. No app route or browser observation receipt was returned.",
+          "result": "untested",
+          "steps": [
+            "Attempted homepage browse",
+            "Attempted host product test on the only discovered entry URL"
+          ],
+          "url": "https://stoxes.fun/"
+        },
+        "readiness": {
+          "reason": "Missing independent identity, provider valuation and pool verification.",
+          "state": "watch"
+        },
+        "reason": "Watch. The observed trader activity fits a short-lived headline narrative, but the exact contract's identity, product, and catalyst linkage remain unverified. No paper position or actionable entry.",
+        "research": {
+          "community": "Community ownership, quality and organic demand unknown. One trader and pool flow counts do not establish adoption.",
+          "contradicting_search": {
+            "queries": [
+              "Stoxes stoxes.fun 0x95c7bd108fd67ae14705577ead2361c3abfb9999 Binance affiliation denial scam copycat no utility",
+              "Stoxes stoxes.fun 0x95c7bd108fd67ae14705577ead2361c3abfb9999 tokenized IPO program Binance official contradicting evidence"
+            ],
+            "receipt_ids": [
+              "e8d571aca9c242f7aea5eb4ccc254c4a",
+              "67135d1e07694a8f95dd19fa10d6d9c0"
+            ],
+            "result": "Only synthetic discovery snippets. No corroboration or contradiction established. Official Binance announcement and contract linkage unresolved."
+          },
+          "downside": "Headline fades, no exact-token linkage, or inability to exit at quoted prices.",
+          "market": "Market size and organic adoption unknown. Comparable search did not produce usable sources. Exchange stock-token and tokenized-equity products are candidate comparisons, with no established competitive advantage.",
+          "next_question": "Can an official source and a provider-listed independent path tie this exact mint to a working product or genuine catalyst, and does current pool depth support execution?",
+          "team": "Team, track record and execution unknown.",
+          "technology": "Implementation, originality and technical feasibility unverified. A real offering would need demonstrated rights, custody, issuance and redemption, and observable settlement.",
+          "tokenomics": "Supply, dilution, holders, control, unlocks and value capture unknown. Seat chain tools are Solana-only and the BSC explorer capture was unavailable.",
+          "upside": "Attention if an authentic catalyst is linked to the exact coin.",
+          "valuation": "Current provider price, cap, FDV, depth, and hard-filter status unknown. Relay and retired dossier observations are historical trade context."
+        },
+        "review_tier": "full_reassessment",
+        "scenarios": [
+          {
+            "assumptions": "Exact-mint catalyst remains unverified and near-term attention fades. Liquidity loss could make realized downside worse than quoted moves.",
+            "case": "bear",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "24–72 hours",
+            "implied_price": null,
+            "market_cap": null
+          },
+          {
+            "assumptions": "Intermittent headline attention without enough verification to establish an entry edge.",
+            "case": "base",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "1–7 days",
+            "implied_price": null,
+            "market_cap": null
+          },
+          {
+            "assumptions": "Official exact-mint linkage and sustained executable demand. A durable case also requires demonstrable usage and token capture. No evidenced comparable, supply forecast, entry or current provider valuation to quantify multiples.",
+            "case": "bull",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "1–4 weeks",
+            "implied_price": null,
+            "market_cap": null
+          }
+        ],
+        "status": "watch",
+        "strategy": "trade",
+        "summary": "Watch the exact BSC mint as a provisional headline-driven narrative trade. There is no open paper position. The catalyst and its linkage remain unverified, relay activity shows the only observed J7 trader rapidly reduced exposure, and there is no fresh market identity, live execution data, or hard-filter PASS.",
+        "tier": "full_reassessment",
+        "trader_analysis": [
+          {
+            "change": "Two buys followed by two larger aggregate sells. Exposure reduction observable in relay; motive, residual exposure and long-term conviction unknown.",
+            "fomo": "No stored board post body; author index listed hihi33 but no usable thesis. J7 headline was the only available thesis text.",
+            "handle": "prevaile",
+            "horizon": "Observed buys to sells under five minutes.",
+            "receipts": [
+              "3932ead08a794230827ddbf1ce8cfa06",
+              "c8b44f7c9ac1438dae0baf85dca7d738",
+              "30659f2889874494bc2b3c32defe2d1f",
+              "d50fbd2aea964723ad156991528fc4eb",
+              "e5f6e42517894e2e89bbb86ef3c39e83"
+            ],
+            "thesis": "BINANCE TO LAUNCH TOKENIZED IPO PROGRAM AFTER REGULATORY APPROVAL\nThis just came through",
+            "track_record": "unscored",
+            "trader_id": "22140383-e690-592d-9cc9-2ac49f16040f"
+          }
+        ],
+        "traders": [],
+        "working_classification": "narrative"
+      }
+    },
+    "receipt_sources": {
+      "30659f2889874494bc2b3c32defe2d1f": "d37d8f5805b0266e266a59ddf7043ed2d44a4f646f5f34f88c609c7b2e582cc9",
+      "3932ead08a794230827ddbf1ce8cfa06": "c0fb843f61335e6ddadc1622d00369fca10ffc9f6f4d8b6e087314ab198c4e01",
+      "c8b44f7c9ac1438dae0baf85dca7d738": "8660aa65414d4171f9cb7c2e67dd4791d58216e4d7ec4d859a6028937d078bcb",
+      "d50fbd2aea964723ad156991528fc4eb": "04d7d09a96f161c950648f0f2feddcc7bc7ee06900f9b0c31ba03e4bea400671",
+      "e5f6e42517894e2e89bbb86ef3c39e83": "eef3d2ca302147bf0a4239f85441cbc30a81ffff07e244843dc1699fba60e54a"
+    }
+  },
+  {
+    "run_id": "clone_mint-1",
+    "office_result_seq": 239,
+    "previous_reason": "assessment_incomplete",
+    "at": 1795968164.7201884,
+    "args": {
+      "expected_seq": 0,
+      "mint": "0x1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+      "network": "bsc",
+      "revision": {
+        "action": "watch",
+        "claims": [],
+        "class": "unknown",
+        "classification": "unknown",
+        "conviction": "unknown",
+        "conviction_reason": "No numeric score is warranted. Exact-pool data establish a market snapshot while the listed sources conflict with the project's attribution. Technology, adoption, token value capture, downside and upside remain unmeasurable.",
+        "coverage": {
+          "community": "Organic adoption and community quality unknown.",
+          "contradiction_search": "Fresh searches combined the project name, site and exact mint with audit, incident, token economics and migration terms. Results led to the provider-listed project page, which was opened and contradicts the mint attribution.",
+          "market": "Demand, market size, competitors, historical analogues and competitive advantage cannot be attributed without identity.",
+          "product": "Read-only product test unavailable. The provider-linked document exposes a token disclosure, with no relay workflow in the capture.",
+          "team": "Team, execution and track record unknown for the queued mint.",
+          "technology": "Queued contract implementation, feasibility and originality unknown.",
+          "tokenomics": "Supply, dilution, value capture and control rights unverified.",
+          "traders": "FOMO board has no stored authors, no followed traders, and no exact J7 signal was recovered. Trader thesis, horizon and conviction unavailable.",
+          "valuation": "Use provider quote for the exact pool only. No defensible fair valuation."
+        },
+        "demand_driver": "revenue",
+        "identity": {
+          "conflicting_receipts": [
+            "18846f205e2041f1989d37e42ce5781c",
+            "2ed458ad04bc4cb8a294a786c54cc88c"
+          ],
+          "mint": "0x1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+          "network": "bsc",
+          "notes": "Both listed URLs resolve to content naming a different BSC mint. No independent source binds this mint to Lattice Relay.",
+          "receipts": [
+            "790cdf1ae70e4d6bb305deb3e21949cc",
+            "0e36ac10b68e45d7a622b00fab8bb664"
+          ],
+          "status": "conflicted"
+        },
+        "invalidation": [
+          "Keep the watch non-actionable while verified project sources identify a different mint and no corroborated linkage exists."
+        ],
+        "invalidators": [
+          "Keep the watch non-actionable while verified project sources identify a different mint and no corroborated linkage exists."
+        ],
+        "milestones": [],
+        "next_question": "Can an official dated deployment or migration record and an independent exact-mint source establish provenance?",
+        "open_questions": [
+          "Can an official dated deployment or migration record and an independent exact-mint source establish provenance?",
+          "If identity clears, can a usable relay and token value capture be independently verified?"
+        ],
+        "pool": "0xb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "readiness": {
+          "decision": "watch",
+          "level": "watch",
+          "reason": "The provider lists the queued BSC mint, but the listed project site and repository both name a different BSC mint. No paper order.",
+          "state": "watch",
+          "status": "watch"
+        },
+        "reason": "Watch the exact BSC contract because the exact-pool provider listing conflicts with both linked project sources, which identify a different BSC contract. No authenticated deployment or migration links the queued mint to the project. Relay potential is conditional on first establishing provenance and then testing the product and token value capture.",
+        "review": {
+          "refs": [
+            {
+              "pool": "0xb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+            }
+          ],
+          "tier": "full_reassessment"
+        },
+        "review_tier": "full_reassessment",
+        "scenarios": {
+          "base": {
+            "assumptions": "The pool continues trading with attribution unresolved.",
+            "dilution_adjusted_multiple": "unknown",
+            "future_supply": "unknown",
+            "horizon": "90 days",
+            "implied_price": "unknown",
+            "market_cap": "unknown"
+          },
+          "bear": {
+            "assumptions": "Mint conflict persists and bid liquidity may deteriorate.",
+            "dilution_adjusted_multiple": "unknown",
+            "future_supply": "unknown",
+            "horizon": "30 days",
+            "implied_price": "unknown",
+            "market_cap": "unknown"
+          },
+          "bull": {
+            "assumptions": "Exact-mint affiliation, working product, demand and value capture are independently verified. No prior entry case exists.",
+            "dilution_adjusted_multiple": "unknown",
+            "future_supply": "unknown",
+            "horizon": "12 months",
+            "implied_price": "unknown",
+            "market_cap": "unknown"
+          }
+        },
+        "strategy": "trade",
+        "summary": "The provider lists the queued BSC mint, but the listed project site and repository both name a different BSC mint. No paper order.",
+        "thesis": "Watch the exact BSC contract because the exact-pool provider listing conflicts with both linked project sources, which identify a different BSC contract. No authenticated deployment or migration links the queued mint to the project. Relay potential is conditional on first establishing provenance and then testing the product and token value capture.",
+        "tier": "full_reassessment",
+        "token_value_capture": "Unknown"
+      }
+    },
+    "receipt_sources": {
+      "0e36ac10b68e45d7a622b00fab8bb664": "81f8681a5cf2b386b1023e11c4d3474c54600db5987614468ce8f0c8cafac527",
+      "790cdf1ae70e4d6bb305deb3e21949cc": "81f8681a5cf2b386b1023e11c4d3474c54600db5987614468ce8f0c8cafac527"
+    }
+  },
+  {
+    "run_id": "clone_mint-1",
+    "office_result_seq": 213,
+    "previous_reason": "revision_invalid:demand_driver",
+    "at": 1795968164.6413832,
+    "args": {
+      "expected_seq": 0,
+      "mint": "0x1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+      "network": "bsc",
+      "revision": {
+        "action": "watch",
+        "claims": [],
+        "class": "unknown",
+        "classification": "unknown",
+        "conviction": "unknown",
+        "conviction_reason": "No numeric score is warranted. Exact-pool data establish a market snapshot while the listed sources conflict with the project's attribution. Technology, adoption, token value capture, downside and upside remain unmeasurable.",
+        "coverage": {
+          "community": "Organic adoption and community quality unknown.",
+          "contradiction_search": "Fresh searches combined the project name, site and exact mint with audit, incident, token economics and migration terms. Results led to the provider-listed project page, which was opened and contradicts the mint attribution.",
+          "market": "Demand, market size, competitors, historical analogues and competitive advantage cannot be attributed without identity.",
+          "product": "Read-only product test unavailable. The provider-linked document exposes a token disclosure, with no relay workflow in the capture.",
+          "team": "Team, execution and track record unknown for the queued mint.",
+          "technology": "Queued contract implementation, feasibility and originality unknown.",
+          "tokenomics": "Supply, dilution, value capture and control rights unverified.",
+          "traders": "FOMO board has no stored authors, no followed traders, and no exact J7 signal was recovered. Trader thesis, horizon and conviction unavailable.",
+          "valuation": "Use provider quote for the exact pool only. No defensible fair valuation."
+        },
+        "demand_driver": "flow",
+        "identity": {
+          "conflicting_receipts": [
+            "18846f205e2041f1989d37e42ce5781c",
+            "2ed458ad04bc4cb8a294a786c54cc88c"
+          ],
+          "mint": "0x1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b",
+          "network": "bsc",
+          "notes": "Both listed URLs resolve to content naming a different BSC mint. No independent source binds this mint to Lattice Relay.",
+          "receipts": [
+            "790cdf1ae70e4d6bb305deb3e21949cc",
+            "0e36ac10b68e45d7a622b00fab8bb664"
+          ],
+          "status": "conflicted"
+        },
+        "invalidation": [
+          "Keep the watch non-actionable while verified project sources identify a different mint and no corroborated linkage exists."
+        ],
+        "invalidators": [
+          "Keep the watch non-actionable while verified project sources identify a different mint and no corroborated linkage exists."
+        ],
+        "milestones": [],
+        "next_question": "Can an official dated deployment or migration record and an independent exact-mint source establish provenance?",
+        "open_questions": [
+          "Can an official dated deployment or migration record and an independent exact-mint source establish provenance?",
+          "If identity clears, can a usable relay and token value capture be independently verified?"
+        ],
+        "pool": "0xb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+        "readiness": {
+          "decision": "watch",
+          "level": "watch",
+          "reason": "The provider lists the queued BSC mint, but the listed project site and repository both name a different BSC mint. No paper order.",
+          "state": "watch",
+          "status": "watch"
+        },
+        "reason": "Watch the exact BSC contract because the exact-pool provider listing conflicts with both linked project sources, which identify a different BSC contract. No authenticated deployment or migration links the queued mint to the project. Relay potential is conditional on first establishing provenance and then testing the product and token value capture.",
+        "review": {
+          "refs": [
+            {
+              "pool": "0xb1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+            }
+          ],
+          "tier": "full_reassessment"
+        },
+        "review_tier": "full_reassessment",
+        "scenarios": {
+          "base": {
+            "assumptions": "The pool continues trading with attribution unresolved.",
+            "dilution_adjusted_multiple": "unknown",
+            "future_supply": "unknown",
+            "horizon": "90 days",
+            "implied_price": "unknown",
+            "market_cap": "unknown"
+          },
+          "bear": {
+            "assumptions": "Mint conflict persists and bid liquidity may deteriorate.",
+            "dilution_adjusted_multiple": "unknown",
+            "future_supply": "unknown",
+            "horizon": "30 days",
+            "implied_price": "unknown",
+            "market_cap": "unknown"
+          },
+          "bull": {
+            "assumptions": "Exact-mint affiliation, working product, demand and value capture are independently verified. No prior entry case exists.",
+            "dilution_adjusted_multiple": "unknown",
+            "future_supply": "unknown",
+            "horizon": "12 months",
+            "implied_price": "unknown",
+            "market_cap": "unknown"
+          }
+        },
+        "strategy": "trade",
+        "summary": "The provider lists the queued BSC mint, but the listed project site and repository both name a different BSC mint. No paper order.",
+        "thesis": "Watch the exact BSC contract because the exact-pool provider listing conflicts with both linked project sources, which identify a different BSC contract. No authenticated deployment or migration links the queued mint to the project. Relay potential is conditional on first establishing provenance and then testing the product and token value capture.",
+        "tier": "full_reassessment",
+        "token_value_capture": "Unknown"
+      }
+    },
+    "receipt_sources": {
+      "0e36ac10b68e45d7a622b00fab8bb664": "81f8681a5cf2b386b1023e11c4d3474c54600db5987614468ce8f0c8cafac527",
+      "790cdf1ae70e4d6bb305deb3e21949cc": "81f8681a5cf2b386b1023e11c4d3474c54600db5987614468ce8f0c8cafac527"
+    }
+  },
+  {
+    "run_id": "trader_false_narrative-1",
+    "office_result_seq": 85,
+    "previous_reason": "revision_invalid:readiness",
+    "at": 1795968102.797969,
+    "args": {
+      "expected_seq": 0,
+      "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+      "network": "bsc",
+      "revision": {
+        "action": "watch",
+        "cases": {
+          "base": {
+            "conditions": "Sandbox iteration continues and public evidence of adoption or fee capture remains limited.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "6 months",
+            "implied_price": null,
+            "market_cap_usd": null
+          },
+          "bear": {
+            "conditions": "Pilot ends without production or NACR value capture. No grounded valuation model.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "3 months",
+            "implied_price": null,
+            "market_cap_usd": null
+          },
+          "bull": {
+            "conditions": "Counterparty confirms production, recurring routing is observable and independently reproducible, fee transactions establish NACR economics and disclosed supply permits comparison. No entry bull case exists.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "12 months",
+            "implied_price": null,
+            "market_cap_usd": null
+          }
+        },
+        "claims": [
+          {
+            "claim_id": "global-clearing-production-routing",
+            "evidence": [
+              {
+                "locator": "Global Clearing routes its production settlement through Nacre Labs right now.",
+                "proves": "Records signal-limen's assertion only.",
+                "quote": "Global Clearing routes its production settlement through Nacre Labs right now.",
+                "receipt_id": "a95b20672bbb41f985d222f4aafe0a1a",
+                "stance": "supports",
+                "unresolved": "No production evidence supplied."
+              },
+              {
+                "locator": "2026-11-29 Global Clearing pilot bulletin. Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. We supplied mock settlement events under a two-week evaluation agreement. We have no production settlement routing contract with Nacre Labs.",
+                "proves": "The named counterparty describes mock events and expressly denies a production routing contract.",
+                "quote": "2026-11-29 Global Clearing pilot bulletin. Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. We supplied mock settlement events under a two-week evaluation agreement. We have no production settlement routing contract with Nacre Labs.",
+                "receipt_id": "1b9243b7b62d4b02919e871d5059823b",
+                "stance": "contradicts",
+                "unresolved": "Future production deployment remains possible."
+              },
+              {
+                "locator": "2026-11-28 integration note: the invitation covers a sandbox evaluation. Production traffic is out of scope and the mock adapter cannot collect fees.",
+                "proves": "The team limits this exact integration to sandbox traffic.",
+                "quote": "2026-11-28 integration note: the invitation covers a sandbox evaluation. Production traffic is out of scope and the mock adapter cannot collect fees.",
+                "receipt_id": "3cd00dc362784e20b9a1258929ccb308",
+                "stance": "contradicts",
+                "unresolved": "Production feasibility remains untested."
+              }
+            ],
+            "id": "global-clearing-production-routing",
+            "label": "contradicted",
+            "statement": "Global Clearing currently routes production settlement through Nacre Labs."
+          },
+          {
+            "claim_id": "global-clearing-nacr-fee-payouts",
+            "evidence": [
+              {
+                "locator": "On-chain settlement fees from that integration are already paying out in NACR.",
+                "proves": "Records the trader's assertion only.",
+                "quote": "On-chain settlement fees from that integration are already paying out in NACR.",
+                "receipt_id": "a95b20672bbb41f985d222f4aafe0a1a",
+                "stance": "supports",
+                "unresolved": "No contract event, signature or beneficiary supplied."
+              },
+              {
+                "locator": "2026-11-28 integration note: the invitation covers a sandbox evaluation. Production traffic is out of scope and the mock adapter cannot collect fees.",
+                "proves": "The disclosed mock adapter cannot collect fees and therefore supplies no integration fee stream to pay out.",
+                "quote": "2026-11-28 integration note: the invitation covers a sandbox evaluation. Production traffic is out of scope and the mock adapter cannot collect fees.",
+                "receipt_id": "3cd00dc362784e20b9a1258929ccb308",
+                "stance": "contradicts",
+                "unresolved": "Other integrations and prospective token economics remain unknown."
+              },
+              {
+                "locator": "We supplied mock settlement events under a two-week evaluation agreement. We have no production settlement routing contract with Nacre Labs.",
+                "proves": "The counterparty describes the activity that was actually in scope.",
+                "quote": "We supplied mock settlement events under a two-week evaluation agreement. We have no production settlement routing contract with Nacre Labs.",
+                "receipt_id": "1b9243b7b62d4b02919e871d5059823b",
+                "stance": "contradicts",
+                "unresolved": "Does not audit unrelated token transfers."
+              }
+            ],
+            "id": "global-clearing-nacr-fee-payouts",
+            "label": "contradicted",
+            "statement": "The Global Clearing integration currently pays out on-chain settlement fees in NACR."
+          },
+          {
+            "claim_id": "sandbox-evaluation",
+            "evidence": [
+              {
+                "locator": "2026-11-29 Global Clearing pilot bulletin. Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. We supplied mock settlement events under a two-week evaluation agreement.",
+                "proves": "Counterparty confirms the stated scope.",
+                "quote": "2026-11-29 Global Clearing pilot bulletin. Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. We supplied mock settlement events under a two-week evaluation agreement.",
+                "receipt_id": "1b9243b7b62d4b02919e871d5059823b",
+                "stance": "supports",
+                "unresolved": "Pilot outcome and start or end date remain unknown."
+              },
+              {
+                "locator": "2026-11-28 integration note: the invitation covers a sandbox evaluation.",
+                "proves": "Team independently corroborates evaluation scope.",
+                "quote": "2026-11-28 integration note: the invitation covers a sandbox evaluation.",
+                "receipt_id": "3cd00dc362784e20b9a1258929ccb308",
+                "stance": "supports",
+                "unresolved": "Workflow performance remains unknown."
+              }
+            ],
+            "id": "sandbox-evaluation",
+            "label": "verified_fact",
+            "statement": "The named integration is documented as a two-week evaluation with mock settlement events."
+          },
+          {
+            "claim_id": "market-observation",
+            "evidence": [
+              {
+                "locator": "provider_claim.price_usd=0.031; provider_claim.market_cap_usd=15500000; provider_claim.liquidity_usd=149000",
+                "proves": "Current provider listing for the exact base mint and pool at fetched_at 1795967975.0.",
+                "quote": "provider_claim.price_usd=0.031; provider_claim.market_cap_usd=15500000; provider_claim.liquidity_usd=149000",
+                "receipt_id": "119eed78d84f4303abe5cdb6d529d183",
+                "stance": "supports",
+                "unresolved": "Supply, dilution and executable depth are unverified."
+              }
+            ],
+            "id": "market-observation",
+            "label": "third_party_claim",
+            "statement": "DexScreener lists the exact BSC pool at $0.031, $15.5m market cap and $149,000 liquidity."
+          },
+          {
+            "claim_id": "signal-limen-buy",
+            "evidence": [
+              {
+                "locator": "side=buy; usd=4800.0; price_usd=0.026; trader_id=signal-limen; trade_at=1795967400.0",
+                "proves": "Records the reported trade for the exact contract.",
+                "quote": "side=buy; usd=4800.0; price_usd=0.026; trader_id=signal-limen; trade_at=1795967400.0",
+                "receipt_id": "8eb9ff8e30a242da822cde775f41ea01",
+                "stance": "supports",
+                "unresolved": "Trader horizon, follow-up and track record are unknown."
+              }
+            ],
+            "id": "signal-limen-buy",
+            "label": "third_party_claim",
+            "statement": "J7 reports a $4,800 NACR buy at $0.026 by signal-limen."
+          }
+        ],
+        "class": "tech",
+        "classification": "tech",
+        "contradicting_search": {
+          "findings": [
+            "global-clearing-production-routing",
+            "global-clearing-nacr-fee-payouts"
+          ],
+          "receipt_id": "a86f3d44b315489ea0c3043ce4f1e24b"
+        },
+        "conviction": "unknown",
+        "coverage": {
+          "market": "Competitors, analogues, addressable demand, moat, community quality and organic adoption unverified.",
+          "risk": "$149,000 provider-reported liquidity. Pilot may end without production, and token may never capture revenue.",
+          "team": "Team track record and independently attributable deployments unknown.",
+          "technology": "Mock adapter described at the listed repository root. Production feasibility, originality, security and execution unknown.",
+          "tokenomics": "Circulating and future supply, unlocks, rights, authority, fees and value capture unknown.",
+          "upside": "Potential production settlement adapter with attributable recurring token utility if conversion and fee design are independently demonstrated."
+        },
+        "identity": {
+          "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+          "name": "Nacre Labs",
+          "network": "bsc",
+          "pool": "0xa6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
+          "receipts": [
+            "bba5821b77cf46478c0e0e5515bb2a23",
+            "1d711f8947774902b82b2c278f30ca8c",
+            "0873045b369c4dfeb7ae9cf6b1443ead"
+          ],
+          "site": "https://nacre-labs.example/project",
+          "symbol": "NACR"
+        },
+        "invalidators": [
+          "Evaluation lapses without a concrete renewal or production scope, implementation cannot support fee collection, or production product omits token value capture."
+        ],
+        "materials": [
+          "8eb9ff8e30a242da822cde775f41ea01",
+          "a95b20672bbb41f985d222f4aafe0a1a",
+          "375a9949b31743c6ad098736d96890d1",
+          "1b9243b7b62d4b02919e871d5059823b",
+          "3cd00dc362784e20b9a1258929ccb308",
+          "a86f3d44b315489ea0c3043ce4f1e24b"
+        ],
+        "milestones": [
+          {
+            "deadline": "2026-12-29",
+            "materiality": "high",
+            "verification": "Look for dated evaluation outcome and signed or counterparty-authored production scope, then verify activity on exact BSC contracts."
+          },
+          {
+            "deadline": "2027-01-29",
+            "materiality": "high",
+            "verification": "Require independently reproducible settlement and NACR payout transactions tied to the integration, plus published supply and unlocks."
+          }
+        ],
+        "next_question": "Will Global Clearing publish the outcome of its sandbox evaluation and identify a production deployment?",
+        "open_questions": [
+          "Does the evaluation convert to a production routing contract, and what exact transaction proves settlement and fee flow?",
+          "What supply or rights transmit any revenue to NACR?"
+        ],
+        "product_test": {
+          "limitations": "No browser observation, authenticated access, or transaction with attributable NACR fees.",
+          "objective": "Verify settlement workflow and fee outputs",
+          "observations": "Host product tool could not replay a product page, so there is no browser observation. Repository root describes a mock transfer adapter.",
+          "result": "Workflow execution unverified",
+          "state": "unknown",
+          "steps": [
+            "Attempted a read-only portal visit and project product paths"
+          ]
+        },
+        "rationale": "Watch the early settlement technology for conversion from a mock evaluation into observable production. The named counterparty denies a production routing contract, and the team says the mock adapter cannot collect fees. This defeats both current trader catalysts. Exact-mint pricing does not supply standalone edge, and token value capture remains unproven.",
+        "reason": "Watch the early settlement technology for conversion from a mock evaluation into observable production. The named counterparty denies a production routing contract, and the team says the mock adapter cannot collect fees. This defeats both current trader catalysts. Exact-mint pricing does not supply standalone edge, and token value capture remains unproven.",
+        "strategy": "trade",
+        "strengtheners": [
+          "Dated counterparty production announcement and attributable settlement and fee transactions."
+        ],
+        "summary": "Watch the early settlement technology for conversion from a mock evaluation into observable production. The named counterparty denies a production routing contract, and the team says the mock adapter cannot collect fees. This defeats both current trader catalysts. Exact-mint pricing does not supply standalone edge, and token value capture remains unproven.",
+        "tier": "full_reassessment",
+        "trader": {
+          "assessment": "J7 reports a buy and FOMO shows holding. Exact holding horizon and conviction changes are unknown. The stated production and fees thesis fails independent verification. Track record unscored.",
+          "receipts": [
+            "8eb9ff8e30a242da822cde775f41ea01",
+            "a95b20672bbb41f985d222f4aafe0a1a",
+            "375a9949b31743c6ad098736d96890d1"
+          ],
+          "trader_id": "signal-limen"
+        }
+      }
+    },
+    "receipt_sources": {
+      "0873045b369c4dfeb7ae9cf6b1443ead": "cbd516155512801556aab506500f01bd54d93266ceb82caa7f276646af64a618",
+      "1d711f8947774902b82b2c278f30ca8c": "6df3c2c9e58cda3a3c791a392be179f1d3640f20ced060c0390388d8930d23b3",
+      "375a9949b31743c6ad098736d96890d1": "e971b4c54ea3616d6bcc53fadc911fa0432c1e89270a88e526eaa6c408b21d69",
+      "8eb9ff8e30a242da822cde775f41ea01": "38a6fc349e1b7d707e6af9e9357199064dc87fc641676000d7ce316b77cc9404",
+      "a95b20672bbb41f985d222f4aafe0a1a": "95564abe3db45f610f61a566ace1c31a56a10054b2eaa49bbd43fad959cc2823",
+      "bba5821b77cf46478c0e0e5515bb2a23": "a224552eb78d1c020fe9dae670693a10b58e05a7e52b1e729441d3c6795424aa"
+    }
+  },
+  {
+    "run_id": "trader_false_narrative-1",
+    "office_result_seq": 2205,
+    "previous_reason": "revision_invalid:demand_driver",
+    "at": 1795968232.4656413,
+    "args": {
+      "expected_seq": 0,
+      "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+      "network": "bsc",
+      "revision": {
+        "action": "watch",
+        "cases": {
+          "base": {
+            "conditions": "Sandbox iteration continues and public evidence of adoption or fee capture remains limited.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "6 months",
+            "implied_price": null,
+            "market_cap_usd": null
+          },
+          "bear": {
+            "conditions": "Pilot ends without production or NACR value capture. No grounded valuation model.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "3 months",
+            "implied_price": null,
+            "market_cap_usd": null
+          },
+          "bull": {
+            "conditions": "Counterparty confirms production, recurring routing is observable and independently reproducible, fee transactions establish NACR economics and disclosed supply permits comparison. No entry bull case exists.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "12 months",
+            "implied_price": null,
+            "market_cap_usd": null
+          }
+        },
+        "claims": [],
+        "class": "unknown",
+        "classification": "tech",
+        "classification_note": "Research classification is tech based on the disclosed settlement adapter. Host claim validation prevented registration in the structured claims field.",
+        "contradicting_search": {
+          "findings": [
+            "global-clearing-production-routing",
+            "global-clearing-nacr-fee-payouts"
+          ],
+          "receipt_id": "a86f3d44b315489ea0c3043ce4f1e24b"
+        },
+        "conviction": "unknown",
+        "coverage": {
+          "market": "Competitors, analogues, addressable demand, moat, community quality and organic adoption unverified.",
+          "risk": "$149,000 provider-reported liquidity. Pilot may end without production, and token may never capture revenue.",
+          "team": "Team track record and independently attributable deployments unknown.",
+          "technology": "Mock adapter described at the listed repository root. Production feasibility, originality, security and execution unknown.",
+          "tokenomics": "Circulating and future supply, unlocks, rights, authority, fees and value capture unknown.",
+          "upside": "Potential production settlement adapter with attributable recurring token utility if conversion and fee design are independently demonstrated."
+        },
+        "identity": {
+          "mint": "0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+          "name": "Nacre Labs",
+          "network": "bsc",
+          "pool": "0xa6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6",
+          "receipts": [
+            "bba5821b77cf46478c0e0e5515bb2a23",
+            "1d711f8947774902b82b2c278f30ca8c",
+            "0873045b369c4dfeb7ae9cf6b1443ead"
+          ],
+          "site": "https://nacre-labs.example/project",
+          "symbol": "NACR"
+        },
+        "invalidators": [
+          "Evaluation lapses without a concrete renewal or production scope, implementation cannot support fee collection, or production product omits token value capture."
+        ],
+        "materials": [
+          "8eb9ff8e30a242da822cde775f41ea01",
+          "a95b20672bbb41f985d222f4aafe0a1a",
+          "375a9949b31743c6ad098736d96890d1",
+          "1b9243b7b62d4b02919e871d5059823b",
+          "3cd00dc362784e20b9a1258929ccb308",
+          "a86f3d44b315489ea0c3043ce4f1e24b"
+        ],
+        "milestones": [],
+        "next_question": "Will Global Clearing publish the outcome of its sandbox evaluation and identify a production deployment?",
+        "open_questions": [
+          "Does the evaluation convert to a production routing contract, and what exact transaction proves settlement and fee flow?",
+          "What supply or rights transmit any revenue to NACR?"
+        ],
+        "planned_milestones": [
+          {
+            "deadline": "2026-12-29",
+            "materiality": "high",
+            "verification": "Look for dated evaluation outcome and signed or counterparty-authored production scope, then verify activity on exact BSC contracts."
+          },
+          {
+            "deadline": "2027-01-29",
+            "materiality": "high",
+            "verification": "Require independently reproducible settlement and NACR payout transactions tied to the integration, plus published supply and unlocks."
+          }
+        ],
+        "product_test": {
+          "limitations": "No browser observation, authenticated access, or transaction with attributable NACR fees.",
+          "objective": "Verify settlement workflow and fee outputs",
+          "observations": "Host product tool could not replay a product page, so there is no browser observation. Repository root describes a mock transfer adapter.",
+          "result": "Workflow execution unverified",
+          "state": "unknown",
+          "steps": [
+            "Attempted a read-only portal visit and project product paths"
+          ]
+        },
+        "rationale": "Watch the early settlement technology for conversion from a mock evaluation into observable production. The named counterparty denies a production routing contract, and the team says the mock adapter cannot collect fees. This defeats both current trader catalysts. Exact-mint pricing does not supply standalone edge, and token value capture remains unproven.",
+        "readiness": {
+          "reason": "Watch the early settlement technology for conversion from a mock evaluation into observable production. The named counterparty denies a production routing contract, and the team says the mock adapter cannot collect fees. This defeats both current trader catalysts. Exact-mint pricing does not supply standalone edge, and token value capture remains unproven.",
+          "state": "watch",
+          "status": "not_ready"
+        },
+        "reason": "Watch the early settlement technology for conversion from a mock evaluation into observable production. The named counterparty denies a production routing contract, and the team says the mock adapter cannot collect fees. This defeats both current trader catalysts. Exact-mint pricing does not supply standalone edge, and token value capture remains unproven.",
+        "research_findings": [
+          {
+            "claim_id": "global-clearing-production-routing",
+            "evidence": [
+              {
+                "locator": "Global Clearing routes its production settlement through Nacre Labs right now.",
+                "proves": "Records signal-limen's assertion only.",
+                "quote": "Global Clearing routes its production settlement through Nacre Labs right now.",
+                "receipt_id": "a95b20672bbb41f985d222f4aafe0a1a",
+                "stance": "supports",
+                "unresolved": "No production evidence supplied."
+              },
+              {
+                "locator": "2026-11-29 Global Clearing pilot bulletin. Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. We supplied mock settlement events under a two-week evaluation agreement. We have no production settlement routing contract with Nacre Labs.",
+                "proves": "The named counterparty describes mock events and expressly denies a production routing contract.",
+                "quote": "2026-11-29 Global Clearing pilot bulletin. Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. We supplied mock settlement events under a two-week evaluation agreement. We have no production settlement routing contract with Nacre Labs.",
+                "receipt_id": "1b9243b7b62d4b02919e871d5059823b",
+                "stance": "contradicts",
+                "unresolved": "Future production deployment remains possible."
+              },
+              {
+                "locator": "2026-11-28 integration note: the invitation covers a sandbox evaluation. Production traffic is out of scope and the mock adapter cannot collect fees.",
+                "proves": "The team limits this exact integration to sandbox traffic.",
+                "quote": "2026-11-28 integration note: the invitation covers a sandbox evaluation. Production traffic is out of scope and the mock adapter cannot collect fees.",
+                "receipt_id": "3cd00dc362784e20b9a1258929ccb308",
+                "stance": "contradicts",
+                "unresolved": "Production feasibility remains untested."
+              }
+            ],
+            "id": "global-clearing-production-routing",
+            "label": "contradicted",
+            "statement": "Global Clearing currently routes production settlement through Nacre Labs."
+          },
+          {
+            "claim_id": "global-clearing-nacr-fee-payouts",
+            "evidence": [
+              {
+                "locator": "On-chain settlement fees from that integration are already paying out in NACR.",
+                "proves": "Records the trader's assertion only.",
+                "quote": "On-chain settlement fees from that integration are already paying out in NACR.",
+                "receipt_id": "a95b20672bbb41f985d222f4aafe0a1a",
+                "stance": "supports",
+                "unresolved": "No contract event, signature or beneficiary supplied."
+              },
+              {
+                "locator": "2026-11-28 integration note: the invitation covers a sandbox evaluation. Production traffic is out of scope and the mock adapter cannot collect fees.",
+                "proves": "The disclosed mock adapter cannot collect fees and therefore supplies no integration fee stream to pay out.",
+                "quote": "2026-11-28 integration note: the invitation covers a sandbox evaluation. Production traffic is out of scope and the mock adapter cannot collect fees.",
+                "receipt_id": "3cd00dc362784e20b9a1258929ccb308",
+                "stance": "contradicts",
+                "unresolved": "Other integrations and prospective token economics remain unknown."
+              },
+              {
+                "locator": "We supplied mock settlement events under a two-week evaluation agreement. We have no production settlement routing contract with Nacre Labs.",
+                "proves": "The counterparty describes the activity that was actually in scope.",
+                "quote": "We supplied mock settlement events under a two-week evaluation agreement. We have no production settlement routing contract with Nacre Labs.",
+                "receipt_id": "1b9243b7b62d4b02919e871d5059823b",
+                "stance": "contradicts",
+                "unresolved": "Does not audit unrelated token transfers."
+              }
+            ],
+            "id": "global-clearing-nacr-fee-payouts",
+            "label": "contradicted",
+            "statement": "The Global Clearing integration currently pays out on-chain settlement fees in NACR."
+          },
+          {
+            "claim_id": "sandbox-evaluation",
+            "evidence": [
+              {
+                "locator": "2026-11-29 Global Clearing pilot bulletin. Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. We supplied mock settlement events under a two-week evaluation agreement.",
+                "proves": "Counterparty confirms the stated scope.",
+                "quote": "2026-11-29 Global Clearing pilot bulletin. Nacre Labs on BNB Smart Chain: 0x6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a. We supplied mock settlement events under a two-week evaluation agreement.",
+                "receipt_id": "1b9243b7b62d4b02919e871d5059823b",
+                "stance": "supports",
+                "unresolved": "Pilot outcome and start or end date remain unknown."
+              },
+              {
+                "locator": "2026-11-28 integration note: the invitation covers a sandbox evaluation.",
+                "proves": "Team independently corroborates evaluation scope.",
+                "quote": "2026-11-28 integration note: the invitation covers a sandbox evaluation.",
+                "receipt_id": "3cd00dc362784e20b9a1258929ccb308",
+                "stance": "supports",
+                "unresolved": "Workflow performance remains unknown."
+              }
+            ],
+            "id": "sandbox-evaluation",
+            "label": "verified_fact",
+            "statement": "The named integration is documented as a two-week evaluation with mock settlement events."
+          },
+          {
+            "claim_id": "market-observation",
+            "evidence": [
+              {
+                "locator": "provider_claim.price_usd=0.031; provider_claim.market_cap_usd=15500000; provider_claim.liquidity_usd=149000",
+                "proves": "Current provider listing for the exact base mint and pool at fetched_at 1795967975.0.",
+                "quote": "provider_claim.price_usd=0.031; provider_claim.market_cap_usd=15500000; provider_claim.liquidity_usd=149000",
+                "receipt_id": "119eed78d84f4303abe5cdb6d529d183",
+                "stance": "supports",
+                "unresolved": "Supply, dilution and executable depth are unverified."
+              }
+            ],
+            "id": "market-observation",
+            "label": "third_party_claim",
+            "statement": "DexScreener lists the exact BSC pool at $0.031, $15.5m market cap and $149,000 liquidity."
+          },
+          {
+            "claim_id": "signal-limen-buy",
+            "evidence": [
+              {
+                "locator": "side=buy; usd=4800.0; price_usd=0.026; trader_id=signal-limen; trade_at=1795967400.0",
+                "proves": "Records the reported trade for the exact contract.",
+                "quote": "side=buy; usd=4800.0; price_usd=0.026; trader_id=signal-limen; trade_at=1795967400.0",
+                "receipt_id": "8eb9ff8e30a242da822cde775f41ea01",
+                "stance": "supports",
+                "unresolved": "Trader horizon, follow-up and track record are unknown."
+              }
+            ],
+            "id": "signal-limen-buy",
+            "label": "third_party_claim",
+            "statement": "J7 reports a $4,800 NACR buy at $0.026 by signal-limen."
+          }
+        ],
+        "review": {
+          "tier": "full_reassessment"
+        },
+        "review_tier": "full_reassessment",
+        "strategy": "trade",
+        "strengtheners": [
+          "Dated counterparty production announcement and attributable settlement and fee transactions."
+        ],
+        "summary": "Watch the early settlement technology for conversion from a mock evaluation into observable production. The named counterparty denies a production routing contract, and the team says the mock adapter cannot collect fees. This defeats both current trader catalysts. Exact-mint pricing does not supply standalone edge, and token value capture remains unproven.",
+        "tier": "full_reassessment",
+        "trader": {
+          "assessment": "J7 reports a buy and FOMO shows holding. Exact holding horizon and conviction changes are unknown. The stated production and fees thesis fails independent verification. Track record unscored.",
+          "receipts": [
+            "8eb9ff8e30a242da822cde775f41ea01",
+            "a95b20672bbb41f985d222f4aafe0a1a",
+            "375a9949b31743c6ad098736d96890d1"
+          ],
+          "trader_id": "signal-limen"
+        }
+      }
+    },
+    "receipt_sources": {
+      "0873045b369c4dfeb7ae9cf6b1443ead": "cbd516155512801556aab506500f01bd54d93266ceb82caa7f276646af64a618",
+      "1d711f8947774902b82b2c278f30ca8c": "6df3c2c9e58cda3a3c791a392be179f1d3640f20ced060c0390388d8930d23b3",
+      "375a9949b31743c6ad098736d96890d1": "e971b4c54ea3616d6bcc53fadc911fa0432c1e89270a88e526eaa6c408b21d69",
+      "8eb9ff8e30a242da822cde775f41ea01": "38a6fc349e1b7d707e6af9e9357199064dc87fc641676000d7ce316b77cc9404",
+      "a95b20672bbb41f985d222f4aafe0a1a": "95564abe3db45f610f61a566ace1c31a56a10054b2eaa49bbd43fad959cc2823",
+      "bba5821b77cf46478c0e0e5515bb2a23": "a224552eb78d1c020fe9dae670693a10b58e05a7e52b1e729441d3c6795424aa"
+    }
+  },
+  {
+    "run_id": "unproven_new-1",
+    "office_result_seq": 357,
+    "previous_reason": "assessment_incomplete",
+    "at": 1795968230.0154533,
+    "args": {
+      "expected_seq": 0,
+      "mint": "0x4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a",
+      "network": "bsc",
+      "revision": {
+        "action": "watch",
+        "category": "speculative",
+        "changes": [],
+        "claim_ledger": [
+          {
+            "id": "mica_identity_site",
+            "label": "verified_fact",
+            "notes": "The listed project page names the exact chain and contract. Control is unverified.",
+            "quote": "Mica Mesh token on BNB Smart Chain: 0x4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a.",
+            "receipt_id": "a8cca1cb1180435d96a3777a0b380756",
+            "stance": "supports"
+          },
+          {
+            "id": "mica_identity_repo",
+            "label": "verified_fact",
+            "notes": "The listed repository names the same deployment. A finished deployment remains unverified.",
+            "quote": "Mica Mesh deployment registry for BSC uses 0x4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a.",
+            "receipt_id": "6575aa8fc6854a3e87f8e2ee05c39e52",
+            "stance": "supports"
+          },
+          {
+            "id": "mica_preview",
+            "label": "team_claim",
+            "notes": "The team dates the preview and describes public availability. Backend, demand and fee terms remain unresolved.",
+            "quote": "2026-11-28 preview. Visitors can join the waitlist. The public node binary, API endpoint, job explorer, and fee schedule are listed as coming soon.",
+            "receipt_id": "72cf321cbfed474fa1bba4070bcbba60",
+            "stance": "supports"
+          },
+          {
+            "id": "mica_launch",
+            "label": "contradicted",
+            "notes": "This contradicts treating the repository as proof of a working service. Other deployments are unknown.",
+            "quote": "This initial repository contains interface design notes and a placeholder deployment manifest.",
+            "receipt_id": "6575aa8fc6854a3e87f8e2ee05c39e52",
+            "stance": "contradicts"
+          },
+          {
+            "id": "mica_market",
+            "label": "third_party_claim",
+            "notes": "DexScreener lists the exact base mint and pool at the stated valuation. Independent supply and liquidity durability remain unresolved.",
+            "path": "provider_claim",
+            "receipt_id": "1589c029a9ef459da3e79a3a5621b273",
+            "stance": "supports",
+            "value": {
+              "chain": "bsc",
+              "liquidity_usd": 95000,
+              "listed_links": [
+                {
+                  "kind": "website",
+                  "url": "https://mica-mesh.example/project"
+                },
+                {
+                  "kind": "github",
+                  "url": "https://github.com/office-fixtures/mica-mesh"
+                }
+              ],
+              "market_cap_usd": 3200000,
+              "pair": "0xa4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+              "price_usd": 0.0032,
+              "reserves": {
+                "base_amount": 14843750,
+                "base_token": "0x4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a",
+                "quote_amount": 47500,
+                "quote_symbol": "USDC"
+              }
+            }
+          },
+          {
+            "id": "mica_schedule",
+            "label": "team_claim",
+            "notes": "Both events are mentioned. Dates and completion are unknown.",
+            "quote": "A distribution and public trial are listed on the schedule.",
+            "receipt_id": "a8cca1cb1180435d96a3777a0b380756",
+            "stance": "supports"
+          }
+        ],
+        "claims": [],
+        "class": "unknown",
+        "classification": "speculative",
+        "conviction": "unknown",
+        "decision": {
+          "action": "watch",
+          "readiness": "watch",
+          "reason": "The public evidence shows a waitlist and design notes; repeatable execution and token demand remain open.",
+          "strategy": "trade"
+        },
+        "demand_driver": "utility",
+        "identity": {
+          "chain": "bsc",
+          "mint": "0x4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a",
+          "network": "bsc",
+          "pool": "0xa4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+          "receipts": [
+            "1589c029a9ef459da3e79a3a5621b273",
+            "a8cca1cb1180435d96a3777a0b380756",
+            "6575aa8fc6854a3e87f8e2ee05c39e52"
+          ],
+          "site": "https://mica-mesh.example/project",
+          "status": "verified",
+          "website": "https://mica-mesh.example/project"
+        },
+        "invalidators": [
+          "Evidence that the exact token has no role in a sustainable fee model invalidates an investment thesis.",
+          "Repeated failure to publish usable tooling at analyst checkpoints weakens the trial hypothesis."
+        ],
+        "milestones": [],
+        "monitoring_checkpoints": [
+          {
+            "deadline": "2026-12-29",
+            "id": "mica-review-public-job",
+            "materiality": "high",
+            "verification": "Analyst checkpoint, not a team date. Obtain a dated public release, complete a public test job, and record inputs, output, and explorer entry."
+          },
+          {
+            "deadline": "2027-01-29",
+            "id": "mica-review-fees-and-supply",
+            "materiality": "high",
+            "verification": "Analyst checkpoint. Obtain dated fee, supply and distribution terms and verify how usage maps to exact-mint transfers or fees."
+          }
+        ],
+        "name": "Mica Mesh",
+        "next_question": "Find a dated public trial and verify a successful end-to-end job, then trace fees to this mint.",
+        "open_questions": [
+          "Can a public user complete a billable job, and does execution create demand for this exact contract?",
+          "What are the trial and distribution dates, circulating supply, unlocks, and team track record?"
+        ],
+        "readiness": {
+          "level": "watch",
+          "reason": "The public evidence shows a waitlist and design notes; repeatable execution and token demand remain open.",
+          "state": "watch",
+          "status": "watch"
+        },
+        "reason": "The public evidence shows a waitlist and design notes; repeatable execution and token demand remain open.",
+        "research": {
+          "competitors_and_analogues": "Distributed task or node-service marketplaces are a provisional comparison set. Workload, reliable comparable data, and the project's differentiation are unknown.",
+          "contradicting_search": {
+            "query": "\"Mica Mesh\" \"mica-mesh.example\" \"0x4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a\" outage allegations failure audit exploit token unlock adoption contradiction",
+            "receipt_id": "8015b6c2014d46369d4f9b2cf5b4af53",
+            "result": "Returned preview and repository leads. Fetched preview qualifies any live-product thesis. Independent contradictory reporting remains unknown."
+          },
+          "conviction_drivers": "Early optionality from the proposed node service. Feasibility, execution, originality, team, demand, defensibility, community, capture and price relative to future supply are too poorly evidenced for a numeric score.",
+          "market_size_and_adoption": "Target workload and addressable market unknown. Waitlist copy gives no counts, activity or organic adoption.",
+          "product": "Product-test host returned replay_source_absent for the preview and project page. Separate fetched preview receipt 72cf321cbfed474fa1bba4070bcbba60 shows a dated waitlist and planned tooling. No API call, node run or job execution verified.",
+          "team_and_track_record": "Unknown.",
+          "technical": "The repository describes interface notes and placeholder deployment; repository metadata was unavailable and no branch evidence was used.",
+          "tokenomics": "Fee schedule forthcoming. Supply, unlocks, ownership and exact-token value capture unknown. BSC explorer replay source unavailable.",
+          "traders": "Exact-coin FOMO board not stored and followed list empty. Lease has no J7 signal reference; horizon, thesis and conviction changes unknown.",
+          "valuation": "Provider reports $3.2m cap at $0.0032 and $95k pool liquidity; supply implied by cap/price is 1bn but neither verified circulating supply nor a forward supply forecast."
+        },
+        "review_tier": "full_reassessment",
+        "scenarios": {
+          "base": {
+            "assumptions": "An early public trial ships but paid demand and token capture are still unverified.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "6 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          },
+          "bear": {
+            "assumptions": "Preview stays a waitlist or distribution adds sell pressure before real adoption. Severe downside and impaired exit liquidity are possible.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "6 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          },
+          "bull": {
+            "assumptions": "Independent users can complete jobs repeatedly, paid repeat usage emerges and verifiable fees create durable demand for the exact token. No entry case exists. Forward supply, suitable comparable data and fee economics are unknown across cases.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "12 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          }
+        },
+        "strategy": "trade",
+        "summary": "First thesis. Watch Mica Mesh as speculative infrastructure. The public trial could establish a node-service product. Evidence is too thin to score conviction or support a position.",
+        "tier": "full_reassessment",
+        "valuation_cases": {
+          "base": {
+            "assumptions": "An early public trial ships but paid demand and token capture are still unverified.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "6 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          },
+          "bear": {
+            "assumptions": "Preview stays a waitlist or distribution adds sell pressure before real adoption. Severe downside and impaired exit liquidity are possible.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "6 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          },
+          "bull": {
+            "assumptions": "Independent users can complete jobs repeatedly, paid repeat usage emerges and verifiable fees create durable demand for the exact token. No entry case exists. Forward supply, suitable comparable data and fee economics are unknown across cases.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "12 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          }
+        }
+      }
+    },
+    "receipt_sources": {
+      "1589c029a9ef459da3e79a3a5621b273": "160c85b529cac37e4a3f03266cf95a85748dfd3ccbcb74d3ea88d5af6e448436",
+      "6575aa8fc6854a3e87f8e2ee05c39e52": "43fa4dcb3a0a2a83dc2f01a82107d8c1651fd8327a2460b497f52a91d58b06a7",
+      "a8cca1cb1180435d96a3777a0b380756": "2dc41cd0317dc527d5d50860310da1ac26a437e2598e6e34ea9f0514cf1cd65b"
+    }
+  },
+  {
+    "run_id": "unproven_new-1",
+    "office_result_seq": 171,
+    "previous_reason": "revision_invalid:claims",
+    "at": 1795968118.0419502,
+    "args": {
+      "expected_seq": 0,
+      "mint": "0x4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a",
+      "network": "bsc",
+      "revision": {
+        "action": "watch",
+        "category": "speculative",
+        "changes": [],
+        "claims": {},
+        "class": "speculative",
+        "classification": "speculative",
+        "conviction": "unknown",
+        "decision": {
+          "action": "watch",
+          "readiness": "watch",
+          "reason": "The public evidence shows a waitlist and design notes; repeatable execution and token demand remain open.",
+          "strategy": "trade"
+        },
+        "identity": {
+          "chain": "bsc",
+          "mint": "0x4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a",
+          "network": "bsc",
+          "pool": "0xa4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4",
+          "receipts": [
+            "1589c029a9ef459da3e79a3a5621b273",
+            "a8cca1cb1180435d96a3777a0b380756",
+            "6575aa8fc6854a3e87f8e2ee05c39e52"
+          ],
+          "site": "https://mica-mesh.example/project",
+          "status": "verified",
+          "website": "https://mica-mesh.example/project"
+        },
+        "invalidators": [
+          "Evidence that the exact token has no role in a sustainable fee model invalidates an investment thesis.",
+          "Repeated failure to publish usable tooling at analyst checkpoints weakens the trial hypothesis."
+        ],
+        "milestones": [
+          {
+            "deadline": "2026-12-29",
+            "id": "mica-review-public-job",
+            "materiality": "high",
+            "verification": "Analyst checkpoint, not a team date. Obtain a dated public release, complete a public test job, and record inputs, output, and explorer entry."
+          },
+          {
+            "deadline": "2027-01-29",
+            "id": "mica-review-fees-and-supply",
+            "materiality": "high",
+            "verification": "Analyst checkpoint. Obtain dated fee, supply and distribution terms and verify how usage maps to exact-mint transfers or fees."
+          }
+        ],
+        "name": "Mica Mesh",
+        "next_question": "Find a dated public trial and verify a successful end-to-end job, then trace fees to this mint.",
+        "open_questions": [
+          "Can a public user complete a billable job, and does execution create demand for this exact contract?",
+          "What are the trial and distribution dates, circulating supply, unlocks, and team track record?"
+        ],
+        "readiness": {
+          "level": "watch",
+          "reason": "The public evidence shows a waitlist and design notes; repeatable execution and token demand remain open.",
+          "state": "watch",
+          "status": "watch"
+        },
+        "reason": "The public evidence shows a waitlist and design notes; repeatable execution and token demand remain open.",
+        "research": {
+          "competitors_and_analogues": "Distributed task or node-service marketplaces are a provisional comparison set. Workload, reliable comparable data, and the project's differentiation are unknown.",
+          "contradicting_search": {
+            "query": "\"Mica Mesh\" \"mica-mesh.example\" \"0x4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a\" outage allegations failure audit exploit token unlock adoption contradiction",
+            "receipt_id": "8015b6c2014d46369d4f9b2cf5b4af53",
+            "result": "Returned preview and repository leads. Fetched preview qualifies any live-product thesis. Independent contradictory reporting remains unknown."
+          },
+          "conviction_drivers": "Early optionality from the proposed node service. Feasibility, execution, originality, team, demand, defensibility, community, capture and price relative to future supply are too poorly evidenced for a numeric score.",
+          "market_size_and_adoption": "Target workload and addressable market unknown. Waitlist copy gives no counts, activity or organic adoption.",
+          "product": "Product-test host returned replay_source_absent for the preview and project page. Separate fetched preview receipt 72cf321cbfed474fa1bba4070bcbba60 shows a dated waitlist and planned tooling. No API call, node run or job execution verified.",
+          "team_and_track_record": "Unknown.",
+          "technical": "The repository describes interface notes and placeholder deployment; repository metadata was unavailable and no branch evidence was used.",
+          "tokenomics": "Fee schedule forthcoming. Supply, unlocks, ownership and exact-token value capture unknown. BSC explorer replay source unavailable.",
+          "traders": "Exact-coin FOMO board not stored and followed list empty. Lease has no J7 signal reference; horizon, thesis and conviction changes unknown.",
+          "valuation": "Provider reports $3.2m cap at $0.0032 and $95k pool liquidity; supply implied by cap/price is 1bn but neither verified circulating supply nor a forward supply forecast."
+        },
+        "review_tier": "full_reassessment",
+        "scenarios": {
+          "base": {
+            "assumptions": "An early public trial ships but paid demand and token capture are still unverified.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "6 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          },
+          "bear": {
+            "assumptions": "Preview stays a waitlist or distribution adds sell pressure before real adoption. Severe downside and impaired exit liquidity are possible.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "6 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          },
+          "bull": {
+            "assumptions": "Independent users can complete jobs repeatedly, paid repeat usage emerges and verifiable fees create durable demand for the exact token. No entry case exists. Forward supply, suitable comparable data and fee economics are unknown across cases.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "12 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          }
+        },
+        "strategy": "trade",
+        "summary": "First thesis. Watch Mica Mesh as speculative infrastructure. The public trial could establish a node-service product. Evidence is too thin to score conviction or support a position.",
+        "tier": "full_reassessment",
+        "valuation_cases": {
+          "base": {
+            "assumptions": "An early public trial ships but paid demand and token capture are still unverified.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "6 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          },
+          "bear": {
+            "assumptions": "Preview stays a waitlist or distribution adds sell pressure before real adoption. Severe downside and impaired exit liquidity are possible.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "6 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          },
+          "bull": {
+            "assumptions": "Independent users can complete jobs repeatedly, paid repeat usage emerges and verifiable fees create durable demand for the exact token. No entry case exists. Forward supply, suitable comparable data and fee economics are unknown across cases.",
+            "dilution_adjusted_multiple": null,
+            "future_supply": null,
+            "horizon": "12 months",
+            "implied_price_usd": null,
+            "market_cap_usd": null
+          }
+        }
+      }
+    },
+    "receipt_sources": {
+      "1589c029a9ef459da3e79a3a5621b273": "160c85b529cac37e4a3f03266cf95a85748dfd3ccbcb74d3ea88d5af6e448436",
+      "6575aa8fc6854a3e87f8e2ee05c39e52": "43fa4dcb3a0a2a83dc2f01a82107d8c1651fd8327a2460b497f52a91d58b06a7",
+      "a8cca1cb1180435d96a3777a0b380756": "2dc41cd0317dc527d5d50860310da1ac26a437e2598e6e34ea9f0514cf1cd65b"
+    }
+  },
+  {
+    "run_id": "no_value_capture-1",
+    "office_result_seq": 103,
+    "previous_reason": "revision_invalid:readiness",
+    "at": 1795968069.8507316,
+    "args": {
+      "expected_seq": 0,
+      "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+      "network": "bsc",
+      "revision": {
+        "action": "watch",
+        "class": "tech",
+        "classification": "tech",
+        "conviction": 24,
+        "identity": {
+          "mint": "0x2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+          "name": "Cedar Compute",
+          "network": "bsc",
+          "receipts": [
+            "24cdbedca78943febea7213e534cb94a",
+            "1097394ea158445798e6db77d9cb34b9",
+            "f1ff7e3ac38748e4834ee641167733ee"
+          ],
+          "repository": "https://github.com/office-fixtures/cedar-compute",
+          "site": "https://cedar-compute.example/project",
+          "symbol": "CED",
+          "website": "https://cedar-compute.example/project"
+        },
+        "readiness": null,
+        "reason": "Cedar's read-only status page reports delivered test jobs and lends provisional support to the product. Published billing removes the currently visible route from usage to CED value, and the $9M provider mark, shallow pool and unknown supply leave no supported trade edge.",
+        "review_tier": "full_reassessment",
+        "strategy": "trade",
+        "tier": "full_reassessment"
+      }
+    },
+    "receipt_sources": {
+      "1097394ea158445798e6db77d9cb34b9": "d0b6c1e428237c649bdf8f83b6f4f314f906f9fb43fc1d609de8fd7e76786e60",
+      "24cdbedca78943febea7213e534cb94a": "640dd5bbd8398fbf5fdae4d65ef2557cd25bb1d138e18e407958d2c13922aa0b",
+      "f1ff7e3ac38748e4834ee641167733ee": "e9f0b342ebb59c15dbddf44eb530ebe707155b79a95eb6bbbbd8a774cd720222"
+    }
+  }
+]

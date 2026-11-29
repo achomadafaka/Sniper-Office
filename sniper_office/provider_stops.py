@@ -7,8 +7,11 @@ import math
 import os
 from pathlib import Path
 import stat
+import time
 
-from .services.common import write_atomic
+from .atomic_json import write_atomic
+
+_LOCK_TIMEOUT_S = .25
 
 
 def _path(database, account_alias):
@@ -21,9 +24,21 @@ def _time(value):
     return type(value) in (int, float) and 0 <= value < 2**53 and math.isfinite(value)
 
 
-def _read(path):
+def _directory(path):
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        info = os.fstat(directory)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError('provider_stop_directory_permissions')
+        return directory
+    except BaseException:
+        os.close(directory)
+        raise
+
+
+def _read(path, directory):
+    try:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     except FileNotFoundError:
         return dict(fallback_at=None, bounds={})
     with os.fdopen(fd, 'rb') as handle:
@@ -43,18 +58,34 @@ def _read(path):
 
 def _update(path, change):
     path.parent.mkdir(mode=0o700, exist_ok=True)
-    lock = os.open(path.with_suffix('.lock'), os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    directory = _directory(path)
     try:
-        info = os.fstat(lock)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
-            raise ValueError('provider_stop_lock_invalid')
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        doc = _read(path)
-        change(doc)
-        write_atomic(path, doc)
-        return doc
+        lock = os.open(path.with_suffix('.lock').name, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                       0o600, dir_fd=directory)
+        try:
+            info = os.fstat(lock)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+                raise ValueError('provider_stop_lock_invalid')
+            deadline = time.monotonic() + _LOCK_TIMEOUT_S
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError('provider_stop_lock_timeout') from None
+                    time.sleep(min(.01, remaining))
+            doc = _read(path, directory)
+            change(doc)
+            # Keep replacement in the same checked directory even if its path changes.
+            write_atomic(Path(f'/proc/self/fd/{directory}') / path.name, doc)
+            os.fsync(directory)
+            return doc
+        finally:
+            os.close(lock)
     finally:
-        os.close(lock)
+        os.close(directory)
 
 
 def record_fallback(database, account_alias, at):
@@ -66,7 +97,15 @@ def record_fallback(database, account_alias, at):
 
 def active(database, account_alias, rows, *, now, duration):
     path = _path(database, account_alias)
-    doc = _read(path)
+    try:
+        directory = _directory(path)
+    except FileNotFoundError:
+        doc = dict(fallback_at=None, bounds={})
+    else:
+        try:
+            doc = _read(path, directory)
+        finally:
+            os.close(directory)
 
     def effective_times(data):
         times = [data['bounds'].get(key, at) for key, at in rows]

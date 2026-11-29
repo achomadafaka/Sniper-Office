@@ -1,13 +1,12 @@
 """Shared small pieces of the services package: config and env-file reads, atomic JSON, a bounded https GET with an injectable transport, the corrected clock."""
 import json
-import os
 from pathlib import Path
 import re
-import tempfile
 import time
 import urllib.error
 import urllib.request
 
+from ..atomic_json import write_atomic
 from ..clock import corrected_now
 
 MAX_BODY = 2 * 1024 * 1024
@@ -29,21 +28,6 @@ def env_values(path):
             v = m.group(2)
             out[m.group(1)] = v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'' else v
     return out
-
-
-def write_atomic(path, doc):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.tmp-')
-    try:
-        with os.fdopen(fd, 'w') as fh:
-            json.dump(doc, fh, sort_keys=True, allow_nan=False)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
