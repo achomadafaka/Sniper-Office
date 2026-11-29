@@ -335,12 +335,24 @@ def test_social_platform_root_does_not_anchor_an_arbitrary_account(db):
 
 
 def test_site_root_anchors_only_the_declared_own_host(db):
-    site = make_receipt(db)
+    site = make_receipt(db, url=IDENTITY['site'])
     repo = make_receipt(db, url=IDENTITY['repo'], kind='repo', text=ABOUT + ' Repository notes.')
     market = market_links(db, url=IDENTITY['site'])
     identity = dict(IDENTITY, receipts=[market])
     row = claim(citations=[cite(site), cite(repo)])
     assert append(db, thesis(row, identity=identity))['doc']['identity_verified']
+
+
+@pytest.mark.parametrize('root', ['https://pump.fun', 'https://community-publisher.example'])
+def test_root_anchor_cannot_corroborate_deep_user_content(db, root):
+    site = make_receipt(db, url=root + '/users/evil')
+    repo = make_receipt(db, url=IDENTITY['repo'], kind='repo', text=ABOUT + ' Repository notes.')
+    market = market_links(db, url=root + '/')
+    identity = dict(IDENTITY, site=root, receipts=[market])
+    row = claim(citations=[cite(site), cite(repo)])
+    stored = append(db, thesis(row, identity=identity))['doc']
+    assert not stored['identity_verified']
+    assert stored['claims'][0]['citations'][0]['source_type'] == 'secondary'
 
 
 def test_identity_anchor_refuses_an_observation_newer_than_its_fetch(db):

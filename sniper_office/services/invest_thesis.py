@@ -231,7 +231,8 @@ def _identity_anchors(evidence, identity, citations, branches):
                  for kind, path in R.identity_paths((receipt,), identity, default_branches=branches).items()]
     groups = _groups(evidence, set(evidence), citations)
     corroborated = {
-        R._official_path(R._url(evidence[key]['source_url']), default_branches=branches)
+        (R._official_path(R._url(evidence[key]['source_url']), default_branches=branches),
+         evidence[key]['source_url'])
         for kind, path, key in witnesses
         if any(kind != other_kind and path != other_path and groups[key] != groups[other]
                for other_kind, other_path, other in witnesses)
@@ -242,7 +243,8 @@ def _identity_anchors(evidence, identity, citations, branches):
         if not _time(observed) or observed > receipt['retrieved_at']:
             continue
         listed_paths = R.market_link_paths(receipt, identity, default_branches=branches)
-        if any(R._matches_path(listed, path) for listed in listed_paths for path in corroborated):
+        if any(R.market_anchor_matches(listed, path, source_url=url)
+               for listed in listed_paths for path, url in corroborated):
             anchors[key] = observed
     return anchors
 
@@ -686,7 +688,7 @@ def _validate(revision, identity, previous, previous_at, receipts, now, position
     _require(all(_text(key) and key in claims for key in class_claims), 'revision_invalid:class_claims')
     _require(doc['class'] == 'unknown' or bool(class_claims), 'class_needs_evidence')
     doc['class_claims'] = class_claims
-    branches = R.github_default_branches(evidence.values()) if default_branches is None else default_branches
+    branches = R.github_default_branches(evidence.values(), now=now) if default_branches is None else default_branches
     paths = R.anchored_source_paths(evidence.values(), identity, now=now, default_branches=branches)
     doc['claims'] = [_claim(row, before=prior_claims.get(key), explanations=explanations, identity=identity,
                             evidence=evidence, paths=paths, branches=branches, now=now) for key, row in claims.items()]

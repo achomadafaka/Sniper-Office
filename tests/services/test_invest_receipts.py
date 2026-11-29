@@ -42,11 +42,12 @@ def market_anchor(conn, *urls, **kwargs):
 
 
 def branch_proof(conn, *, endpoint=GITHUB_API, full_name='River/Repo', branch='main', status=200,
-                 at=1_800_000_000, description='', **observations):
+                 at=1_800_000_000, description='', requested_url=None, **observations):
     text = json.dumps(dict(description=description, full_name=full_name, default_branch=branch))
     structured = dict(url=endpoint, response_url=endpoint, status=status, offset=0, text_length=len(text),
                       next_offset=None, truncated=False, text=text)
-    return record(conn, endpoint, kind='repo', text=text, now=at, http_status=status, structured=structured | observations)
+    return record(conn, endpoint, kind='repo', text=text, now=at, http_status=status, requested_url=requested_url,
+                  structured=structured | observations)
 
 
 def test_record_hashes_full_text_and_bounds_extract(db):
@@ -213,9 +214,10 @@ def test_market_anchor_tracks_segment_boundaries(db):
     assert R.anchored_source_paths(R.get(db, [listed, witness]).values(), IDENTITY, now=NOW) == {('river.example', '/protocol')}
 
 
-def test_own_domain_root_anchors_only_the_declared_exact_host(db):
+@pytest.mark.parametrize('homepage', ['', '/', '/index.html'])
+def test_own_domain_root_anchors_only_the_declared_exact_host_homepage(db, homepage):
     listed = market_anchor(db, 'https://river.example/')
-    witness = record(db, 'https://river.example/witness')
+    witness = record(db, 'https://river.example' + homepage)
     subdomain = record(db, 'https://docs.river.example/witness')
     page = record(db, 'https://river.example/product', text='Extra product evidence.')
     rows = R.get(db, [listed, witness, subdomain, page])
@@ -225,8 +227,32 @@ def test_own_domain_root_anchors_only_the_declared_exact_host(db):
     assert R.market_link_paths(rows[listed], site) == set()
     paths = R.primary_paths(db, IDENTITY, now=NOW)
     assert paths == {('river.example', '/')}
-    assert R.source_type(rows[page], IDENTITY, verified_paths=paths) == 'primary'
+    assert R.source_type(rows[witness], IDENTITY, verified_paths=paths) == 'primary'
+    assert R.source_type(rows[page], IDENTITY, verified_paths=paths) == 'secondary'
     assert R.source_type(rows[subdomain], IDENTITY, verified_paths=paths) == 'secondary'
+
+
+@pytest.mark.parametrize('host, page', [('pump.fun', '/user/evil'), ('unknown-platform.example', '/user/evil'),
+                                        ('river.example', '/docs/index.html'), ('river.example', '/?user=evil'),
+                                        ('river.example', '/index.html#user'), ('river.example', '/index.html/')])
+def test_provider_root_cannot_promote_a_deep_or_parameterized_association_witness(db, host, page):
+    root = 'https://' + host
+    identity = dict(IDENTITY, site=root)
+    listed = market_anchor(db, root)
+    witness = record(db, root + page)
+    rows = R.get(db, [listed, witness])
+    assert R.binding_of(rows[witness], identity) == 'associates'
+    assert R.anchored_source_paths(rows.values(), identity, now=NOW) == set()
+    assert R.primary_paths(db, identity, now=NOW) == set()
+
+
+@pytest.mark.parametrize('path', ['/?user=evil', '/index.html#user', '///'])
+def test_parameterized_or_ambiguous_provider_homepage_never_anchors(db, path):
+    market = market_anchor(db, 'https://river.example' + path)
+    homepage = record(db, 'https://river.example')
+    rows = R.get(db, [market, homepage])
+    assert R.market_link_paths(rows[market], IDENTITY) == set()
+    assert R.anchored_source_paths(rows.values(), IDENTITY, now=NOW) == set()
 
 
 @pytest.mark.parametrize('host', ['t.me', 'telegram.me', 'm.twitter.com', 'www.x.com', 'gitlab.com',
@@ -362,6 +388,49 @@ def test_journal_reconciles_branch_proof_for_named_repositories_as_of_cutoff(db)
     branch_proof(db, branch='unknown-new', at=NOW + 1, truncated=True)
     assert R.journal_github_default_branches(db, [IDENTITY], now=NOW)['river/repo']['receipt_id'] == new
     assert R.journal_github_default_branches(db, [IDENTITY], now=NOW + 1) == {}
+
+
+def test_default_branch_proof_expires_at_the_known_now_not_a_future_receipt(db):
+    age = 30 * 86400
+    old = branch_proof(db, branch='main', at=NOW-age)
+    future = branch_proof(db, branch='next', at=NOW+100)
+    repo_home = GITHUB_REPOSITORY + '/tree/main'
+    witness = record(db, repo_home, kind='repo')
+    listed = market_anchor(db, repo_home)
+    rows = R.get(db, [old, future, witness, listed])
+    expected = {'river/repo': dict(default_branch='main', receipt_id=old, retrieved_at=NOW-age)}
+    assert R.journal_github_default_branches(db, [IDENTITY], now=NOW) == expected
+    assert R.journal_github_default_branches(db, [IDENTITY], now=NOW+1) == {}
+    assert R.anchored_source_paths(rows.values(), IDENTITY, now=NOW) == {('github.com', '/river/repo/tree/main')}
+    assert R.anchored_source_paths(rows.values(), IDENTITY, now=NOW+1) == set()
+    assert R.primary_paths(db, IDENTITY, now=NOW+1) == set()
+
+
+def test_newer_github_redirect_from_exact_requested_repo_shadows_old_branch_proof(db):
+    old = branch_proof(db, branch='main', at=NOW-10)
+    redirected = branch_proof(db, endpoint='https://api.github.com/repositories/12345', requested_url=GITHUB_API,
+                              full_name='River/Renamed', branch='renamed')
+    rows = R.get(db, [old, redirected])
+    assert R.journal_github_default_branches(db, [IDENTITY], now=NOW-1)['river/repo']['receipt_id'] == old
+    assert R.journal_github_default_branches(db, [IDENTITY], now=NOW) == {}
+    assert R.github_default_branches(rows.values()) == {}
+    new = branch_proof(db, branch='stable', at=NOW+1)
+    assert R.journal_github_default_branches(db, [IDENTITY], now=NOW+1)['river/repo']['receipt_id'] == new
+
+
+@pytest.mark.parametrize('changes', [
+    {'requested_url': None},
+    {'requested_url': GITHUB_API+'?redirect=1'},
+    {'endpoint': 'https://api.github.com/repositories/not-an-id'},
+    {'endpoint': 'https://api.github.com.example/repositories/12345'},
+    {'response_url': 'https://api.github.com/repositories/99999'},
+    {'status': 404},
+])
+def test_unconfirmed_github_redirect_does_not_shadow_exact_repository_proof(db, changes):
+    old = branch_proof(db, branch='main', at=NOW-10)
+    redirect = dict(endpoint='https://api.github.com/repositories/12345', requested_url=GITHUB_API)
+    branch_proof(db, **(redirect | changes))
+    assert R.journal_github_default_branches(db, [IDENTITY], now=NOW)['river/repo']['receipt_id'] == old
 
 
 def test_dated_passage_parses_only_exact_substrings():

@@ -488,6 +488,24 @@ def test_queue_boundary_rechecks_the_exit_only_basis_proof(office, ticket_reques
     assert [row[1] for row in request_rows(tools)] == ['order']
 
 
+def test_sell_rereads_exit_only_basis_under_reservation_lock(office, ticket_requests, monkeypatch):
+    rig, tools, _ = office
+    order_id = owned_fill_with_mismatched_entry(rig, tools)
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    assert write_thesis(tools, 1, reviewed)[1]['state'] == 'appended'
+    reserve = IA.reserve
+
+    def drop_fill_proof(*args, **kwargs):
+        with rig.f.ledger:
+            rig.f.ledger.execute('DELETE FROM request_outcomes WHERE request_id=?', (order_id,))
+        return reserve(*args, **kwargs)
+
+    monkeypatch.setattr(IA, 'reserve', drop_fill_proof)
+    assert sell(tools, order_id)[1]['reason'] == 'position_basis_changed'
+    with connect(tools) as journal:
+        assert IA.by_key(journal, 'sell-one') is None
+
+
 def test_buy_requires_an_explicit_decision(office, ticket_requests):
     rig, tools, _ = office
     missing_error, missing = buy(tools)

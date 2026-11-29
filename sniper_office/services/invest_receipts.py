@@ -20,6 +20,7 @@ STRUCTURED_MAX = 16384
 WINDOWS_MAX = 20
 WINDOW_CHARS = 200
 MARKET_ANCHOR_MAX_AGE_S = 24 * 3600
+GITHUB_BRANCH_MAX_AGE_S = 30 * 86400
 
 _DDL = (
     '''CREATE TABLE IF NOT EXISTS invest_receipts(
@@ -50,8 +51,10 @@ _PERCENT = re.compile(r'%([0-9a-fA-F]{2})')
 _UNRESERVED = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~')
 _GITHUB_OWNER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\Z')
 _GITHUB_REPO = re.compile(r'[a-zA-Z0-9._-]{1,100}\Z')
+_GITHUB_REPO_ID_PATH = re.compile(r'/repositories/[1-9][0-9]*\Z')
 _BRANCH_PART = re.compile(r'[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,127}\Z')
 _SHA_LIKE = re.compile(r'[a-fA-F0-9]{4,64}\Z')
+_HOMEPAGES = frozenset(('/', '/index.html', '/index.htm', '/index.php', '/index.asp', '/index.aspx'))
 _SHARED_PLATFORMS = frozenset((
     't.me', 'telegram.me', 'telegram.dog', 'x.com', 'twitter.com', 't.co', 'twimg.com',
     'github.com', 'github.io', 'githubusercontent.com', 'gitlab.com', 'gitlab.io', 'bitbucket.org',
@@ -60,7 +63,7 @@ _SHARED_PLATFORMS = frozenset((
     'fb.com', 'fb.me', 'fb.watch', 'reddit.com', 'redd.it', 'google.com', 'googleusercontent.com',
     'notion.so', 'notion.site', 'substack.com', 'wordpress.com', 'blogspot.com', 'wixsite.com', 'webflow.io',
     'vercel.app', 'netlify.app', 'pages.dev', 'gitbook.io', 'mirror.xyz', 'paragraph.xyz', 'tiktok.com',
-    'bsky.app', 'threads.net', 'linkedin.com', 'patreon.com', 'tinyurl.com', 'bit.ly',
+    'bsky.app', 'threads.net', 'linkedin.com', 'patreon.com', 'tinyurl.com', 'bit.ly', 'pump.fun',
 ))
 _CHAINS = {'bsc': ('bsc', 'bnb chain', 'bnb smart chain', 'binance smart chain'),
            'base': ('on base', 'base chain', 'base network', 'base mainnet')}
@@ -192,7 +195,7 @@ def _encode(value):
     return canonical_json(value).decode('utf-8')
 
 
-def _read(conn, column, keys, *, now=None, scope=None, require_http=False):
+def _read(conn, column, keys, *, now=None, since=None, scope=None, require_http=False):
     keys = tuple(dict.fromkeys(keys))
     if not keys or not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invest_receipts'").fetchone():
         return {}
@@ -201,6 +204,9 @@ def _read(conn, column, keys, *, now=None, scope=None, require_http=False):
     if now is not None:
         where.append('retrieved_at<=?')
         args.append(now)
+    if since is not None:
+        where.append('retrieved_at>=?')
+        args.append(since)
     if scope is not None:
         where.append('network=? AND mint=?')
         args.extend(scope)
@@ -308,6 +314,20 @@ def _matches_path(official, requested):
     return host == official_host and (prefix == '/' or path == prefix or path.startswith(prefix + '/'))
 
 
+def _homepage_matches_url(url, path):
+    if _evidence_path(_url(url)) != path:
+        return False
+    parsed = urlsplit(url)
+    return not parsed.query and not parsed.fragment and parsed.path.count('/') <= 1
+
+
+def market_anchor_matches(anchor, witness, *, source_url):
+    """A listed homepage can corroborate only a final homepage on the same exact host."""
+    if witness is None or not _matches_path(anchor, witness):
+        return False
+    return anchor[1] not in _HOMEPAGES or (witness[1] in _HOMEPAGES and _homepage_matches_url(source_url, witness))
+
+
 def _repo_key(owner, repo):
     if _GITHUB_OWNER.fullmatch(owner) and _GITHUB_REPO.fullmatch(repo) and repo not in ('.', '..'):
         return f'{owner.lower()}/{repo.lower()}'
@@ -324,36 +344,55 @@ def _branch_parts(branch):
     return ()
 
 
-def _github_api_location(receipt):
-    url = receipt.get('source_url')
+def _github_api_path(url):
     source = _url(url)
     path = _evidence_path(source)
-    at, receipt_id = (receipt.get(key) for key in ('retrieved_at', 'id'))
-    if (source is None or source[0] != 'https' or path is None or path[0] != 'api.github.com'
-            or receipt.get('kind') != 'repo' or not receipt.get('independent')
-            or not _finite(at) or not isinstance(receipt_id, str) or not receipt_id):
+    if source is None or source[0] != 'https' or path is None or path[0] != 'api.github.com':
         return None
     parsed = urlsplit(url)
-    segments = path[1].split('/')[1:]
-    if parsed.query or parsed.fragment or len(segments) != 3 or segments[0] != 'repos':
+    return None if parsed.query or parsed.fragment else path[1]
+
+
+def _github_api_repo(path):
+    segments = path.split('/')[1:] if path else ()
+    return _repo_key(*segments[1:]) if len(segments) == 3 and segments[0] == 'repos' else None
+
+
+def _github_captured_page(receipt):
+    status = receipt.get('http_status')
+    if type(status) is not int or not 200 <= status < 300:
         return None
-    repo = _repo_key(*segments[1:])
-    return (repo, at, receipt_id) if repo else None
+    url = receipt.get('source_url')
+    page = receipt.get('structured')
+    if url and isinstance(page, dict) and page.get('url') == page.get('response_url') == url and page.get('status') == status:
+        return page
+    return None
+
+
+def _github_api_location(receipt):
+    at, receipt_id = (receipt.get(key) for key in ('retrieved_at', 'id'))
+    if (receipt.get('kind') != 'repo' or not receipt.get('independent') or not _finite(at)
+            or not isinstance(receipt_id, str) or not receipt_id):
+        return None
+    path = _github_api_path(receipt.get('source_url'))
+    if repo := _github_api_repo(path):
+        return repo, at, receipt_id, False
+    if path and _GITHUB_REPO_ID_PATH.fullmatch(path) and _github_captured_page(receipt) is not None:
+        if repo := _github_api_repo(_github_api_path(receipt.get('requested_url'))):
+            return repo, at, receipt_id, True
+    return None
 
 
 def _github_branch_receipt(receipt):
     location = _github_api_location(receipt)
-    status = receipt.get('http_status')
-    if location is None or type(status) is not int or not 200 <= status < 300:
+    if location is None or location[3]:
         return None
-    repo, at, receipt_id = location
-    url = receipt['source_url']
-    page = receipt.get('structured')
-    if not isinstance(page, dict):
+    page = _github_captured_page(receipt)
+    if page is None:
         return None
+    repo, at, receipt_id, _ = location
     text = page.get('text')
-    if (page.get('url') != url or page.get('response_url') != url or page.get('status') != status
-            or type(page.get('offset')) is not int or page['offset'] != 0 or page.get('truncated') is not False
+    if (type(page.get('offset')) is not int or page['offset'] != 0 or page.get('truncated') is not False
             or page.get('next_offset') is not None or not isinstance(text, str) or page.get('text_length') != len(text)):
         return None
     try:
@@ -369,14 +408,18 @@ def _github_branch_receipt(receipt):
     return repo, branch, at, receipt_id
 
 
-def github_default_branches(receipts, *, repositories=None):
+def github_default_branches(receipts, *, repositories=None, now=None):
     """Resolve each repository from its newest exact API receipt or matching tie."""
+    if now is not None and not _finite(now):
+        return {}
     latest = {}
     for receipt in receipts:
         location = _github_api_location(receipt)
         if location is None or (repositories is not None and location[0] not in repositories):
             continue
-        repo, at, _ = location
+        repo, at, _, _ = location
+        if now is not None and not now - GITHUB_BRANCH_MAX_AGE_S <= at <= now:
+            continue
         newest, rows = latest.get(repo, (None, []))
         if newest is None or at > newest:
             latest[repo] = at, [receipt]
@@ -408,8 +451,8 @@ def journal_github_default_branches(conn, identities, *, now):
                 repositories.add(repo)
     if not repositories:
         return {}
-    rows = _read(conn, 'publisher', ('github.com',), now=now)
-    return github_default_branches(rows.values(), repositories=repositories)
+    rows = _read(conn, 'publisher', ('github.com',), now=now, since=now - GITHUB_BRANCH_MAX_AGE_S)
+    return github_default_branches(rows.values(), repositories=repositories, now=now)
 
 
 def _official_path(url, *, default_branches=None):
@@ -466,8 +509,11 @@ def market_link_paths(receipt, identity, *, default_branches=None):
     links = claim.get('listed_links')
     paths = set()
     for link in links if isinstance(links, list) else ():
-        url = _url(link.get('url')) if isinstance(link, dict) else None
-        if (path := _official_path(url, default_branches=default_branches)) and _allows_anchor(path, identity):
+        url = link.get('url') if isinstance(link, dict) else None
+        path = _official_path(_url(url), default_branches=default_branches)
+        if path is None or not _allows_anchor(path, identity):
+            continue
+        if path[1] not in _HOMEPAGES or _homepage_matches_url(url, path):
             paths.add(path)
     return paths
 
@@ -502,18 +548,19 @@ def anchored_source_paths(receipts, identity, *, now=None, default_branches=None
         return set()
     receipts = tuple(receipt for receipt in receipts if _finite(receipt.get('retrieved_at')) and receipt['retrieved_at'] <= now)
     if default_branches is None:
-        default_branches = github_default_branches(receipts)
+        default_branches = github_default_branches(receipts, now=now)
     anchors = {path for receipt in receipts if _current_market_anchor(receipt, now)
                for path in market_link_paths(receipt, identity, default_branches=default_branches)}
     found = set()
     for receipt in receipts:
-        witness = _official_path(_url(receipt.get('source_url')), default_branches=default_branches)
+        source_url = receipt.get('source_url')
+        witness = _official_path(_url(source_url), default_branches=default_branches)
         if witness is None:
             continue
         for official in identity_paths((receipt,), identity, default_branches=default_branches).values():
             # Both paths prefix the witness. Keep whichever places the narrower limit.
             for anchor in anchors:
-                if _matches_path(anchor, witness):
+                if market_anchor_matches(anchor, witness, source_url=source_url):
                     found.add(anchor if _matches_path(official, anchor) else official)
     return found
 
@@ -540,8 +587,10 @@ def source_type(receipt, identity, *, verified_paths=None, default_branches=None
     if kind in ('search', 'market'):
         return 'aggregator'
     if kind in ('web', 'repo', 'product_test'):
-        final = _official_path(_url(receipt.get('source_url')), default_branches=default_branches)
-        if final and any(_allows_anchor(path, identity) and _matches_path(path, final) for path in verified_paths or ()):
+        source_url = receipt.get('source_url')
+        final = _official_path(_url(source_url), default_branches=default_branches)
+        if final and any(_allows_anchor(path, identity) and market_anchor_matches(path, final, source_url=source_url)
+                         for path in verified_paths or ()):
             return 'primary'
     return 'secondary'
 
