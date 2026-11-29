@@ -1139,6 +1139,75 @@ def test_exit_requires_a_new_substantive_sentence_instead_of_a_new_date(db, vari
         assert saved.get('reason') == 'exit_needs_new_observation', saved
 
 
+@pytest.mark.parametrize('line', [
+    'Rendered at 12:01:33.',
+    'Last updated 29/11/2026.',
+    'Last updated 2 hours ago.',
+    'Generated at 1796126400.',
+    'Last updated 29.11.2026.',
+], ids=['clock', 'slash-date', 'relative', 'counter', 'dotted-date'])
+def test_exit_refuses_an_old_adverse_sentence_with_a_volatile_line(db, line):
+    _, [adverse] = exit_evidence(db)
+    sentence = adverse['citations'][0]['passage']
+    passage = sentence + '\n' + line
+    key = make_receipt(db, text=f'{ABOUT}\n{passage}', observed=NOW+3, retrieved=NOW+3)
+    updated = dict(adverse, citations=[cite(key, passage=passage, stance='contradicts')])
+    reply = append(db, exit_revision(updated), 1, now=NOW+4, positions=[position('C1')])
+    assert reply.get('reason') == 'exit_needs_new_observation', reply
+
+
+@pytest.mark.parametrize('mirror, new_claim', [(False, False), (True, False), (False, True), (True, True)])
+def test_render_line_cannot_revive_adverse_evidence_after_a_restoration(db, mirror, new_claim):
+    _, [adverse] = exit_evidence(db, topic='catalyst')
+    held = [position('C1')]
+    assert append(db, thesis(adverse, action='hold'), 1, now=NOW+2, positions=held)['state'] == 'appended'
+    support = 'Settlement resumed, with live gateways processing receipts again.'
+    fresh = make_receipt(db, text=f'{ABOUT} {support}', observed=NOW+3, retrieved=NOW+3)
+    restored = dict(adverse, label='verified_fact', status='intact', citations=[cite(fresh, passage=support)])
+    assert append(db, thesis(restored, action='hold'), 2, now=NOW+4, positions=held)['state'] == 'appended'
+
+    date = 'Updated November 30, 2026.'
+    passage = adverse['citations'][0]['passage'] + '\nRendered at 12:01:33.'
+    now = NOW+DAY+1
+    url = 'https://mirror.example/incident' if mirror else 'https://harbor.example/docs'
+    refetch = make_receipt(db, url=url, text=f'{ABOUT}\n{date}\n{passage}', observed=None, retrieved=now)
+    update = dict(adverse, citations=[cite(refetch, passage=passage, date_passage=date, stance='contradicts')])
+    doc = relabeled_exit(update, now=now) if new_claim else exit_revision(update)
+    reply = append(db, doc, 3, now=now+1, positions=held)
+    assert reply.get('reason') == 'exit_needs_new_observation', reply
+
+
+@pytest.mark.parametrize('variant', ['number-only', 'month-only', 'relative-only', 'today', 'just-now',
+                                    'new-numbered', 'raw-length'])
+def test_exit_sentence_masks_volatile_tokens_and_keeps_substantive_new_words(db, variant):
+    _, [adverse] = exit_evidence(db)
+    passages = {
+        'number-only': ('Eligible accounts fell to 241 during the settlement suspension.',
+                        'Eligible accounts fell to 98 during the settlement suspension.'),
+        'month-only': ('The Sep. rollout was suspended after losing all settlement endpoints.',
+                       'The February rollout was suspended after losing all settlement endpoints.'),
+        'relative-only': ('Settlement halted yesterday and public gateways remain unavailable.',
+                          'Settlement halted 3 hours ago and public gateways remain unavailable.'),
+        'today': ('Settlement halted yesterday and public gateways remain unavailable.',
+                  'Settlement halted today and public gateways remain unavailable.'),
+        'just-now': ('Settlement halted yesterday and public gateways remain unavailable.',
+                     'Settlement halted just now and public gateways remain unavailable.'),
+        'new-numbered': ('The operator previously confirmed settlement across 2 gateways.',
+                         'The deployer paused the contract and closed 2 settlement gateways.'),
+        'raw-length': ('Public settlement was available.', 'Paused all 1796126400 paths.'),
+    }
+    old, update = passages[variant]
+    make_receipt(db, text=f'{ABOUT}\n{old}', observed=NOW+2, retrieved=NOW+2)
+    key = make_receipt(db, url='https://harbor.example/notice', text=f'{ABOUT}\n{update}',
+                       observed=NOW+3, retrieved=NOW+3)
+    cited = dict(adverse, citations=[cite(key, passage=update, stance='contradicts')])
+    reply = append(db, exit_revision(cited), 1, now=NOW+4, positions=[position('C1')])
+    if variant in ('new-numbered', 'raw-length'):
+        assert reply['state'] == 'appended', reply
+    else:
+        assert reply.get('reason') == 'exit_needs_new_observation', reply
+
+
 @pytest.mark.parametrize('restore', [False, True], ids=['expired', 'restored'])
 def test_second_sentence_from_earlier_postfill_page_cannot_authorize_reclassified_exit(db, restore):
     _, [adverse] = exit_evidence(db, topic='catalyst')

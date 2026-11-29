@@ -39,14 +39,19 @@ LIST_MAX = 40
 DOC_MAX_BYTES = 65536
 _NOTE_TEXT_MAX = 240
 _CLAIM_ID = re.compile(r'C[1-9][0-9]*')
-_EXIT_MONTH = '(?:' + '|'.join(month.casefold() for month in R._MONTHS) + '|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)'
+_EXIT_MONTH_ABBR = r'(?:jan|feb|mar|apr|jun|jul|aug|sep(?:t)?|oct|nov|dec)'
+_EXIT_MONTH = '(?:' + '|'.join(month.casefold() for month in R._MONTHS) + '|' + _EXIT_MONTH_ABBR + ')'
 _EXIT_DAY = r'[0-9]{1,2}(?:st|nd|rd|th)?'
 _EXIT_DATE = re.compile(
     r'(?<![\w-])(?:(?:last\s+updated|updated|posted|published)(?:\s*:\s*|\s+))?(?:'
     r'[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[t ]+[0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:\s*utc|z|[+-][0-9]{2}:?[0-9]{2})?)?'
     rf'|{_EXIT_MONTH}\.?\s+(?:{_EXIT_DAY}(?:,?\s+[0-9]{{4}})?|[0-9]{{4}})'
     rf'|{_EXIT_DAY}\s+{_EXIT_MONTH}\.?\s*(?:[0-9]{{4}})?)(?![\w-])')
-_EXIT_SENTENCE = re.compile(r'[.!?]+(?=\s|$)|[\r\n]+')
+_EXIT_SENTENCE = re.compile(rf'(?P<month>\b{_EXIT_MONTH_ABBR}\.(?!\w))|[.!?]+(?=\s|$)|[\r\n]+|\Z', re.IGNORECASE)
+_EXIT_MONTH_TOKEN = re.compile(rf'\b{_EXIT_MONTH}\.(?!\w)|\b{_EXIT_MONTH}\b')
+_EXIT_RELATIVE_TIME = re.compile(r'\b(?:\d+\s+(?:second|minute|hour|day|week)s?\s+ago|just\s+now|today|yesterday)\b')
+_EXIT_DIGITS = re.compile(r'\d+')
+_EXIT_VOLATILE_LABEL = re.compile(r'\b(?:rendered|generated|(?:last\s+)?updated|posted|published|as\s+of|at)\b')
 _CORE_EVIDENCE_FIELDS = ('identity', 'assessment', 'modules', 'valuation', 'milestones', 'traders')
 
 _FIRM = ('strengthening', 'intact')
@@ -591,14 +596,27 @@ def _normalized_passage(text):
     return ' '.join(text.casefold().split())
 
 
-def _without_exit_dates(text):
-    return _EXIT_DATE.sub(' ', text.casefold())
+def _masked_exit_text(text):
+    text = _EXIT_DATE.sub(' ', text.casefold())
+    text = _EXIT_RELATIVE_TIME.sub('#', text)
+    text = _EXIT_MONTH_TOKEN.sub('#', text)
+    return _normalized_passage(_EXIT_DIGITS.sub('#', text))
 
 
 def _exit_sentences(text):
-    sentences = (_normalized_passage(part.strip(' \t:;,-—'))
-                 for part in _EXIT_SENTENCE.split(_without_exit_dates(text)))
-    return tuple(part for part in sentences if len(part) >= PASSAGE_MIN)
+    start = 0
+    sentences = []
+    for boundary in _EXIT_SENTENCE.finditer(text):
+        if boundary.lastgroup == 'month':
+            continue
+        sentence = _normalized_passage(text[start:boundary.start()].strip(' \t:;,-—'))
+        start = boundary.end()
+        if len(sentence) < PASSAGE_MIN:
+            continue
+        masked = _masked_exit_text(sentence).strip(' \t:;,-—')
+        if any(char.isalpha() for char in _EXIT_VOLATILE_LABEL.sub('', masked)):
+            sentences.append(masked)
+    return sentences
 
 
 def _same_exit_evidence(citation, prior):
@@ -612,7 +630,7 @@ def _same_exit_evidence(citation, prior):
     if same_text or same_measurement:
         return True
     sentences = _exit_sentences(citation.get('passage', ''))
-    previous = _normalized_passage(_without_exit_dates(prior.get('passage', '')))
+    previous = _masked_exit_text(prior.get('passage', ''))
     return bool(sentences) and all(sentence in previous for sentence in sentences)
 
 
@@ -1283,7 +1301,7 @@ def _position_exit_context(conn, key, row, identity, actor_id, now, replay_run_i
         return row
     receipts = R.prior_coin_receipts(conn, actor_id=actor_id, identity=identity, through=now, replay_run_id=replay_run_id)
     return dict(row, exit_anchors=anchors, prior_receipts=[
-        (receipt, at, sha, _normalized_passage(extract or ''), _normalized_passage(_without_exit_dates(extract or '')))
+        (receipt, at, sha, _normalized_passage(extract or ''), _masked_exit_text(extract or ''))
         for receipt, at, sha, extract in receipts])
 
 
