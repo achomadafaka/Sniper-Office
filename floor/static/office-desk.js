@@ -1171,7 +1171,9 @@
     const closes = closedTrades(books, true);
     const ruleBooks = new Set(['perps-rules', 'stocks-rules']);
     const market = data.mk?.board;
-    const strategies = market?.rules ?? data.mk?.strategies?.strategies?.filter(row => row.owner === 'rules');
+    const retired = new Set(['inactive', 'retired', 'killed']);   // retired catalog rules leave the board; their closes stay in trade history
+    const strategies = (market?.rules ?? data.mk?.strategies?.strategies?.filter(row => row.owner === 'rules'))
+      ?.filter(rule => !retired.has(rule.state ?? rule.status));
     return [
       floorBoard('rules', 'Rule runner', keyed(strategies, 'strategy_id', 50), rule => {
         const position = opens.find(row => ruleBooks.has(row.bookId) && row.strategy === rule.strategy_id);
