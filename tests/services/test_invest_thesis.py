@@ -189,6 +189,15 @@ def test_chain_fact_cites_exact_query(db, wake):
                          receipts)[1] == f'citation_invalid:C1:{rid}'
 
 
+@pytest.mark.parametrize('kind, query', [('web', {'mint': MINT}), ('chain', ['invalid'])])
+def test_chain_query_citation_requires_a_chain_receipt_with_object_arguments(db, kind, query):
+    key = make_receipt(db, kind=kind, text='', query=query, scope=dict(network='bsc', mint=MINT))
+    citation = dict(receipt=key, stance='supports', chain_query={'mint': MINT}, relation='token_accounts',
+                    proves='Account balances at capture.', does_not_prove='Balances at other times.')
+    doc, reason = validated(thesis(claim(citations=[citation]), action='buy'), R.get(db, key))
+    assert doc is None and reason == f'citation_invalid:C1:{key}'
+
+
 def test_claim_id_cannot_be_repurposed(db):
     assert append(db, thesis(claim()))['state'] == 'appended'
     assert append(db, thesis(claim(topic='team'), action='buy'), 1)['reason'] == 'claim_repurposed:C1'
@@ -1192,6 +1201,22 @@ def test_tampered_prior_page_refuses_exit_even_with_different_new_evidence(db, c
     result = append(db, exit_revision(adverse), 1, now=NOW+2, positions=[position('C1')])
     assert result.get('reason') == 'exit_history_unverifiable', result
     assert any(row.levelname == 'WARNING' and 'invest_exit_history_unverifiable' in row.message for row in caplog.records)
+
+
+@pytest.mark.parametrize('kind', ['fomo_thesis', 'fast_omo', 'search', 'web'])
+def test_oversized_wake_receipt_only_blocks_an_exit_if_it_needs_a_page_capture(db, kind):
+    _, [adverse] = exit_evidence(db)
+    wake = dict(wake_id='host-wake', leases=[dict(network='bsc', mint=MINT.lower(), item_id=7, lease_epoch=1)])
+    structured = {'text': 'x' * (17 * 1024)}
+    receipt = make_receipt(db, kind=kind, text=json.dumps(structured), structured=structured,
+                           wake_context=wake, observed=None)
+    saved = R.get(db, receipt)[receipt]
+    assert saved['structured'] is None and len(saved['extract']) == R.EXTRACT_MAX
+    reply = append(db, exit_revision(adverse), 1, now=NOW+2, positions=[position('C1')])
+    if kind == 'web':
+        assert reply.get('reason') == 'exit_history_unverifiable', reply
+    else:
+        assert reply['state'] == 'appended', reply
 
 
 def test_same_revision_label_cannot_extend_the_evidence_lifetime(db):

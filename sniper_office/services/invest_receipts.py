@@ -250,11 +250,11 @@ def prior_coin_receipts(conn, *, actor_id, identity, through, replay_run_id=None
     owner = ('actor_id=?' if replay_run_id is None else
              'id IN (SELECT receipt_id FROM invest_replay_receipt_sources WHERE run_id=?)')
     rows = conn.execute(f'''SELECT id, kind, network, mint, retrieved_at, sha256, extract, entities, windows,
-        json_extract(query,'$._invest_wake'), structured IS NULL,
+        json_extract(query,'$._invest_wake'),
         CASE WHEN kind IN (?,?,?) THEN json_extract(structured,'$.text') END
         FROM invest_receipts WHERE {owner} AND retrieved_at<=?
         ORDER BY retrieved_at,rowid''', (*_PAGE_CAPTURE_KINDS, actor_id if replay_run_id is None else replay_run_id, through))
-    for key, kind, network, mint, at, digest, extract, entities, windows, wake, structured_missing, captured in rows:
+    for key, kind, network, mint, at, digest, extract, entities, windows, wake, captured in rows:
         context = json.loads(wake) if wake is not None else {}
         leased = any(_same_scope(_scope(item), scope) for item in context.get('leases', ()))
         row = dict(network=network, mint=mint, extract=extract, entities=json.loads(entities),
@@ -266,9 +266,9 @@ def prior_coin_receipts(conn, *, actor_id, identity, through, replay_run_id=None
         full = isinstance(captured, str) and len(captured) > prefix_len
         verified_capture = full or (wake is not None and captured is not None)
         complete = captured if verified_capture else extract if prefix_len < EXTRACT_MAX else None
-        # A clipped wake receipt needs the original page slice or a recorded non-page result.
-        missing_capture = (wake is not None and prefix_len >= EXTRACT_MAX and captured is None
-                           and (structured_missing or kind in _PAGE_CAPTURE_KINDS))
+        # A clipped page receipt from a wake needs the original captured slice.
+        missing_capture = (kind in _PAGE_CAPTURE_KINDS and wake is not None
+                           and prefix_len >= EXTRACT_MAX and captured is None)
         if (missing_capture or (complete is not None and (not isinstance(complete, str)
                 or (sha256(complete.encode()).hexdigest() if complete else None) != digest))
                 or (verified_capture and captured[:EXTRACT_MAX] != extract)):

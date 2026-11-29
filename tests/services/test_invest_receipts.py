@@ -103,20 +103,24 @@ def test_prior_receipts_return_retrieval_order_with_stable_insertion_ties(db):
     assert [row[0] for row in rows] == [first, next_at_same_time, latest]
 
 
+def test_replay_receipts_order_by_capture_time_even_when_imported_later(db):
+    db.execute('CREATE TABLE invest_replay_receipt_sources (receipt_id TEXT PRIMARY KEY, run_id TEXT NOT NULL)')
+    captures = [record(db, now=NOW + offset) for offset in (-4, 0, -3)]
+    db.executemany('INSERT INTO invest_replay_receipt_sources VALUES (?,?)', [(key, 'replay') for key in captures])
+    rows = R.prior_coin_receipts(db, actor_id='investor', identity=IDENTITY, through=NOW, replay_run_id='replay')
+    assert [row[0] for row in rows] == [captures[0], captures[2], captures[1]]
+
+
 @pytest.mark.parametrize('variant', ['available', 'missing', 'legacy'])
-def test_long_chain_receipt_requires_its_structured_result_in_a_wake(db, variant):
+def test_long_chain_receipt_preserves_its_prefix_with_or_without_structured_data(db, variant):
     body = 'Stored token account balances. ' * 180
     assert len(body) > R.EXTRACT_MAX
     wake = None if variant == 'legacy' else {'wake_id': 'host-wake', 'leases': []}
     structured = {'balances': [1, 2]} if variant == 'available' else None
     key = record(db, kind='chain', text=body, scope=dict(network='bsc', mint=ALPHA),
                  structured=structured, wake_context=wake)
-    rows = R.prior_coin_receipts(db, actor_id='investor', identity=IDENTITY, through=NOW)
-    if variant == 'missing':
-        with pytest.raises(R.ExitHistoryUnverifiable, match=key):
-            list(rows)
-    else:
-        assert list(rows) == [(key, NOW, hashlib.sha256(body.encode()).hexdigest(), body[:R.EXTRACT_MAX])]
+    rows = list(R.prior_coin_receipts(db, actor_id='investor', identity=IDENTITY, through=NOW))
+    assert rows == [(key, NOW, hashlib.sha256(body.encode()).hexdigest(), body[:R.EXTRACT_MAX])]
 
 
 def test_address_alone_does_not_bind(db):
