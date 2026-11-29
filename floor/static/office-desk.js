@@ -45,7 +45,7 @@
   detail.addEventListener('cancel', event => { event.preventDefault(); close(); });
   grid.setAttribute('aria-label', 'Office rooms');
   let data = {}, failed = false, active = null, opener = null, busy = false;
-  let storyWatches = null, signalTiers = new Map();
+  let signalTiers = new Map();
   let seen = null, incoming = new Set(), changedRooms = new Set();
   const eventKey = event => JSON.stringify([event.kind, event.room, event.item_id, event.at]);
   const placeholders = [
@@ -733,25 +733,7 @@
     return form;
   }
 
-  function memesStoryWatch(row) {
-    const timer = el('span', null, 'od-live-chip');
-    if (Number.isFinite(row.watch_until)) timer.dataset.watchUntil = row.watch_until;
-    const item = floorLine(clean(row.title), clean(row.name), timer, floorTime(row.watch_started_at));
-    for (const launch of row.launches ?? []) {
-      item.append(floorLine(window.OfficeNames.node(launch.network_id, launch.mint, launch.symbol),
-        humanValue(launch.match_kind), Number.isFinite(launch.latency_s) ? launch.latency_s + ' s after headline' : '', floorTime(launch.seen_at)));
-    }
-    return item;
-  }
-  function memesDetail() {
-    const section = el('section');
-    section.append(el('h3', 'Story watches'));
-    if (storyWatches?.length) section.append(...storyWatches.map(memesStoryWatch));
-    else section.append(el('p', storyWatches ? 'No open story watches.' : 'Story watches unavailable.'));
-    return section;
-  }
   function roomContent(room, mode) {
-    if (room.id === 'memes' && mode === 'detail') return memesDetail();
     try {
       return room[mode](data) ?? el("div");   // a room with nothing to show returns null
     } catch (error) {
@@ -921,23 +903,6 @@
     }, 'No recent buy signals.', runtime('office-j7-listener'));
   }
   const amtLabel = (amountUsd, label) => Number.isFinite(amountUsd) ? amount(amountUsd, 0) + ' ' + label : '';
-  function watchBoard() {
-    const watches = storyWatches ?? data.mk?.meme_story_leads;
-    const asOf = data.mk?.newsroom?.as_of ?? data.desk_now?.as_of;
-    return floorBoard('watches', 'Story watches', keyed(watches, 'news_id', 5), row => {
-      const at = row.watch_started_at ?? (Number.isFinite(row.age_s) && Number.isFinite(asOf) ? asOf - row.age_s : null);
-      const end = row.watch_until;
-      const timer = Number.isFinite(end) ? el('span', null, 'od-live-chip') : '';
-      if (timer) timer.dataset.watchUntil = end;
-      const matches = Array.isArray(row.launches) ? row.launches : [];
-      return floorLine(displayLink(row.title, row.url), timer || 'Watch window unavailable', row.source, clean(row.name),
-        ...matches.slice(0, 3).flatMap(launch => [
-          liveChip(clean(launch.symbol ?? launch.name) || 'Matched launch', 'good'),
-          Number.isFinite(launch.latency_s) ? Math.round(launch.latency_s / 60) + ' min after headline' : '',
-          floorTime(launch.seen_at),
-        ]), floorTime(at));
-    }, 'No story leads in the current window.', runtime('office-story-watch'));
-  }
   function ruleTileState(rule, stockSession) {
     const status = rule.state ?? rule.status;
     if (status === 'warming') {
@@ -1234,7 +1199,7 @@
   }
   function liveRoomBoards(room) {
     const box = el('div', null, 'od-live-boards');
-    if (room === 'memes') box.append(copyBoard(), watchBoard());
+    if (room === 'memes') box.append(copyBoard());
     else if (room === 'trading') box.append(...tradeBoards());
     else if (room === 'newsroom') box.append(floorBoard('wire', 'Latest headlines', keyed(window.OfficeLive?.liveHeadlines(data.mk?.newsroom?.wire), 'news_id', 7), row =>
       floorLine(displayLink(row.title, row.url), row.source, ...window.OfficeLive.headlineTags(row).map(tag => liveChip(tag)),
@@ -1584,10 +1549,8 @@
     try {
       const response = await fetch('/api/office/decisions', {cache: 'no-store', signal: AbortSignal.timeout(2000)});
       const snapshot = response.ok ? await response.json() : null;
-      storyWatches = snapshot?.stories?.state === 'known' && Array.isArray(snapshot.stories.rows) ? snapshot.stories.rows : null;
       signalTiers = new Map((snapshot?.copy?.rows ?? []).map(row => [row.signal_id, row.tier]));
     } catch {
-      storyWatches = null;
       signalTiers = new Map();
     }
   }
