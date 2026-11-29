@@ -25,7 +25,7 @@
     return {station, agent};
   }
 
-  const SEAT_NAMES = {head: 'Head (Hermes)'};
+  const SEAT_NAMES = {head: 'Head (Hermes)', omo_investor: 'Omo Investor'};
   const field = value => typeof value === 'string' && value.trim() ? value.trim().replaceAll('_', ' ') : null;
   const line = (...parts) => parts.filter(part => part != null && part !== '').join(' · ');
   const age = at => {

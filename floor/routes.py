@@ -12,8 +12,10 @@ import subprocess
 import time
 
 from sniper_office import views as V
+from sniper_office.ledger_voids import active_orders
 
-DEFAULT_DBS = dict(j7='j7.db', markets='markets.db', markets_ledger='markets_ledger.db', wallet='wallet_network.db', narrative='narrative.db', x='x.db')
+DEFAULT_DBS = dict(j7='j7.db', markets='markets.db', markets_ledger='markets_ledger.db', wallet='wallet_network.db',
+                   narrative='narrative.db', x='x.db', omo_pipeline='omo_pipeline.db')
 
 
 # ---- the floor's newer rooms: markets plug-in, J7 copy lane, services, token names (read only; the one write is the names cache)
@@ -173,6 +175,81 @@ def _has(conn, table):
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
 
 
+INVESTOR_BOOK = 'omo-invest'
+
+
+def _sum_known(values):
+    values = list(values)
+    return V._value(sum(values)) if all(map(V._finite, values)) else None
+
+
+def _investor_book(conn, now):
+    conn.row_factory = sqlite3.Row
+    initial, capital = conn.execute('''SELECT sum(CASE WHEN kind='initial' THEN usd END),sum(usd)
+        FROM capital_flows WHERE book_id=? AND at<=?''', (INVESTOR_BOOK, now)).fetchone()
+    positions = [{key: V._value(row[key]) for key in row.keys()} for row in conn.execute(f'''
+        SELECT o.order_id,o.book_id,o.epoch_id,o.network_id,o.mint,o.pool,o.state,o.filled_at,o.closed_at,
+               o.spend_usd,o.costs_usd,o.exit_usd,o.qty,o.entry_price_usd,o.exit_reason,
+               CASE WHEN o.qty>0 THEN o.exit_usd/o.qty END AS exit_price,
+               m.at AS mark_at,m.price_usd AS mark_price,m.value_usd AS mark_value
+        FROM orders o LEFT JOIN marks m ON o.state='open' AND m.id=(
+            SELECT id FROM marks WHERE order_id=o.order_id AND at BETWEEN o.filled_at AND ?
+            ORDER BY at DESC,id DESC LIMIT 1)
+        WHERE o.book_id=? AND o.state IN ('open','closed') AND {active_orders(conn)}
+          AND o.filled_at<=? AND (o.closed_at IS NULL OR o.closed_at<=?)
+        ORDER BY COALESCE(o.closed_at,o.filled_at) DESC,o.order_id
+    ''', (now, INVESTOR_BOOK, now, now))]
+    if capital is None and not positions:
+        return None
+    opens = [row for row in positions if row['state'] == 'open']
+    closes = [row for row in positions if row['state'] == 'closed']
+    for row in positions:
+        proceeds = row['mark_value'] if row['state'] == 'open' else row['exit_usd']
+        spend, costs = row['spend_usd'], row['costs_usd']
+        row['pnl_usd'] = V._value(proceeds - spend - costs) if all(map(V._finite, (proceeds, spend, costs))) else None
+    day = now - now % V.DAY
+    realized = _sum_known(row['pnl_usd'] for row in closes)
+    unrealized = _sum_known(row['pnl_usd'] for row in opens)
+    return dict(book_id=INVESTOR_BOOK, initial_usd=V._value(initial), equity_usd=_sum_known((capital, realized, unrealized)),
+                realized_usd=realized, unrealized_usd=unrealized,
+                realized_today=_sum_known(row['pnl_usd'] for row in closes if V._finite(row['closed_at']) and row['closed_at'] >= day),
+                open_n=len(opens), closed_n=len(closes), unpriced_n=sum(row['pnl_usd'] is None for row in opens),
+                wins=sum(row['pnl_usd'] is not None and row['pnl_usd'] > 0 for row in closes),
+                orders_today=sum(row['filled_at'] >= day for row in positions), open=opens[:400], closed=closes[:100])
+
+
+def investor(ledgers, journal, *, now):
+    """Read the Investor's exact paper book and the latest journal revision per chain and mint."""
+    books = []
+    for path in dict.fromkeys(ledgers) if V._finite(now) else ():
+        try:
+            with V._ro(path) as conn, conn:
+                conn.execute('BEGIN')
+                book = _investor_book(conn, now)
+                if book is not None:
+                    books.append(book)
+        except sqlite3.Error:
+            continue
+    theses = None
+    try:
+        with V._ro(journal) as conn:
+            conn.row_factory = sqlite3.Row
+            theses = [dict(row) for row in conn.execute('''
+                SELECT t.network AS chain,t.mint,t.action,t.conviction,t.at,
+                       CASE WHEN json_valid(t.doc) THEN json_extract(t.doc,'$.identity.name') END AS coin
+                FROM invest_theses t JOIN (
+                    SELECT network,mint,max(seq) AS seq FROM invest_theses GROUP BY network,mint
+                ) latest USING(network,mint,seq)
+                ORDER BY t.at DESC,t.network,t.mint LIMIT 100
+            ''')]
+    except sqlite3.Error:
+        pass
+    if theses is not None:
+        for row in theses:
+            row['coin'] = V._title(row['coin'], 80) or None
+    return dict(as_of=now, book=books[0] if len(books) == 1 else None, theses=theses)
+
+
 GUARD_MAX_AGE_S = 60
 
 
@@ -193,10 +270,10 @@ def guard_state(path, *, now):
                 latched=doc.get('latched') is True, policy=V._title(str(doc.get('guard_policy_version') or ''), 40) or None)
 
 
-SEAT_ROLES = ('head', 'perps_trader', 'researcher')
+SEAT_ROLES = ('head', 'perps_trader', 'researcher', 'omo_investor')
 UNITS = ('office-j7-listener', 'office-j7-ticks', 'office-paper-filler', 'office-cluster-watch',
          'office-host-watchdog', 'office-creator-collect', 'office-creator-venue',
-         'office-crew-host', 'office-markets-intel-hl', 'office-ui', 'office-clock'
+         'office-crew-host', 'office-markets-intel-hl', 'office-ui', 'office-clock', 'office-invest-ingest'
          ) + tuple('office-markets-feed@' + name for name in
                    ('polymarket', 'perps', 'stocks', 'news', 'books')
                    ) + tuple('office-seat@' + role for role in SEAT_ROLES)
@@ -581,6 +658,7 @@ def routes(cfg, dbs):
             '/api/office/position_series': position_series_read,
             '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, internal=internal,
                                                         epoch=active_epoch(cfg['office_db'])),
+            '/api/office/investor': lambda q, now: investor(ledgers, dbs.get('omo_pipeline'), now=now),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),
             '/api/office/services': lambda q, now: services(cfg['office_db'], dbs['j7'], now=now, guard_file=cfg.get('guard_file'), creator_dir=cfg.get('creator_dir'), clock_file=cfg.get('clock_file')),
             '/api/office/token-names': lambda q, now: dict(names=names.lookup(parse_ids(q.get('ids', [''])[0]), now) if names else {}, lookup=names is not None)}

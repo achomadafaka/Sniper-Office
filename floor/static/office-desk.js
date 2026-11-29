@@ -309,12 +309,14 @@
       strategy: position.strategy_id};
   }
   function coinPosition(row, book) {
-    const mark = Number.isFinite(row.mark_value) && Number.isFinite(row.spend_usd) && Number.isFinite(row.mark_at)
+    const mark = Object.hasOwn(row, 'pnl_usd') && row.state === 'open' ? row.pnl_usd
+      : Number.isFinite(row.mark_value) && Number.isFinite(row.spend_usd) && Number.isFinite(row.mark_at)
       ? row.mark_value - row.spend_usd - (row.costs_usd ?? 0) : null;
-    const closed = Number.isFinite(row.exit_usd) && Number.isFinite(row.spend_usd)
+    const closed = Object.hasOwn(row, 'pnl_usd') && row.state === 'closed' ? row.pnl_usd
+      : Number.isFinite(row.exit_usd) && Number.isFinite(row.spend_usd)
       ? row.exit_usd - row.spend_usd - (row.costs_usd ?? 0) : null;
     return {id: row.order_id, label: window.OfficeNames.text(row.network_id, row.mint, row.ticker), book, bookId: row.book_id, side: 'Long',
-      entryPrice: row.entry_price_usd, markPrice: row.mark_price, markAt: row.mark_at, unrealized: mark,
+      entryPrice: row.entry_price_usd, markPrice: row.mark_price, exitPrice: row.exit_price, markAt: row.mark_at, unrealized: mark,
       pct: Number.isFinite(mark) && row.spend_usd > 0 ? 100 * mark / row.spend_usd : null, opened: row.filled_at,
       closed: row.closed_at, net: closed, strategy: row.strategy_id, coin: row, voided: window.OfficeAdapter.isVoidedOrder(row)};
   }
@@ -339,6 +341,17 @@
       books.push({title, bookId: book.book_id, start: book.start_cash, equity: book.equity, realized: book.realized_total, today: book.realized_today, lane,
         unrealized: book.unrealized_total, orders, known: true, open, closes, empty: !open.length && book.closed_n === 0});
     }
+    if (data.seats?.omo_investor) {
+      const book = data.investor?.book;
+      const title = 'Omo Investor';
+      const orderDetails = new Map((data.floor?.orders ?? []).filter(row => row.book_id === 'omo-invest')
+        .map(row => [row.order_id, row]));
+      const position = row => coinPosition({...orderDetails.get(row.order_id), ...row}, title);
+      books.push({title, bookId: 'omo-invest', lane: 'investor', start: book?.initial_usd, equity: book?.equity_usd,
+        realized: book?.realized_usd, today: book?.realized_today, unrealized: book?.unrealized_usd, orders: book?.orders_today,
+        known: Boolean(book), open: (book?.open ?? []).map(position), closes: (book?.closed ?? []).map(position),
+        empty: book?.open_n === 0 && book?.closed_n === 0});
+    }
     return books;
   }
   // Retired books have no card or live view; their closed trades stay in the general history.
@@ -349,7 +362,9 @@
       for (const book of data.mk?.paper_labs?.books ?? []) {
         if (!shown.has(book.book_id)) closes.push(...(book.closed_recent ?? []).map(row => marketPosition(row, book.book_id, book.book_id)));
       }
-      closes.push(...(data.sources?.orders?.rows ?? []).filter(row => row.state === 'closed').map(row => coinPosition(row, row.book_id)));
+      const shownOrders = new Set(closes.map(row => row.id));
+      closes.push(...(data.sources?.orders?.rows ?? []).filter(row => row.state === 'closed' && !shownOrders.has(row.order_id))
+        .map(row => coinPosition(row, row.book_id)));
     }
     return closes.sort((a, b) => b.closed - a.closed);
   }
@@ -704,7 +719,7 @@
       return el('p', unknown);
     }
   }
-  const seatHome = {head: 'decision', perps_trader: 'trading', researcher: 'research'};
+  const seatHome = {head: 'decision', perps_trader: 'trading', researcher: 'research', omo_investor: 'trading'};
   function taskRoom(row) {
     if (row.status !== 'working' || seatRuntime(row).state !== 'running') return seatHome[row.role];
     const tool = row.current_tool ?? '';
@@ -1100,11 +1115,18 @@
   function tradeBoards() {
     const books = paperBooks();
     const closes = closedTrades(books, true);
-    return [
+    const boards = [
       floorBoard('closes', 'Recent closes', keyed(closes.length || books.every(b => b.known) ? closes : null, 'id'), row =>
         floorLine(row.label, row.book, row.voided ? liveChip('Voided') : liveChip(pnlAmount(row.net) ?? 'Unpriced', pnlTone(row.net)),
           floorTime(row.closed)), 'No recent paper closes.'),
     ];
+    if (data.seats?.omo_investor) {
+      const theses = data.investor?.theses?.map(row => ({...row, id: row.chain + ':' + row.mint}));
+      boards.push(floorBoard('investor-theses', 'Latest Investor theses', keyed(theses, 'id', 3), row =>
+        floorLine(row.coin ?? window.OfficeNames.shortCa(row.mint), row.chain, liveChip(humanValue(row.action)),
+          floorTime(row.at)), 'No theses recorded.'));
+    }
+    return boards;
   }
   function liveRoomBoards(room) {
     const box = el('div', null, 'od-live-boards');
@@ -1435,7 +1457,7 @@
       }
     }
   }
-  // Sealed in the roster, or unit disabled (newsdesk): the Floor shows only head, researcher and perps_trader.
+  // Retired seats remain absent from the Floor even when older roster data is present.
   const retiredSeats = ['scout', 'meme_scout', 'omo', 'scalp', 'pm_trader', 'stocks_trader', 'coach', 'judge', 'judge_gpt', 'explorer',
     'forensics', 'narrative', 'copy_desk', 'pm_critic', 'newsdesk'];
   async function adaptDesk(response) {

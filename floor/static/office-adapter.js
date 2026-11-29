@@ -31,7 +31,8 @@
 
   async function adapt(raw) {
     const now = Date.now() / 1000;
-    const [markets, services] = await Promise.all([getJson('/api/office/markets'), getJson('/api/office/services')]);
+    const [markets, services, investor] = await Promise.all([getJson('/api/office/markets'), getJson('/api/office/services'),
+      raw.seats?.omo_investor ? getJson('/api/office/investor') : null]);
     const {mk, mkUnknown} = splitRooms(markets);
     await window.OfficeNames?.ensure(((raw.sources?.orders?.rows) ?? []).map(o => [o.network_id, o.mint]));
     const seatMap = raw.seats ?? null;
@@ -74,7 +75,7 @@
     const hasOpen = floor.orders.some(order => order.state === 'open' || order.state === 'pending');
     const fillerRuntime = runtime({svc: services}, 'office-paper-filler', hasOpen ? fillerAt : null, 90);
     return {
-      ...raw, floor, activity, seats, mk, mkUnknown, ledgerBoundary: markets?.ledger_boundary ?? null, svc: services,
+      ...raw, floor, activity, seats, mk, mkUnknown, investor, ledgerBoundary: markets?.ledger_boundary ?? null, svc: services,
       desk: {state, epoch: raw.office?.epoch, heartbeat_at: heartbeat, halt_reason: halt?.action === 'halt' ? halt.reason : null},
       health: {
         jobs: [{id: 'paper-filler', label: 'Paper filler (marks and outcomes)', runtime: fillerRuntime, last_success_at: fillerAt, last_error: null,

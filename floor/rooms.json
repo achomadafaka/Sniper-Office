@@ -5,7 +5,7 @@
   "explorer": ["researcher"],
   "debate": [],
   "decision": ["head"],
-  "trading": ["perps_trader"],
+  "trading": ["perps_trader", "omo_investor"],
   "control": [],
   "situation": [],
   "strategies": [],

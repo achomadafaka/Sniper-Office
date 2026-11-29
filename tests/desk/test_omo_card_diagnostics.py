@@ -111,3 +111,29 @@ console.log(JSON.stringify([books.map(b => b.title), closedTrades(books).map(r =
     assert titles == ['Perps Trader (AI)', 'Stocks Trader (AI)']          # no rules, coin desk or J7 copy cards
     assert scoped == ['mine']
     assert history == [['mine', 'Perps Trader (AI)'], ['scalp', 'scalp-1'], ['rule', 'perps-rules'], ['pm', 'pm-pm_trader']]
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node required for floor renderer test')
+def test_investor_book_uses_its_own_marks_and_lists_each_close_once():
+    script = SCRIPT.read_text()
+    start = script.index('  function coinPosition(')
+    end = script.index('  function equityChart(', start)
+    js = '''
+const marketBooks = [];
+const window = {OfficeNames: {text: (_network, mint) => mint}, OfficeAdapter: {isVoidedOrder: row => Boolean(row.voided_at)}};
+const old = {book_id:'omo-invest', order_id:'close1', state:'closed', mint:'ABC', closed_at:500};
+const data = {seats:{omo_investor:{}}, floor:{orders:[old]}, sources:{orders:{rows:[old]}}, investor:{book:{
+  equity_usd:1038, realized_usd:20, unrealized_usd:18, open_n:1, closed_n:1,
+  open:[{book_id:'omo-invest', order_id:'open1', state:'open', mint:'XYZ', pnl_usd:18}],
+  closed:[{...old, pnl_usd:20}],
+}}};
+'''
+    js += script[start:end]
+    js += '''
+const books = paperBooks();
+console.log(JSON.stringify([books[0], closedTrades(books,true).map(row => row.id)]));
+'''
+    book, history = json.loads(subprocess.check_output(['node', '-e', js], text=True))
+    assert (book['bookId'], book['equity'], book['realized'], book['unrealized']) == ('omo-invest', 1038, 20, 18)
+    assert book['open'][0]['unrealized'] == 18 and book['closes'][0]['net'] == 20
+    assert history == ['close1']

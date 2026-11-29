@@ -49,6 +49,7 @@ def fx(tmp_path, monkeypatch):
     FX.seed(tmp_path, demo.NOW, office_db=office)
     floor = tmp_path / 'floor';floor.mkdir()
     (floor / 'floor.html').write_text('<main id="floor"></main>');(floor / 'sources.json').write_text((FLOOR / 'sources.json').read_text());(floor / 'routes.py').write_text((FLOOR / 'routes.py').read_text())
+    (floor / 'rooms.json').write_text((FLOOR / 'rooms.json').read_text())
     monkeypatch.setattr(U.time, 'time', lambda: demo.NOW)
     cfg = dict(office_db=str(office), quota_db=str(quota), clock_file=None, floor_dir=str(floor), host='127.0.0.1', port=0, token=TOKEN, verbose=False, panels={}, ledgers=[str(tmp_path / 'ledger.db')],
                guard_file=str(tmp_path / 'guard.json'), creator_dir=None, names_db=str(tmp_path / 'names.db'), names_lookup=False)
@@ -62,6 +63,88 @@ def fx(tmp_path, monkeypatch):
 def get(cfg, path):
     status, _, raw = call(cfg, 'GET', path)
     return status, json.loads(raw)
+
+
+def test_investor_floor_api_shows_seat_units_book_and_latest_exact_coin_theses(fx, monkeypatch):
+    from sniper_office.desk.filler import SCHEMA
+    from sniper_office.services.invest_thesis import ensure_schema
+    from sniper_office.seat_events import record_event
+
+    now = demo.NOW
+    actor = 'ag_00000000000000e1'
+    mint = '0x' + '11' * 20
+    base = '0x' + '22' * 20
+    with sqlite3.connect(fx['office_db']) as conn:
+        conn.execute('INSERT INTO office_v2_roster VALUES(?,?,?,?,?,?,?)', (actor, 'first-run', 'omo_investor', 1, 1, 0, now-30))
+        record_event(conn, epoch_id='first-run', actor_id=actor, generation=1, incarnation=1,
+                     at=now-5, kind='thought', text='Checking the published settlement product.')
+    with sqlite3.connect(fx['dir'] / 'ledger.db') as conn:
+        conn.executescript(SCHEMA)
+        conn.execute("INSERT INTO capital_flows(book_id,at,kind,usd,note) VALUES('omo-invest',?,'initial',1000,'paper')", (now-600,))
+        conn.executemany('''INSERT INTO orders(order_id,book_id,epoch_id,network_id,mint,state,requested_at,
+            filled_at,closed_at,spend_usd,exit_usd,costs_usd,entry_price_usd,qty)
+            VALUES(?,'omo-invest','first-run',?,?,?,?,?,?,100,?,?,1,100)''', [
+                ('invest-open', 'bsc', mint, 'open', now-200, now-190, None, None, 1),
+                ('invest-closed', 'base', base, 'closed', now-300, now-290, now-20, 122, 2),
+            ])
+        conn.executemany('INSERT INTO marks(order_id,at,price_usd,value_usd) VALUES(?,?,?,?)', [
+            ('invest-open', now-10, 1.15, 110), ('invest-open', now-3, 1.2, 119),
+        ])
+    journal = fx['dir'] / 'omo_pipeline.db'
+    with sqlite3.connect(journal) as conn:
+        ensure_schema(conn)
+        revisions = [('bsc', mint, 1, now-150, 'hold', 20), ('bsc', mint, 2, now-9, 'watch', 75),
+                     ('base', mint, 1, now-3, 'reject', None)]
+        for chain, coin, seq, at, action, conviction in revisions:
+            conn.execute('INSERT INTO invest_theses VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                         (chain, coin, seq, at, actor, 'unknown', 'trade', action, 'watch',
+                          conviction, 'Private journal note.', json.dumps({'identity': {'name': 'Harbor'}})))
+
+    def systemctl(argv, **kwargs):
+        units = {'office-seat@omo_investor.service', 'office-invest-ingest.service'}
+        assert units <= set(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout='\n\n'.join(
+            f'Id={unit}\nLoadState=loaded\nActiveState=active\nUnitFileState=enabled\nActiveEnterTimestamp=@{now-20:.0f}'
+            for unit in sorted(units)))
+
+    monkeypatch.setattr(subprocess, 'run', systemctl)
+    status, newsroom = get(fx, '/api/office/newsroom')
+    assert status == 200 and 'omo_investor' in newsroom['rooms']['trading']
+    assert newsroom['seats']['omo_investor']['last_thought'] == 'Checking the published settlement product.'
+    units = get(fx, '/api/office/services')[1]['runtime_units']
+    assert units['office-seat@omo_investor']['state'] == units['office-invest-ingest']['state'] == 'running'
+    status, report = get(fx, '/api/office/investor')
+    assert status == 200 and report['book']['book_id'] == 'omo-invest'
+    book = report['book']
+    assert (book['initial_usd'], book['equity_usd'], book['realized_usd'], book['unrealized_usd']) == (1000, 1038, 20, 18)
+    assert (book['open_n'], book['closed_n'], book['wins'], book['orders_today']) == (1, 1, 1, 2)
+    assert book['realized_today'] == 20
+    assert [p['order_id'] for p in book['open']] == ['invest-open']
+    assert [p['order_id'] for p in book['closed']] == ['invest-closed']
+    assert report['theses'] == [
+        dict(coin='Harbor', chain='base', mint=mint, action='reject', conviction=None, at=now-3),
+        dict(coin='Harbor', chain='bsc', mint=mint, action='watch', conviction=75, at=now-9),
+    ]
+    with sqlite3.connect(fx['dir'] / 'ledger.db') as conn:
+        conn.execute("INSERT INTO marks(order_id,at,reason) VALUES('invest-open',?,'rpc_down')", (now-1,))
+    book = get(fx, '/api/office/investor')[1]['book']
+    assert (book['equity_usd'], book['unrealized_usd'], book['unpriced_n'], book['realized_usd']) == (None, None, 1, 20)
+    assert book['open'][0]['pnl_usd'] is None
+
+
+def test_investor_thesis_read_accepts_db_override_and_never_creates_the_missing_journal(fx):
+    from sniper_office.services.invest_thesis import ensure_schema
+
+    default = fx['dir'] / 'omo_pipeline.db'
+    assert get(fx, '/api/office/investor')[1]['theses'] is None and not default.exists()
+    override = fx['dir'] / 'investor-test.db'
+    cfg = dict(fx, databases={'omo_pipeline': str(override)})
+    gets, posts = R.routes(cfg, R.databases(cfg))
+    assert '/api/office/investor' not in posts
+    with sqlite3.connect(override) as conn:
+        ensure_schema(conn)
+    assert gets['/api/office/investor']({}, demo.NOW)['theses'] == []
+    assert not default.exists()
 
 
 def test_markets_route_carries_every_room_and_says_unknown_when_the_database_is_missing(fx):
@@ -278,15 +361,15 @@ def test_halt_is_refused_when_the_page_is_read_only(tmp_path, monkeypatch):
 def test_rooms_json_places_only_the_active_seats_and_none_of_the_retired_rooms():
     doc = json.loads((FLOOR / 'rooms.json').read_text())
     placed = {role for members in doc['rooms'].values() for role in members}
-    assert placed == {'head', 'researcher', 'perps_trader'}              # sealed seats and newsdesk have no room
+    assert placed == {'head', 'researcher', 'perps_trader', 'omo_investor'}              # sealed seats and newsdesk have no room
     assert set(doc['rooms']) == {'newsroom', 'debate', 'trading', 'research', 'explorer', 'decision', 'control', 'situation', 'strategies', 'lab'}
     assert not set(doc['rooms']) & {'memes', 'coach', 'sports', 'paper-labs'}
-    assert doc['rooms']['trading'] == ['perps_trader'] and doc['rooms']['decision'] == ['head'] and doc['rooms']['control'] == []
+    assert doc['rooms']['trading'] == ['perps_trader', 'omo_investor'] and doc['rooms']['decision'] == ['head'] and doc['rooms']['control'] == []
     assert V.source_queries(json.loads((FLOOR / 'sources.json').read_text()), tuple(R.DEFAULT_DBS))      # the floor's queries validate
 
 
 def test_the_floor_lists_only_active_units_and_seats_and_the_page_has_no_retired_boards():
-    assert R.SEAT_ROLES == ('head', 'perps_trader', 'researcher')
+    assert R.SEAT_ROLES == ('head', 'perps_trader', 'researcher', 'omo_investor')
     retired = ('office-scalp', 'office-desk-feed', 'office-network-feed', 'office-bsc-feed', 'office-omo-pipeline', 'office-story-watch', 'office-xcap',
                'office-narrative', 'office-crew-bridge', 'office-markets-feed@rules', 'office-markets-feed@sports', 'office-markets-feed@gemini_sports',
                'office-seat@newsdesk', 'office-seat@omo', 'office-seat@scout', 'office-seat@coach', 'office-seat@judge', 'office-seat@copy_desk')

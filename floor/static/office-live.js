@@ -50,6 +50,12 @@
   function bookRows(d) {
     const rows = [];
     for (const b of staffedBooks(d)) rows.push({key: 'mk:' + b.book_id, book: b.book_id, lane: b.lane, equity: b.equity, cash: b.cash, realized: b.realized_total, unrealized: b.unrealized_total, open: (b.open ?? []).length, closed: b.closed_n, wins: b.wins, halted: b.halted, start: b.start_cash});
+    if (hasSeat(d, 'omo_investor')) {
+      const b = d.investor?.book;
+      rows.push({key: 'paper:omo-invest', book: 'omo-invest', lane: 'investor', equity: b?.equity_usd,
+        realized: b?.realized_usd, unrealized: b?.unrealized_usd, open: b?.open_n, closed: b?.closed_n,
+        wins: b?.wins, unpriced: b?.unpriced_n, start: b?.initial_usd});
+    }
     return rows;
   }
   function totals(d) {
@@ -323,10 +329,30 @@
     return section(title, ...books.flatMap(b => [line(b.book_id, 'cash ' + (money(b.cash) ?? 'unknown'), 'equity ' + (b.equity == null ? 'unknown (position unpriced)' : money(b.equity)), 'realized ' + usd(b.realized_total), 'unrealized ' + (b.unrealized_total == null ? 'unknown' : usd(b.unrealized_total)), b.halted ? 'HALTED' : null),
       T('Open positions', b.open, posCols, 'No open position.'), T('Fills (closed, newest last)', b.closed_recent, closedCols, 'Nothing closed yet.')]));
   };
+  function investorSection(d) {
+    const book = d.investor?.book;
+    const coin = row => window.OfficeNames.node(row.network_id, row.mint);
+    return section('Omo Investor',
+      T('Open positions', book?.open, [['Coin', coin], ['Chain', r => r.network_id], ['Qty', r => quantity(r.qty)],
+        ['Entry', r => positionPrice(r, r.entry_price_usd)], ['Last mark', r => positionPrice(r, r.mark_price)],
+        ['Marked at', r => when(r.mark_at)], ['Unrealized', r => colored(usd(r.pnl_usd) ?? 'unpriced', r.pnl_usd)],
+        ['Opened', r => when(r.filled_at)]], 'No open position.', r => r.order_id),
+      T('Closed positions', book?.closed, [['Coin', coin], ['Chain', r => r.network_id],
+        ['Closed', r => when(r.closed_at)], ['Realized', r => colored(usd(r.pnl_usd) ?? 'unknown', r.pnl_usd)],
+        ['Why', r => human(r.exit_reason)]], 'Nothing closed yet.', r => r.order_id),
+      T('Latest theses', d.investor?.theses, [['Coin', r => {
+        const label = el('span', r.coin ?? window.OfficeNames.shortCa(r.mint));
+        label.title = r.mint;
+        return label;
+      }],
+        ['Chain', r => r.chain], ['Action', r => human(r.action)], ['Conviction', r => r.conviction ?? 'Unknown'],
+        ['Time', r => when(r.at)]], 'No theses recorded.', r => r.chain + ':' + r.mint));
+  }
   function trading(d) {
     return [booksSection(d),
       ...Object.keys(traderRole).filter(lane => staffedLane(d, lane))
-        .map(lane => laneSection(d, lane, {perps: 'Perps', stocks: 'Stocks'}[lane]))];
+        .map(lane => laneSection(d, lane, {perps: 'Perps', stocks: 'Stocks'}[lane])),
+      hasSeat(d, 'omo_investor') ? investorSection(d) : null];
   }
 
   function ledgerArchive(id, d) {
