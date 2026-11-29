@@ -18,8 +18,32 @@ ROOT=Path(__file__).resolve().parents[1]
 MARK='SYNTHETIC_BROWSER_CANARY'
 
 
+def _require_probe_host(status):
+    if os.geteuid() == 0 or 'NoNewPrivs:\t1' not in status.splitlines():
+        return
+    reason = 'browser wall tests require sudo to office, which NoNewPrivs blocks'
+    if os.environ.get('OFFICE_WALLS_REQUIRED') == '1':
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason)
+
+
+@pytest.mark.parametrize('required,outcome', [('0', pytest.skip.Exception), ('1', pytest.fail.Exception)])
+def test_browser_probe_reports_no_new_privs(monkeypatch, required, outcome):
+    monkeypatch.setattr(os, 'geteuid', lambda: 1000)
+    monkeypatch.setenv('OFFICE_WALLS_REQUIRED', required)
+    with pytest.raises(outcome, match='NoNewPrivs'):
+        _require_probe_host('NoNewPrivs:\t1\n')
+
+
+def test_browser_probe_allows_the_required_gate_without_no_new_privs(monkeypatch):
+    monkeypatch.setattr(os, 'geteuid', lambda: 1000)
+    monkeypatch.setenv('OFFICE_WALLS_REQUIRED', '1')
+    _require_probe_host('NoNewPrivs:\t0\n')
+
+
 @pytest.fixture
 def probe(monkeypatch):
+    _require_probe_host(Path('/proc/self/status').read_text())
     assert (B.BRIDGE/'runtime/bin/python3').exists(),'published runtime is required'
     with tempfile.TemporaryDirectory(prefix='zeta-browser-',dir='/dev/shm') as name:
         root=Path(name);root.chmod(0o777)
