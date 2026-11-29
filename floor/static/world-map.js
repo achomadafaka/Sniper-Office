@@ -14,8 +14,6 @@ const WorldMap = (() => {
   const projection = (width, height) => d3.geoNaturalEarth1().scale(width / 6.2).translate([width / 2, height / 2]);
 
   const storyStates = {
-    holding: {label: 'Holding', color: '#7fe7b4'},
-    review_pending: {label: 'Review pending', color: '#ffab9d'},
     debating: {label: 'Debating', color: '#87c9ff'},
     watching: {label: 'Watching', color: '#e0cc96'},
     headlines_only: {label: 'Headlines only', color: '#c7b9ed'},
@@ -24,8 +22,6 @@ const WorldMap = (() => {
   function storyOrder(stories, asOf = Date.now() / 1000) {
     const today = Math.floor(asOf / 86400) * 86400;
     const importance = story => {
-      if (story.state === 'holding' || story.counts?.open_calls > 0) return 3;
-      if (story.state === 'review_pending' || story.counts?.pending_reviews > 0) return 2;
       return story.markets?.some(row => row.at >= today && row.at <= asOf) || story.state === 'debating' ? 1 : 0;
     };
     return [...stories].sort((a, b) => importance(b) - importance(a)

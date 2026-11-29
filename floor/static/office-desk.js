@@ -45,14 +45,12 @@
   detail.addEventListener('cancel', event => { event.preventDefault(); close(); });
   grid.setAttribute('aria-label', 'Office rooms');
   let data = {}, failed = false, active = null, opener = null, busy = false;
-  let signalTiers = new Map();
   let seen = null, incoming = new Set(), changedRooms = new Set();
   const eventKey = event => JSON.stringify([event.kind, event.room, event.item_id, event.at]);
   const placeholders = [
     ['decision', 'Decision', 10], ['trading', 'Trading', 30],
     ['newsroom', 'Newsroom', 40], ['research', 'Research', 50], ['explorer', 'Explorer', 60],
-    ['memes', 'Memes', 70], ['sports', 'Sports', 80], ['lab', 'Lab', 90],
-    ['coach', 'Coach and skills', 100], ['control', 'Control', 110], ['strategies', 'Strategy Lab', 12],
+    ['lab', 'Lab', 90], ['control', 'Control', 110], ['strategies', 'Strategy Lab', 12],
     ['situation', 'Situation', 35],
   ];
   for (const [id, title, order] of placeholders) {
@@ -76,8 +74,7 @@
   const toolLabels = {
     browse: 'Checking a source', web_search: 'Looking for sources', db_read: 'Checking stored data',
     mail_read: 'Reading mail', mail_send: 'Sending a handoff', shell: 'Working in the notebook',
-    brain_read: 'Checking earlier findings', brain_note: 'Saving a finding', story_list: 'Scanning stories',
-    story_read: 'Checking a story', sleep: 'Finishing this turn',
+    brain_read: 'Checking earlier findings', brain_note: 'Saving a finding', sleep: 'Finishing this turn',
   };
   const toolLabel = tool => toolLabels[tool] ?? 'Using ' + tool.replaceAll('_', ' ');
   function renderHeader() {
@@ -92,7 +89,6 @@
     const time = el('time', null, 'od-game-clock');
     header.replaceChildren(identity, time, status, control);
     tickGameClock();
-    window.OfficeLive?.header(data);
   }
   function localClock(at) {
     if (!Number.isFinite(at)) return unknown;
@@ -279,8 +275,6 @@
   const marketBooks = [
     ['Perps Trader (AI)', 'perps', 'perps-perps_trader'],
     ['Stocks Trader (AI)', 'stocks', 'stocks-perps_trader'],
-    ['Rules: perps', 'perps', 'perps-rules'],
-    ['Rules: stocks', 'stocks', 'stocks-rules'],
   ];
   const paperStartUsd = 1000; // default start_cash for the floor's markets policy
   const amount = (n, digits = 2) => Number.isFinite(n)
@@ -324,13 +318,12 @@
       pct: Number.isFinite(mark) && row.spend_usd > 0 ? 100 * mark / row.spend_usd : null, opened: row.filled_at,
       closed: row.closed_at, net: closed, strategy: row.strategy_id, coin: row, voided: window.OfficeAdapter.isVoidedOrder(row)};
   }
-  function paperBooks(includeCopy = false) {
+  function paperBooks() {
     const books = [];
     const labs = data.mk?.paper_labs;
     for (const [title, lane, id] of marketBooks) {
       const metadata = data.mk?.control?.books?.find(book => book.lane === lane && book.role === 'perps_trader');
-      const book = labs?.books?.find(row => row.book_id === id
-        || (!id.endsWith('-rules') && row.book_id === metadata?.book_id));
+      const book = labs?.books?.find(row => row.book_id === id || row.book_id === metadata?.book_id);
       if (!book) {
         const empty = Array.isArray(labs?.books);
         books.push({title, lane, start: empty ? paperStartUsd : null, equity: empty ? paperStartUsd : null,
@@ -343,50 +336,20 @@
       const dayStart = data.desk_now?.day_start;
       const orders = Number.isFinite(dayStart) && (book.closed_n === closes.length || closes[0]?.opened < dayStart)
         ? [...open, ...closes].filter(row => row.opened >= dayStart).length : null;
-      books.push({title, start: book.start_cash, equity: book.equity, realized: book.realized_total, today: book.realized_today, lane,
+      books.push({title, bookId: book.book_id, start: book.start_cash, equity: book.equity, realized: book.realized_total, today: book.realized_today, lane,
         unrealized: book.unrealized_total, orders, known: true, open, closes, empty: !open.length && book.closed_n === 0});
-    }
-    const coin = data.sources?.orders;
-    const starts = (data.floor?.capital ?? []).filter(row => row.kind === 'initial');
-    const current = [];
-    if (activeRoles().has('scout')) {
-      const title = 'Coin desk paper';
-      const matched = starts.filter(row => row.book_id === data.office?.epoch);
-      if (!matched.length) books.push({title, role: 'scout', open: [], closes: [], known: false});
-      for (const start of matched) {
-        current.push({start, role: 'scout', title: matched.length > 1 ? title + ' · ' + start._source : title});
-      }
-    }
-    const copies = includeCopy ? starts.filter(row => row.book_id !== data.office?.epoch && row.book_id !== 'omo-1' && row.book_id !== 'scalp-1'
-      && (window.OfficeLive?.state().books ?? []).some(book => book.book_id === row.book_id)) : [];
-    for (const {start, role, title} of [...current, ...copies.map(start => ({start, title: 'J7 copy paper · ' + start.book_id}))]) {
-      const rows = (coin?.rows ?? []).filter(row => row.book_id === start.book_id && row._source === start._source);
-      if (copies.includes(start) && !rows.some(row => row.state === 'open' || row.state === 'closed')) continue;
-      const inBook = rows.filter(row => !window.OfficeAdapter.isVoidedOrder(row));
-      const open = inBook.filter(row => row.state === 'open').map(row => coinPosition(row, title));
-      const closes = rows.filter(row => row.state === 'closed').map(row => coinPosition(row, title));
-      const settled = closes.filter(row => !row.voided);
-      const flows = data.floor.capital.filter(row => row.book_id === start.book_id && row._source === start._source);
-      const capital = add(flows, 'usd');
-      // The named order source is bounded at 150 rows. A full page cannot prove lifetime totals.
-      const complete = coin?.state === 'known' && coin.rows.length < 150;
-      const realized = complete ? add(settled, 'net') : null;
-      const unrealized = complete ? add(open, 'unrealized') : null;
-      const priced = [capital, realized, unrealized].every(Number.isFinite);
-      const dayStart = data.desk_now?.day_start;
-      const orders = complete && Number.isFinite(dayStart) ? inBook.filter(row => row.filled_at >= dayStart).length : null;
-      books.push({title, role, start: start.usd, equity: priced ? capital + realized + unrealized : null,
-        realized, today: complete && Number.isFinite(dayStart) ? add(settled.filter(row => row.closed >= dayStart), 'net') : null, unrealized, orders, open, closes, empty: complete && !rows.length, known: complete,
-        chartCapital: flows.length === 1 ? start.usd : null,
-        olderMark: open.length ? Math.min(...open.map(row => row.markAt ?? Infinity)) : null});
     }
     return books;
   }
+  // Retired books have no card or live view; their closed trades stay in the general history.
   function closedTrades(books, includeRetired = false) {
     const closes = books.flatMap(book => book.closes);
     if (includeRetired) {
-      const retired = (data.sources?.orders?.rows ?? []).filter(row => row.book_id === 'omo-1' && row.state === 'closed');
-      closes.push(...retired.map(row => coinPosition(row, row.book_id)));
+      const shown = new Set([...marketBooks.map(([, , id]) => id), ...books.map(book => book.bookId)]);
+      for (const book of data.mk?.paper_labs?.books ?? []) {
+        if (!shown.has(book.book_id)) closes.push(...(book.closed_recent ?? []).map(row => marketPosition(row, book.book_id, book.book_id)));
+      }
+      closes.push(...(data.sources?.orders?.rows ?? []).filter(row => row.state === 'closed').map(row => coinPosition(row, row.book_id)));
     }
     return closes.sort((a, b) => b.closed - a.closed);
   }
@@ -457,7 +420,7 @@
     const journal = el('button', 'Trades & strategies');
     journal.type = 'button';
     journal.dataset.gameJournal = 'true';
-    journal.addEventListener('click', () => renderBookRecords(paperBooks(true),
+    journal.addEventListener('click', () => renderBookRecords(paperBooks(),
       drawer('Paper desk', () => pnl.querySelector('[data-game-journal]')), undefined, true));
     buttons.append(journal);
     pnl.replaceChildren(tiles, buttons);
@@ -741,16 +704,14 @@
       return el('p', unknown);
     }
   }
-  const seatHome = {head: 'decision', scout: 'memes', pm_trader: 'trading', perps_trader: 'trading',
-    newsdesk: 'newsroom', researcher: 'research', coach: 'coach'};
+  const seatHome = {head: 'decision', perps_trader: 'trading', researcher: 'research'};
   function taskRoom(row) {
     if (row.status !== 'working' || seatRuntime(row).state !== 'running') return seatHome[row.role];
     const tool = row.current_tool ?? '';
     if (/^(pm_|perp_|stock_|paper_|book_view|results_view|office_books)/.test(tool)) return 'trading';
-    if (/^story_|^news_/.test(tool)) return 'newsroom';
+    if (/^news_/.test(tool)) return 'newsroom';
     if (/^explorer_|^wallet_/.test(tool)) return 'explorer';
-    if (/^review_|^lesson_|^skill_/.test(tool)) return 'coach';
-    if (tool === 'browse' || tool === 'web_search') return row.role === 'newsdesk' ? 'newsroom' : 'research';
+    if (tool === 'browse' || tool === 'web_search') return 'research';
     return seatHome[row.role];
   }
   const latestFills = new Map();
@@ -891,35 +852,6 @@
       Number.isFinite(session?.next_close) ? (session.early_close ? 'Early close ' : 'Closes ') + eastern(session.next_close) : '',
       floorTime(board?.as_of)));
     marketsStrip.replaceChildren(...prices);
-  }
-  function copyBoard() {
-    const signals = window.OfficeLive?.state().signals?.filter(signal => signal.side === 'buy');
-    return floorBoard('copy', 'Copy signals', keyed(signals, 'signal_id', 12), signal => {
-      const tier = signal.tier ?? signalTiers.get(signal.signal_id);
-      return floorLine(window.OfficeNames.node(signal.network_id ?? signal.chain, signal.token, signal.symbol),
-        signal.handle ?? 'Trader unavailable', tier == null ? '' : 'Tier ' + tier,
-        liveChip(humanValue(signal.side) || 'Side unavailable'), amtLabel(signal.usd, 'signal'),
-        floorTime(signal.recv_at));
-    }, 'No recent buy signals.', runtime('office-j7-listener'));
-  }
-  const amtLabel = (amountUsd, label) => Number.isFinite(amountUsd) ? amount(amountUsd, 0) + ' ' + label : '';
-  function ruleTileState(rule, stockSession) {
-    const status = rule.state ?? rule.status;
-    if (status === 'warming') {
-      return rule.warm ? 'Warming ' + rule.warm.n + '/' + rule.warm.needed + ' bars' : 'Warming';
-    }
-    if (status === 'blocked') {
-      const waiting = {
-        closed_session_or_quote_unavailable: rule.lane === 'stocks' && stockSession === 'closed' ? 'Market closed' : 'Quote unavailable',
-        closed_bar_stale_or_session_mismatch: 'Waiting for current bars',
-        required_volume_or_session_or_funding_unavailable: 'Waiting for market data',
-      };
-      const reasons = Object.keys(rule.outcome ?? {});
-      if (reasons.length && reasons.every(reason => Object.hasOwn(waiting, reason))) return waiting[reasons[0]];
-      return reasons.length ? 'Blocked' : 'Runner status unavailable';
-    }
-    if (rule.lane === 'stocks' && stockSession === 'closed' && [undefined, 'unknown', 'no_trigger'].includes(status)) return 'Market closed';
-    return ({no_trigger: 'No setup', fired: 'Fired', open: 'Open', closed: 'Closed', inactive: 'Inactive'})[status];
   }
   const chartTimeframes = [[60, '1m'], [300, '5m'], [900, '15m'], [3600, '1h'], [14400, '4h']];
   function positionPlot(points, rails, fills, candles = [], windowRange = {}, timeframe = 300) {
@@ -1176,8 +1108,7 @@
   }
   function liveRoomBoards(room) {
     const box = el('div', null, 'od-live-boards');
-    if (room === 'memes') box.append(copyBoard());
-    else if (room === 'trading') box.append(...tradeBoards());
+    if (room === 'trading') box.append(...tradeBoards());
     else if (room === 'newsroom') box.append(floorBoard('wire', 'Latest headlines', keyed(window.OfficeLive?.liveHeadlines(data.mk?.newsroom?.wire), 'news_id', 7), row =>
       floorLine(displayLink(row.title, row.url), row.source, ...window.OfficeLive.headlineTags(row).map(tag => liveChip(tag)),
         floorTime(row.published ?? row.fetched_at)), 'No headlines routed to live rooms.',
@@ -1195,8 +1126,6 @@
           Number.isInteger(row.stats?.n) ? row.stats.n + ' holdout trades' : '',
           Number.isFinite(row.stats?.mean_return) ? returnPct(100 * row.stats.mean_return) + ' mean net return' : '',
           row.stats?.n === 0 ? '' : window.OfficeBacktestCurve?.(row), floorTime(row.at)), 'No backtests recorded.'));
-    else if (room === 'coach') box.append(floorBoard('lesson', 'Latest lesson', keyed(data.mk?.coach?.lessons, 'id', 1), row =>
-      floorLine(clean(row.lesson ?? row.change), floorTime(row.at)), 'No lesson recorded.'));
     else if (room === 'decision') {
       const seats = (data.desk_now?.seats ?? []).filter(row => row.assignment?.target);
       box.append(floorBoard('targets', 'Today’s targets', keyed(seats, 'role'), row => {
@@ -1207,14 +1136,6 @@
     } else return null;
     return box;
   }
-  document.addEventListener('office:copy-signals', () => {
-    const stream = grid.querySelector('[data-desk-board="copy"]');
-    const board = stream?.parentElement;
-    if (!board) return;
-    const next = copyBoard();
-    board.replaceWith(next);
-    next.querySelector('.od-live-stream').scrollTop = stream.scrollTop;
-  });
   function renderGrid() {
     const focused = document.activeElement?.dataset.room;
     const focusedBoard = document.activeElement?.dataset.deskBoard;
@@ -1223,7 +1144,7 @@
     const lag = Date.now() / 1000 - data.desk?.heartbeat_at;
     const live = !failed && data.desk?.state === 'running' && lag >= 0 && lag <= 900;
     const previous = new Map([...grid.querySelectorAll('[data-station]')].map(node => [node.dataset.station, node.getBoundingClientRect()]));
-    const order = {trading: 0, memes: 1, newsroom: 2, research: 3, decision: 4, coach: 5};
+    const order = {trading: 0, newsroom: 1, research: 2, decision: 3};
     const stage = [...rooms.values()].filter(room => room.id !== 'control' && hasRoom(room))
       .sort((a, b) => (order[a.id] ?? 6) - (order[b.id] ?? 6) || a.order - b.order);
     const boardScrolls = new Map([...grid.querySelectorAll('[data-desk-board]')].map(node => [node.dataset.deskBoard, node.scrollTop]));
@@ -1315,7 +1236,7 @@
     if (focused) grid.querySelector(`[data-room="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
     if (focusedBoard) grid.querySelector(`[data-desk-board="${CSS.escape(focusedBoard)}"]`)?.focus({preventScroll: true});
   }
-  const feedLabels = {story: 'Story', j7: 'J7', mail: 'Mail'};
+  const feedLabels = {story: 'Story', mail: 'Mail'};
   function renderFeed() {
     const scroll = feed.scrollTop;
     feed.replaceChildren();
@@ -1514,22 +1435,14 @@
       }
     }
   }
+  // Sealed in the roster, or unit disabled (newsdesk): the Floor shows only head, researcher and perps_trader.
+  const retiredSeats = ['scout', 'meme_scout', 'omo', 'scalp', 'pm_trader', 'stocks_trader', 'coach', 'judge', 'judge_gpt', 'explorer',
+    'forensics', 'narrative', 'copy_desk', 'pm_critic', 'newsdesk'];
   async function adaptDesk(response) {
     const raw = await response.json();
-    if (raw.seats) delete raw.seats.omo;
-    if (Array.isArray(raw.desk_now?.seats)) {
-      raw.desk_now.seats = raw.desk_now.seats.filter(row => !['newsdesk', 'omo'].includes(row.role));
-    }
+    for (const role of retiredSeats) delete raw.seats?.[role];
+    if (Array.isArray(raw.desk_now?.seats)) raw.desk_now.seats = raw.desk_now.seats.filter(row => !retiredSeats.includes(row.role));
     return window.OfficeAdapter.adapt(raw);
-  }
-  async function refreshCoinDecisions() {
-    try {
-      const response = await fetch('/api/office/decisions', {cache: 'no-store', signal: AbortSignal.timeout(2000)});
-      const snapshot = response.ok ? await response.json() : null;
-      signalTiers = new Map((snapshot?.copy?.rows ?? []).map(row => [row.signal_id, row.tier]));
-    } catch {
-      signalTiers = new Map();
-    }
   }
   async function refresh() {
     if (busy) return;
@@ -1538,7 +1451,7 @@
     try {
       const response = await fetch('/api/office/newsroom', {cache: 'no-store'});
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      [data] = await Promise.all([adaptDesk(response), refreshCoinDecisions()]);
+      data = await adaptDesk(response);
       for (const room of rooms.values()) room.seats = data.rooms?.[room.id] ?? [];
       try {
         const privateResponse = await fetch(chatPath, {cache: 'no-store', credentials: 'same-origin',

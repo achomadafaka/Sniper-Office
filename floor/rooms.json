@@ -3,16 +3,12 @@
   "newsroom": [],
   "research": ["researcher"],
   "explorer": ["researcher"],
-  "memes": [],
   "debate": [],
   "decision": ["head"],
   "trading": ["perps_trader"],
-  "coach": ["coach"],
-  "control": ["judge", "judge_gpt", "forensics", "copy_desk", "narrative", "stocks_trader", "pm_trader", "scout", "newsdesk"],
+  "control": [],
   "situation": [],
   "strategies": [],
-  "paper-labs": [],
-  "sports": [],
   "lab": []
  },
  "fallback": "research"

@@ -32,7 +32,7 @@ const data = {floor:{capital:[{kind:'initial',book_id:'omo-1',_source:'ledger',u
 '''
     js += script[start:end]
     js += '''
-const books = paperBooks(true);
+const books = paperBooks();
 console.log(JSON.stringify([books, closedTrades(books), closedTrades(books, true)]));
 '''
     books, scoped, history = json.loads(subprocess.check_output(['node', '-e', js], text=True))
@@ -86,3 +86,28 @@ console.log(JSON.stringify([out, plots]));
     assert all('Forecast' not in row and 'Horizon' not in row and 'No target set' not in row for row in rendered)
     assert all(['Stop', .01, 'stop'] in rails and ['Target', .07, 'target'] in rails for rails in plots)
     assert all(not any(kind.startswith('forecast-') for _, _, kind in rails) for rails in plots)
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node required for floor renderer test')
+def test_retired_books_have_no_card_but_their_closes_stay_in_the_history():
+    script = SCRIPT.read_text()
+    start = script.index('  const marketBooks = [')
+    end = script.index('  function equityChart(', start)
+    js = '''
+const window = {OfficeNames:{text: (network,mint) => mint}, OfficeAdapter:{isVoidedOrder: row => Boolean(row.voided_at)}};
+const closed = (id, at, extra = {}) => ({pos_id: id, instrument: id, side: 'long', realized: 1, exit_at: at, entry_at: at - 5, ...extra});
+const data = {mk: {control: {books: []}, paper_labs: {books: [
+  {book_id: 'perps-perps_trader', lane: 'perps', open: [], closed_recent: [closed('mine', 300)], closed_n: 1},
+  {book_id: 'perps-rules', lane: 'perps', open: [], closed_recent: [closed('rule', 200)], closed_n: 1},
+  {book_id: 'pm-pm_trader', lane: 'polymarket', open: [], closed_recent: [closed('pm', 100)], closed_n: 1},
+]}}, sources: {orders: {state: 'known', rows: [{order_id: 'scalp', book_id: 'scalp-1', state: 'closed', mint: 'AAA', spend_usd: 1, exit_usd: 2, closed_at: 250}]}}};
+'''
+    js += script[start:end]
+    js += '''
+const books = paperBooks();
+console.log(JSON.stringify([books.map(b => b.title), closedTrades(books).map(r => r.id), closedTrades(books, true).map(r => [r.id, r.book])]));
+'''
+    titles, scoped, history = json.loads(subprocess.check_output(['node', '-e', js], text=True))
+    assert titles == ['Perps Trader (AI)', 'Stocks Trader (AI)']          # no rules, coin desk or J7 copy cards
+    assert scoped == ['mine']
+    assert history == [['mine', 'Perps Trader (AI)'], ['scalp', 'scalp-1'], ['rule', 'perps-rules'], ['pm', 'pm-pm_trader']]

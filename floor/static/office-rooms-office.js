@@ -19,11 +19,8 @@
   const stamp = at => finite(at) ? time(at) : text('span', 'unknown');
   const human = v => String(v ?? 'unknown').replaceAll('_', ' ');
   const floorOf = d => d.floor ?? {};
-  // Paused seats (the Control room's list) drop out of the working tables. An order's id is its request's id; an order with no request in view is kept.
-  const paused = d => new Set(d.rooms?.control ?? []);
   const roleOfActor = (d, actor) => d.seats ? Object.keys(d.seats).find(k => d.seats[k].actor_id === actor) ?? actor : actor;
-  const requester = d => Object.fromEntries((floorOf(d).paper_requests ?? []).map(r => [r.request_id, roleOfActor(d, r.actor_id)]));
-  const orderRows = d => { const off = paused(d), who = requester(d); return (floorOf(d).orders ?? []).filter(o => !off.has(who[o.order_id])); };
+  const orderRows = d => floorOf(d).orders ?? [];
 
   // ---- inside
   const seatTable = (d, roles) => table('Seats', ['Seat', 'State', 'Doing', 'Model', 'Last event', 'Wakes today', 'Tokens today', 'Unread mail', 'Last tool'],
@@ -88,7 +85,7 @@
     const f = d.floor?.filler;
     return section('Paper filler', f && (finite(f.last_mark_at) || finite(f.last_outcome_at)) ? block(line('Last mark', finite(f.last_mark_at) ? age(f.last_mark_at) : null), line('Last request outcome', finite(f.last_outcome_at) ? age(f.last_outcome_at) : null), line('Last fill attempt', finite(f.last_attempt_at) ? age(f.last_attempt_at) : null)) : line('The filler has recorded no mark or outcome in this ledger.'));
   };
-  const paperRequests = d => table('Requests to the filler', ['When', 'Kind', 'Seat', 'Coin', 'Chain', 'Reason'], (d.floor?.paper_requests ?? []).filter(r => !paused(d).has(roleOfActor(d, r.actor_id))), r => [stamp(r.at), r.kind, roleOfActor(d, r.actor_id), coin(r.network_id, r.mint), r.network_id, r.reason], r => r.request_id);
+  const paperRequests = d => table('Requests to the filler', ['When', 'Kind', 'Seat', 'Coin', 'Chain', 'Reason'], (d.floor?.paper_requests ?? []), r => [stamp(r.at), r.kind, roleOfActor(d, r.actor_id), coin(r.network_id, r.mint), r.network_id, r.reason], r => r.request_id);
   const outcomes = d => table('Request outcomes', ['When', 'Kind', 'Outcome', 'Reason'], d.floor?.outcomes, r => [stamp(r.at), r.kind, r.outcome, r.reason], r => r.request_id);
   const capital = d => table('Capital', ['Ledger', 'Book', 'When', 'Kind', 'Amount', 'Note'], d.floor?.capital, c => [c._source, c.book_id, stamp(c.at), c.kind, dollars(c.usd), c.note]);
   const halts = d => table('Halts', ['When', 'Action', 'By', 'Reason'], d.floor?.halts, h => [stamp(h.at), h.action, h.actor_id, h.reason], h => 'halt-' + h.seq);

@@ -130,7 +130,7 @@
   Object.assign(window.OfficeDetail, {table, section, block, line, time, text});
 
   // Rooms whose sections come from office-rooms-office.js and office-live.js: the base holds the id, title and order.
-  register({id: 'newsroom', title: 'Newsroom', order: 30, seats: ['scout'], detail() { return null; }});
+  register({id: 'newsroom', title: 'Newsroom', order: 30, seats: [], detail() { return null; }});
 
   register({
     id: 'research', title: 'Research', order: 40, seats: [],
@@ -146,10 +146,8 @@
     }
   });
 
-  register({id: 'explorer', title: 'Explorer', order: 60, seats: ['explorer'], detail() { return null; }});
-  register({id: 'sports', title: 'Sports', order: 80, seats: [], detail() { return null; }});
+  register({id: 'explorer', title: 'Explorer', order: 60, seats: [], detail() { return null; }});
   register({id: 'lab', title: 'Video rule lab', order: 90, seats: [], detail() { return null; }});
-  register({id: 'coach', title: 'Coach and skills', order: 100, seats: ['coach'], detail() { return null; }});
 
   const healthState = value => ({ok: 'OK', late: 'Late', failing: 'Failing', down: 'Down'})[value] ?? 'Awaiting evidence';
   const healthError = error => error?.at ? withTime(error.text, error.at) : error?.text;

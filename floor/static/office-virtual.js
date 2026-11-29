@@ -25,7 +25,7 @@
     return {station, agent};
   }
 
-  const SEAT_NAMES = {judge_gpt: 'Judge GPT', head: 'Head (Hermes)'};
+  const SEAT_NAMES = {head: 'Head (Hermes)'};
   const field = value => typeof value === 'string' && value.trim() ? value.trim().replaceAll('_', ' ') : null;
   const line = (...parts) => parts.filter(part => part != null && part !== '').join(' · ');
   const age = at => {
@@ -45,7 +45,7 @@
   window.OfficeFloor = {
     furniture: FURNITURE,
     activeSeat,
-    seatName: seat => SEAT_NAMES[seat] || (seat.replace(/^pm_/, 'PM_').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())),
+    seatName: seat => SEAT_NAMES[seat] || (seat.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())),
     boards(id, data) {
       const wall = make('div', null, 'vo-board-wall');
       const defined = FURNITURE[id];     // a room's boards are a list, or a function of the page's data (this office's books vary)

@@ -78,29 +78,10 @@
     "SELECT at,NULL AS price_usd,NULL AS value_usd,value_sol FROM (SELECT at,CAST(lamports AS REAL)/1e9 AS value_sol FROM marks WHERE order_id=? AND lamports IS NOT NULL ORDER BY at DESC LIMIT 400) ORDER BY at"
    ]
   },
-  "tickets": {
-   "db": "sibling",
-   "file": "desk.db",
-   "limit": 60,
-   "sql": [
-    "SELECT ticket_id,network_id,mint,stage,verdict,reason,seat,ts FROM desk_tickets ORDER BY id DESC",
-    "SELECT ticket_id,network_id,mint,stage,verdict,reason,NULL AS seat,ts FROM desk_tickets ORDER BY id DESC"
-   ]
-  },
-  "ticket_counts": {
-   "db": "sibling",
-   "file": "desk.db",
-   "sql": "SELECT verdict,count(*) AS n,max(ts) AS ts FROM desk_tickets WHERE stage='hard_filter' GROUP BY verdict"
-  },
   "wallet_findings": {
    "db": "wallet",
    "limit": 60,
    "sql": "SELECT wallet,finding_type,severity,message,created_at,run_id FROM wallet_findings WHERE superseded_by IS NULL ORDER BY created_at DESC"
-  },
-  "order_reviews": {
-   "db": "ledger",
-   "limit": 60,
-   "sql": "SELECT order_id,role,cause,change,at FROM order_reviews ORDER BY at DESC"
   }
  }
 }

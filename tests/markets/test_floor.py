@@ -41,7 +41,6 @@ def call(cfg, method, path, body=None, headers=None):
 # ---- the newer rooms: markets, the J7 lane, services, token names, the two write actions
 
 
-THIRTEEN = ('head', 'judge', 'judge_gpt', 'scout', 'researcher', 'forensics', 'narrative', 'copy_desk', 'newsdesk', 'pm_trader', 'perps_trader', 'stocks_trader', 'coach')
 
 
 @pytest.fixture
@@ -67,17 +66,17 @@ def get(cfg, path):
 
 def test_markets_route_carries_every_room_and_says_unknown_when_the_database_is_missing(fx):
     status, doc = get(fx, '/api/office/markets')
-    assert status == 200 and doc['state'] == 'known' and set(doc['rooms']) == {'newsroom', 'situation', 'strategies', 'paper_labs', 'sports', 'explorer', 'memes', 'meme_story_leads', 'coach', 'lab', 'control', 'board'}
+    assert status == 200 and doc['state'] == 'known' and set(doc['rooms']) == {'newsroom', 'situation', 'strategies', 'paper_labs', 'explorer', 'lab', 'control', 'board'}
     assert all(r.get('state') != 'unknown' for r in doc['rooms'].values() if isinstance(r, dict)), {k: v for k, v in doc['rooms'].items() if isinstance(v, dict) and v.get('state') == 'unknown'}
     wire = doc['rooms']['newsroom']['wire']
-    assert {w['news_id'] for w in wire} == {'n0', 'n1', 'n2'} and doc['rooms']['situation']['stories'] and doc['rooms']['sports']['games'][0]['home'] == 'Celtics'
-    assert {b['lane'] for b in doc['rooms']['paper_labs']['books']} == {'polymarket', 'perps', 'stocks'} and doc['rooms']['coach']['lessons'] and doc['rooms']['lab']['rules']
+    assert {w['news_id'] for w in wire} == {'n0', 'n1', 'n2'} and doc['rooms']['situation']['stories']
+    assert {b['lane'] for b in doc['rooms']['paper_labs']['books']} == {'polymarket', 'perps', 'stocks'} and doc['rooms']['lab']['rules']
     (fx['dir'] / 'markets.db').unlink()
     status, doc = get(fx, '/api/office/markets')
     assert status == 200 and doc['state'] == 'known'          # each room is gated on its own database only
     assert doc['ledger_boundary']['state'] in ('known', 'unknown')          # carried with every response that has a ledger path
-    assert {k for k, v in doc['rooms'].items() if v.get('state') == 'unknown'} == {'newsroom', 'situation', 'paper_labs', 'sports', 'explorer', 'memes', 'meme_story_leads', 'control', 'board'}
-    assert all(v['reason'] == 'markets_db_missing' for v in doc['rooms'].values() if v.get('state') == 'unknown') and doc['rooms']['coach']['lessons']      # said, not zeroed
+    assert {k for k, v in doc['rooms'].items() if v.get('state') == 'unknown'} == {'newsroom', 'situation', 'paper_labs', 'explorer', 'control', 'board'}
+    assert all(v['reason'] == 'markets_db_missing' for v in doc['rooms'].values() if v.get('state') == 'unknown') and doc['rooms']['lab']['rules']      # said, not zeroed
     (fx['dir'] / 'markets_ledger.db').unlink()
     status, doc = get(fx, '/api/office/markets')
     assert status == 200 and doc['state'] == 'unknown' and doc['reason'] == 'markets_db_missing' and doc['rooms'] == {}
@@ -86,8 +85,8 @@ def test_markets_route_carries_every_room_and_says_unknown_when_the_database_is_
 def test_the_adapter_keeps_a_room_level_unknown_out_of_the_room_data():
     src = (FLOOR / 'static/office-adapter.js').read_text()
     fn = re.search(r'const splitRooms = .*?;\n', src, re.S).group(0)
-    out = subprocess.run(['node', '-e', fn + 'console.log(JSON.stringify(splitRooms({state: "known", rooms: {coach: {lessons: []}, sports: {state: "unknown", reason: "markets_db_missing"}}})))'], capture_output=True, text=True, check=True).stdout
-    assert json.loads(out) == {'mk': {'coach': {'lessons': []}}, 'mkUnknown': {'sports': 'markets_db_missing'}}
+    out = subprocess.run(['node', '-e', fn + 'console.log(JSON.stringify(splitRooms({state: "known", rooms: {lab: {rules: []}, explorer: {state: "unknown", reason: "markets_db_missing"}}})))'], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == {'mk': {'lab': {'rules': []}}, 'mkUnknown': {'explorer': 'markets_db_missing'}}
 
 
 def test_a_hostile_headline_travels_as_data_and_the_page_scripts_never_build_markup(fx):
@@ -276,16 +275,27 @@ def test_halt_is_refused_when_the_page_is_read_only(tmp_path, monkeypatch):
         httpd.shutdown();httpd.server_close()
 
 
-def test_rooms_json_places_every_seat_in_a_room_and_none_of_the_dropped_ones():
+def test_rooms_json_places_only_the_active_seats_and_none_of_the_retired_rooms():
     doc = json.loads((FLOOR / 'rooms.json').read_text())
     placed = {role for members in doc['rooms'].values() for role in members}
-    assert set(THIRTEEN) <= placed and not placed & {'explorer', 'meme_scout', 'pm_critic', 'omo'}
-    assert set(doc['rooms']) >= {'newsroom', 'debate', 'trading', 'explorer', 'memes', 'coach', 'control', 'situation', 'sports', 'strategies', 'paper-labs', 'lab'}
-    paused = {'judge', 'judge_gpt', 'forensics', 'copy_desk', 'narrative', 'stocks_trader', 'pm_trader', 'scout', 'newsdesk'}
-    assert set(doc['rooms']['control']) == paused and not paused & {r for k, m in doc['rooms'].items() if k != 'control' for r in m}
-    assert 'perps_trader' in doc['rooms']['trading'] and doc['rooms']['newsroom'] == [] and doc['rooms']['memes'] == [] and doc['rooms']['coach'] == ['coach'] and doc['rooms']['decision'] == ['head']
-    assert not {r for r in THIRTEEN if r not in placed}                    # nothing falls back to the Research pile
+    assert placed == {'head', 'researcher', 'perps_trader'}              # sealed seats and newsdesk have no room
+    assert set(doc['rooms']) == {'newsroom', 'debate', 'trading', 'research', 'explorer', 'decision', 'control', 'situation', 'strategies', 'lab'}
+    assert not set(doc['rooms']) & {'memes', 'coach', 'sports', 'paper-labs'}
+    assert doc['rooms']['trading'] == ['perps_trader'] and doc['rooms']['decision'] == ['head'] and doc['rooms']['control'] == []
     assert V.source_queries(json.loads((FLOOR / 'sources.json').read_text()), tuple(R.DEFAULT_DBS))      # the floor's queries validate
+
+
+def test_the_floor_lists_only_active_units_and_seats_and_the_page_has_no_retired_boards():
+    assert R.SEAT_ROLES == ('head', 'perps_trader', 'researcher')
+    retired = ('office-scalp', 'office-desk-feed', 'office-network-feed', 'office-bsc-feed', 'office-omo-pipeline', 'office-story-watch', 'office-xcap',
+               'office-narrative', 'office-crew-bridge', 'office-markets-feed@rules', 'office-markets-feed@sports', 'office-markets-feed@gemini_sports',
+               'office-seat@newsdesk', 'office-seat@omo', 'office-seat@scout', 'office-seat@coach', 'office-seat@judge', 'office-seat@copy_desk')
+    assert not set(R.UNITS) & set(retired) and {'office-seat@head', 'office-seat@researcher', 'office-seat@perps_trader', 'office-markets-feed@news'} <= set(R.UNITS)
+    scripts = ''.join(p.read_text() for p in (FLOOR / 'static').glob('*.js')) + (FLOOR / 'floor.html').read_text()
+    for token in ('Copy signals', 'copyBoard', 'copyBook', 'j7Signals', 'Rules: perps', 'perps-rules', 'stocks-rules', "'Coin desk paper'", 'J7 copy paper',
+                  'Sports edges', 'News-call lab', 'Post-count trackers', "id: 'memes'", "id: 'sports'", "id: 'coach'", "id: 'paper-labs'", 'scanner_candidates', 'Coin desk loss reviews'):
+        assert token not in scripts, token
+    assert any(token in 'const copyBoard = () => 1' for token in ('copyBoard',))          # the guard bites
 
 
 def test_every_floor_asset_is_served_and_the_page_lists_the_new_scripts():

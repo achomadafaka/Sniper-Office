@@ -25,7 +25,6 @@ def _unknown(reason):
 def markets(markets_db, ledger_db, *, now, cfg=None, internal=False, epoch=None):
     """Every markets room payload in one read (sniper_office.markets.api, read-only connections): {state, as_of, rooms: {room: payload or {state: unknown, reason}}}. A missing database or table is unknown, never an empty success."""
     from sniper_office.markets import api as MA, books as MB, common as MC
-    from sniper_office.markets.meme_leads import story_leads
     from sniper_office.markets import floor_board as FB
     from sniper_office.services.replay_reports import recent
     def open_ro(path):
@@ -43,8 +42,8 @@ def markets(markets_db, ledger_db, *, now, cfg=None, internal=False, epoch=None)
     rooms = {}
     try:   # each room is gated on the databases it reads, and a failed room says why instead of looking empty
         for name, needs, call in (('newsroom', 'fl', lambda: MA.newsroom(feed, led, now, pol)), ('situation', 'f', lambda: MA.situation(feed, now)), ('strategies', 'l', lambda: dict(MA.ST.results(led), backtests=recent(led, epoch))),
-                                  ('paper_labs', 'fl', lambda: MA.paper_labs(feed, led, now, pol)), ('sports', 'f', lambda: MA.sports(feed, now, internal=internal)), ('explorer', 'fl', lambda: MA.explorer(feed, led, now)),
-                                  ('memes', 'f', lambda: MA.meme_candidates(feed, now)), ('meme_story_leads', 'f', lambda: story_leads(feed, now)), ('coach', 'l', lambda: MA.coach(led)), ('lab', 'l', lambda: MA.video_lab(led)), ('control', 'fl', lambda: MA.control(feed, led, now, pol)), ('board', 'fl', lambda: FB.board(feed, led, now))):
+                                  ('paper_labs', 'fl', lambda: MA.paper_labs(feed, led, now, pol)), ('explorer', 'fl', lambda: MA.explorer(feed, led, now)),
+                                  ('lab', 'l', lambda: MA.video_lab(led)), ('control', 'fl', lambda: MA.control(feed, led, now, pol)), ('board', 'fl', lambda: FB.board(feed, led, now))):
             missing = ('f' in needs and feed is None and feed_bad) or ('l' in needs and led is None and led_bad)
             if missing:
                 rooms[name] = _unknown(missing)
@@ -194,13 +193,12 @@ def guard_state(path, *, now):
                 latched=doc.get('latched') is True, policy=V._title(str(doc.get('guard_policy_version') or ''), 40) or None)
 
 
-SEAT_ROLES = ('head', 'scout', 'pm_trader', 'perps_trader', 'stocks_trader', 'newsdesk',
-              'researcher', 'coach', 'judge', 'judge_gpt', 'explorer', 'forensics', 'narrative', 'copy_desk')
+SEAT_ROLES = ('head', 'perps_trader', 'researcher')
 UNITS = ('office-j7-listener', 'office-j7-ticks', 'office-paper-filler', 'office-cluster-watch',
          'office-host-watchdog', 'office-creator-collect', 'office-creator-venue',
-         'office-crew-host', 'office-crew-bridge', 'office-markets-intel-hl', 'office-ui', 'office-clock'
+         'office-crew-host', 'office-markets-intel-hl', 'office-ui', 'office-clock'
          ) + tuple('office-markets-feed@' + name for name in
-                   ('polymarket', 'perps', 'stocks', 'news', 'sports', 'books', 'gemini_sports')
+                   ('polymarket', 'perps', 'stocks', 'news', 'books')
                    ) + tuple('office-seat@' + role for role in SEAT_ROLES)
 TIMED = ('office-clock',)          # oneshot units run by a timer of the same name: judged by the timer, never by the service being inactive
 CLOCK_MAX_AGE_S = 600

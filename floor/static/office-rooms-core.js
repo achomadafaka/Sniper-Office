@@ -149,9 +149,7 @@
   }
   const laneName = value => value === 'experiment' ? 'Experiment' : value === 'main' ? 'Main' : null;
   // Rooms whose own sections come from office-rooms-office.js and office-live.js: the base holds the id, title and order.
-  OfficeRooms.register({id: 'paper-labs', title: 'Paper Labs', order: 14, seats: [], detail() { return null; }});
   OfficeRooms.register({id: 'decision', title: 'Decision', order: 10, seats: [], detail() { return null; }});
-  OfficeRooms.register({id: 'memes', title: 'Memes', order: 70, seats: ['memes'], detail() { return null; }});
 
   OfficeRooms.register({id: 'strategies', title: 'Strategy Lab', order: 12, seats: [], detail() { return null; }}); // rendered from the markets ledger by office-live.js
   const trades = book => book?.calls?.filter(c => !c.outcome);

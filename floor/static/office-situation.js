@@ -6,9 +6,8 @@
     if (cls) node.className = cls;
     return node;
   };
-  const STATES = {holding: 'Holding a paper call', debating: 'Debating', watching: 'Watching', review_pending: 'Review pending', headlines_only: 'Headlines only'};
-  const LABELS = {headlines: 'Headlines', markets: 'Debated markets', open_calls: 'Open calls',
-    pending_reviews: 'Pending reviews', scanner_candidates: 'Scanner candidates'};
+  const STATES = {debating: 'Debating', watching: 'Watching', headlines_only: 'Headlines only'};
+  const LABELS = {headlines: 'Headlines', markets: 'Debated markets'};
   let selected;
   const reading = data => data.situation ?? {};
   const recorded = data => [...(reading(data).stories ?? []), ...(reading(data).unplaced ?? []), ...(reading(data).no_geography ?? [])];
@@ -86,7 +85,6 @@
       const recent = stories.reduce((youngest, story) => number(story.age_s) === null ? youngest : Math.min(youngest, story.age_s), Infinity);
       for (const [label, value] of [
         ['Stories tracked', stories.length],
-        ['Review queue', stories.filter(story => story.state === 'review_pending').length],
         ['Latest activity', age(recent) || 'No recorded activity'],
       ]) {
         const card = text('div');
