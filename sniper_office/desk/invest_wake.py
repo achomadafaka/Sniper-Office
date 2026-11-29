@@ -62,17 +62,23 @@ def _admitted(cfg):
     return _investor(cfg) and cfg.get('invest_admission_enforced') is True
 
 
-def _release_leases(path, seat, leases):
+def _release_leases(path, seat, leases, *, exhausted=False):
     now = P._now(seat)
     if now is None:
         LOG.warning('invest_queue_release_clock_unavailable actor=%s', seat.actor)
         return
+    failed = []
     try:
         with closing(_rw(path)) as journal, write_transaction(journal):
             for item_id, lease in leases:
-                Q.release(journal, item_id, lease, now=now)
+                outcome = Q.release(journal, item_id, lease, now=now, exhausted=exhausted)
+                if outcome['state'] == 'failed':
+                    failed.append(item_id)
     except (OSError, sqlite3.Error, ValueError):
         LOG.warning('invest_queue_release_unavailable actor=%s', seat.actor)
+        return
+    if failed:
+        LOG.warning('invest_queue_revision_exhaustion actor=%s item_ids=%s', seat.actor, failed)
 
 
 def wake_source(seat, urgent):
@@ -117,7 +123,8 @@ def wake_source(seat, urgent):
                              if type(value) in (int, float)}
                     prompt = json.dumps(dict(items=[Q.prompt_item(item) for item in claimed], stats=stats), allow_nan=False)
                     leases = tuple((item['id'], item['lease']) for item in claimed)
-                    return dict(prompt=prompt, release=lambda: _release_leases(path, current, leases))
+                    return dict(prompt=prompt, release=lambda: _release_leases(path, current, leases),
+                                release_exhausted=lambda: _release_leases(path, current, leases, exhausted=True))
         except (OSError, sqlite3.Error, ValueError):
             LOG.warning('invest_queue_prepare_unavailable actor=%s', current.actor)
         return None

@@ -19,7 +19,8 @@ SELL_AGE_S = 900.
 IDENTITY_ANCHOR_MAX_AGE_S = 86400.
 _RAW_TOOLS = ('paper_order', 'paper_exit', 'book_halt', 'feed_filter_set')
 _POSITION_FIELDS = ('order_id', 'network', 'mint', 'pool', 'filled_at')
-_THESIS_REFUSAL_LIMIT = 12
+_THESIS_SHAPE_REFUSAL_LIMIT = 12
+_THESIS_REFUSAL_LIMIT = 24
 _THESIS_EXHAUSTED = 'revision_attempts_exhausted'
 
 
@@ -406,17 +407,18 @@ def _thesis_write(tools, conn, now, network, mint, expected_seq, revision):
 
 
 def bounded_thesis_write(tools, write):
-    """Count shape refusals at the tool boundary in both live and replay wakes."""
-    attempts = tools.plugin_state.setdefault('thesis_attempts', dict(lock=Lock(), refused=0, final=None))
+    """Bound both shape and total refusals at the live and replay tool boundary."""
+    attempts = tools.plugin_state.setdefault('thesis_attempts', dict(lock=Lock(), shape=0, total=0, final=None))
     with attempts['lock']:
         if attempts['final'] is not None:
             return attempts['final']
         response = write()
         body = _paper_result(response)
-        if not T.is_shape_refusal(body):
+        if body['state'] != 'refused':
             return response
-        attempts['refused'] += 1
-        if attempts['refused'] < _THESIS_REFUSAL_LIMIT:
+        attempts['total'] += 1
+        attempts['shape'] += int(T.is_shape_refusal(body))
+        if attempts['shape'] < _THESIS_SHAPE_REFUSAL_LIMIT and attempts['total'] < _THESIS_REFUSAL_LIMIT:
             return response
         hint = body.get('message', 'Check the last refusal and repair the revision in a later wake.')
         attempts['final'] = P.out(_refusal(_THESIS_EXHAUSTED, last_reason=body.get('reason'), message=hint,

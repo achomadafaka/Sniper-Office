@@ -38,6 +38,7 @@ TEXT_MAX = 600
 LIST_MAX = 40
 DOC_MAX_BYTES = 65536
 _NOTE_TEXT_MAX = 240
+_CLAIM_ID = re.compile(r'C[1-9][0-9]*')
 _CORE_EVIDENCE_FIELDS = ('identity', 'assessment', 'modules', 'valuation', 'milestones', 'traders')
 
 _FIRM = ('strengthening', 'intact')
@@ -588,7 +589,7 @@ def _repeated_observation(citation, earlier):
     return False
 
 
-def _exit(revision, doc, prior, *, positions, previous_at, evidence, now):
+def _exit(revision, doc, prior_claims, *, positions, previous_at, evidence, now):
     proposed = revision.get('exit')
     _require(isinstance(proposed, dict) and proposed.get('kind') in CONVICTION_LOSS, 'exit_reason_not_conviction_loss')
     order_id, kind = proposed.get('order_id'), proposed['kind']
@@ -603,11 +604,11 @@ def _exit(revision, doc, prior, *, positions, previous_at, evidence, now):
         _require(isinstance(item, dict) and _text(item.get('claim')) and item['claim'] in keys
                  and item['claim'] not in novel and _text(item.get('why_material')), 'revision_invalid:exit.new_material')
         novel[item['claim']] = item['why_material']
-    current, before = ({row['id']: row for row in source.get('claims', [])} for source in (doc, prior))
+    current = {row['id']: row for row in doc['claims']}
     deteriorations = []
     for key in keys:
         claim = current.get(key)
-        old = before.get(key)
+        old = prior_claims.get(key)
         _require(claim and claim['scope'] == 'subject' and claim['importance'] in _MATERIAL, 'exit_claim_not_material')
         if old:
             _require(IMPORTANCE.index(claim['importance']) <= IMPORTANCE.index(old['importance']), 'exit_claim_promoted')
@@ -654,7 +655,7 @@ def _demand_options(revision):
     return DEMAND if revision.get('action') == 'buy' else (*DEMAND, 'unknown')
 
 
-def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
+def _research(revision, doc, prior, *, prior_claims, previous_at, evidence, positions, now):
     tier, demand = revision.get('review_tier'), revision.get('demand_driver')
     _require(tier in TIERS, 'revision_invalid:review_tier')
     strategy, action = doc['strategy'], doc['action']
@@ -700,7 +701,8 @@ def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
         _readiness(doc, now, strategy)
         _require(_text(doc.get('why_in')), 'revision_invalid:why_in')
     if action == 'exit':
-        doc['exit'] = _exit(revision, doc, prior, positions=positions, previous_at=previous_at, evidence=evidence, now=now)
+        doc['exit'] = _exit(revision, doc, prior_claims, positions=positions, previous_at=previous_at,
+                            evidence=evidence, now=now)
         return
     if _converts_strategy(revision, positions):
         _require(_text(doc.get('strategy_reason')), 'strategy_change_needs_reason')
@@ -712,7 +714,7 @@ def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
 def _claim_note(row, issue, index):
     key = row.get('id') if isinstance(row, dict) else None
     body = row.get('text', row.get('statement')) if isinstance(row, dict) else row
-    return dict(claim_id=key[:TEXT_MAX] if isinstance(key, str) else None, index=index,
+    return dict(claim_id=key if _text(key) and _CLAIM_ID.fullmatch(key) else None, index=index,
                 text=body[:_NOTE_TEXT_MAX] if isinstance(body, str) else '', reason=issue)
 
 
@@ -758,7 +760,7 @@ def _claims(revision, *, identity, prior, evidence, receipts, now, branches, str
     for index, row in enumerate(rows):
         try:
             key = row.get('id') if isinstance(row, dict) else None
-            _require(_text(key) and re.fullmatch(r'C[1-9][0-9]*', key) and ids[key] == 1, 'revision_invalid:claims')
+            _require(_text(key) and _CLAIM_ID.fullmatch(key) and ids[key] == 1, 'revision_invalid:claims')
             if strict:
                 row_evidence, row_paths = evidence, paths
             else:
@@ -836,7 +838,8 @@ def _validate(revision, identity, previous, previous_at, receipts, now, position
     anchors = _identity_anchors(evidence, identity, citations, branches)
     doc.update(identity=identity, identity_verified=bool(anchors), identity_anchor_receipts=sorted(anchors),
                identity_anchor_at=max(anchors.values(), default=None))
-    _research(revision, doc, previous, previous_at=previous_at, evidence=evidence, positions=positions, now=now)
+    _research(revision, doc, previous, prior_claims=prior_claims, previous_at=previous_at,
+              evidence=evidence, positions=positions, now=now)
     if tolerant and isinstance(readiness.get('material_supporting_claims'), list):
         kept_ids = {row['id'] for row in claims}
         doc['readiness'] = dict(readiness, material_supporting_claims=[

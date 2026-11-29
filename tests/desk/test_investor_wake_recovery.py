@@ -161,6 +161,7 @@ def test_terminal_revision_reply_releases_only_its_unfinished_claims(invest_admi
         assert s.tick() == 'wake:invest_queue:off'
         assert journal.execute('SELECT state, attempts FROM invest_queue ORDER BY id').fetchall() == [
             ('processing', 0), ('completed', 0), ('pending', 1)]
+        assert journal.execute('SELECT item_id,releases FROM invest_queue_exhaustions').fetchall() == [(unfinished['id'], 1)]
         assert queue.claimed(journal, owner='investor:1', now=NOW)[0]['lease'] == earlier['lease']
         next_claim, = queue.claim(journal, owner='investor:1', now=NOW, limit=1, lease_s=120, urgent=True)
         assert next_claim['id'] == unfinished['id'] and next_claim['attempts'] == 1

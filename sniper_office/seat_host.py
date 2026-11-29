@@ -595,7 +595,7 @@ class Seat:
         mail_id = None
         prepare = None
         prepared_prompt = None
-        release = None
+        release_exhausted = None
         if invest:
             if wake_type == 'swap':
                 raise ValueError('swap_disabled:invest_admission')
@@ -625,9 +625,10 @@ class Seat:
                     LOG.exception('wake_prepare_failed actor=%s', self.actor)
                     prepared = None
                 if isinstance(prepared, dict):
+                    if callable(prepared.get('release_exhausted')):
+                        release_exhausted = prepared['release_exhausted']
                     if callable(prepared.get('release')):
-                        release = prepared['release']
-                        abort.callback(self._release_prepared, release)
+                        abort.callback(self._release_prepared, prepared['release'])
                         prepared_prompt = prepared.get('prompt')
                 else:
                     prepared_prompt = prepared
@@ -724,8 +725,8 @@ class Seat:
             if launched and not T.stop_unit(unit,B.office_uid()):self.state['harness_unit']=unit
             if not tools.stop():self.state['cleanup_unknown']=True;self.undrained=tools
             # The RPC end signal stops this wake. Release its original leases after tool cleanup.
-            if launched and release is not None and getattr(tools, 'wake_end_reason', None) == 'revision_attempts_exhausted':
-                self._release_prepared(release)
+            if launched and release_exhausted is not None and getattr(tools, 'wake_end_reason', None) == 'revision_attempts_exhausted':
+                self._release_prepared(release_exhausted)
             if self.state.get('harness_unit'):self.state['cleanup_unknown']=True
             self._save()
         thoughts,result=parse_child(lines)

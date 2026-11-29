@@ -536,6 +536,16 @@ def test_rejected_claim_receipt_cannot_complete_an_identity_anchor(db):
     assert second['identity_verified']
 
 
+@pytest.mark.parametrize('invalid_id', ['C0', 'C01', 'memo ' * 120, 3], ids=['zero', 'leading-zero', 'free-text', 'number'])
+def test_unverified_note_does_not_echo_an_invalid_claim_id(db, invalid_id):
+    doc = thesis(claim())
+    doc['claims'][0]['id'] = invalid_id
+    result = append(db, doc)
+    assert result['state'] == 'appended'
+    assert result['dropped_claims'][0]['claim_id'] is None
+    assert result['doc']['unverified_notes'][0]['claim_id'] is None
+
+
 def test_dropped_claim_id_keeps_its_historical_meaning_for_later_buys(db):
     assert append(db, thesis(claim()))['state'] == 'appended'
     change = thesis(claim(topic='team'))
@@ -759,6 +769,23 @@ def test_retrieving_the_same_observation_again_does_not_allow_exit(db):
     assert append(db, exit_revision(repeated), 1, now=NOW + 2,
                   positions=[position('C1')]).get('reason') == 'exit_needs_new_observation'
     assert append(db, exit_revision(new), 1, now=NOW + 2, positions=[position('C1')])['state'] == 'appended'
+
+
+@pytest.mark.parametrize('interim_action', ['watch', 'hold'])
+def test_omitting_a_claim_cannot_reset_exit_observation_or_importance(db, interim_action):
+    _, [new] = exit_evidence(db)
+    interim = append(db, thesis(action=interim_action), 1, now=NOW + .5)
+    assert interim['doc']['inactive_claim_versions'] == {'C1': 1}
+    old_copy = make_receipt(db, retrieved=NOW + 1, observed=NOW - 30)
+    repeated = dict(new, citations=[cite(old_copy, stance='contradicts')])
+    details = {'new_material': [dict(claim='C1', why_material='This could invalidate product use.')]}
+    held = [position('C1')]
+    assert append(db, exit_revision(repeated, details=details), 2, now=NOW + 2,
+                  positions=held)['reason'] == 'exit_needs_new_observation'
+    assert append(db, exit_revision(dict(new, importance='critical'), details=details), 2, now=NOW + 2,
+                  positions=held)['reason'] == 'exit_claim_promoted'
+    assert append(db, exit_revision(new, details=details), 2, now=NOW + 2,
+                  positions=held)['state'] == 'appended'
 
 
 def test_trader_signal_alone_cannot_authorize_an_exit_under_another_kind(db):

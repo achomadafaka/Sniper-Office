@@ -310,6 +310,37 @@ def test_release_keeps_new_version_and_does_not_consume_an_attempt(journal):
     assert Q.complete(journal, new['id'], new['lease'], now=NOW + 12., check=health())['state'] == 'completed'
 
 
+def test_third_exhaustion_release_fails_and_surfaces_item_without_expiry_attempts(journal):
+    item_id = enqueue(journal)['id']
+    journal.execute('DROP TABLE IF EXISTS invest_queue_exhaustions')
+    [unstarted] = claim(journal)
+    assert Q.release(journal, item_id, unstarted['lease'], now=NOW)['state'] == 'released'
+    for count in (1, 2, 3):
+        [live] = claim(journal, now=NOW + count)
+        outcome = Q.release(journal, item_id, live['lease'], now=NOW + count, exhausted=True)
+        assert outcome['state'] == ('failed' if count == 3 else 'released')
+        assert outcome['exhaustion_releases'] == count
+        assert Q.release(journal, item_id, live['lease'], now=NOW + count, exhausted=True)['state'] == 'lease_lost'
+    assert claim(journal, now=NOW + 4.) == []
+    assert journal.execute('SELECT state,attempts,last_error,finished_at FROM invest_queue').fetchone() == (
+        'failed', 0, 'revision_attempts_exhausted', NOW + 3.)
+    assert Q.stats(journal, NOW + 4.)['failed_revision_exhaustion'] == 1
+
+
+def test_exhausted_item_carries_unseen_urgent_evidence_into_a_new_item(journal):
+    original = enqueue(journal)
+    for now in (NOW, NOW + 1):
+        [lease] = claim(journal, now=now)
+        assert Q.release(journal, original['id'], lease['lease'], now=now, exhausted=True)['state'] == 'released'
+    [lease] = claim(journal, now=NOW + 2)
+    enqueue(journal, 'late-alert', kind='claim_contradicted', priority=1, now=NOW + 3)
+    assert Q.release(journal, original['id'], lease['lease'], now=NOW + 4, exhausted=True)['state'] == 'failed'
+    [successor] = claim(journal, now=NOW + 4, urgent=True)
+    assert successor['id'] != original['id'] and successor['attempts'] == 0
+    assert {'event_id': 'late-alert'} in successor['claimed_refs']
+    assert Q.release(journal, successor['id'], successor['lease'], now=NOW + 4, exhausted=True)['exhaustion_releases'] == 1
+
+
 def test_ref_retention_keeps_only_newest_200_and_counts_all_incoming_by_kind(journal):
     first = enqueue(journal, 'initial', refs=[{'event_id': 'repeat'}, {'event_id': 'discard'}])
     [leased] = claim(journal)

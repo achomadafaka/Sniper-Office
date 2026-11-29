@@ -329,11 +329,10 @@ def test_refused_thesis_writes_end_the_wake_after_twelve_even_when_identical(tmp
     assert not SeatTools(**params).call('invest_thesis_write', args)['isError']
 
 
-def test_only_shape_refusals_spend_the_thesis_retry_budget():
+def test_unknowns_spend_neither_thesis_retry_budget():
     tools = SimpleNamespace(plugin_state={}, wake_end_reason=None)
-    retryable = [paper.unknown('invest_store_unavailable'), paper.unknown('clock_unavailable'),
-                 paper.out(T.revision_refusal('stale_seq'), True)]
-    for _ in range(12):
+    retryable = [paper.unknown('invest_store_unavailable'), paper.unknown('clock_unavailable')]
+    for _ in range(24):
         for reply in retryable:
             assert investor.bounded_thesis_write(tools, lambda: reply) == reply
     shape = paper.out(T.revision_refusal('assessment_incomplete'), True)
@@ -342,6 +341,20 @@ def test_only_shape_refusals_spend_the_thesis_retry_budget():
     assert tools.wake_end_reason is None
     exhausted = investor.bounded_thesis_write(tools, lambda: shape)
     assert json.loads(exhausted['content'][0]['text'])['reason'] == tools.wake_end_reason == 'revision_attempts_exhausted'
+
+
+@pytest.mark.parametrize('shape_count', [0, 11])
+def test_any_kind_of_thesis_refusal_counts_toward_the_total_cap(shape_count):
+    tools = SimpleNamespace(plugin_state={}, wake_end_reason=None)
+    shape = paper.out(T.revision_refusal('assessment_incomplete'), True)
+    stale = paper.out(T.revision_refusal('stale_seq'), True)
+    for reply in [shape] * shape_count + [stale] * (23 - shape_count):
+        assert investor.bounded_thesis_write(tools, lambda: reply) == reply
+    assert tools.wake_end_reason is None
+    exhausted = investor.bounded_thesis_write(tools, lambda: stale)
+    reply = json.loads(exhausted['content'][0]['text'])
+    assert reply['reason'] == tools.wake_end_reason == 'revision_attempts_exhausted'
+    assert reply['last_reason'] == 'stale_seq'
 
 
 def test_thesis_tool_and_prompt_expose_the_same_writable_watch(tmp_path):
