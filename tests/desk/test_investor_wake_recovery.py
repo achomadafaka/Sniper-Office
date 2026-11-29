@@ -176,7 +176,7 @@ def test_terminal_revision_reply_releases_only_its_unfinished_claims(invest_admi
     assert end['refs']['reason'] == 'revision_attempts_exhausted' and end['refs']['outcome'] == 'failed'
 
 
-@pytest.mark.parametrize('mint_arg', ['omitted', 'trailing-space', 'uppercase-prefix'])
+@pytest.mark.parametrize('mint_arg', ['omitted', 'trailing-space', 'uppercase-prefix', 'embedded-identity', 'last-read', 'last-write'])
 def test_invalid_thesis_subject_cannot_keep_an_exhausted_item_pending(invest_admission_seat, tmp_path, monkeypatch, mint_arg):
     s, admission, launches = invest_admission_seat
     journal_path = tmp_path / 'invest.sqlite'
@@ -188,11 +188,14 @@ def test_invalid_thesis_subject_cannot_keep_an_exhausted_item_pending(invest_adm
     created = []
     stopped = threading.Event()
     mint = '0x' + 'ab' * 20
+    other = '0x' + 'bc' * 20
     subject = dict(network='bsc', expected_seq=0, revision=thesis.watch_example())
     if mint_arg == 'trailing-space':
         subject['mint'] = mint + ' '
     elif mint_arg == 'uppercase-prefix':
         subject['mint'] = '0X' + mint[2:].upper()
+    elif mint_arg == 'embedded-identity':
+        subject['revision']['identity'].update(network='bsc', mint=mint)
 
     def create(**kwargs):
         tools = build(**kwargs)
@@ -205,11 +208,22 @@ def test_invalid_thesis_subject_cannot_keep_an_exhausted_item_pending(invest_adm
     def child(*args, **kwargs):
         stopped.clear()
         tools = created[-1]
+        if mint_arg in ('embedded-identity', 'last-read', 'last-write'):
+            reply = investor.invest_thesis_read(tools, 'bsc', other)
+            assert json.loads(reply['content'][0]['text'])['state'] == 'absent'
+        if mint_arg == 'last-read':
+            for address in (mint, '0x' + 'ef' * 20):
+                reply = investor.invest_thesis_read(tools, 'bsc', address)
+                assert json.loads(reply['content'][0]['text'])['state'] == 'absent'
+        if mint_arg == 'last-write':
+            reply = investor.bounded_thesis_write(tools, lambda: paper.out(dict(state='appended', seq=1)),
+                                                   network='bsc', mint=mint)
+            assert json.loads(reply['content'][0]['text'])['state'] == 'appended'
         first = investor.invest_thesis_write(tools, **subject)
         assert json.loads(first['content'][0]['text'])['reason'] == 'revision_invalid:identity'
         attributed = dict(subject, mint=mint, unexpected=True)
         for _ in range(11):
-            output = investor.invest_thesis_write(tools, **attributed)
+            output = investor.invest_thesis_write(tools, **(subject if mint_arg == 'omitted' else attributed))
         assert json.loads(output['content'][0]['text'])['reason'] == 'revision_attempts_exhausted'
         tools.on_wake_end()
         assert stopped.wait(1)
@@ -220,7 +234,7 @@ def test_invalid_thesis_subject_cannot_keep_an_exhausted_item_pending(invest_adm
     monkeypatch.setattr(H, 'run_child', child)
 
     with closing(sqlite3.connect(journal_path, isolation_level=None)) as journal:
-        for address in (mint, '0x' + 'bc' * 20):
+        for address in (mint, other, '0x' + 'cd' * 20, '0x' + 'de' * 20):
             queue.enqueue(journal, source_key=address, kind='held_review', priority=0, tier='health_check',
                           network='bsc', mint=address, now=NOW)
         for _ in range(3):
@@ -229,7 +243,8 @@ def test_invalid_thesis_subject_cannot_keep_an_exhausted_item_pending(invest_adm
             admission(at=now[0])
         rows = journal.execute('SELECT state,last_error,attempts FROM invest_queue ORDER BY id').fetchall()
         assert rows[0] == ('failed', 'revision_attempts_exhausted', 0)
-        assert rows[1] == (('pending', None, 0) if mint_arg == 'uppercase-prefix' else rows[0])
+        expected = rows[0] if mint_arg in ('omitted', 'trailing-space') else ('pending', None, 0)
+        assert rows[1:] == [expected] * 3
     assert len(launches) == 3
 
 

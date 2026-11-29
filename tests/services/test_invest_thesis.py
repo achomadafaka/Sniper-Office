@@ -437,10 +437,11 @@ def exit_evidence(db, *, topic='deployed', kind='web', count=1):
     start = [claim(i, topic=topic, label='verified_fact', status='intact', citations=[cite(source)])
              for i in range(1, count + 1)]
     assert append(db, thesis(*start))['state'] == 'appended'
+    update = 'The public settlement program has stopped issuing interval receipts.'
     observation = make_receipt(db, kind=kind, observed=NOW + 1, retrieved=NOW + 1,
-                               text=ABOUT + ' Documentation changed.', scope=dict(network='bsc', mint=MINT))
+                               text=ABOUT + ' ' + update, scope=dict(network='bsc', mint=MINT))
     end = [dict(earlier, label='contradicted', status='invalidated',
-                citations=[cite(observation, stance='contradicts')]) for earlier in start]
+                citations=[cite(observation, passage=update, stance='contradicts')]) for earlier in start]
     return start, end
 
 
@@ -833,6 +834,26 @@ def test_exit_compares_normalized_passages_across_claims_and_hosts(db, variation
         assert result['state'] == 'appended'
     else:
         assert result['reason'] == 'exit_needs_new_observation'
+
+
+def test_moving_a_pages_date_line_does_not_create_new_exit_evidence(db):
+    old_date = 'Updated November 28, 2026.'
+    new_date = 'Updated November 29, 2026.'
+    old = make_receipt(db, text=ABOUT + '\n' + old_date, observed=None)
+    start = claim(topic='deployed', label='verified_fact', status='intact',
+                  citations=[cite(old, date_passage=old_date)])
+    assert append(db, thesis(start))['state'] == 'appended'
+
+    held = [position('C1')]
+    republished = make_receipt(db, text=new_date + '\n' + ABOUT, observed=None, retrieved=NOW + 1)
+    changed = dict(start, label='contradicted', status='invalidated',
+                   citations=[cite(republished, stance='contradicts', date_passage=new_date)])
+    assert append(db, exit_revision(changed), 1, now=NOW + 2, positions=held)['reason'] == 'exit_needs_new_observation'
+
+    excerpt = 'The settlement program no longer processes any interval receipts.'
+    new = make_receipt(db, text=new_date + '\n' + ABOUT.replace(PASSAGE, excerpt), observed=None, retrieved=NOW + 1)
+    changed['citations'] = [cite(new, passage=excerpt, stance='contradicts', date_passage=new_date)]
+    assert append(db, exit_revision(changed), 1, now=NOW + 2, positions=held)['state'] == 'appended'
 
 
 def test_trader_signal_alone_cannot_authorize_an_exit_under_another_kind(db):

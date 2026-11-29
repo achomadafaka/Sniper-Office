@@ -652,14 +652,18 @@ def replay_mode(host, case):
                     except (ValueError,TypeError,KeyError,OverflowError,RecursionError):
                         body,served = _absent(),False
                 conn.execute('INSERT INTO invest_replay_requests VALUES(?,?,?,?,?)',(run_id,now,name,packed,int(served)))
-                return P.out(body,body['state'] in ('unknown','refused','lease_lost','work_not_done'))
+            if name in ('invest_thesis_read', 'invest_thesis_diff', 'invest_claim_history') and body['state'] in ('known', 'absent'):
+                identity = doc['identity']
+                investor.mark_thesis_access(tools, identity['network'], identity['mint'])
+            return P.out(body,body['state'] in ('unknown','refused','lease_lost','work_not_done'))
         if name == 'invest_thesis_write':
             def write(tools, **args):
                 network, mint = args.get('network'), args.get('mint')
                 identity = doc['identity']
                 if _matches(identity, network, mint):
                     network, mint = identity['network'], identity['mint']
-                return investor.bounded_thesis_write(tools, lambda: call(tools, **args), network=network, mint=mint)
+                return investor.bounded_thesis_write(tools, lambda: call(tools, **args), network=network, mint=mint,
+                                                     revision=args.get('revision'))
 
             return write
         return call

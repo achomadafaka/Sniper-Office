@@ -384,6 +384,10 @@ def test_replay_move_alias_cannot_bypass_the_append_cap(tmp_path):
     assert call(host, tools, 'invest_thesis_write', expected_seq=6, **alias)['reason'] == 'revision_append_limit'
     with connect(cfg) as journal:
         assert T.latest(journal, 'sui', args['mint'])['seq'] == 6
+    tools.plugin_state = {}
+    read = call(host, tools, 'invest_thesis_read', network='sui', mint=alias['mint'])
+    assert read['result']['seq'] == 6
+    assert set(tools.plugin_state['thesis_access']) == {('sui', args['mint'])}
 
 
 def test_append_limit_is_per_coin_and_only_successful_appends_spend_it():

@@ -5,6 +5,7 @@ import json
 import sqlite3
 from sys import float_info
 from threading import Lock
+from time import monotonic_ns
 
 from ..ledger_voids import active_orders
 from ..services import invest_auth as IA, invest_queue as Q, invest_thesis as T
@@ -408,7 +409,13 @@ def _thesis_write(tools, conn, now, network, mint, expected_seq, revision):
         return response
 
 
-def bounded_thesis_write(tools, write, *, network=None, mint=None):
+def mark_thesis_access(tools, network, mint):
+    coin = _identity(dict(network=network, mint=mint))
+    if coin is not None:
+        tools.plugin_state.setdefault('thesis_access', {})[coin] = monotonic_ns()
+
+
+def bounded_thesis_write(tools, write, *, network=None, mint=None, revision=None):
     """Track per-coin appends and refusals within the current wake."""
     coin = _identity(dict(network=network, mint=mint))
     attempts = tools.plugin_state.setdefault('thesis_attempts', dict(lock=Lock(), shape=0, total=0, appends={}, final=None))
@@ -423,9 +430,15 @@ def bounded_thesis_write(tools, write, *, network=None, mint=None):
         body = _paper_result(response)
         if body['state'] == 'appended' and coin is not None:
             attempts['appends'][coin] = appended + 1
-        if body['state'] != 'refused' or body.get('reason') == 'revision_append_limit':
+            mark_thesis_access(tools, *coin)
+        if body['state'] != 'refused':
             return response
-        tools.plugin_state.setdefault('refused_thesis_coins', set()).add(coin)
+        if coin is None:
+            subject = revision.get('identity') if isinstance(revision, dict) else None
+            hint = _identity(subject) if isinstance(subject, dict) else None
+            tools.plugin_state.setdefault('unattributed_thesis_coins', set()).add(hint)
+        else:
+            tools.plugin_state.setdefault('refused_thesis_coins', set()).add(coin)
         attempts['total'] += 1
         attempts['shape'] += int(T.is_shape_refusal(body))
         if attempts['shape'] < _THESIS_SHAPE_REFUSAL_LIMIT and attempts['total'] < _THESIS_REFUSAL_LIMIT:
@@ -444,7 +457,7 @@ def invest_thesis_write(tools, network=None, mint=None, expected_seq=None, revis
         return _call(tools, lambda conn, now: _thesis_write(tools, conn, now, network, mint, expected_seq, revision),
                      write=True)
 
-    return bounded_thesis_write(tools, write, network=network, mint=mint)
+    return bounded_thesis_write(tools, write, network=network, mint=mint, revision=revision)
 
 
 def _read(tools, network, mint, read):
@@ -452,6 +465,7 @@ def _read(tools, network, mint, read):
         if not _token(network, mint):
             return _refusal('revision_invalid:identity')
         row = read(conn)
+        mark_thesis_access(tools, network, mint)
         return dict(state='known' if row is not None else 'absent', result=row)
 
     return _call(tools, observe)

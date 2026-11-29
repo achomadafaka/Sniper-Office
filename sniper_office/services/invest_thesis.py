@@ -590,8 +590,7 @@ def _repeated_observation(citation, earlier):
         same_measurement = (citation.get('observation') is not None and citation['observation'] == prior.get('observation')
                             and time == prior.get('observed_at') and time is not None)
         prior_passage = _normalized_passage(prior)
-        same_excerpt = (passage and prior_passage and (passage in prior_passage or prior_passage in passage)
-                        and (time is None or time == prior.get('observed_at')))
+        same_excerpt = passage and prior_passage and (passage in prior_passage or prior_passage in passage)
         if same_text or same_measurement or same_excerpt:
             return True
     return False

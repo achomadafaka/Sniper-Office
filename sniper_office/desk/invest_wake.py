@@ -62,17 +62,28 @@ def _admitted(cfg):
     return _investor(cfg) and cfg.get('invest_admission_enforced') is True
 
 
+def _exhausted_coins(tools, leases):
+    leased = {coin for _, _, coin in leases}
+    refused = set(tools.plugin_state.get('refused_thesis_coins', ()))
+    hints = tools.plugin_state.get('unattributed_thesis_coins', set())
+    refused.update(hints & leased)
+    if hints - leased:
+        access = tools.plugin_state.get('thesis_access', {})
+        last = max(leased & access.keys(), key=access.__getitem__, default=None)
+        refused.update(leased if last is None else (last,))
+    return refused
+
+
 def _release_leases(path, seat, leases, *, refused_coins=()):
     now = P._now(seat)
     if now is None:
         LOG.warning('invest_queue_release_clock_unavailable actor=%s', seat.actor)
         return
-    unattributed = None in refused_coins
     failed = []
     try:
         with closing(_rw(path)) as journal, write_transaction(journal):
             for item_id, lease, coin in leases:
-                outcome = Q.release(journal, item_id, lease, now=now, exhausted=unattributed or coin in refused_coins)
+                outcome = Q.release(journal, item_id, lease, now=now, exhausted=coin in refused_coins)
                 if outcome['state'] == 'failed':
                     failed.append(item_id)
     except (OSError, sqlite3.Error, ValueError):
@@ -126,7 +137,7 @@ def wake_source(seat, urgent):
                     leases = tuple((item['id'], item['lease'], (item['network'], item['mint'])) for item in claimed)
                     return dict(prompt=prompt, release=lambda: _release_leases(path, current, leases),
                                 release_exhausted=lambda tools: _release_leases(
-                                    path, current, leases, refused_coins=frozenset(tools.plugin_state.get('refused_thesis_coins', ()))))
+                                    path, current, leases, refused_coins=_exhausted_coins(tools, leases)))
         except (OSError, sqlite3.Error, ValueError):
             LOG.warning('invest_queue_prepare_unavailable actor=%s', current.actor)
         return None
