@@ -11,6 +11,8 @@ from .omo_dossiers import _identity
 
 
 MAX_ATTEMPTS = 3
+MAX_REFS = 200
+_LEGACY_KIND = 'legacy_unknown'
 _TIERS = ('health_check', 'targeted_investigation', 'full_reassessment')
 _TIER_RANK = {tier: rank for rank, tier in enumerate(_TIERS)}
 _KIND = re.compile(r'[a-z][a-z0-9_]{0,63}\Z')
@@ -46,24 +48,51 @@ _DDL = (
         PRIMARY KEY(item_id,lease_epoch))''',
     'CREATE INDEX IF NOT EXISTS invest_reviews_coin_at ON invest_reviews(network,mint,at)',
     'CREATE INDEX IF NOT EXISTS invest_reviews_at ON invest_reviews(at)',
+    '''CREATE TABLE IF NOT EXISTS invest_queue_rollovers (
+        previous_item_id INTEGER PRIMARY KEY, next_item_id INTEGER NOT NULL UNIQUE)''',
+    '''CREATE TABLE IF NOT EXISTS invest_queue_ref_counts (
+        item_id INTEGER NOT NULL, kind TEXT NOT NULL, events INTEGER NOT NULL, refs INTEGER,
+        PRIMARY KEY(item_id,kind))''',
 )
 
 
 def ensure_schema(conn):
     """Install queue tables within the caller's transaction when one exists."""
-    for statement in _DDL:
-        conn.execute(statement)
-    for table, identity in (('invest_queue_sources', 'source_key=NEW.source_key'),
-                            ('invest_reviews', 'item_id=NEW.item_id AND lease_epoch=NEW.lease_epoch')):
-        for operation in ('UPDATE', 'DELETE'):
-            conn.execute(f'''CREATE TRIGGER IF NOT EXISTS {table}_immutable_{operation} BEFORE {operation} ON {table}
-                            BEGIN SELECT RAISE(ABORT,'append_only'); END''')
-        conn.execute(f'''CREATE TRIGGER IF NOT EXISTS {table}_immutable_insert BEFORE INSERT ON {table}
-            WHEN EXISTS(SELECT 1 FROM {table} WHERE {identity}) BEGIN SELECT RAISE(ABORT,'append_only'); END''')
+    if _has_table(conn, 'invest_queue_ref_counts'):
+        return
+    with write_transaction(conn):
+        if _has_table(conn, 'invest_queue_ref_counts'):
+            return
+        for statement in _DDL:
+            conn.execute(statement)
+        for table, identity in (('invest_queue_sources', 'source_key=NEW.source_key'),
+                                ('invest_reviews', 'item_id=NEW.item_id AND lease_epoch=NEW.lease_epoch')):
+            for operation in ('UPDATE', 'DELETE'):
+                conn.execute(f'''CREATE TRIGGER IF NOT EXISTS {table}_immutable_{operation} BEFORE {operation} ON {table}
+                                BEGIN SELECT RAISE(ABORT,'append_only'); END''')
+            conn.execute(f'''CREATE TRIGGER IF NOT EXISTS {table}_immutable_insert BEFORE INSERT ON {table}
+                WHEN EXISTS(SELECT 1 FROM {table} WHERE {identity}) BEGIN SELECT RAISE(ABORT,'append_only'); END''')
+        _migrate_evidence(conn)
+
+
+def _migrate_evidence(conn):
+    # Legacy source keys did not store each event's kind or pre-dedup reference count.
+    conn.execute('''INSERT INTO invest_queue_ref_counts(item_id,kind,events,refs)
+                    SELECT item_id,?,count(*),NULL FROM invest_queue_sources GROUP BY item_id''', (_LEGACY_KIND,))
+    over_limit = conn.execute('''SELECT id,refs,claimed_refs FROM invest_queue
+        WHERE json_array_length(refs)>? OR json_array_length(claimed_refs)>?''', (MAX_REFS, MAX_REFS))
+    for item_id, refs, claimed_refs in over_limit:
+        current = _wire(json.loads(refs)[-MAX_REFS:])
+        frozen = _wire(json.loads(claimed_refs)[-MAX_REFS:]) if claimed_refs is not None else None
+        conn.execute('UPDATE invest_queue SET refs=?,claimed_refs=? WHERE id=?', (current, frozen, item_id))
+
+
+def _has_table(conn, name):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
 def _installed(conn):
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invest_queue'").fetchone() is not None
+    return _has_table(conn, 'invest_queue')
 
 
 def _text(value, limit=256):
@@ -103,6 +132,23 @@ def _clean_refs(refs):
         raise ValueError('queue_refs_invalid') from exc
 
 
+def _retain_refs(previous, incoming):
+    recent = {_wire(ref): ref for ref in previous}
+    for ref in incoming:
+        key = _wire(ref)
+        recent.pop(key, None)
+        recent[key] = ref
+    return _wire(list(recent.values())[-MAX_REFS:])
+
+
+def ref_counts(conn, item_id):
+    """Cumulative source and submitted reference occurrences per kind, including rollover."""
+    if not _has_table(conn, 'invest_queue_ref_counts'):
+        return {}
+    rows = conn.execute('SELECT kind,events,refs FROM invest_queue_ref_counts WHERE item_id=? ORDER BY kind', (item_id,))
+    return {kind: dict(events=events, refs=refs) for kind, events, refs in rows}
+
+
 def _item(row):
     if row is None:
         return None
@@ -123,7 +169,7 @@ def enqueue(conn, *, source_key, kind, priority, tier, network, mint, refs=(), n
     """Remember one source key and merge its evidence into the open item for this coin."""
     identity = _identity(dict(network=network, mint=mint))
     if (identity is None or not _text(source_key, 1024) or not isinstance(kind, str) or not _KIND.fullmatch(kind)
-            or not _integer(priority) or priority > 5 or tier not in _TIERS):
+            or kind == _LEGACY_KIND or not _integer(priority) or priority > 5 or tier not in _TIERS):
         raise ValueError('queue_item_invalid')
     now = _clock(now)
     due_at = now if due_at is None else _clock(due_at)
@@ -137,20 +183,27 @@ def enqueue(conn, *, source_key, kind, priority, tier, network, mint, refs=(), n
         if previous is None:
             item_id = conn.execute('''INSERT INTO invest_queue
                 (kind,priority,tier,network,mint,refs,version,state,attempts,created_at,due_at)
-                VALUES(?,?,?,?,?,?,1,'pending',0,?,?)''', (kind, priority, tier, *identity, _wire(refs), now, due_at)).lastrowid
+                VALUES(?,?,?,?,?,?,1,'pending',0,?,?)''',
+                                   (kind, priority, tier, *identity, _retain_refs((), refs), now, due_at)).lastrowid
         else:
             item_id = previous['id']
-            kind = kind if priority < previous['priority'] else previous['kind']
-            priority = min(priority, previous['priority'])
+            preempt = priority == 0 and previous['state'] == 'processing'
+            lead_kind = kind if priority < previous['priority'] else previous['kind']
+            lead_priority = min(priority, previous['priority'])
             tier = max((tier, previous['tier']), key=_TIER_RANK.__getitem__)
             due_at = min(due_at, previous['due_at'])
-            merged = list({_wire(ref): ref for ref in previous['refs'] + refs}.values())
-            changed = conn.execute('''UPDATE invest_queue SET kind=?,priority=?,tier=?,refs=?,due_at=?,version=version+1
+            merged = _retain_refs(previous['refs'], refs)
+            # A new P0 revokes the old authority and gets its own retry budget.
+            release = ",state='pending',attempts=0,last_error=NULL," + _CLEAR_LEASE if preempt else ''
+            changed = conn.execute(f'''UPDATE invest_queue SET kind=?,priority=?,tier=?,refs=?,due_at=?,version=version+1{release}
                 WHERE id=? AND version=? AND state=?''',
-                                   (kind, priority, tier, _wire(merged), due_at, item_id, previous['version'], previous['state']))
+                                   (lead_kind, lead_priority, tier, merged, due_at, item_id, previous['version'], previous['state']))
             if changed.rowcount != 1:
                 raise RuntimeError('queue_merge_conflict')
         conn.execute('INSERT INTO invest_queue_sources(source_key,item_id,at) VALUES(?,?,?)', (source_key, item_id, now))
+        conn.execute('''INSERT INTO invest_queue_ref_counts(item_id,kind,events,refs) VALUES(?,?,1,?)
+            ON CONFLICT(item_id,kind) DO UPDATE SET events=events+1,refs=refs+excluded.refs''',
+                     (item_id, kind, len(refs)))
         return _get(conn, item_id)
 
 
@@ -211,11 +264,23 @@ def select_candidates(conn, *, now, limit, urgent=None):
 
 
 def _reap(conn, now):
-    return conn.execute(f'''UPDATE invest_queue SET attempts=attempts+1,
+    exhausted = conn.execute('''SELECT id FROM invest_queue WHERE state='processing'
+        AND lease_until<=? AND attempts+1>=? AND version>claimed_version''', (now, MAX_ATTEMPTS)).fetchall()
+    expired = conn.execute(f'''UPDATE invest_queue SET attempts=attempts+1,
         state=CASE WHEN attempts+1>=? THEN 'failed' ELSE 'pending' END,
         finished_at=CASE WHEN attempts+1>=? THEN ? ELSE NULL END,
         last_error='lease_expired',{_CLEAR_LEASE} WHERE state='processing' AND lease_until<=?''',
                         (MAX_ATTEMPTS, MAX_ATTEMPTS, now, now)).rowcount
+    for (old_id,) in exhausted:
+        # The exhausted lease never received the merged evidence. Keep it reviewable.
+        next_id = conn.execute('''INSERT INTO invest_queue
+            (kind,priority,tier,network,mint,refs,version,state,attempts,created_at,due_at)
+            SELECT kind,priority,tier,network,mint,refs,1,'pending',0,?,due_at FROM invest_queue WHERE id=?''',
+                               (now, old_id)).lastrowid
+        conn.execute('INSERT INTO invest_queue_rollovers VALUES(?,?)', (old_id, next_id))
+        conn.execute('''INSERT INTO invest_queue_ref_counts(item_id,kind,events,refs)
+            SELECT ?,kind,events,refs FROM invest_queue_ref_counts WHERE item_id=?''', (next_id, old_id))
+    return expired
 
 
 def reap(conn, *, now):
@@ -224,6 +289,7 @@ def reap(conn, *, now):
     if not _installed(conn):
         return 0
     with write_transaction(conn):
+        ensure_schema(conn)
         return _reap(conn, now)
 
 
@@ -321,6 +387,18 @@ def renew(conn, item_id, lease, *, now, lease_s):
         if changed.rowcount != 1:
             return dict(state='lease_lost')
         return dict(state='renewed', id=item_id, lease_until=_get(conn, item_id)['lease_until'])
+
+
+def release(conn, item_id, lease, *, now):
+    """Return unstarted work to pending without consuming an attempt or changing its evidence."""
+    authority = _authority(item_id, lease, _clock(now))
+    if authority is None or not _installed(conn):
+        return dict(state='lease_lost')
+    with write_transaction(conn):
+        changed = conn.execute(f"UPDATE invest_queue SET state='pending',{_CLEAR_LEASE} WHERE {_OWNED}", authority)
+        if changed.rowcount != 1:
+            return dict(state='lease_lost')
+        return dict(state='released', id=item_id)
 
 
 def _work(conn, item, now, thesis_seq, check):

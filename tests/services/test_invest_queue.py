@@ -97,7 +97,7 @@ def test_new_alert_during_review_not_lost(journal):
     first = enqueue(journal)
     [leased] = claim(journal)
     assert leased['id'] == first['id'] and leased['claimed_version'] == 1
-    alert = enqueue(journal, 'claim:urgent', priority=0, kind='claim_contradicted', tier='full_reassessment', now=NOW + 1.)
+    alert = enqueue(journal, 'claim:alert', priority=1, kind='claim_contradicted', tier='full_reassessment', now=NOW + 1.)
     assert alert['id'] == leased['id'] and alert['version'] == 2
     [live] = Q.claimed(journal, owner=OWNER, now=NOW + 1.)
     assert live['tier'] == 'full_reassessment' and live['claimed_tier'] == 'health_check'
@@ -108,8 +108,8 @@ def test_new_alert_during_review_not_lost(journal):
     assert not Q.claimed(journal, owner=OWNER, now=NOW + 2.)
     [reclaimed] = claim(journal, now=NOW + 2.)
     assert reclaimed['id'] == leased['id'] and reclaimed['claimed_version'] == 2
-    assert reclaimed['claimed_priority'] == 0 and reclaimed['claimed_tier'] == 'full_reassessment'
-    assert reclaimed['claimed_refs'] == [{'event_id': 'review:first'}, {'event_id': 'claim:urgent'}]
+    assert reclaimed['claimed_priority'] == 1 and reclaimed['claimed_tier'] == 'full_reassessment'
+    assert reclaimed['claimed_refs'] == [{'event_id': 'review:first'}, {'event_id': 'claim:alert'}]
     assert journal.execute('SELECT tier,conclusion FROM invest_reviews').fetchall() == [('health_check', 'no_material_change')]
 
 
@@ -138,6 +138,111 @@ def test_third_expired_lease_is_failed_and_fresh_source_can_enqueue(journal):
     assert journal.execute('SELECT state,attempts,last_error FROM invest_queue').fetchall() == [('failed', 3, 'lease_expired')]
     assert enqueue(journal) is None
     assert enqueue(journal, 'review:new')['id'] != initial['id']
+
+
+def test_new_p0_preempts_live_lease_but_replayed_p0_keeps_new_lease(journal):
+    enqueue(journal)
+    for retry in range(3):
+        [old] = claim(journal, now=NOW + retry * 10)
+    assert old['attempts'] == 2
+
+    alert = enqueue(journal, 'claim:urgent', priority=0, kind='claim_contradicted',
+                    tier='full_reassessment', now=NOW + 21.)
+    assert alert['state'] == 'pending' and alert['attempts'] == 0
+    assert Q.renew(journal, old['id'], old['lease'], now=NOW + 21., lease_s=10.)['state'] == 'lease_lost'
+    assert Q.complete(journal, old['id'], old['lease'], now=NOW + 21., check=health())['state'] == 'lease_lost'
+    [select] = Q.select_candidates(journal, now=NOW + 21., limit=1, urgent=True)
+    [urgent] = claim(journal, now=NOW + 21., urgent=True, selection=[select])
+    assert (urgent['id'], urgent['claimed_version'], urgent['claimed_priority'], urgent['lease_epoch']) == (
+        old['id'], 2, 0, old['lease_epoch'] + 1,
+    )
+    assert urgent['claimed_refs'][-1] == {'event_id': 'claim:urgent'}
+    assert enqueue(journal, 'claim:urgent', priority=0, now=NOW + 22.) is None
+    assert [row['lease'] for row in Q.claimed(journal, owner=OWNER, now=NOW + 22.)] == [urgent['lease']]
+
+    # A distinct critical source preempts even when the ongoing review was already P0.
+    enqueue(journal, 'claim:other-critical', priority=0, now=NOW + 23.)
+    assert Q.claimable(journal, now=NOW + 23., urgent=True)
+    assert Q.release(journal, urgent['id'], urgent['lease'], now=NOW + 23.)['state'] == 'lease_lost'
+
+
+def test_last_expiry_rolls_newer_evidence_into_fresh_urgent_work(journal):
+    first = enqueue(journal, 'initial-critical', priority=0, kind='critical_claim_contradicted')
+    for retry in range(3):
+        [old] = claim(journal, now=NOW + retry * 10)
+    merged = enqueue(journal, 'late-risk', priority=1, kind='mark_move', now=NOW + 25.)
+    assert merged['version'] == 2 and old['claimed_version'] == 1
+
+    assert Q.reap(journal, now=NOW + 30.) == 1
+    [selection] = Q.select_candidates(journal, now=NOW + 30., limit=1, urgent=True)
+    [carried] = claim(journal, now=NOW + 30., selection=[selection], urgent=True)
+    assert carried['id'] != old['id'] and carried['attempts'] == 0
+    assert carried['claimed_refs'] == [{'event_id': 'initial-critical'}, {'event_id': 'late-risk'}]
+    assert journal.execute('SELECT state,attempts,last_error FROM invest_queue WHERE id=?', (first['id'],)).fetchone() == (
+        'failed', 3, 'lease_expired',
+    )
+    assert journal.execute('SELECT previous_item_id,next_item_id FROM invest_queue_rollovers').fetchone() == (
+        first['id'], carried['id'],
+    )
+    assert Q.ref_counts(journal, carried['id']) == {
+        'critical_claim_contradicted': dict(events=1, refs=1), 'mark_move': dict(events=1, refs=1),
+    }
+    assert enqueue(journal, 'late-risk', priority=1, now=NOW + 30.) is None
+    assert Q.release(journal, carried['id'], old['lease'], now=NOW + 31.)['state'] == 'lease_lost'
+
+
+def test_release_keeps_new_version_and_does_not_consume_an_attempt(journal):
+    enqueue(journal)
+    claim(journal)
+    [old] = claim(journal, now=NOW + 10.)
+    enqueue(journal, 'late-trade', priority=1, kind='trader_sell', now=NOW + 11.)
+
+    assert Q.release(journal, old['id'], old['lease'], now=NOW + 11.) == dict(state='released', id=old['id'])
+    [new] = claim(journal, now=NOW + 11.)
+    assert new['attempts'] == 1 and new['claimed_version'] == 2
+    assert new['claimed_refs'][-1] == {'event_id': 'late-trade'}
+    for stale in (new['lease'] | {'token': old['lease']['token']},
+                  new['lease'] | {'epoch': old['lease']['epoch']},
+                  new['lease'] | {'owner': 'ag_omo_investor:2'}):
+        assert Q.release(journal, new['id'], stale, now=NOW + 11.)['state'] == 'lease_lost'
+    assert Q.release(journal, new['id'], new['lease'], now=NOW + 21.)['state'] == 'lease_lost'
+    assert Q.complete(journal, new['id'], new['lease'], now=NOW + 12., check=health())['state'] == 'completed'
+
+
+def test_ref_retention_keeps_only_newest_200_and_counts_all_incoming_by_kind(journal):
+    first = enqueue(journal, 'initial', refs=[{'event_id': 'repeat'}, {'event_id': 'discard'}])
+    [leased] = claim(journal)
+    for index in range(201):
+        merged = enqueue(journal, f'later:{index}', priority=2, kind='milestone_due', refs=[dict(index=index)])
+    latest = enqueue(journal, 'repeat', priority=2, refs=[{'event_id': 'repeat'}])
+    assert merged['id'] == latest['id'] == first['id']
+    assert latest['refs'] == [dict(index=index) for index in range(2, 201)] + [{'event_id': 'repeat'}]
+    assert latest['claimed_refs'] == leased['claimed_refs']
+    assert enqueue(journal, 'repeat', refs=[dict(invalidly_repeated=True)]) is None
+    assert Q.ref_counts(journal, first['id']) == {
+        'held_review': dict(events=2, refs=3), 'milestone_due': dict(events=201, refs=201),
+    }
+
+
+def test_ref_migration_preserves_legacy_work_and_marks_unknown_historical_counts(journal):
+    first = enqueue(journal, 'old-source')
+    [leased] = claim(journal)
+    enqueue(journal, 'old-merge', priority=1, kind='mark_move')
+    # Model the previous schema, which had source keys and unbounded refs but lacked event kinds per key.
+    with journal:
+        journal.execute('DROP TABLE IF EXISTS invest_queue_ref_counts')
+        journal.execute('DROP TABLE IF EXISTS invest_queue_rollovers')
+        refs = json.dumps([{'fixture': index} for index in range(220)])
+        journal.execute('UPDATE invest_queue SET refs=?,claimed_refs=? WHERE id=?', (refs, refs, first['id']))
+
+    assert enqueue(journal, 'old-merge') is None
+    merged = enqueue(journal, 'new-source', refs=[{'fixture': 220}])
+    assert merged['lease'] == leased['lease']
+    assert merged['claimed_refs'] == [{'fixture': index} for index in range(20, 220)]
+    assert merged['refs'] == [{'fixture': index} for index in range(21, 221)]
+    assert Q.ref_counts(journal, first['id']) == {
+        'legacy_unknown': dict(events=2, refs=None), 'held_review': dict(events=1, refs=1),
+    }
 
 
 def test_expired_lease_is_reaped_without_a_seat_wake(journal):

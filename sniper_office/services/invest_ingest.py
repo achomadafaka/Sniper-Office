@@ -1,4 +1,7 @@
-"""Read persisted Investor events and publish admission independent of model wakes."""
+"""Read persisted Investor events and publish admission independent of model wakes.
+
+V1 retains terminal queue items and their source keys for deduplication and audit.
+"""
 
 import argparse
 from contextlib import ExitStack, closing, contextmanager
@@ -29,7 +32,7 @@ MOVE_PCT = 30
 _HEALTH = 'health_check'
 _TARGETED = 'targeted_investigation'
 _FULL = 'full_reassessment'
-_READ_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError)
+_READ_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError, LookupError, AttributeError, OverflowError, RecursionError)
 _ORDER_FIELDS = ('order_id', 'network', 'mint', 'pool', 'filled_at', 'entry_price_usd', 'state')
 _OUTCOME_FIELDS = ('n_ticks', 'first_lag_s', 'window_s', 'first_price', 'last_price',
                    'ret_pct', 'max_up_pct', 'max_dn_pct')
@@ -64,6 +67,18 @@ def _source_key(kind, *parts):
 
 def _stable_time(at):
     return str(float(at))
+
+
+def _json_value(raw, expected):
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return value if isinstance(value, expected) else None
+
+
+def _list(value):
+    return value if isinstance(value, list) else ()
 
 
 def _enq(conn, kind, key, priority, tier, scope, refs, now, due_at):
@@ -112,8 +127,8 @@ def _latest_theses(conn, now):
                              SELECT max(p.seq) FROM invest_theses p
                              WHERE p.network=t.network AND p.mint=t.mint AND p.at<=?)
                            ORDER BY t.network,t.mint''', (now, now))
-    return {(network, mint): dict(seq=seq, at=at, action=action, doc=json.loads(raw))
-            for network, mint, seq, at, action, raw in rows}
+    return {(network, mint): dict(seq=seq, at=at, action=action, doc=doc)
+            for network, mint, seq, at, action, raw in rows if (doc := _json_value(raw, dict)) is not None}
 
 
 def _j7_events(conn, j7, ledger, now, cursor):
@@ -262,7 +277,7 @@ def _ledger_danger_events(conn, ledger, now):
 
 
 def _contradiction_receipt(conn, claim, identity, now):
-    ids = [row['receipt'] for row in claim.get('citations', ()) if row.get('stance') == 'contradicts'
+    ids = [row['receipt'] for row in _list(claim.get('citations')) if isinstance(row, dict) and row.get('stance') == 'contradicts'
            and row.get('about') == 'coin' and _id(row.get('receipt'))]
     for key, receipt in R.get(conn, ids).items():
         if (receipt['kind'] in ('web', 'repo', 'chain', 'product_test') and _time(receipt['retrieved_at'])
@@ -287,14 +302,16 @@ def _thesis_events(conn, ledger, now):
     count = 0
     for scope, thesis in _latest_theses(conn, now).items():
         doc = thesis['doc']
-        identity = dict(doc.get('identity') or {}, network=scope[0], mint=scope[1])
-        for claim in doc['claims']:
-            if claim['importance'] != 'critical' or claim['scope'] != 'subject':
+        subject = doc.get('identity')
+        identity = dict(subject if isinstance(subject, dict) else {}, network=scope[0], mint=scope[1])
+        for claim in _list(doc.get('claims')):
+            if (not isinstance(claim, dict) or not _id(claim.get('id')) or claim.get('importance') != 'critical'
+                    or claim.get('scope') != 'subject'):
                 continue
             claim_id, deadline = claim['id'], claim.get('review_by')
             refs = dict(thesis_seq=thesis['seq'], claim_id=claim_id)
             # A previously expired claim may subsequently be contradicted without a new review deadline.
-            if claim['label'] == 'contradicted':
+            if claim.get('label') == 'contradicted':
                 positions = held.get(scope, ())
                 proof = _contradiction_receipt(conn, claim, identity, now) if len(positions) == 1 else None
                 due = _stable_time(deadline) if _time(deadline) else '-'
@@ -306,12 +323,14 @@ def _thesis_events(conn, ledger, now):
                 else:
                     key = _source_key('claim_unconfirmed', *scope, claim_id, due)
                     count += _enq(conn, 'critical_claim_unconfirmed', key, 2, _TARGETED, scope, refs, now, thesis['at'])
-            elif claim['status'] in ('strengthening', 'intact') and _time(deadline) and deadline <= now:
+            elif claim.get('status') in ('strengthening', 'intact') and _time(deadline) and deadline <= now:
                 key = _source_key('claim', *scope, claim_id, _stable_time(deadline))
                 count += _enq(conn, 'critical_claim_expired', key, 2, _TARGETED, scope, refs, now, deadline)
-        for milestone in doc['milestones']:
-            milestone_id, deadline = milestone['id'], milestone['deadline']
-            if milestone['status'] == 'pending' and _time(deadline) and deadline < now:
+        for milestone in _list(doc.get('milestones')):
+            if not isinstance(milestone, dict) or not _id(milestone.get('id')):
+                continue
+            milestone_id, deadline = milestone['id'], milestone.get('deadline')
+            if milestone.get('status') == 'pending' and _time(deadline) and deadline < now:
                 key = _source_key('milestone', *scope, milestone_id, _stable_time(deadline))
                 count += _enq(conn, 'milestone_due', key, 2, _TARGETED, scope,
                               dict(thesis_seq=thesis['seq'], milestone_id=milestone_id), now, deadline)
@@ -348,10 +367,10 @@ def _pool_alerts(cluster, network, mint, pool, now):
         creator, raw, drained_at, observed_at = row
         if _time(drained_at) and drained_at <= observed_at:
             yield 'danger_rail', drained_at, {'observed_at': observed_at, 'rail': 'reserve_drain'}
-        doc = json.loads(raw)
-        candidates = dict(creator=[creator], funder=[doc.get('funder'), *doc.get('funders', [])],
+        doc = _json_value(raw, dict) or {}
+        candidates = dict(creator=[creator], funder=[doc.get('funder'), *_list(doc.get('funders'))],
                           wallet=[wallet for key in ('cluster_wallets', 'holder_wallets', 'bundle_wallets')
-                                  for wallet in doc.get(key, [])])
+                                  for wallet in _list(doc.get(key))])
     else:
         identity = cluster.execute('SELECT creator,wallets FROM evm_identity WHERE network=? AND mint=? AND pool=? AND at<=?',
                                    (network, mint, pool.lower(), now)).fetchall()
@@ -362,7 +381,7 @@ def _pool_alerts(cluster, network, mint, pool, now):
                                    (network, mint, pool.lower(), now)).fetchall()
         candidates = dict(creator=[creator for creator, _ in identity],
                           funder=[funder for funder, _ in clusters],
-                          wallet=[wallet for _, raw in identity+clusters for wallet in json.loads(raw)])
+                          wallet=[wallet for _, raw in identity+clusters for wallet in (_json_value(raw, list) or ())])
     for kind, address, at in _blacklist_hits(cluster, candidates, network, now):
         yield 'blacklist_hit', at, dict(kind=kind, address=address)
 

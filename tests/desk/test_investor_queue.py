@@ -53,7 +53,7 @@ def test_wake_prompts_carry_no_free_text_and_claim_only_after_recovery(bridge):
         host.office.execute('UPDATE office_v2_roster SET incarnation=2 WHERE actor_id=?', (host.actor,))
     host.state['incarnation'] = tools.incarnation = 2
 
-    prompt = selected['prepare'](host)
+    prompt = selected['prepare'](host)['prompt']
     doc = json.loads(prompt)
     assert doc['items'] == [dict(id=first['id'], kind='held_review', priority=1, tier='health_check', version=1)]
     assert doc['stats']['processing'] == 1 and doc['stats']['pending'] == 1
@@ -76,6 +76,24 @@ def test_prepared_wake_does_not_replace_changed_selection(bridge):
     assert [(row['id'], row['version']) for row in queue.select_candidates(journal, now=NOW, limit=2, urgent=True)] == [
         (first['id'], 2), (new['id'], 1),
     ]
+
+
+def test_prepared_release_returns_exact_leases_without_discarding_alerts(bridge):
+    wake_source, host, _, journal = bridge
+    first = enqueue(journal)
+    prepared = wake_source(host, True)['prepare'](host)
+    assert json.loads(prepared['prompt'])['items'][0]['id'] == first['id']
+    merged = enqueue(journal, source='more-evidence', mint=MINT)
+    assert merged['version'] == 2 and merged['state'] == 'processing'
+
+    prepared['release']()
+    assert queue.claimed(journal, owner=f'{host.actor}:1', now=NOW) == []
+    assert queue.select_candidates(journal, now=NOW, limit=1, urgent=True)[0]['version'] == 2
+    new = wake_source(host, True)['prepare'](host)
+    prepared['release']()
+    [current] = queue.claimed(journal, owner=f'{host.actor}:1', now=NOW)
+    assert current['attempts'] == 0 and current['claimed_version'] == 2
+    assert json.loads(new['prompt'])['items'][0]['version'] == 2
 
 
 @pytest.mark.parametrize('change', [
@@ -101,7 +119,7 @@ def test_prepare_with_a_busy_roster_preserves_the_unclaimed_item(bridge):
         assert selected['prepare'](host) is None
         assert queue.stats(journal, NOW)['processing'] == 0
         roster_writer.rollback()
-    assert json.loads(selected['prepare'](host))['items'][0]['id'] == first['id']
+    assert json.loads(selected['prepare'](host)['prompt'])['items'][0]['id'] == first['id']
 
 
 def test_queue_tools_refuse_other_owner_and_stale_leases(bridge):
@@ -137,7 +155,7 @@ def test_claimed_tool_keeps_review_refs_and_version_frozen_on_new_alert(bridge):
     wake_source, host, tools, journal = bridge
     item = enqueue(journal)
     assert wake_source(host, True)['prepare'](host)
-    merged = queue.enqueue(journal, source_key='local:second', kind='critical_claim_contradicted', priority=0,
+    merged = queue.enqueue(journal, source_key='local:second', kind='trader_sell', priority=1,
                            tier='full_reassessment', network='bsc', mint=MINT, refs=['new alert'], now=NOW)
     assert merged['id'] == item['id'] and merged['version'] == 2
 

@@ -62,6 +62,19 @@ def _admitted(cfg):
     return _investor(cfg) and cfg.get('invest_admission_enforced') is True
 
 
+def _release_unstarted(path, seat, leases):
+    now = P._now(seat)
+    if now is None:
+        LOG.warning('invest_queue_release_clock_unavailable actor=%s', seat.actor)
+        return
+    try:
+        with closing(_rw(path)) as journal, write_transaction(journal):
+            for item_id, lease in leases:
+                Q.release(journal, item_id, lease, now=now)
+    except (OSError, sqlite3.Error, ValueError):
+        LOG.warning('invest_queue_release_unavailable actor=%s', seat.actor)
+
+
 def wake_source(seat, urgent):
     """Choose work without mutating it. Claim that selection after session recovery."""
     if not _admitted(seat.cfg):
@@ -102,7 +115,9 @@ def wake_source(seat, urgent):
                 if claimed:
                     stats = {key: value for key, value in Q.stats(journal, now).items()
                              if type(value) in (int, float)}
-                    return json.dumps(dict(items=[Q.prompt_item(item) for item in claimed], stats=stats), allow_nan=False)
+                    prompt = json.dumps(dict(items=[Q.prompt_item(item) for item in claimed], stats=stats), allow_nan=False)
+                    leases = tuple((item['id'], item['lease']) for item in claimed)
+                    return dict(prompt=prompt, release=lambda: _release_unstarted(path, current, leases))
         except (OSError, sqlite3.Error, ValueError):
             LOG.warning('invest_queue_prepare_unavailable actor=%s', current.actor)
         return None

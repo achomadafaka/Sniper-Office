@@ -334,6 +334,21 @@ def test_cluster_danger_requires_exact_held_pool_and_dated_evidence(databases):
     assert I.ingest(journal, sources, NOW+15) == 0
 
 
+def test_ingest_skips_malformed_cluster_payload_without_stalling_other_rows_or_sources(databases):
+    journal, sources = databases
+    _order(sources['ledger'])
+    _order(sources['ledger'], ident='second', mint=OTHER_MINT)
+    cluster = sources['cluster']
+    rows = [(MINT, POOL, None, NOW-4, NOW-100, '[]', None, 100),
+            (OTHER_MINT, POOL, None, NOW-3, NOW-100, '{}', NOW-3, 100)]
+    cluster.executemany('''INSERT INTO observations(mint,pool,creator,at,first_at,doc,drained_at,peak)
+                           VALUES(?,?,?,?,?,?,?,?)''', rows)
+    _signal(sources['j7'])
+    assert I.ingest(journal, sources, NOW) == 2
+    work = journal.execute('SELECT mint,priority FROM invest_queue ORDER BY priority').fetchall()
+    assert work == [(OTHER_MINT, 0), (MINT, 1)]
+
+
 def test_ledger_danger_requires_own_pool_proof_and_frozen_liquidity_rail(databases):
     journal, sources = databases
     ledger = sources['ledger']

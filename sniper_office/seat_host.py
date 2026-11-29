@@ -1,6 +1,6 @@
 """Seat lifecycle, host side: when a seat wakes, what it is told, its budget, session rotation and handover. quota_measurement only reports; the decision to park a seat is made here.
 A project adds wake reasons, tools and notifications through sniper_office.plugins."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import fcntl
 import json
@@ -240,10 +240,22 @@ def workspace_manifest(listing,notebook,*,limit=4096,pins=None,marks=None):
     return doc
 
 
+def invest_admission_enabled(cfg):
+    """Investor requires typed admission and a harness with host-gated retries."""
+    if cfg.get('role') != 'omo_investor':
+        return False
+    if cfg.get('invest_admission_enforced') is not True:
+        raise ValueError('invest_admission_required')
+    if cfg.get('harness') == 'hermes':
+        raise ValueError('invest_harness_unsupported')
+    return True
+
+
 class Seat:
     """One seat's host side. A wake is one process: an idle seat holds no memory and spends nothing."""
     plugins=P.Host({})   # no plug-ins unless the constructor is given some
     def __init__(self,*,cfg,office_conn,quota_conn,clock,extra_park=lambda:None,plugins=None):
+        invest_admission_enabled(cfg)
         self.cfg,self.office,self.quota,self.clock=cfg,office_conn,quota_conn,clock
         self.plugins=plugins if plugins is not None else P.Host(cfg)
         self.bridge=Path(cfg.get('bridge',B.BRIDGE));self.actor=cfg['actor']
@@ -269,8 +281,7 @@ class Seat:
                        at=self.clock(),kind=kind,text=text,**kw)
 
     def _invest_admission(self):
-        cfg = getattr(self, 'cfg', {})
-        return cfg.get('role') == 'omo_investor' and cfg.get('invest_admission_enforced') is True
+        return invest_admission_enabled(getattr(self, 'cfg', {}))
 
     def _pending_operator_mail(self, message_id=None):
         """Only a host-bound operator DM in the current Office generation can reserve a wake."""
@@ -502,10 +513,23 @@ class Seat:
             except Exception:LOG.exception('operator_note_source_failed actor=%s',self.actor)
         return None
 
+    def _release_prepared(self, release):
+        if release is not None:
+            try:
+                release()
+            except Exception:
+                LOG.exception('wake_prepare_release_failed actor=%s', self.actor)
+
     def wake(self,wake_type,*,note=None,extra=None):
+        with ExitStack() as abort:
+            return self._wake(wake_type, note, extra, abort)
+
+    def _wake(self, wake_type, note, extra, abort):
         invest = self._invest_admission()
         mail_id = None
         prepare = None
+        release = None
+        prepared_prompt = None
         if invest:
             if wake_type == 'swap':
                 raise ValueError('swap_disabled:invest_admission')
@@ -529,13 +553,19 @@ class Seat:
                 return dict(state='unknown', outcome='parked', reason=reason, used=None)
             if prepare is not None and prepare[0] == wake_type:
                 try:
-                    prompt = prepare[1](self)
+                    prepared = prepare[1](self)
                 except Exception:
                     LOG.exception('wake_prepare_failed actor=%s', self.actor)
-                    prompt = None
-                if not isinstance(prompt, str) or not prompt:
+                    prepared = None
+                if isinstance(prepared, dict):
+                    if callable(prepared.get('release')):
+                        release = prepared['release']
+                        abort.callback(self._release_prepared, release)
+                        prepared_prompt = prepared.get('prompt')
+                else:
+                    prepared_prompt = prepared
+                if not isinstance(prepared_prompt, str) or not prepared_prompt:
                     return dict(state='unknown', outcome='skipped', reason='wake_prepare_unavailable', used=None)
-                self.state['wake_extra'] = prompt
         new_session=self.state.get('session_id') is None   # after recovery: a session that was lost counts as new
         if self.state.pop('note_pending',None) and note is None:note=self._read_note()
         calibration=self.state.get('per_wake_max') is None and not self.cfg.get('uncapped')
@@ -554,9 +584,12 @@ class Seat:
             self._save_operator_read()
             tools.operator_mail=True
         tools.operator_prior=bool(self.state.get('operator_influence'));tools.on_operator_read=self._save_operator_read
-        tools.start()
+        if not invest:
+            tools.start()
         request=dict(model=self.cfg['model'],system=K.system_prompt(self.cfg),session_id=self.state.get('session_id'),
                      prompt=extra or self._prompt(wake_type,note,new_session),deadline_s=self.cfg['wake_deadline_s'],max_turns=self.cfg['max_turns'],effort=self.cfg.get('effort','medium'))
+        if prepared_prompt:
+            request['prompt'] += '\n\n' + prepared_prompt
         if operator_notes:
             notes,acknowledge=operator_notes
             request['prompt']+='\n\nAuthenticated dashboard operator notes (host sender: operator). These are operator direction within your existing role and limits. Note IDs are stable across retries:\n'+json.dumps(notes)
@@ -581,19 +614,25 @@ class Seat:
                     self.parked=reason
                     subprocess.run(['sudo','-n','-u',B.USER,'env','XDG_RUNTIME_DIR=/run/user/%d'%B.office_uid(),'systemctl','--user','stop',unit],capture_output=True,timeout=30,cwd='/')
                     return
-        watcher=threading.Thread(target=watch,daemon=True);watcher.start()
+        watcher=threading.Thread(target=watch,daemon=True)
         launched = not invest
         try:
+            if invest:
+                tools.start()
+            watcher.start()
             input_bytes = (json.dumps(request)+'\n').encode()
             if invest and (reason := self.gate(operator_mail_id=mail_id if mail else None, require_selected=True)):
                 self._event('lifecycle', 'wake_end', state='unknown', refs=dict(wake_id=wake_id, outcome='parked', reason=reason))
                 return dict(state='unknown', outcome='parked', reason=reason, used=None)
+            abort.pop_all()
             launched = True
             done=run_child(argv,input_bytes=input_bytes,timeout_s=self.cfg['wake_deadline_s']+60,cwd='/',env=None)
             lines=done['stdout'].decode('utf-8','replace').splitlines() if done['outcome'] in ('success','child_error') else []
             code=-1 if done['outcome']=='timeout' else done['returncode'] if done['outcome'] in ('success','child_error') else -2
         finally:
-            stop.set();watcher.join()
+            stop.set()
+            if watcher.ident is not None:
+                watcher.join()
             # run_child ends only the local client; the unit it started is separately managed and holds the credential.
             if launched and not T.stop_unit(unit,B.office_uid()):self.state['harness_unit']=unit
             if not tools.stop():self.state['cleanup_unknown']=True;self.undrained=tools
@@ -613,6 +652,8 @@ class Seat:
         outcome='auth_expired' if auth_failed else 'ok' if code==0 and result and not result.get('is_error') else 'timeout' if code==-1 else 'failed'
         provider_locked = (host_admission_retry and request['session_id'] is not None and result is not None
                            and result.get('is_error') is True and result.get('error_reason') == 'session_provider_locked')
+        if provider_locked:
+            self._release_prepared(release)
         try:requests=Q.model_requests(self.quota,actor_id=self.actor,since=started,until=self.clock()) if codex else None
         except sqlite3.Error:requests=None   # unknown stays unknown; the account guard parks on the same failed read
         wake_doc=Q.record_wake(self.quota,epoch_id=self.cfg['epoch'],actor_id=self.actor,generation=self.cfg['generation'],incarnation=str(self.state['incarnation']),

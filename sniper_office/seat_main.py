@@ -156,6 +156,8 @@ def main(argv=None):
     args=parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING,format='%(asctime)s %(name)s %(message)s')
     cfg=json.loads(Path(args.config).read_text())
+    if not args.stop_children:
+        H.invest_admission_enabled(cfg)
     if cfg.get('host'):B.configure(**cfg['host'])
     if args.stop_children:return stop_seat_units(cfg)
     host=plugins.load(cfg)   # trusted project code: tools, wake reasons, deny hosts, pager
