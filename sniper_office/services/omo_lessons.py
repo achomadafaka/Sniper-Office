@@ -1,8 +1,10 @@
 """Decision-linked observations and evaluation for Fast Omo's lesson book."""
 
 import json
+import math
 
 from ..desk import chains
+from .omo_misses import WINDOW
 
 
 MODES = ('off', 'shadow', 'live')
@@ -10,6 +12,8 @@ FEATURE_VERSION = 1
 SCORABLE = frozenset(('buyers_lead_5m', 'sellers_lead_5m', 'buyers_lead_1h', 'sellers_lead_1h',
                       'volume_rising', 'volume_fading', 'story', 'no_story', 'trader_flow'))
 TAGS = SCORABLE | {'chase_5m', 'falsifier_exit', 'people_check'}
+CATEGORIES = ('direction', 'execution', 'exit_timing', 'risk_avoidance')
+SCORED_CATEGORIES = CATEGORIES[:2]
 
 
 def _immutable(table, *unique_keys):
@@ -58,6 +62,131 @@ def _json(value):
     return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
 
 
+def _number(value, *, nonnegative=False):
+    try:
+        return type(value) in (int, float) and math.isfinite(value) and (not nonnegative or value >= 0)
+    except OverflowError:
+        return False
+
+
+def _rows(value):
+    return value if isinstance(value, (tuple, list)) else ()
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _tags(values, *, strict=False):
+    if not isinstance(values, (tuple, list)):
+        return None if strict else []
+    known = [value for value in values[:32] if isinstance(value, str) and value in TAGS]
+    if strict and len(known) != len(values):
+        return None
+    return list(dict.fromkeys(known))
+
+
+def _text(value, max_chars):
+    return value.strip()[:max_chars] if isinstance(value, str) else ''
+
+
+def features(doc, index, decided_at):
+    """Deterministic features of one frozen pre-model observation and receipt."""
+    result = dict.fromkeys(SCORABLE)
+    observations = _rows(doc.get('candidate_observations'))
+    receipts = _rows(doc.get('evidence_receipts'))
+    if 0 <= index < len(observations):
+        ctx = _dict(_dict(observations[index]).get('held_entry_context'))
+        at = ctx.get('at')
+        if _number(at) and _number(decided_at) and 0 <= decided_at - at <= WINDOW:
+            for period, floor in (('5m', 20), ('1h', 100)):
+                buys, sells = (ctx.get(f'{side}_{period}') for side in ('buys', 'sells'))
+                if _number(buys, nonnegative=True) and _number(sells, nonnegative=True):
+                    enough = buys + sells >= floor
+                    result[f'buyers_lead_{period}'] = enough and buys >= 1.5 * sells
+                    result[f'sellers_lead_{period}'] = enough and sells >= 1.5 * buys
+            vol_5m, vol_1h = (ctx.get(f'volume_{period}_usd') for period in ('5m', '1h'))
+            if _number(vol_5m, nonnegative=True) and _number(vol_1h, nonnegative=True):
+                result['volume_rising'] = vol_5m * 12 >= 1.5 * vol_1h > 0
+                result['volume_fading'] = vol_5m * 12 <= .5 * vol_1h
+    if 0 <= index < len(receipts):
+        receipt = _dict(receipts[index])
+        count = receipt.get('story_matches')
+        if type(count) is int and count >= 0:
+            result['story'], result['no_story'] = count >= 1, count == 0
+        flow = _dict(receipt.get('flow_60m'))
+        if flow.get('state') == 'known' and _number(flow.get('buys'), nonnegative=True):
+            result['trader_flow'] = flow['buys'] >= 1
+    return result
+
+
+def _scorable(version):
+    required = set(version['required'])
+    return (version['category'] in SCORED_CATEGORIES and len(required) >= 2
+            and required | set(version['disqualifiers']) <= SCORABLE)
+
+
+def hypothesis(item):
+    """Validate a proposal. Unsupported features may survive as qualitative advice."""
+    item = _dict(item)
+    topic, note = _text(item.get('topic'), 64), _text(item.get('note'), 400)
+    required, optional, disqualifiers = (_tags(item.get(key, []), strict=True)
+                                         for key in ('required', 'optional', 'disqualifiers'))
+    scopes = item.get('chains')
+    chain_reason = _text(item.get('chain_reason'), 200)
+    stance, horizon, category = (item.get(key) for key in ('stance', 'horizon_min', 'category'))
+    if (not topic or not note or required is None or optional is None or disqualifiers is None
+            or set(required) & set(disqualifiers) or not isinstance(scopes, list) or not scopes
+            or len(scopes) > 20 or stance not in ('favor', 'avoid') or type(horizon) is not int
+            or horizon not in (15, 60) or category not in CATEGORIES):
+        return None
+    if scopes == ['*']:
+        if not chain_reason:
+            return None
+    elif not all(chains.valid_chain(chain) for chain in scopes):
+        return None
+    if category in SCORED_CATEGORIES and set(required + disqualifiers) <= SCORABLE and len(required) < 2:
+        return None
+    doc = dict(topic=topic, note=note, required=required, optional=optional, disqualifiers=disqualifiers,
+               chains=list(dict.fromkeys(scopes)), chain_reason=chain_reason or None,
+               stance=stance, horizon_min=horizon, category=category)
+    return dict(doc, scorable=_scorable(doc))
+
+
+def match(version, network, feats):
+    if not version or not _scorable(version):
+        return None
+    scopes = version['chains']
+    if network not in scopes and not (scopes == ['*'] and version.get('chain_reason')):
+        return None
+    required = version['required']
+    if all(feats.get(tag) is True for tag in required) and all(
+            feats.get(tag) is False for tag in version['disqualifiers']):
+        return required
+    return None
+
+
+def remember_fields(item, verdicts):
+    """Keep bounded fields with a uniquely bound example; never trust a supplied chain."""
+    result = dict(tags=_tags(item.get('tags'))[:4])
+    label = item.get('example')
+    if _example({'verdicts': verdicts}, label)[0] is not None:
+        result['example'] = label
+    for key in ('required', 'optional', 'disqualifiers'):
+        if key in item and (tags := _tags(item[key], strict=True)) is not None:
+            result[key] = tags
+        elif key in ('required', 'disqualifiers') and key in item:
+            # An invalid condition must not disappear and widen a rule.
+            result[key] = None
+    if item.get('stance') in ('favor', 'avoid'):
+        result['stance'] = item['stance']
+    if type(item.get('horizon_min')) is int and item['horizon_min'] in (15, 60):
+        result['horizon_min'] = item['horizon_min']
+    if item.get('category') in CATEGORIES:
+        result['category'] = item['category']
+    return result
+
+
 def _example(doc, label):
     if not isinstance(label, str) or not label:
         return None, None, None, None
@@ -75,6 +204,20 @@ def _example(doc, label):
                 and isinstance(row.get('request_id'), str) and row['request_id']
                 and (row.get('pool') is None or chains.same_address(row['pool'], pool))}
     return network, mint, pool, next(iter(requests)) if len(requests) == 1 else None
+
+
+def _insert_rule(conn, proposal, now, *, origin, parents, source_key, sources):
+    cur = conn.execute('INSERT OR IGNORE INTO omo_rules(created_at,origin,parents,source_key) VALUES(?,?,?,?)',
+                       (now, origin, _json(parents), source_key))
+    if not cur.rowcount:
+        return None
+    rule_id = cur.lastrowid
+    conn.execute('''INSERT INTO omo_rule_versions(rule_id,version,at,topic,note,required,optional,disqualifiers,
+                    chains,chain_reason,stance,horizon_min,category,sources) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                 (rule_id, 1, now, proposal['topic'], proposal['note'], _json(proposal['required']),
+                  _json(proposal['optional']), _json(proposal['disqualifiers']), _json(proposal['chains']),
+                  proposal.get('chain_reason'), proposal['stance'], proposal['horizon_min'], proposal['category'], _json(sources)))
+    return rule_id
 
 
 def record(conn, doc, now):
@@ -95,10 +238,14 @@ def record(conn, doc, now):
                 continue
             source = f'cycle:{cycle_id}:{index}'
             identity = _example(doc, item.get('example'))
-            conn.execute('''INSERT OR IGNORE INTO omo_lessons(source,cycle_id,at,topic,note,tags,network,mint,pool,order_id)
-                            VALUES(?,?,?,?,?,?,?,?,?,?)''',
-                         (source, cycle_id, now, topic, note, '[]', *identity))
-            ids.append(conn.execute('SELECT id FROM omo_lessons WHERE source=?', (source,)).fetchone()[0])
+            stance = item.get('stance') if item.get('stance') in ('favor', 'avoid') else None
+            cur = conn.execute('''INSERT OR IGNORE INTO omo_lessons(source,cycle_id,at,topic,note,tags,stance,network,mint,pool,order_id)
+                                  VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
+                               (source, cycle_id, now, topic, note, _json(_tags(item.get('tags'))[:4]), stance, *identity))
+            lesson_id = conn.execute('SELECT id FROM omo_lessons WHERE source=?', (source,)).fetchone()[0]
+            ids.append(lesson_id)
+            if cur.rowcount and identity[0] and (version := hypothesis(dict(item, chains=[identity[0]]))):
+                _insert_rule(conn, version, now, origin='note', parents=[], source_key=source, sources=[lesson_id])
     return ids
 
 

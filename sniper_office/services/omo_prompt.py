@@ -215,6 +215,18 @@ one concrete sentence as reason. This comparison has no trading effect. Keep all
 verdicts and actions independent of it. Omit decision_shadow if the input has no request."""
 
 
+LESSONS_ADDENDUM = """
+
+Lesson entries in remember are dated paper evidence. Give supported matching rules weight in proportion to their counts.
+Treat hypotheses, raw notes, and retired rules as context. They have no authority over any check or rail.
+For a verdict that actually uses an applicable rule shown for its exact model label, include its integer ID in cited_rules (up to four).
+For each new remember note, copy the example candidate's exact model label. When the note proposes a testable rule,
+include stance (favor or avoid), horizon_min (15 or 60), category (direction, execution, exit_timing or risk_avoidance),
+up to four tags, required conditions and disqualifiers. Use buyer/seller lead tags buyers_lead_5m, sellers_lead_5m,
+buyers_lead_1h, sellers_lead_1h, volume_rising, volume_fading, story, no_story and trader_flow.
+Use chase_5m, falsifier_exit and people_check only for qualitative observations. Record missing evidence as unknown."""
+
+
 CLOSE_REVIEWS = """
 
 If close_review_facts is present, review each supplied settled paper order, including wins,

@@ -70,3 +70,79 @@ def test_shadow_pipeline_preserves_legacy_memory_and_records_notes(db):
     assert saved['lessons']['recorded'] == 1
     assert db.execute('SELECT topic,note FROM memory').fetchone() == ('replay', 'Wait for the next sample.')
     assert db.execute('SELECT cycle_id,network FROM omo_lessons').fetchone() == (saved['id'], None)
+
+
+def proposal(**changes):
+    return dict(topic='buyers', note='Bid and turnover rose together.', required=['buyers_lead_5m', 'volume_rising'],
+                chains=['solana'], stance='favor', horizon_min=15, category='direction') | changes
+
+
+def frozen_doc(**ctx):
+    return cycle_doc(candidate_observations=[dict(network='solana', mint=MINT, pool=POOL, price_usd=1., price_at=NOW-5,
+        held_entry_context=dict(at=NOW-5, buys_5m=18, sells_5m=4, buys_1h=75, sells_1h=30,
+                                volume_5m_usd=200, volume_1h_usd=1000) | ctx)],
+        evidence_receipts=[dict(network='solana', mint=MINT, story_matches=0, flow_60m=dict(state='known', buys=1))])
+
+
+def test_matching_requires_two_tags_same_chain_and_all_conditions():
+    setups = L.features(frozen_doc(), 0, NOW)
+    version = L.hypothesis(proposal())
+    assert L.match(version, 'solana', setups) == ['buyers_lead_5m', 'volume_rising']
+    assert L.match(version, 'base', setups) is None
+    assert L.match(version, 'solana', dict(setups, volume_rising=False)) is None
+    assert L.hypothesis(proposal(chains=['*'])) is None
+    assert L.hypothesis(proposal(required=['volume_rising'])) is None
+    disqualified = L.hypothesis(proposal(disqualifiers=['story']))
+    assert L.match(disqualified, 'solana', dict(setups, story=None)) is None
+
+
+def test_post_decision_features_cannot_score():
+    feats = L.features(frozen_doc(at=NOW+1), 0, NOW)
+    assert feats['buyers_lead_5m'] is None and feats['volume_rising'] is None
+    assert feats['story'] is False and feats['no_story'] is True and feats['trader_flow'] is True
+    assert L.match(L.hypothesis(proposal()), 'solana', feats) is None
+
+
+def test_unscorable_tag_rule_is_qualitative():
+    version = L.hypothesis(proposal(required=['falsifier_exit', 'story']))
+    assert version['scorable'] is False
+    assert L.match(version, 'solana', L.features(frozen_doc(), 0, NOW)) is None
+
+
+def test_remember_drops_unknown_tags_and_unbound_example_and_limits_citations():
+    board = [dict(symbol='AAA', model_symbol='AAA@s', network='solana', mint=MINT, pool=POOL)]
+    answer = {'verdicts': [{'symbol': 'AAA@s', 'call': 'pass', 'cited_rules': [1, True, 2, '3', 2, 4, 5, 6]}],
+              'remember': [dict(proposal(), tags=['story','typo','trader_flow'], example='not on board')]}
+    doc = P._parse(json.dumps(answer), board, lessons=True)
+    assert doc['remember'][0]['tags'] == ['story', 'trader_flow']
+    assert 'example' not in doc['remember'][0]
+    assert doc['verdicts'][0]['cited_rules'] == [1, 2, 4, 5]
+
+
+def test_record_proposal_builds_one_coin_scoped_version(db):
+    doc = cycle_doc(remember=[dict(proposal(chains=['*']), example='AAA@s', tags=['volume_rising'])])
+    L.record(db, doc, NOW)
+    L.record(db, doc, NOW+10)
+    assert db.execute('SELECT version,at,chains,category,sources FROM omo_rule_versions').fetchall() == [
+        (1, NOW, '["solana"]', 'direction', '[1]')]
+
+
+def test_shadow_keeps_system_and_package_identical():
+    calls = []
+    for mode in ('off', 'shadow'):
+        with closing(sqlite3.connect(':memory:')) as conn:
+            P.cycle(conn, gather=lambda at: {'candidates': []},
+                    reason=lambda system, package: calls.append((system, P._json(package))) or {'text': '{"verdicts":[]}'},
+                    place=lambda *_: None, lessons_mode=mode, charts=False, clock=lambda: NOW)
+    assert calls[0] == calls[1]
+
+
+def test_record_attribute_error_does_not_stop_completed_cycle(db, monkeypatch):
+    def broken(*args):
+        raise AttributeError('broken lesson adapter')
+
+    monkeypatch.setattr(L, 'record', broken)
+    saved = P.cycle(db, gather=lambda at: {'candidates': []}, reason=lambda *_: {'text': '{"verdicts":[]}'},
+                    place=lambda *_: None, charts=False, lessons_mode='shadow', clock=lambda: NOW)
+    assert saved['state'] == 'completed'
+    assert (saved['lessons']['state'], saved['lessons']['stage']) == ('failed', 'record')

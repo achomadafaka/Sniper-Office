@@ -16,7 +16,7 @@ import sqlite3
 import time
 
 from ..desk import chains as CH, fomo_reader as FR
-from .omo_prompt import CLOSE_REVIEWS, DECISION_SHADOW, HELD_REVIEWS, SYSTEM
+from .omo_prompt import CLOSE_REVIEWS, DECISION_SHADOW, HELD_REVIEWS, LESSONS_ADDENDUM, SYSTEM
 from . import (
     omo_chart, omo_close_reviews, omo_dossiers, omo_events, omo_hold_reviews, omo_misses,
     omo_lessons, omo_pool_trades, omo_stalks, omo_summary, omo_theses,
@@ -238,7 +238,7 @@ def _thesis_fields(row, candidate, thinking_at):
 
 
 def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=(), thinking_at=None,
-           held=(), show_held=False):
+           held=(), show_held=False, lessons=False):
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError('empty_model_text')
     if len(raw) > 60_000:
@@ -286,10 +286,14 @@ def _parse(raw, candidates, *, stalk=False, shadow_symbol=None, review_ids=(), t
                              **_thesis_fields(row, candidate, thinking_at),
                              **({'trigger': trigger, 'cancel': omo_stalks.valid_trigger(row.get('cancel'))}
                                 if trigger else {})))
+        if lessons and (cited := list(dict.fromkeys(value for value in _rows(row, 'cited_rules', 32)
+                                                     if type(value) is int and 0 < value < 2**63))[:4]):
+            verdicts[-1]['cited_rules'] = cited
     if single and candidate_board and not verdicts:
         raise ValueError('stalk_verdict_unbound')
     verdicts.extend(_ungraded(candidate_board, seen, 'model_omitted_required_verdict'))
-    remember = [dict(topic=topic, note=note) for row in _rows(doc, 'remember', 2) if isinstance(row, dict)
+    remember = [dict(topic=topic, note=note, **(omo_lessons.remember_fields(row, verdicts) if lessons else {}))
+                for row in _rows(doc, 'remember', 2) if isinstance(row, dict)
                 and (topic := _text(row.get('topic'), 64)) and (note := _text(row.get('note')))]
     pause = doc.get('break')
     if isinstance(pause, dict) and pause.get('taking') is True:
@@ -335,7 +339,7 @@ def _lesson_call(doc, stage, call, *args, **kwargs):
     started = time.monotonic()
     try:
         return call(*args, **kwargs)
-    except (sqlite3.Error, ValueError, KeyError, TypeError, OverflowError) as exc:
+    except Exception as exc:  # isolates optional lesson work from the existing decision path
         LOG.warning('omo_lessons_failed stage=%s %s', stage, type(exc).__name__)
         receipt.update(state='failed', stage=stage)
         return None
@@ -362,7 +366,7 @@ def _parse_failure(raw, exc):
                 sample=shape)
 
 
-def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
+def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk, *, lessons_mode='off'):
     attempts = doc['model_attempts'] = []
     requested = package.get('decision_shadow')
     if requested:
@@ -373,6 +377,8 @@ def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
     held = package.get(omo_hold_reviews.INPUT_FIELD) or []
     if held:
         system += HELD_REVIEWS
+    if lessons_mode == 'live':
+        system += LESSONS_ADDENDUM
     for instruction in (system, system + RETRY_FORMAT):
         reply = reason(instruction, package)
         attempt = dict(cost_usd=_number(reply.get('cost_usd'), 0, 10_000))
@@ -395,7 +401,8 @@ def _reason_with_retry(conn, doc, reason, system, package, candidates, stalk):
             parsed = _parse(raw, candidates, stalk=stalk, thinking_at=doc.get('thinking_at'),
                             shadow_symbol=requested['symbol'] if shown else None,
                             review_ids=review_ids if omo_close_reviews.INPUT_FIELD not in dropped else (),
-                            held=held, show_held=bool(held) and omo_hold_reviews.INPUT_FIELD not in dropped)
+                            held=held, show_held=bool(held) and omo_hold_reviews.INPUT_FIELD not in dropped,
+                            lessons=lessons_mode != 'off')
             if requested:
                 doc['decision_shadow'].update(parsed.pop('decision_shadow', None) or
                                               dict(state='unavailable', reason='shadow_prompt_budget'))
@@ -652,7 +659,8 @@ def cycle(conn, *, gather, reason, place, clock=time.time, triggers=(), system=S
         if (shadow_kinds := [] if stalk else shadow_triggers(triggers)):
             _prepare_shadow(doc, package, candidates, shadow_check, clock, shadow_kinds)
         _save(conn, doc)
-        failure, review_answers, held_answers = _reason_with_retry(conn, doc, reason, system, package, candidates, stalk)
+        failure, review_answers, held_answers = _reason_with_retry(
+            conn, doc, reason, system, package, candidates, stalk, lessons_mode=lessons_mode if lessons_ready else 'off')
         if stalk and any(trigger.get('host_trigger') for trigger in triggers):
             prior = (package.get('follow_up') or {}).get('prior_verdict') or {}
             for verdict in doc['verdicts']:
