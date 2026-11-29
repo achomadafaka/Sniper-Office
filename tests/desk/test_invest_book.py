@@ -110,7 +110,11 @@ class InvestorRig(Rig):
         return super().start()
 
 
-def books(tmp_path, monkeypatch, *, two=False):
+def books(tmp_path, monkeypatch, *, two=False, binding_only=False):
+    if binding_only:
+        from sniper_office.desk import investor as I
+
+        monkeypatch.setattr(I, 'queue_thesis_refusal', lambda *_: None)
     rig = InvestorRig(tmp_path, policy(), book_id=BOOK)
     rig.market = MarketQuotes()
     desk_db = desk(tmp_path / 'desk.db', [])
@@ -187,7 +191,7 @@ def place(tools, rid, at, *, mint=MINT, pool=POOL, thesis_seq=1):
 
 
 def test_frozen_zero_writeoff_never_closes(tmp_path, monkeypatch):
-    rig, investor, _ = books(tmp_path, monkeypatch)
+    rig, investor, _ = books(tmp_path, monkeypatch, binding_only=True)
     rig.market.pairs = {(MINT, POOL): (1.0, 100000.)}
     order = place(investor, 'first', rig.now)
     assert order['state'] == 'queued', order
@@ -211,7 +215,7 @@ def test_frozen_zero_writeoff_never_closes(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('investor_first', [False, True])
 def test_second_entry_same_coin_refused_other_book_unaffected(tmp_path, monkeypatch, investor_first):
-    rig, investor, control = books(tmp_path, monkeypatch, two=True)
+    rig, investor, control = books(tmp_path, monkeypatch, two=True, binding_only=True)
     rig.market.pairs = {(MINT, POOL): (1.0, 100000.)}
     index = "SELECT sql FROM sqlite_master WHERE name='desk_paper_requests_coin'"
     with closing(sqlite3.connect(investor.db_path)) as conn:
@@ -230,7 +234,7 @@ def test_second_entry_same_coin_refused_other_book_unaffected(tmp_path, monkeypa
 
 
 def test_capital_never_censors_at_1m(tmp_path, monkeypatch):
-    rig, investor, _ = books(tmp_path, monkeypatch)
+    rig, investor, _ = books(tmp_path, monkeypatch, binding_only=True)
     for index in range(1, 12):
         mint, pool = f'0x{index:040x}', f'0x{index + 100:040x}'
         rig.market.pairs[mint, pool] = (1.0, 100000.)
@@ -245,7 +249,7 @@ def test_capital_never_censors_at_1m(tmp_path, monkeypatch):
 
 
 def test_two_books_different_pools_marked_by_own_pool(tmp_path, monkeypatch):
-    rig, investor, control = books(tmp_path, monkeypatch, two=True)
+    rig, investor, control = books(tmp_path, monkeypatch, two=True, binding_only=True)
     rig.market.pairs = {(MINT, POOL): (2.5, 100000.), (MINT, CONTROL_POOL): (3.25, 200000.)}
     assert place(control, 'control', rig.now, pool=CONTROL_POOL)['state'] == 'queued'
     assert place(investor, 'investor', rig.now)['state'] == 'queued'

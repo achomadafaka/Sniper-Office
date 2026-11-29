@@ -50,6 +50,29 @@ def queue_buy(tools, name, *, mint=MINT, pool=POOL, thesis_seq=1, ttl_s=60):
     return decision['decision_id']
 
 
+def test_investor_auth_checks_current_real_thesis_before_filling(tmp_path, monkeypatch):
+    from test_investor_tools import seed_thesis
+
+    rig, investor, _ = books(tmp_path, monkeypatch)
+    rig.market.pairs = {(MINT, POOL): (1.0, 100000.)}
+    seed_thesis(rig, investor)
+    order = place(investor, 'real-thesis-ticket', rig.now)
+    assert order['state'] == 'queued', order
+    assert 'filled' in rig.tick(1.)['results']
+    assert reconcile(investor, rig.now)['advanced'] == 2
+
+
+def test_ordinary_book_never_calls_investor_thesis_check(tmp_path, monkeypatch):
+    from sniper_office.desk import investor as I
+
+    rig, _, control = books(tmp_path, monkeypatch, two=True)
+    rig.market.pairs = {(MINT, CONTROL_POOL): (1.0, 100000.)}
+    monkeypatch.setattr(I, 'queue_thesis_refusal', lambda *_: pytest.fail('ordinary paper reached Investor check'))
+    order = place(control, 'ordinary-ticket', rig.now, pool=CONTROL_POOL)
+    assert order['state'] == 'queued', order
+    assert 'filled' in rig.tick(1.)['results']
+
+
 def test_investor_cannot_call_paper_order_or_paper_exit(tmp_path, monkeypatch):
     tools = seat(tmp_path, monkeypatch, role=ROLE, cfg={'ledger_epoch': BOOK})
     assert call(tools, 'paper_order', ticket_id='ticket', **PLAN) == (
@@ -63,7 +86,7 @@ def test_investor_cannot_call_paper_order_or_paper_exit(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('kind', ['order', 'exit'])
 def test_invest_book_refuses_requests_without_host_authorization(tmp_path, monkeypatch, kind):
-    _, tools, _ = books(tmp_path, monkeypatch)
+    _, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     fields = order_fields() if kind == 'order' else exit_fields('position', dict(network='bsc', mint=MINT, pool=POOL, filled_at=NOW))
     fields['detail']['invest_auth_id'] = 'pretend-model-supplied-id'
     with pytest.raises(P.InvestAuthorizationRefusal, match='invest_authorization_required'):
@@ -87,7 +110,7 @@ def test_every_request_insert_goes_through_queued():
 
 
 def test_decision_bound_to_exact_request(tmp_path, monkeypatch):
-    _, tools, _ = books(tmp_path, monkeypatch)
+    _, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     decision_id = queue_buy(tools, 'ticket')
     fields = order_fields()
     for changed in (dict(network_id='base'), dict(mint=OTHER_MINT), dict(pool=CONTROL_POOL), dict(ticket_id='other-ticket')):
@@ -110,7 +133,7 @@ def test_decision_bound_to_exact_request(tmp_path, monkeypatch):
 
 
 def test_roster_incarnation_and_epoch_are_rechecked_at_queue_time(tmp_path, monkeypatch):
-    _, tools, _ = books(tmp_path, monkeypatch)
+    _, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     decision_id = queue_buy(tools, 'ticket')
     with closing(sqlite3.connect(tools.db_path)) as conn, conn:
         conn.execute('UPDATE office_v2_roster SET epoch_id=?,incarnation=? WHERE actor_id=?', ('new-epoch', 2, tools.actor))
@@ -125,7 +148,7 @@ def test_roster_incarnation_and_epoch_are_rechecked_at_queue_time(tmp_path, monk
 def test_single_use_and_expiry(tmp_path, monkeypatch):
     from sniper_office.services import invest_auth as IA
 
-    rig, tools, _ = books(tmp_path, monkeypatch)
+    rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     decision_id = queue_buy(tools, 'ticket')
     request = P._queued(tools, 'order', invest_auth=decision_id, **order_fields())
     with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as conn:
@@ -146,7 +169,7 @@ def test_single_use_and_expiry(tmp_path, monkeypatch):
 
 
 def test_concurrent_calls_do_not_share_authorization(tmp_path, monkeypatch):
-    rig, tools, _ = books(tmp_path, monkeypatch)
+    rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     pairs = [('one', MINT, POOL), ('two', OTHER_MINT, CONTROL_POOL)]
     decisions = {}
     for name, mint, pool in pairs:
@@ -171,7 +194,7 @@ def test_concurrent_calls_do_not_share_authorization(tmp_path, monkeypatch):
 def test_in_flight_buy_serializes_reconciliation_past_expiry(tmp_path, monkeypatch):
     from sniper_office.services import invest_auth as IA
 
-    rig, tools, _ = books(tmp_path, monkeypatch)
+    rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     add_ticket(tools, 'ticket', rig.now)
     decision_id = queue_buy(tools, 'ticket', ttl_s=2)
     authorized, release, reconciling = Event(), Event(), Event()
@@ -214,7 +237,7 @@ def test_in_flight_buy_serializes_reconciliation_past_expiry(tmp_path, monkeypat
 
 
 def test_journal_contention_fails_closed_and_preserves_reserved_decision(tmp_path, monkeypatch):
-    rig, tools, _ = books(tmp_path, monkeypatch)
+    rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     add_ticket(tools, 'ticket', rig.now)
     decision_id = queue_buy(tools, 'ticket')
     with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as blocking:
@@ -226,7 +249,7 @@ def test_journal_contention_fails_closed_and_preserves_reserved_decision(tmp_pat
 
 
 def test_investor_private_order_skips_omo_entry_rules_but_keeps_rug_rails(tmp_path, monkeypatch):
-    rig, tools, _ = books(tmp_path, monkeypatch)
+    rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     monkeypatch.setattr(P.OMO, 'entry_rules', lambda *a: pytest.fail('Investor ran Omo entry rules'))
     add_ticket(tools, 'shallow', rig.now, liquidity=2500.)
     shallow = queue_buy(tools, 'shallow')
@@ -239,7 +262,7 @@ def test_investor_private_order_skips_omo_entry_rules_but_keeps_rug_rails(tmp_pa
 
 
 def test_investor_censored_request_retries_with_a_fresh_ticket(tmp_path, monkeypatch):
-    rig, tools, _ = books(tmp_path, monkeypatch)
+    rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     rig.market.pairs = {(MINT, POOL): (1., 100000.)}
     rig.f.policies[BOOK]['max_concurrent'] = 0
     first = place(tools, 'first', rig.now)
@@ -277,7 +300,7 @@ def open_position(rig, tools):
 
 @pytest.mark.parametrize('pricing_now', [False, True])
 def test_sell_acceptance_and_close_use_the_exact_position(tmp_path, monkeypatch, pricing_now):
-    rig, tools, _ = books(tmp_path, monkeypatch)
+    rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     order_id, position = open_position(rig, tools)
     decision = reserve(tools, now=rig.now, thesis_seq=2, order_id=order_id, position=position)
     assert decision['state'] == 'reserved', decision
@@ -307,7 +330,7 @@ def test_sell_acceptance_and_close_use_the_exact_position(tmp_path, monkeypatch,
 
 
 def test_filler_rejects_a_stale_frozen_position_even_after_queue_auth(tmp_path, monkeypatch):
-    rig, tools, _ = books(tmp_path, monkeypatch)
+    rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     order_id, actual = open_position(rig, tools)
     stale = actual | {'filled_at': actual['filled_at'] - 1}
     decision = reserve(tools, now=rig.now, thesis_seq=2, order_id=order_id, position=stale)
@@ -318,7 +341,7 @@ def test_filler_rejects_a_stale_frozen_position_even_after_queue_auth(tmp_path, 
 
 
 def test_investor_gets_no_legacy_alert_or_close_wake(tmp_path, monkeypatch):
-    rig, tools, _ = books(tmp_path, monkeypatch)
+    rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     order_id, _ = open_position(rig, tools)
     with closing(sqlite3.connect(tools.cfg['ledger_db'])) as conn, conn:
         conn.execute('INSERT INTO marks(order_id,at,price_usd,value_usd) VALUES(?,?,?,?)', (order_id, rig.now, .5, 50.))

@@ -153,6 +153,14 @@ def by_key(conn, idempotency_key):
     return None
 
 
+def active_decisions(conn, *, actor_id, book_id, limit=50):
+    if not _installed(conn):
+        return []
+    rows = conn.execute(_LATEST + ''' WHERE d.actor_id=? AND d.book_id=? AND s.state IN (?,?,?)
+        ORDER BY d.created_at DESC,d.decision_id DESC LIMIT ?''', (actor_id, book_id, *_ACTIVE, limit))
+    return [_decoded(row) for row in rows]
+
+
 def _json(value):
     return canonical_json(value).decode('utf-8') if value is not None else None
 

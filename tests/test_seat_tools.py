@@ -392,3 +392,67 @@ def test_browse_passes_the_offset_and_refuses_a_bad_one(tools,monkeypatch):
     tools._browse('https://example.com/a',offset=12000)
     assert seen[-1].endswith("seat_browse.py https://example.com/a 12000")
     with pytest.raises(ValueError):tools._browse('https://example.com/a',offset=-1)
+
+
+@pytest.mark.parametrize('status', [200, None])
+def test_browse_keeps_captured_fields_and_reports_navigation_response_url(tools, monkeypatch, status):
+    from contextlib import nullcontext
+    import sys
+    from types import SimpleNamespace
+
+    from sniper_office import seat_browse as SB
+
+    response_url = 'https://publisher.example/article'
+    captured_url = 'https://client.example/landing'
+    events = []
+
+    class Page:
+        url = response_url
+
+        def goto(self, url, *, wait_until, timeout):
+            events.append(('goto', url, wait_until, timeout))
+            return SimpleNamespace(status=status, url=response_url) if status is not None else None
+
+        def wait_for_timeout(self, duration):
+            events.append(('wait', duration))
+            self.url = captured_url
+
+        def inner_text(self, selector):
+            assert selector == 'body'
+            return 'captured body'
+
+        def eval_on_selector_all(self, selector, script):
+            assert selector == 'a[href]'
+            return [captured_url + '/next']
+
+        def title(self):
+            return 'Captured title'
+
+    browser = SimpleNamespace(
+        new_context=lambda **_: SimpleNamespace(new_page=Page),
+        close=lambda: events.append(('close',)),
+    )
+    chromium = SimpleNamespace(launch=lambda **_: browser)
+    playwright = SimpleNamespace(sync_playwright=lambda: nullcontext(SimpleNamespace(chromium=chromium)))
+    monkeypatch.setitem(sys.modules, 'playwright.sync_api', playwright)
+    monkeypatch.setattr(tools, '_shell', lambda command, timeout_s: T.result(json.dumps(SB.browse(response_url, offset=9))))
+
+    result = _call(tools, 'browse', url=response_url, offset=9)
+    assert not result['isError']
+    doc = json.loads(result['content'][0]['text'])
+
+    assert doc.pop('response_url') == (response_url if status is not None else None)
+    assert doc == dict(state='known', url=captured_url, status=status, title='Captured title',
+                       links=[captured_url + '/next'], text='body', offset=9, text_length=13,
+                       next_offset=None, truncated=False)
+    assert events == [('goto', response_url, 'domcontentloaded', 30000), ('wait', 1500), ('close',)]
+
+
+def test_browse_audit_url_does_not_push_a_legacy_capture_past_the_wire_limit():
+    from sniper_office import seat_browse as SB
+
+    original = {'state': 'known', 'url': 'https://site.test/', 'text': ''}
+    original['text'] = 'a' * (T.MAX_OUTPUT - 2 - len(json.dumps(original)))
+    audited = dict(original, response_url=original['url'])
+    assert len(json.dumps(audited)) > T.MAX_OUTPUT
+    assert SB.wire_json(audited) == json.dumps(original)

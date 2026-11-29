@@ -7,6 +7,7 @@ import sys
 PROXY='http://127.0.0.1:3128'
 MAX_TEXT=12000
 MAX_LINKS=40
+MAX_WIRE=16384  # the host shell output limit
 
 
 def window(text,offset=0):
@@ -15,6 +16,13 @@ def window(text,offset=0):
     part=text[offset:offset+MAX_TEXT]
     nxt=offset+len(part)
     return dict(text=part,offset=offset,text_length=len(text),next_offset=nxt if nxt<len(text) else None,truncated=nxt<len(text))
+
+
+def wire_json(doc):
+    text=json.dumps(doc)
+    if 'response_url' in doc and len(text)+1>=MAX_WIRE:
+        return json.dumps({key:value for key,value in doc.items() if key!='response_url'})
+    return text
 
 
 def browse(url,offset=0):
@@ -28,7 +36,8 @@ def browse(url,offset=0):
             page.wait_for_timeout(1500)
             text=page.inner_text('body')
             links=page.eval_on_selector_all('a[href]','els=>els.map(e=>e.href)')[:MAX_LINKS]
-            return dict(state='known',url=page.url,status=response.status if response else None,title=page.title(),links=links,**window(text,offset))
+            return dict(state='known',url=page.url,status=response.status if response else None,
+                        response_url=response.url if response else None,title=page.title(),links=links,**window(text,offset))
         finally:browser.close()
 
 
@@ -37,4 +46,4 @@ if __name__=='__main__':
     offset=int(sys.argv[2]) if len(sys.argv)>2 and sys.argv[2].isdigit() else 0
     try:out=browse(sys.argv[1],offset=offset)
     except (Error,PageTimeout) as exc:out=dict(state='unknown',reason=type(exc).__name__,detail=str(exc)[:300])
-    print(json.dumps(out))
+    print(wire_json(out))

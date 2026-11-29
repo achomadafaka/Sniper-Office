@@ -720,8 +720,12 @@ def _check_invest_request(conn, journal, tools, kind, detail, fields, decision_i
                        order_id=fields.get('order_id'), position=position, now=now)
     if refusal:
         raise InvestAuthorizationRefusal(refusal)
+    entry = IA.get(journal, decision_id)
+    if entry is None:
+        raise InvestAuthorizationRefusal('invest_authorization_unknown')
     detail.update(invest_auth_id=decision_id, book_id=INVEST_BOOK)
     _invest_auth_schema(conn)
+    return entry['decision']
 
 
 def _queued(tools, kind, seal=None, retry_ticket_at=None, reentry=False, *, invest_auth=None, **fields):
@@ -739,10 +743,11 @@ def _queued(tools, kind, seal=None, retry_ticket_at=None, reentry=False, *, inve
             detail['pipeline'] = tools.host_detail
     with _decision_lock(tools, active=investor) as journal, closing(own(tools)) as conn, conn:
         bound_exit = kind == 'exit' and 'expected_position' in detail
+        decision = None
         if seal is not None or bound_exit or investor:
             conn.execute('BEGIN IMMEDIATE')
         if investor:
-            _check_invest_request(conn, journal, tools, kind, detail, fields, invest_auth)
+            decision = _check_invest_request(conn, journal, tools, kind, detail, fields, invest_auth)
         elif bound_exit and _role_on(conn, tools) != 'omo':
             raise ExitSeatChanged
         if kind == 'order' and (reentry or _other_seat_holds(conn, tools, fields)):   # lazy: the schema changes only when a slot must be freed
@@ -753,6 +758,16 @@ def _queued(tools, kind, seal=None, retry_ticket_at=None, reentry=False, *, inve
             corrected = K.corrected_now(tools.cfg.get('clock_file') or '', host_now=at) if retry_ticket_at is not None else None
             if old_id := _retry_request(conn, tools, fields, retry_ticket_at, request_id, corrected):
                 detail['retry_of'] = old_id
+        if decision is not None:
+            from .investor import queue_thesis_refusal
+
+            now = _now(tools)
+            if now is None:
+                raise InvestAuthorizationUnavailable('clock_unavailable')
+            if not decision['created_at'] <= now < decision['expires_at']:
+                raise InvestAuthorizationRefusal('invest_authorization_expired')
+            if refusal := queue_thesis_refusal(journal, decision, now):
+                raise InvestAuthorizationRefusal(refusal)
         conn.execute("""INSERT INTO desk_paper_requests
                         (request_id,kind,epoch_id,actor_id,incarnation,at,ticket_id,network_id,mint,pool,order_id,reason,detail_json)
                         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",

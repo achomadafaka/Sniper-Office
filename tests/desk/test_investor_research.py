@@ -1,0 +1,252 @@
+import hashlib
+import sqlite3
+from contextlib import closing
+from types import SimpleNamespace
+
+import pytest
+
+from sniper_office import plugins
+from sniper_office.desk import invest_research as research
+from sniper_office.desk import paper as P
+from sniper_office.seat_tools import MAX_OUTPUT
+from sniper_office.services import invest_receipts as R
+from test_desk_plugin import NOW, call, seat
+
+
+MINT_A = '0x' + '11' * 20
+MINT_B = '0x' + '22' * 20
+POOL_B = '0x' + '33' * 20
+SOL = 'So11111111111111111111111111111111111111112'
+SOL_B = '7VF1tPyTR1KcAiN2XxZVzTGd5nt84G3FkcGwVzpVHpST'
+SITE = 'https://harbor.example'
+
+
+def configured(tmp_path, monkeypatch, *, role=P.INVEST_ROLE, book=P.INVEST_BOOK):
+    cfg = dict(role=role, ledger_epoch=book, omo_pipeline_db=str(tmp_path / 'journal.sqlite'))
+    tools = seat(tmp_path, monkeypatch, role=role, cfg=cfg, groups=['invest'])
+    host = plugins.Host(cfg)
+    research.register(host)
+    tools.extra.update(host.tools)
+    return tools, host
+
+
+def load_receipt(tools, result):
+    with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as conn:
+        return R.get(conn, [result['receipt_id']])[result['receipt_id']]
+
+
+def browser_page(final_url, *, status=200, response_url=None, text=None):
+    return P.out(dict(state='known', status=status, url=final_url, response_url=response_url or final_url,
+                      title='Demo', links=[], text=text or f'Harbor demo for BSC token {MINT_B}.'))
+
+
+def test_market_scope_from_returned_pair_not_caller_subject(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    seen = []
+
+    def provider(**request):
+        seen.append(request)
+        return dict(pair=POOL_B, reserves=dict(base_token=MINT_B), price_usd=.014), NOW - 11, None
+
+    monkeypatch.setattr(research.market.M, 'read_pair', provider)
+    error, result = call(tools, 'market_data', pool=POOL_B, chain='bsc', subject=MINT_A)
+    assert not error and seen == [dict(mint=None, pool=POOL_B, chain='bsc')]
+    receipt = load_receipt(tools, result)
+    assert (receipt['kind'], receipt['publisher'], receipt['network'], receipt['mint']) == ('market', 'dexscreener', 'bsc', MINT_B)
+    assert receipt['caller_subject'] == MINT_A
+    assert receipt['structured']['pool'] == POOL_B
+    assert (receipt['observed_at'], receipt['observed_basis']) == (NOW - 11, 'measured')
+    assert R.about(receipt, dict(network='bsc', mint=MINT_A)) == 'other'
+    assert R.about(receipt, dict(network='bsc', mint=MINT_B)) == 'coin'
+
+
+@pytest.mark.parametrize('status, classification', [
+    (302, 'redirect'), (401, 'client_error'), (404, 'client_error'), (503, 'server_error'), (None, 'status_unknown'),
+])
+def test_browse_status_classification(tmp_path, monkeypatch, status, classification):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(tools, '_browse', lambda url, offset=0: browser_page(url, status=status))
+    _, result = call(tools, 'browse', url=SITE + '/deny')
+    assert result['receipt_id'] is None and result['http_class'] == classification
+    assert not tmp_path.joinpath('journal.sqlite').exists()
+
+
+def test_browse_uses_final_document_url_and_its_status(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    final_url = 'https://docs.example/settlement#about'
+    content = f'Harbor runs on BSC. Exact token address {MINT_B}.'
+    monkeypatch.setattr(tools, '_browse', lambda url, offset=0: browser_page(
+        final_url, response_url='https://docs.example/settlement', text=content))
+    requested = SITE + '/redirect'
+    error, result = call(tools, 'browse', url=requested, offset=17, subject=MINT_A)
+    assert not error
+    receipt = load_receipt(tools, result)
+    assert (receipt['requested_url'], receipt['source_url'], receipt['http_status']) == (requested, final_url, 200)
+    assert (receipt['network'], receipt['mint'], receipt['entities']) == (None, None, [MINT_B])
+    assert receipt['sha256'] == hashlib.sha256(content.encode()).hexdigest()
+    assert receipt['query']['offset'] == 17
+    assert receipt['observed_at'] is None and receipt['observed_basis'] == 'unknown'
+
+    monkeypatch.setattr(tools, '_browse', lambda url, offset=0: browser_page(final_url, response_url=requested))
+    _, invalid = call(tools, 'browse', url=requested)
+    assert invalid['receipt_id'] is None and invalid['http_class'] == 'status_unknown'
+
+
+def test_research_reads_return_receipts_for_partial_holder_and_exact_tx_entities(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(research.market, 'chain_token_holders', lambda *_, **__: P.out(dict(
+        state='partial', reason='top_20_only', asof=dict(at=NOW - 12), items=[dict(address=SOL_B, amount='100')])))
+    _, holders = call(tools, 'chain_token_holders', mint=SOL)
+    receipt = load_receipt(tools, holders)
+    assert (receipt['network'], receipt['mint'], receipt['observed_at']) == ('solana', SOL, NOW - 12)
+    assert receipt['structured']['note'] == 'top_20_sample_two_reads'
+    assert receipt['structured']['items'] == [dict(address=SOL_B, amount='100')]
+
+    monkeypatch.setattr(research.market, 'chain_transaction', lambda *_, **__: P.out(dict(
+        state='known', block_time_s=NOW - 30, token_deltas_atomic=[dict(mint=SOL, delta=2),
+        dict(mint=SOL_B, delta=-3), dict(mint=SOL, delta=-2), dict(mint='not a mint', delta=1)])))
+    _, tx = call(tools, 'chain_transaction', signature='signature')
+    receipt = load_receipt(tools, tx)
+    assert (receipt['network'], receipt['mint'], receipt['observed_at']) == (None, None, NOW - 30)
+    assert receipt['entities'] == [dict(network='solana', mint=SOL), dict(network='solana', mint=SOL_B)]
+    assert R.about(receipt, dict(network='solana', mint=SOL)) == 'mentions'
+
+    monkeypatch.setattr(research.market, 'chain_transaction', lambda *_, **__: P.out(dict(state='unknown', reason='paced')))
+    _, failed = call(tools, 'chain_transaction', signature='signature')
+    assert failed['receipt_id'] is None and failed['result']['reason'] == 'paced'
+
+
+def test_search_keeps_unknown_observation_time(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    results = [dict(url=SITE, title='Harbor Tech', snippet=MINT_B)]
+    monkeypatch.setattr(tools, '_web_search', lambda query: P.out(dict(state='known', fetched_at=NOW - 5, results=results)))
+    _, search = call(tools, 'web_search', query='Harbor Tech harbor.example ' + MINT_B)
+    receipt = load_receipt(tools, search)
+    assert receipt['kind'] == 'search' and not receipt['independent']
+    assert receipt['observed_at'] is None and receipt['structured']['results'] == results
+
+
+def test_signal_receipt_uses_persisted_id_and_scope_even_with_a_large_result(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    signal = dict(state='known', signal_id='relay-persisted', ticket_id='alias-ticket', chain='bsc', token=MINT_B,
+                  trade_at=None, j7_at=NOW - 2, recv_at=NOW - 1, side='thesis', trader_text_untrusted='€' * 10_000)
+    monkeypatch.setattr(research.CD, 'signal_read', lambda *_, **__: P.out(signal))
+    reply = tools.call('signal_read', dict(ticket_id='alias-ticket', subject=MINT_A))
+    assert len(reply['content'][0]['text'].encode()) <= MAX_OUTPUT
+    _, result = call(tools, 'signal_read', ticket_id='alias-ticket', subject=MINT_A)
+    receipt = load_receipt(tools, result)
+    assert receipt['structured']['signal_id'] == 'relay-persisted'
+    assert (receipt['mint'], receipt['observed_at'], receipt['observed_basis']) == (MINT_B, NOW - 2, 'published')
+    assert receipt['sha256'] == hashlib.sha256(signal['trader_text_untrusted'].encode()).hexdigest()
+
+
+def test_product_test_needs_product_page_of_identity_site(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    seen = []
+    observed_page = f'Harbor Tech runs on BSC with exact mint {MINT_B}. Host page shows a completed demonstration.'
+
+    def browse(url, offset=0):
+        seen.append(url)
+        return browser_page('https://docs.harbor.example/product/demo' if url.endswith('/jump') else url,
+                            text=observed_page)
+
+    monkeypatch.setattr(tools, '_browse', browse)
+    arguments = dict(network='bsc', mint=MINT_B, objective='Test settlement', steps=['Open demo'],
+                     observed='Model claims that this was faster.', result='Model passed.', limitations='Read-only browser.')
+    _, no_thesis = call(tools, 'invest_product_test', url=SITE + '/product', **arguments)
+    assert no_thesis['receipt_id'] is None and not seen
+    tmp_path.joinpath('journal.sqlite').touch()
+    monkeypatch.setattr(research.T, 'latest', lambda *args: dict(seq=1, doc=dict(identity=dict(site=SITE, name='Harbor Tech'))))
+    for url in (SITE + '/', SITE + '/index.html', SITE + '/app/../index.html', SITE + '/app%2f..%2findex.html',
+                'https://harbor.example.evil.test/product', 'https://user@harbor.example/product'):
+        _, denied = call(tools, 'invest_product_test', url=url, **arguments)
+        assert denied['receipt_id'] is None
+    assert not seen
+
+    real_browse = tools._browse
+    monkeypatch.setattr(tools, '_browse', lambda url, offset=0: browser_page('https://evil.test/demo'))
+    _, off_site = call(tools, 'invest_product_test', url=SITE + '/product', **arguments)
+    assert off_site['receipt_id'] is None
+    monkeypatch.setattr(tools, '_browse', real_browse)
+    error, result = call(tools, 'invest_product_test', url=SITE + '/jump', **arguments)
+    assert not error
+    receipt = load_receipt(tools, result)
+    assert (receipt['kind'], receipt['mint'], receipt['observed_at']) == ('product_test', MINT_B, NOW)
+    assert receipt['source_url'] == 'https://docs.harbor.example/product/demo'
+    assert receipt['query']['caller_test_notes']['observed'] == arguments['observed']
+    assert receipt['structured']['text'] == observed_page
+    assert arguments['observed'] not in str(receipt['structured']) and arguments['observed'] not in receipt['extract']
+
+
+def test_product_receipt_requires_its_own_association_or_a_visible_verified_path(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(research.T, 'latest', lambda *args: dict(seq=1, doc=dict(identity=dict(site=SITE, name='Harbor Tech'))))
+    monkeypatch.setattr(tools, '_browse', lambda url, offset=0: browser_page(url, text='Host sees the demo UI without a contract address.'))
+    found = f'Harbor Tech runs on BSC at {MINT_B}.'
+
+    def official(at):
+        with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as conn:
+            R.record(conn, actor_id=tools.actor, kind='web', source_url=SITE + '/about', text=found,
+                     now=at, query={}, scope={}, http_status=200)
+
+    official(NOW + 1)
+    arguments = dict(network='bsc', mint=MINT_B, url=SITE + '/product', objective='Test settlement', steps=['Open demo'],
+                     observed='Model notes', result='Review complete', limitations='Read-only browser.')
+    _, unverified = call(tools, 'invest_product_test', **arguments)
+    assert load_receipt(tools, unverified)['mint'] is None
+
+    official(NOW - 1)
+    _, verified = call(tools, 'invest_product_test', **arguments)
+    assert load_receipt(tools, verified)['mint'] == MINT_B
+
+
+@pytest.mark.parametrize('role,book', [('judge', P.INVEST_BOOK), (P.INVEST_ROLE, 'omo-1')])
+def test_tools_refuse_any_other_role_or_book(tmp_path, monkeypatch, role, book):
+    tools, host = configured(tmp_path, monkeypatch, role=role, book=book)
+    assert not host.tools
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **_: pytest.fail('unauthorized provider read'))
+    reply = research.market_data(tools, pool=POOL_B, chain='bsc')
+    assert reply['isError']
+
+
+def test_stale_roster_refuses_research_before_browse(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(tools, '_browse', lambda *_, **__: pytest.fail('stale seat reached browser'))
+    with closing(sqlite3.connect(tools.db_path)) as conn, conn:
+        conn.execute('UPDATE office_v2_roster SET incarnation=incarnation+1')
+    error, denied = call(tools, 'browse', url=SITE + '/product')
+    assert error and denied['receipt_id'] is None
+
+
+def test_research_needs_no_ticket_and_binds_fomo_board_to_returned_coin(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tools.cfg.update(fomo_env=str(tmp_path / 'unused-path'), desk_db=str(tmp_path / 'missing-desk.sqlite'))
+    seen = []
+
+    def get_board(mint, now, *, network, fresh=None):
+        seen.append((mint, now, network, fresh))
+        return dict(state='known', network='bsc', mint=MINT_B, fetched_at=NOW - 7,
+                    theses=[dict(author='example', text='The demo went live.', time='2026-11-27T05:01:00+00:00')])
+
+    monkeypatch.setattr(research.FR, '_reader', lambda secret, seals: SimpleNamespace(theses_for_evidence=get_board))
+    _, result = call(tools, 'invest_fomo_theses', network='bsc', mint=MINT_B)
+    receipt = load_receipt(tools, result)
+    assert seen == [(MINT_B, NOW, 'bsc', None)]
+    assert receipt['kind'] == 'fomo_thesis' and receipt['mint'] == MINT_B
+    assert receipt['observed_at'] is None
+
+
+def test_archive_rows_stay_historical_after_fast_omo_retirement(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    archive = tmp_path / 'retired.sqlite'
+    with closing(sqlite3.connect(archive)) as conn, conn:
+        conn.execute('CREATE TABLE omo_dossiers(network,mint,cycle_id,at,payload)')
+        conn.executemany('INSERT INTO omo_dossiers VALUES (?,?,?,?,?)', [
+            ('bsc', MINT_B, 7, NOW - 200 * 86400, '{"reason":"archived"}'),
+            ('bsc', MINT_B, 8, NOW + 1, '{"reason":"future"}'),
+        ])
+    tools.cfg['omo_archive_db'] = str(archive)
+    _, result = call(tools, 'invest_omo_read', network='bsc', mint=MINT_B)
+    receipt = load_receipt(tools, result)
+    assert receipt['kind'] == 'fast_omo' and not receipt['independent']
+    assert [row['reason'] for row in receipt['structured']['calls']] == ['archived']
