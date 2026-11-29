@@ -200,7 +200,7 @@ UNITS = ('office-j7-listener', 'office-j7-ticks', 'office-paper-filler', 'office
          'office-host-watchdog', 'office-creator-collect', 'office-creator-venue',
          'office-crew-host', 'office-crew-bridge', 'office-markets-intel-hl', 'office-ui', 'office-clock'
          ) + tuple('office-markets-feed@' + name for name in
-                   ('polymarket', 'perps', 'stocks', 'news', 'sports', 'books', 'rules', 'gemini_sports')
+                   ('polymarket', 'perps', 'stocks', 'news', 'sports', 'books', 'gemini_sports')
                    ) + tuple('office-seat@' + role for role in SEAT_ROLES)
 TIMED = ('office-clock',)          # oneshot units run by a timer of the same name: judged by the timer, never by the service being inactive
 CLOCK_MAX_AGE_S = 600

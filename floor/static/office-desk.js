@@ -1167,33 +1167,8 @@
   }
   function tradeBoards() {
     const books = paperBooks();
-    const opens = books.flatMap(book => book.open).sort((a, b) => b.opened - a.opened);
     const closes = closedTrades(books, true);
-    const ruleBooks = new Set(['perps-rules', 'stocks-rules']);
-    const market = data.mk?.board;
-    const retired = new Set(['inactive', 'retired', 'killed']);   // retired catalog rules leave the board; their closes stay in trade history
-    const strategies = (market?.rules ?? data.mk?.strategies?.strategies?.filter(row => row.owner === 'rules'))
-      ?.filter(rule => !retired.has(rule.state ?? rule.status));
     return [
-      floorBoard('rules', 'Rule runner', keyed(strategies, 'strategy_id', 50), rule => {
-        const position = opens.find(row => ruleBooks.has(row.bookId) && row.strategy === rule.strategy_id);
-        const close = closes.find(row => ruleBooks.has(row.bookId) && row.strategy === rule.strategy_id);
-        const runner = runtime('office-markets-feed@rules', rule.as_of, 90);
-        const recorded = position ? 'Open' : ruleTileState(rule, market?.stock_session?.state) ?? (close ? 'Closed' : 'Awaiting runner status');
-        const state = runner.state === 'running' ? recorded : runtimeText(runner);
-        const net = position?.unrealized ?? (recorded === 'Closed' ? close?.net ?? rule.last_close?.pnl_usd : null);
-        const gross = rule.position?.unrealized_usd;
-        const tone = ({stopped: 'bad', stale: 'warm'})[runner.state] || (runner.state === 'running'
-          && (pnlTone(net ?? gross) || (state.startsWith('Warming') ? 'warm' : ({Fired: 'good', Blocked: 'bad', Open: 'open'})[state])));
-        const closedAt = recorded !== 'Closed' ? rule.last_close?.at ?? close?.closed : null;
-        return floorLine(humanValue(rule.name ?? rule.strategy_id), liveChip(state, tone),
-          runner.state !== 'running' && recorded === 'Open' ? 'Recorded open position' : '',
-          rule.side, Number.isFinite(rule.tf_s) ? rule.tf_s / 60 + ' min bars' : '',
-          pnlAmount(net) ?? (Number.isFinite(gross) ? pnlAmount(gross) + ' gross' : ''),
-          floorTime(position?.markAt ?? rule.position?.mark_at ?? (recorded === 'Closed' ? rule.last_close?.at ?? close?.closed : rule.as_of)),
-          Number.isFinite(closedAt) ? liveChip('Last close ' + (pnlAmount(rule.last_close?.pnl_usd ?? close?.net) ?? 'Unpriced'),
-            pnlTone(rule.last_close?.pnl_usd ?? close?.net)) : '', floorTime(closedAt));
-      }, 'No rule runtime observations yet.', strategies?.length ? null : runtime('office-markets-feed@rules')),
       floorBoard('closes', 'Recent closes', keyed(closes.length || books.every(b => b.known) ? closes : null, 'id'), row =>
         floorLine(row.label, row.book, row.voided ? liveChip('Voided') : liveChip(pnlAmount(row.net) ?? 'Unpriced', pnlTone(row.net)),
           floorTime(row.closed)), 'No recent paper closes.'),
