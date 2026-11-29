@@ -726,7 +726,7 @@ class Seat:
             if not tools.stop():self.state['cleanup_unknown']=True;self.undrained=tools
             # The RPC end signal stops this wake. Release its original leases after tool cleanup.
             if launched and release_exhausted is not None and getattr(tools, 'wake_end_reason', None) == 'revision_attempts_exhausted':
-                self._release_prepared(release_exhausted)
+                self._release_prepared(lambda: release_exhausted(tools))
             if self.state.get('harness_unit'):self.state['cleanup_unknown']=True
             self._save()
         thoughts,result=parse_child(lines)

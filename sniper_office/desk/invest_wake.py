@@ -62,7 +62,7 @@ def _admitted(cfg):
     return _investor(cfg) and cfg.get('invest_admission_enforced') is True
 
 
-def _release_leases(path, seat, leases, *, exhausted=False):
+def _release_leases(path, seat, leases, *, refused_coins=()):
     now = P._now(seat)
     if now is None:
         LOG.warning('invest_queue_release_clock_unavailable actor=%s', seat.actor)
@@ -70,8 +70,8 @@ def _release_leases(path, seat, leases, *, exhausted=False):
     failed = []
     try:
         with closing(_rw(path)) as journal, write_transaction(journal):
-            for item_id, lease in leases:
-                outcome = Q.release(journal, item_id, lease, now=now, exhausted=exhausted)
+            for item_id, lease, coin in leases:
+                outcome = Q.release(journal, item_id, lease, now=now, exhausted=coin in refused_coins)
                 if outcome['state'] == 'failed':
                     failed.append(item_id)
     except (OSError, sqlite3.Error, ValueError):
@@ -122,9 +122,10 @@ def wake_source(seat, urgent):
                     stats = {key: value for key, value in Q.stats(journal, now).items()
                              if type(value) in (int, float)}
                     prompt = json.dumps(dict(items=[Q.prompt_item(item) for item in claimed], stats=stats), allow_nan=False)
-                    leases = tuple((item['id'], item['lease']) for item in claimed)
+                    leases = tuple((item['id'], item['lease'], (item['network'], item['mint'])) for item in claimed)
                     return dict(prompt=prompt, release=lambda: _release_leases(path, current, leases),
-                                release_exhausted=lambda: _release_leases(path, current, leases, exhausted=True))
+                                release_exhausted=lambda tools: _release_leases(
+                                    path, current, leases, refused_coins=frozenset(tools.plugin_state.get('refused_thesis_coins', ()))))
         except (OSError, sqlite3.Error, ValueError):
             LOG.warning('invest_queue_prepare_unavailable actor=%s', current.actor)
         return None

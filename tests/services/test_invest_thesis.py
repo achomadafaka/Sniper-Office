@@ -788,6 +788,23 @@ def test_omitting_a_claim_cannot_reset_exit_observation_or_importance(db, interi
                   positions=held)['state'] == 'appended'
 
 
+@pytest.mark.parametrize('variant', ['same-hash', 'redated-hash', 'same-root-and-excerpt'])
+def test_exit_compares_observations_from_every_accepted_claim_version(db, variant):
+    [first], [new] = exit_evidence(db)
+    p = 'https://harbor.example/docs'
+    q = make_receipt(db, url='https://harbor.example/other', text=ABOUT + ' Other source.')
+    second = dict(first, citations=[cite(q)])
+    assert append(db, thesis(second, action='hold'), 1, now=NOW + .5)['state'] == 'appended'
+    assert append(db, thesis(action='watch'), 2, now=NOW + .75)['state'] == 'appended'
+    text = ABOUT + ' Updated menu.' if variant == 'same-root-and-excerpt' else ABOUT
+    observed = NOW + 1 if variant == 'redated-hash' else NOW - 30
+    original_again = make_receipt(db, url=p, text=text, observed=observed, retrieved=NOW + 1)
+    repeated = dict(new, citations=[cite(original_again, stance='contradicts')])
+    held = [position('C1')]
+    assert append(db, exit_revision(repeated), 3, now=NOW + 2, positions=held)['reason'] == 'exit_needs_new_observation'
+    assert append(db, exit_revision(new), 3, now=NOW + 2, positions=held)['state'] == 'appended'
+
+
 def test_trader_signal_alone_cannot_authorize_an_exit_under_another_kind(db):
     _, [new] = exit_evidence(db, kind='trader_signal')
     assert append(db, exit_revision(new, kind='core_claim_false'), 1, now=NOW + 2,

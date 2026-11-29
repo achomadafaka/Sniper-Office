@@ -11,7 +11,7 @@ import pytest
 
 from sniper_office import quota_measurement as Q, seat_host as H, seat_main, work
 from sniper_office.model_proxy import ModelProxy
-from sniper_office.desk import invest_wake
+from sniper_office.desk import invest_wake, investor, paper
 from sniper_office.services import invest_queue as queue
 
 
@@ -60,7 +60,7 @@ def invest_admission_seat(tmp_path, monkeypatch):
     monkeypatch.setattr(H.M, 'read_token', lambda path: ('test', 'account'))
     monkeypatch.setattr(H.T, 'stop_unit', lambda *a: True)
     monkeypatch.setattr(H.T, 'SeatTools', lambda **kw: SimpleNamespace(
-        start=lambda: None, stop=lambda: True, sleep_until=None, tainted=False, operator_mail=False))
+        start=lambda: None, stop=lambda: True, sleep_until=None, tainted=False, operator_mail=False, plugin_state={}))
     launches = []
 
     def child(argv, *, input_bytes, **kwargs):
@@ -136,12 +136,16 @@ def test_terminal_revision_reply_releases_only_its_unfinished_claims(invest_admi
 
     def child(*args, **kwargs):
         claimed = queue.claimed(journal, owner='investor:1', now=NOW)
-        assert {row['id'] for row in claimed} == {previous['id'], finished['id'], unfinished['id']}
+        assert {row['id'] for row in claimed} == {previous['id'], finished['id'], unfinished['id'], untouched['id']}
         done = next(row for row in claimed if row['id'] == finished['id'])
         checked = queue.complete(journal, done['id'], done['lease'], now=NOW,
                                  check=dict(checked=['market receipt'], conclusion='no_material_change'))
         assert checked['state'] == 'completed'
-        created[-1].wake_end_reason = 'revision_attempts_exhausted'
+        attempt = lambda: paper.refused('stale_seq')
+        investor.bounded_thesis_write(created[-1], attempt, network='base', mint=untouched['mint'])
+        for _ in range(23):
+            investor.bounded_thesis_write(created[-1], attempt, network='bsc', mint='0x'+'CD'*20)
+        assert created[-1].wake_end_reason == 'revision_attempts_exhausted'
         created[-1].on_wake_end()
         assert stopped.wait(1), 'host did not stop the current unit'
         return launch(*args, **kwargs)
@@ -156,11 +160,11 @@ def test_terminal_revision_reply_releases_only_its_unfinished_claims(invest_admi
 
         previous = enqueue('ab')
         earlier, = queue.claim(journal, owner='investor:1', now=NOW, limit=1, lease_s=120)
-        finished, unfinished = enqueue('bc'), enqueue('cd')
+        finished, unfinished, untouched = enqueue('bc'), enqueue('cd'), enqueue('de')
         journal.execute('UPDATE invest_queue SET attempts=1 WHERE id=?', (unfinished['id'],))
         assert s.tick() == 'wake:invest_queue:off'
         assert journal.execute('SELECT state, attempts FROM invest_queue ORDER BY id').fetchall() == [
-            ('processing', 0), ('completed', 0), ('pending', 1)]
+            ('processing', 0), ('completed', 0), ('pending', 1), ('pending', 0)]
         assert journal.execute('SELECT item_id,releases FROM invest_queue_exhaustions').fetchall() == [(unfinished['id'], 1)]
         assert queue.claimed(journal, owner='investor:1', now=NOW)[0]['lease'] == earlier['lease']
         next_claim, = queue.claim(journal, owner='investor:1', now=NOW, limit=1, lease_s=120, urgent=True)

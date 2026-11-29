@@ -9,6 +9,7 @@ from threading import Lock
 from ..ledger_voids import active_orders
 from ..services import invest_auth as IA, invest_queue as Q, invest_thesis as T
 from ..services import invest_traders as TR
+from ..services.omo_dossiers import _identity
 from ..store import canonical_json, write_transaction
 from . import chains as CH, copydesk as CD, j7, j7_roster_audit, market as M, paper as P
 from .candidate_tickets import TicketWriter
@@ -21,6 +22,7 @@ _RAW_TOOLS = ('paper_order', 'paper_exit', 'book_halt', 'feed_filter_set')
 _POSITION_FIELDS = ('order_id', 'network', 'mint', 'pool', 'filled_at')
 _THESIS_SHAPE_REFUSAL_LIMIT = 12
 _THESIS_REFUSAL_LIMIT = 24
+_THESIS_APPEND_LIMIT = 6
 _THESIS_EXHAUSTED = 'revision_attempts_exhausted'
 
 
@@ -406,16 +408,26 @@ def _thesis_write(tools, conn, now, network, mint, expected_seq, revision):
         return response
 
 
-def bounded_thesis_write(tools, write):
-    """Bound both shape and total refusals at the live and replay tool boundary."""
-    attempts = tools.plugin_state.setdefault('thesis_attempts', dict(lock=Lock(), shape=0, total=0, final=None))
+def bounded_thesis_write(tools, write, *, network=None, mint=None):
+    """Track per-coin appends and refusals within the current wake."""
+    coin = _identity(dict(network=network, mint=mint))
+    attempts = tools.plugin_state.setdefault('thesis_attempts', dict(lock=Lock(), shape=0, total=0, appends={}, final=None))
     with attempts['lock']:
         if attempts['final'] is not None:
             return attempts['final']
-        response = write()
+        appended = attempts['appends'].get(coin, 0)
+        if appended >= _THESIS_APPEND_LIMIT:
+            response = P.out(_refusal('revision_append_limit', limit=_THESIS_APPEND_LIMIT,
+                                      message='Use the last saved revision. A later wake can append another.'), True)
+        else:
+            response = write()
         body = _paper_result(response)
+        if body['state'] == 'appended' and coin is not None:
+            attempts['appends'][coin] = appended + 1
         if body['state'] != 'refused':
             return response
+        if coin is not None:
+            tools.plugin_state.setdefault('refused_thesis_coins', set()).add(coin)
         attempts['total'] += 1
         attempts['shape'] += int(T.is_shape_refusal(body))
         if attempts['shape'] < _THESIS_SHAPE_REFUSAL_LIMIT and attempts['total'] < _THESIS_REFUSAL_LIMIT:
@@ -434,7 +446,7 @@ def invest_thesis_write(tools, network=None, mint=None, expected_seq=None, revis
         return _call(tools, lambda conn, now: _thesis_write(tools, conn, now, network, mint, expected_seq, revision),
                      write=True)
 
-    return bounded_thesis_write(tools, write)
+    return bounded_thesis_write(tools, write, network=network, mint=mint)
 
 
 def _read(tools, network, mint, read):

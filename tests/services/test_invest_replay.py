@@ -357,6 +357,36 @@ def test_any_kind_of_thesis_refusal_counts_toward_the_total_cap(shape_count):
     assert reply['last_reason'] == 'stale_seq'
 
 
+def test_replay_append_cap_limits_the_exact_coin_and_resets_next_wake(tmp_path):
+    cfg, host, tools = build(tmp_path)
+    ident = E.load_case(fixture())['identity']
+    args = dict(network=ident['network'], mint=ident['mint'], revision=T.watch_example())
+    for seq in range(6):
+        assert call(host, tools, 'invest_thesis_write', expected_seq=seq, **args)['state'] == 'appended'
+    upper = dict(args, mint='0x' + args['mint'][2:].upper())
+    blocked = call(host, tools, 'invest_thesis_write', expected_seq=6, **upper)
+    assert blocked['reason'] == 'revision_append_limit' and blocked['limit'] == 6
+    with connect(cfg) as journal:
+        assert T.latest(journal, ident['network'], ident['mint'])['seq'] == 6
+    tools.plugin_state = {}
+    assert call(host, tools, 'invest_thesis_write', expected_seq=6, **args)['seq'] == 7
+
+
+def test_append_limit_is_per_coin_and_only_successful_appends_spend_it():
+    tools = SimpleNamespace(plugin_state={}, wake_end_reason=None)
+    accepted = paper.out(dict(state='appended', seq=1))
+    invalid = paper.refused('stale_seq')
+    mint = '0x' + 'ab' * 20
+    for _ in range(7):
+        assert investor.bounded_thesis_write(tools, lambda: invalid, network='bsc', mint=mint) == invalid
+    for _ in range(6):
+        assert investor.bounded_thesis_write(tools, lambda: accepted, network='bsc', mint=mint) == accepted
+    capped = investor.bounded_thesis_write(tools, disallow, network='bsc', mint=mint)
+    assert json.loads(capped['content'][0]['text'])['reason'] == 'revision_append_limit'
+    assert investor.bounded_thesis_write(tools, lambda: accepted, network='base', mint=mint) == accepted
+    assert investor.bounded_thesis_write(tools, lambda: accepted, network='bsc', mint='0x'+'cd'*20) == accepted
+
+
 def test_thesis_tool_and_prompt_expose_the_same_writable_watch(tmp_path):
     cfg, host, tools = build(tmp_path)
     spec = host.tools['invest_thesis_write']

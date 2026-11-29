@@ -577,19 +577,22 @@ def _readiness(doc, now, strategy):
              'readiness_claims_invalid')
 
 
-def _repeated_observation(citation, earlier):
+def _repeated_observation(citation, content_root, earlier):
     digest = citation.get('source_sha256')
     time = citation['observed_at']
     for prior in earlier:
         same_text = digest and digest == prior.get('source_sha256')
         same_measurement = (citation.get('observation') is not None and citation['observation'] == prior.get('observation')
                             and time == prior.get('observed_at') and time is not None)
-        if same_measurement or (same_text and (time is None or time == prior.get('observed_at'))):
+        same_excerpt = (content_root and content_root == prior.get('content_root') and citation.get('passage')
+                        and citation['passage'] == prior.get('passage')
+                        and (time is None or time == prior.get('observed_at')))
+        if same_text or same_measurement or same_excerpt:
             return True
     return False
 
 
-def _exit(revision, doc, prior_claims, *, positions, previous_at, evidence, now):
+def _exit(revision, doc, prior_claims, *, citation_history, positions, previous_at, evidence, now):
     proposed = revision.get('exit')
     _require(isinstance(proposed, dict) and proposed.get('kind') in CONVICTION_LOSS, 'exit_reason_not_conviction_loss')
     order_id, kind = proposed.get('order_id'), proposed['kind']
@@ -615,12 +618,12 @@ def _exit(revision, doc, prior_claims, *, positions, previous_at, evidence, now)
         at_fill = key in basis.get('material_supporting_claims', ())
         _require(at_fill or key in novel and (old is None or old['importance'] in _MATERIAL), 'exit_claim_not_material')
         worse = STATUSES.index(claim['status']) > STATUSES.index(old['status']) if old else claim['status'] == 'invalidated' and key in novel
-        earlier = old['citations'] if old else ()
+        earlier = citation_history.get(key, old['citations'] if old else ())
         receipts = [item for item in claim['citations'] if item['about'] == 'coin' and previous_at is not None
                     and item['retrieved_at'] > previous_at and item['retrieved_at'] <= now
                     and (old is not None or item['stance'] == 'contradicts')
                     and evidence[item['receipt']]['kind'] not in ('search', 'fast_omo')
-                    and not _repeated_observation(item, earlier)]
+                    and not _repeated_observation(item, evidence[item['receipt']].get('content_root'), earlier)]
         _require(worse and receipts, 'exit_needs_new_observation')
         deteriorations.extend(evidence[item['receipt']] for item in receipts)
     if kind == 'catalyst_gone':
@@ -655,7 +658,7 @@ def _demand_options(revision):
     return DEMAND if revision.get('action') == 'buy' else (*DEMAND, 'unknown')
 
 
-def _research(revision, doc, prior, *, prior_claims, previous_at, evidence, positions, now):
+def _research(revision, doc, prior, *, prior_claims, citation_history, previous_at, evidence, positions, now):
     tier, demand = revision.get('review_tier'), revision.get('demand_driver')
     _require(tier in TIERS, 'revision_invalid:review_tier')
     strategy, action = doc['strategy'], doc['action']
@@ -701,7 +704,7 @@ def _research(revision, doc, prior, *, prior_claims, previous_at, evidence, posi
         _readiness(doc, now, strategy)
         _require(_text(doc.get('why_in')), 'revision_invalid:why_in')
     if action == 'exit':
-        doc['exit'] = _exit(revision, doc, prior_claims, positions=positions, previous_at=previous_at,
+        doc['exit'] = _exit(revision, doc, prior_claims, citation_history=citation_history, positions=positions, previous_at=previous_at,
                             evidence=evidence, now=now)
         return
     if _converts_strategy(revision, positions):
@@ -784,7 +787,8 @@ def _claims(revision, *, identity, prior, evidence, receipts, now, branches, str
     return valid, notes, changes, class_claims, retained
 
 
-def _validate(revision, identity, previous, previous_at, receipts, now, positions, default_branches, archived_claims):
+def _validate(revision, identity, previous, previous_at, receipts, now, positions, default_branches, archived_claims,
+              citation_history):
     _require(_time(now), 'clock_unavailable')
     _require(isinstance(revision, dict), 'revision_invalid:doc')
     _doc_bytes(revision)
@@ -838,7 +842,7 @@ def _validate(revision, identity, previous, previous_at, receipts, now, position
     anchors = _identity_anchors(evidence, identity, citations, branches)
     doc.update(identity=identity, identity_verified=bool(anchors), identity_anchor_receipts=sorted(anchors),
                identity_anchor_at=max(anchors.values(), default=None))
-    _research(revision, doc, previous, prior_claims=prior_claims, previous_at=previous_at,
+    _research(revision, doc, previous, prior_claims=prior_claims, citation_history=citation_history, previous_at=previous_at,
               evidence=evidence, positions=positions, now=now)
     if tolerant and isinstance(readiness.get('material_supporting_claims'), list):
         kept_ids = {row['id'] for row in claims}
@@ -850,13 +854,14 @@ def _validate(revision, identity, previous, previous_at, receipts, now, position
     return doc
 
 
-def validate(revision, *, identity, previous, receipts, now, positions=(), default_branches=None, archived_claims=None):
+def validate(revision, *, identity, previous, receipts, now, positions=(), default_branches=None,
+             archived_claims=None, citation_history=None):
     """Validate host receipts and build a normalized revision suitable for persistence."""
     try:
         previous_at = previous.get('at') if previous and 'doc' in previous else None
         prior = previous.get('doc', previous) if previous else {}
         return _validate(revision, identity, prior, previous_at, receipts, now, positions, default_branches,
-                         archived_claims or {}), None
+                         archived_claims or {}, citation_history or {}), None
     except _Invalid as err:
         return None, str(err)
 
@@ -1116,6 +1121,27 @@ def _archived_claims(conn, key, versions):
     return archived
 
 
+def _exit_citation_history(conn, key, proposal):
+    ids = proposal.get('claims') if isinstance(proposal, dict) else None
+    if not isinstance(ids, list) or not 0 < len(ids) <= LIST_MAX or not all(map(_text, ids)):
+        return {}
+    rows = conn.execute('''SELECT DISTINCT json_extract(claim.value,'$.id'), citation.value, receipt.content_root, receipt.sha256
+        FROM invest_theses AS thesis
+        JOIN json_each(thesis.doc,'$.claims') AS claim
+        JOIN json_each(claim.value,'$.citations') AS citation
+        LEFT JOIN invest_receipts AS receipt ON receipt.id=json_extract(citation.value,'$.receipt')
+        WHERE thesis.network=? AND thesis.mint=?
+          AND json_extract(claim.value,'$.id') IN (SELECT value FROM json_each(?))''', (*key, canonical_json(ids).decode()))
+    history = {}
+    for claim_id, raw, content_root, digest in rows:
+        citation = json.loads(raw)
+        citation.update(content_root=content_root)
+        if digest:
+            citation['source_sha256'] = digest
+        history.setdefault(claim_id, []).append(citation)
+    return history
+
+
 def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positions=()):
     key = _identity(dict(network=network, mint=mint))
     if key is None or not isinstance(revision, dict):
@@ -1146,9 +1172,12 @@ def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positi
         archived = _archived_claims(conn, key, versions)
         if archived.keys() != versions.keys():
             return dict(state='unknown', reason='invest_claim_history_unavailable')
+        receipts = R.get(conn, _refs(revision))
+        citation_history = (_exit_citation_history(conn, key, revision.get('exit'))
+                            if before and receipts and revision.get('action') == 'exit' else None)
         doc, refusal = validate(revision, identity=dict(identity, network=key[0], mint=key[1]), previous=before,
-                                receipts=R.get(conn, _refs(revision)), now=now, positions=positions,
-                                default_branches=branches, archived_claims=archived)
+                                receipts=receipts, now=now, positions=positions, default_branches=branches,
+                                archived_claims=archived, citation_history=citation_history)
         if refusal:
             return revision_refusal(refusal, revision, positions=positions)
         seq = current + 1
