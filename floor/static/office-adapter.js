@@ -78,7 +78,7 @@
     }]));
 
     // The paper books: one per ledger file.
-    const orders = known(raw, 'orders');
+    const orders = known(raw, 'orders')?.filter(order => order.book_id !== 'omo-1' || order.state === 'closed');
     const capital = known(raw, 'capital') ?? [];
     const names = [...new Set([...capital.map(c => c._source), ...(orders ?? []).map(o => o._source)])];
     const floor = {book_list: [], mail: raw.mail, requests: raw.requests, tasks: raw.tasks, wakes, orders: orders ?? [], capital,
@@ -111,7 +111,7 @@
         price_series: [],
       };
       floor.book_list.push([key, name]);
-      for (const order of mine.filter(o => o.marks_n >= 2).slice(0, 6)) pending.push(series(order, name).then(item => out[key].price_series.push(item)));
+      for (const order of mine.filter(o => o.book_id !== 'omo-1' && o.marks_n >= 2).slice(0, 6)) pending.push(series(order, name).then(item => out[key].price_series.push(item)));
     }
     await Promise.all(pending);
     if (!mk) floor.book_list.push(['stocks', 'Stocks'], ['crypto', 'Perps']);   // without the markets plug-in this office holds no margin books: these two stay, and say unknown

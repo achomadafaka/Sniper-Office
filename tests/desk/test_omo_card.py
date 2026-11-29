@@ -1,3 +1,6 @@
+from pathlib import Path
+
+from sniper_office import ui
 from sniper_office.desk import omo_card as OC
 
 MINT = 'So1aMint' + '1' * 36
@@ -47,3 +50,12 @@ def test_the_heat_line_counts_when_only_the_host_mark_carries_it():
     doc = OC.card(ws)
     assert doc['fomo_heat'] == 20 and doc['fomo_heat_at'] is not None
     assert OC.card(dict(ws, marks={}))['fomo_heat'] is None
+
+
+def test_floor_newsroom_keeps_historic_seat_without_omo_decoration(tmp_path):
+    floor_dir = Path(__file__).resolve().parents[2] / 'floor'
+    _, _, _, hook = ui.floor_routes(floor_dir, dict(office_db=str(tmp_path / 'office.db')))
+    newsroom = doc('OMO 2026-11-26T13:05:00Z fomo=72 everyone chasing')
+    ui.apply_newsroom_extra(hook, newsroom)
+    assert newsroom['desk_now']['seats'][0]['role'] == 'omo'
+    assert 'omo' not in newsroom['desk_now']['seats'][0]

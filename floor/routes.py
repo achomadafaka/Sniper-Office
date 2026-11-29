@@ -194,11 +194,10 @@ def guard_state(path, *, now):
                 latched=doc.get('latched') is True, policy=V._title(str(doc.get('guard_policy_version') or ''), 40) or None)
 
 
-OMO_UNIT = 'office-omo-pipeline'
-SEAT_ROLES = ('head', 'scout', 'omo', 'pm_trader', 'perps_trader', 'stocks_trader', 'newsdesk',
+SEAT_ROLES = ('head', 'scout', 'pm_trader', 'perps_trader', 'stocks_trader', 'newsdesk',
               'researcher', 'coach', 'judge', 'judge_gpt', 'explorer', 'forensics', 'narrative', 'copy_desk')
 UNITS = ('office-j7-listener', 'office-j7-ticks', 'office-paper-filler', 'office-story-watch', 'office-cluster-watch', 'office-narrative', 'office-xcap',
-         'office-host-watchdog', 'office-creator-collect', 'office-creator-venue', OMO_UNIT,
+         'office-host-watchdog', 'office-creator-collect', 'office-creator-venue',
          'office-crew-host', 'office-crew-bridge', 'office-markets-intel-hl', 'office-ui', 'office-clock'
          ) + tuple('office-markets-feed@' + name for name in
                    ('polymarket', 'perps', 'stocks', 'news', 'sports', 'books', 'rules', 'gemini_sports')
@@ -246,78 +245,6 @@ def _runtime_unit(row):
     if active in ('active', 'reloading'):
         return dict(state='running', since=row.get('activated_at'))
     return dict(state='unknown', since=None)
-
-
-def _omo_last_stop():
-    """The journal retains this manager event after systemd unloads a stopped unit."""
-    try:
-        raw = subprocess.run(
-            ['journalctl', '--user', '--no-pager', '-n', '1', '-o', 'json', '--output-fields=USER_UNIT',
-             'USER_UNIT=' + OMO_UNIT + '.service', 'MESSAGE_ID=9d1aaa27d60140bd96365438aad20286'],
-            capture_output=True, text=True, timeout=2, check=True,
-        ).stdout
-        return int(json.loads(raw)['__REALTIME_TIMESTAMP']) / 1_000_000
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        return None
-
-
-def _omo_limits(cfg):
-    path = cfg.get('omo_pipeline_config') or Path(cfg['office_db']).parent.parent / 'config/omo_pipeline.json'
-    try:
-        doc = json.loads(Path(path).read_text())
-        interval = doc.get('interval_s')
-        ceiling = doc.get('model_seat', {}).get('ceiling_s')
-    except (OSError, ValueError, AttributeError):
-        interval = ceiling = None
-    interval = interval if type(interval) is int and 0 <= interval <= 3600 else 300
-    ceiling = ceiling if type(ceiling) is int and 10 <= ceiling <= 3600 else 900
-    return max(600, 2 * interval), ceiling + 60
-
-
-def _cycle_activity(cycle):
-    return next((cycle[key] for key in ('completed_at', 'thinking_at', 'at') if V._finite(cycle.get(key))), None)
-
-
-def _omo_pipeline_view(unit, latest, now, idle_limit, runtime_limit):
-    live = _runtime_unit(unit)
-    since = live['since']
-    last = _cycle_activity(latest or {})
-    state = live['state']
-    if state == 'stopped':
-        if since is None and unit.get('active') == 'inactive':
-            since = _omo_last_stop()
-        state = 'halted'
-    if state == 'running' and latest is not None:
-        base = max((at for at in (last, since) if at is not None), default=None)
-        running_cycle = latest.get('state') == 'running' and base == last
-        limit = runtime_limit if running_cycle else idle_limit
-        if base is not None and now - base > limit:
-            return dict(state='stale', since=base + limit, age_s=now - base, last_cycle_at=last)
-    return dict(state=state, since=since, age_s=max(0, now - since) if since is not None else None, last_cycle_at=last)
-
-
-def _omo_cycle_view(cycle, unit, now, runtime_limit):
-    state = cycle.get('state')
-    reason = V._title(cycle.get('reason'), 160) or None
-    timing = cycle.get('model_timing')
-    ended = timing.get('ended_by') if isinstance(timing, dict) else None
-    if state == 'running':
-        at = _cycle_activity(cycle)
-        live = _runtime_unit(unit)
-        if live['state'] == 'stopped':
-            state, reason = 'interrupted', 'pipeline_halted'
-        elif at is not None and now - at > runtime_limit:
-            state, reason = 'interrupted', 'cycle_exceeded_runtime'
-        elif at is not None and live['since'] is not None and at < live['since']:
-            state, reason = 'interrupted', 'service_restarted'
-        elif live['state'] == 'unknown':
-            reason = 'pipeline_state_unknown'
-    elif state == 'aborted':
-        state = 'interrupted'
-    elif state != 'completed':
-        timeout = reason in ('model_timeout', 'model_stall', 'model_ceiling') or ended in ('stall', 'ceiling')
-        state = 'timed_out' if timeout else 'failed'
-    return dict(cycle, outcome=dict(state=state, reason=reason, ended_by=ended))
 
 
 def judge_units(states, clock_age):
@@ -594,36 +521,6 @@ def routes(cfg, dbs):
     from sniper_office.desk import proof, seals
 
     seal_store = dbs.get('seals') or seals.config_path(cfg, ledgers[0] if ledgers else cfg['office_db'])
-    omo_journal = dbs.get('omo_pipeline') or cfg.get('omo_pipeline_db') or str(Path(cfg['office_db']).with_name('omo_pipeline.db'))
-
-    def omo_book_read(query, now):
-        from sniper_office.services import omo_book
-        if not internal:
-            return omo_book.unknown(now, 'operator_view_only')
-        limit = int(query.get('limit', ['20'])[0])
-        return omo_book.read(ledgers[0] if ledgers else None, now, limit)
-
-    def omo_misses_read(query, now):
-        from sniper_office.services import omo_misses
-        empty = dict(book_id='omo-1', misses=[], next_before_id=None)
-        if not internal:
-            return dict(state='unknown', reason='operator_view_only', **empty)
-        try:
-            limit = query.get('limit', ['20'])
-            before = query.get('before_id', [None])
-            if len(limit) != 1 or len(before) != 1:
-                raise ValueError
-            limit = int(limit[0])
-            before = int(before[0]) if before[0] is not None else None
-            if not 1 <= limit <= 50 or (before is not None and not 0 < before < 2**63):
-                raise ValueError
-        except (ValueError, TypeError, IndexError):
-            return dict(state='unknown', reason='paging_invalid', **empty)
-        path = omo_journal
-        try:
-            return omo_misses.recent(path, limit=limit, before_id=before)
-        except (OSError, sqlite3.Error, ValueError) as exc:
-            return dict(state='unknown', reason='pipeline_unreadable:' + type(exc).__name__, **empty)
 
     def decision_proof(query, now):
         if not internal:
@@ -634,97 +531,6 @@ def routes(cfg, dbs):
         return proof.page(seal_store, cfg['office_db'], ledgers,
                           before=int(before) if before is not None else None, limit=int(limit),
                           book_id=None if book == 'all' else book)
-
-    def omo_cycles_read(query, now):
-        """The omo pipeline's newest cycles (sniper_office.services.omo_pipeline.recent), paged by before_id. book_id omo-1 is always named, so the
-        floor keeps the book after the Hermes seat retires; an absent or failing pipeline reads unknown."""
-        empty = dict(book_id='omo-1', cycles=[], next_before_id=None)
-        try:
-            limit = int(query['limit'][0]) if 'limit' in query else 10
-            before = query.get('before_id')
-            if not 1 <= limit <= 50 or (before and (len(before) != 1 or not before[0].isdigit())):
-                raise ValueError
-            before = int(before[0]) if before else None
-        except (ValueError, TypeError, IndexError):
-            return dict(state='unknown', reason='paging_invalid', **empty)
-        unit = (unit_states(units=(OMO_UNIT,)) or {}).get(OMO_UNIT, {})
-        idle_limit, runtime_limit = _omo_limits(cfg)
-        try:
-            from sniper_office.services import omo_pipeline as OP
-        except ImportError:
-            return dict(state='unknown', reason='pipeline_not_installed', **empty,
-                        pipeline=_omo_pipeline_view(unit, None, now, idle_limit, runtime_limit))
-        path = omo_journal
-        try:
-            doc = OP.recent(path, limit=limit, before_id=before)
-            cycles = doc['cycles']
-            if not isinstance(cycles, list) or any(not isinstance(row, dict) or type(row.get('id')) is not int for row in cycles):
-                raise ValueError('invalid_cycle_row')
-            current = OP.recent(path, limit=1) if before is not None else doc
-            last_rows = current.get('cycles') or []
-            latest = (last_rows[0] if last_rows else {}) if current.get('state') == 'known' else None
-            if latest is not None and not isinstance(latest, dict):
-                latest = None
-        except Exception as exc:     # the floor's read must not fail over the pipeline store
-            return dict(state='unknown', reason='pipeline_unreadable:' + type(exc).__name__, **empty,
-                        pipeline=_omo_pipeline_view(unit, None, now, idle_limit, runtime_limit))
-        doc['pipeline'] = _omo_pipeline_view(unit, latest, now, idle_limit, runtime_limit)
-        doc['today'] = omo_day_totals(OP, path, now)
-        if before is None and doc.get('state') == 'known':
-            doc['latest_completed'], doc['latest_completed_normal'] = omo_latest_completed(OP, path, doc)
-        doc['cycles'] = [_omo_cycle_view(row, unit, now, runtime_limit) for row in cycles]
-        return doc
-
-    def omo_latest_completed(OP, path, page):
-        latest = None
-        try:
-            for index in range(21):
-                if index:
-                    page = OP.recent(path, limit=50, before_id=page['next_before_id'])
-                if page.get('state') != 'known':
-                    break
-                for cycle in page.get('cycles') or []:
-                    if cycle.get('state') != 'completed':
-                        continue
-                    latest = latest or cycle
-                    triggers = cycle.get('triggers') or []
-                    if not triggers or triggers[0].get('kind') != 'stalk':
-                        return latest, cycle
-                if page.get('next_before_id') is None:
-                    break
-        except Exception:
-            pass
-        return latest, None
-
-    def omo_day_totals(OP, path, now):
-        """This UTC day's cycles, queued orders and model cost, paged through recent() so the badge does not stop at the page cap. Cost is partial
-        when a completed cycle has no recorded cost; the day is partial when the 20-page bound cut it."""
-        day = now - now % 86400
-        cycles = queued = 0
-        cost, missing, before, pages = 0.0, False, None, 0
-        try:
-            while pages < 20:
-                page = OP.recent(path, limit=50, before_id=before)
-                pages += 1
-                if page.get('state') != 'known':
-                    return dict(state='unknown', reason=page.get('reason'), day_start=day)
-                rows = page.get('cycles') or []
-                for c in rows:
-                    if (c.get('at') or 0) < day:
-                        return dict(state='known', day_start=day, cycles=cycles, orders_queued=queued, cost_usd=round(cost, 6), cost_state='partial' if missing else 'known')
-                    cycles += 1
-                    queued += sum(1 for o in c.get('orders') or [] if o.get('state') == 'queued')
-                    if isinstance(c.get('cost_usd'), (int, float)):
-                        cost += c['cost_usd']
-                    elif c.get('state') == 'completed':
-                        missing = True
-                before = page.get('next_before_id')
-                if before is None:
-                    break
-            cut = before is not None
-        except Exception as exc:
-            return dict(state='unknown', reason='pipeline_unreadable:' + type(exc).__name__, day_start=day)
-        return dict(state='partial' if cut else 'known', day_start=day, cycles=cycles, orders_queued=queued, cost_usd=round(cost, 6), cost_state='partial' if missing else 'known')
 
     def position_series_read(query, now):
         """One open or closed position's chart series: pos_<id> is a lane position (markets ledger), any other id a paper order (the paper ledgers). Read-only."""
@@ -739,8 +545,7 @@ def routes(cfg, dbs):
             return dict(state='unknown', reason='tf_invalid')
         if not pid.startswith('pos_'):
             from sniper_office.desk import position_series as DPS, provider_candles as DPC
-            return DPS.coin(ledgers, pid, now=now, tf=tf, provider=DPC.pool_candles,
-                            omo_journal=omo_journal if internal else None, office_db=cfg['office_db'])
+            return DPS.coin(ledgers, pid, now=now, tf=tf, provider=DPC.pool_candles)
         from sniper_office.markets import books as MB, common as MC, position_series as PS
         led_path, feed_path = dbs.get('markets_ledger'), dbs.get('markets')
         if not (led_path and Path(led_path).is_file()):
@@ -776,18 +581,9 @@ def routes(cfg, dbs):
             '/api/office/proof': decision_proof,
             '/api/office/decisions': decisions_read,
             '/api/office/position_series': position_series_read,
-            '/api/office/omo-cycles': omo_cycles_read,
-            '/api/office/omo-book': omo_book_read,
-            '/api/office/omo-misses': omo_misses_read,
             '/api/office/markets': lambda q, now: markets(dbs['markets'], dbs['markets_ledger'], now=now, internal=internal,
                                                         epoch=active_epoch(cfg['office_db'])),
             '/api/office/live': lambda q, now: live(cfg['office_db'], dbs['j7'], ledgers, now=now, since=_since(q)),
             '/api/office/services': lambda q, now: services(cfg['office_db'], dbs['j7'], now=now, guard_file=cfg.get('guard_file'), creator_dir=cfg.get('creator_dir'), clock_file=cfg.get('clock_file')),
             '/api/office/token-names': lambda q, now: dict(names=names.lookup(parse_ids(q.get('ids', [''])[0]), now) if names else {}, lookup=names is not None)}
     return gets, {'/api/markets/halt': ({'book_id', 'halted', 'reason'}, halt), '/api/markets/say': ({'to_role', 'text'}, note)}
-
-
-def newsroom_extra(doc):
-    """The newsroom read's floor additions (ui.apply_newsroom_extra): omo's fomo heat and shortlist card, from the workspace text already in the doc. No network."""
-    from sniper_office.desk import omo_card
-    omo_card.decorate(doc)

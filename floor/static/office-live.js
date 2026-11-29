@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   // The newer rooms of the floor: the markets plug-in (newsroom, situation, sports, strategy lab, paper labs, explorer, memes, coach, video lab, control), the J7 copy lane and its 1 s ticks,
-  // the books with live PnL, and the animations (J7 ping, routed-story cards, mail between desks). Every value comes from the host's read-only routes; nothing is invented, and
+  // the books with live PnL, and the animations (routed-story cards and mail between desks). Every value comes from the host's read-only routes; nothing is invented, and
   // whatever a source does not hold is said to be unknown. All text from feeds and seats goes in with textContent (the helpers below), never as markup.
   const D = window.OfficeDetail, {table, section, block, line, time, text, marketPrice, marketPriceNode, marketPriceTitle} = D;
   const N = window.OfficeNames;
@@ -41,6 +41,7 @@
   const S = {d: null, as_of: null, books: null, positions: null, signals: null, resolution: null, ticks: new Map(), since: null, seen: null, ok: null, lastOk: null, cells: new Map()};
   const sigKey = s => s.chain + ':' + s.token;
   const posKey = p => p.chain + ':' + p.mint;
+  const activeLedgerRows = rows => rows == null ? rows : rows.filter(row => row.book_id !== 'omo-1');
   let busy = false;
   async function poll() {
     if (document.hidden || busy) return;
@@ -50,7 +51,7 @@
       if (!doc) throw new Error('live read failed');
       S.ok = true;
       S.lastOk = Date.now() / 1000;
-      S.books = doc.books; S.positions = doc.positions; S.signals = doc.signals; S.resolution = doc.resolution ?? S.resolution; S.as_of = doc.as_of; S.state = doc.state; S.tickAt = doc.ticks_last_at ?? null;
+      S.books = activeLedgerRows(doc.books); S.positions = activeLedgerRows(doc.positions); S.signals = doc.signals; S.resolution = doc.resolution ?? S.resolution; S.as_of = doc.as_of; S.state = doc.state; S.tickAt = doc.ticks_last_at ?? null;
       let newest = S.since ?? 0;
       for (const [key, rows] of Object.entries(doc.ticks ?? {})) {
         const have = S.since ? S.ticks.get(key) : null;
@@ -71,13 +72,12 @@
       busy = false;
     }
   }
-  // New signals: ping the copy desk and tell the copy board.
+  // Tell the copy board when new signals arrive.
   function announce() {
     const list = S.signals ?? [];
     if (!S.seen) {
       S.seen = new Set(list.map(s => s.signal_id));
       document.dispatchEvent(new Event('office:copy-signals'));
-      for (const s of list.filter(x => x.side === 'buy' && S.as_of - x.recv_at < 20).reverse()) ping(s);
       return;
     }
     let changed = false;
@@ -85,22 +85,11 @@
       if (S.seen.has(s.signal_id)) continue;
       S.seen.add(s.signal_id);
       changed = true;
-      if (s.side === 'buy') ping(s);      // a buy is the signal the copy desk is asked about; a sell is only stored
     }
     if (changed) document.dispatchEvent(new Event('office:copy-signals'));
   }
   const coinText = s => N.text(s.chain, s.token, s.symbol);
   const sigLine = s => [s.handle ?? 'trader', s.chain, coinText(s), money(s.usd, 0), s.side === 'buy' ? 'buy' : s.side].filter(Boolean).join(' · ');
-  function ping(s) {
-    for (const station of document.querySelectorAll('[data-station="omo"]')) {
-      station.classList.add('ol-ping');
-      for (const old of station.querySelectorAll('.ol-j7-bubble')) old.remove();
-      const bubble = el('span', sigLine(s), 'vo-seat-bubble ol-j7-bubble');
-      bubble.title = sigLine(s);
-      station.append(bubble);
-      setTimeout(() => { bubble.remove(); station.classList.remove('ol-ping'); }, 6500);
-    }
-  }
 
   const hasSeat = (d, role) => Array.isArray(d.desk_now?.seats)
     ? d.desk_now.seats.some(seat => seat.role === role) : Boolean(d.seats?.[role]);
@@ -112,7 +101,7 @@
   function bookRows(d) {
     const rows = [];
     for (const b of hasSeat(d, 'copy_desk') ? S.books ?? [] : []) rows.push({key: 'book:' + b.book_id, book: b.book_id, lane: 'memecoins (J7 copy)', seat: 'copy_desk', equity: b.equity_usd, realized: b.realized_usd, unrealized: b.unrealized_usd, open: b.open_n, unpriced: b.unpriced_n, live: true});
-    for (const [, book] of (hasSeat(d, 'judge') || hasSeat(d, 'judge_gpt') ? d.floor?.book_list ?? [] : []).filter(([key]) => key.startsWith('book:'))) {
+    for (const [, book] of (hasSeat(d, 'judge') || hasSeat(d, 'judge_gpt') ? d.floor?.book_list ?? [] : []).filter(([key, book]) => key.startsWith('book:') && book !== 'omo-1')) {
       const sum = d['book:' + book]?.summary;
       if (sum && !rows.some(r => r.book === book)) rows.push({key: 'ledger:' + book, book, lane: 'memecoins (judges)', realized: sum.net_usd, unrealized: null, open: sum.open, closed: sum.scored, wins: sum.wins, judge: true});
     }
@@ -789,10 +778,10 @@
       fly('✉', null, st(event.from), st(event.to), 'ol-mail');
       return false;
     }
-    if (event.kind === 'j7') return 'done';   // the live poll already pinged the desk
+    if (event.kind === 'j7') return 'done';   // the copy board already gets its live update
     return false;
   }
-  window.OfficeLive = {header, liveHeadlines, headlineTags, feedRuntime, events, replay, situation, ping, state: () => ({books: S.books, positions: S.positions, signals: S.signals}), totals};
+  window.OfficeLive = {header, liveHeadlines, headlineTags, feedRuntime, events, replay, situation, state: () => ({books: S.books, positions: S.positions, signals: S.signals}), totals};
 
   wire();
   setInterval(poll, 1000);

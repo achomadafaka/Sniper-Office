@@ -8,7 +8,7 @@
   "decision": ["head"],
   "trading": ["perps_trader"],
   "coach": ["coach"],
-  "control": ["judge", "judge_gpt", "forensics", "copy_desk", "narrative", "stocks_trader", "pm_trader", "scout", "newsdesk", "omo"],
+  "control": ["judge", "judge_gpt", "forensics", "copy_desk", "narrative", "stocks_trader", "pm_trader", "scout", "newsdesk"],
   "situation": [],
   "strategies": [],
   "paper-labs": [],

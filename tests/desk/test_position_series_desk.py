@@ -5,7 +5,7 @@ from contextlib import closing
 import pytest
 
 from test_desk_plugin import floor_get
-from sniper_office.desk import filler as FL, position_series as DPS
+from sniper_office.desk import filler as FL, position_series as DPS, provider_candles as DPC
 from sniper_office.services import omo_hold_reviews as HR, omo_pipeline as OP
 
 POL = dict(sl_pct=30., tp_pct=100., trail_pct=20., catastrophe_pct=50., max_hold_s=3600)
@@ -54,9 +54,8 @@ def test_coin_candles_start_at_the_fill_and_say_why_and_a_bad_timeframe_is_refus
 
 def test_position_series_shows_exact_stored_market_cap_target_and_revision(tmp_path):
     path = tmp_path / 'forecast.db'
-    read = floor_get(tmp_path, '/api/office/position_series', ledgers=[ledger(tmp_path / 'l.db')],
-                     omo_pipeline_db=str(path))
-    assert read({'pos_id': ['a']}, 170)['forecast']['state'] == 'unavailable'
+    ledgers = [ledger(tmp_path / 'l.db')]
+    assert DPS.coin(ledgers, 'a', now=170, omo_journal=path)['forecast']['state'] == 'unavailable'
     coin = dict(network='solana', mint='MINT', pool='POOL')
     thesis = dict(state='valid', target_mcap_usd=5000, stop_price_usd=.02, horizon_min=15)
     entry = dict(coin, status='buying', my_thesis=thesis)
@@ -72,11 +71,27 @@ def test_position_series_shows_exact_stored_market_cap_target_and_revision(tmp_p
         db.execute('INSERT INTO omo_held_forecasts VALUES(?,?,?,?,?,?,?,?)',
                    ('a', 102, 'solana', 'MINT', 'POOL', 3, 151,
                     json.dumps(dict(forecast=dict(thesis, target_price_usd=.9)))))
-    entry_series = read({'pos_id': ['a']}, 149)
+    entry_series = DPS.coin(ledgers, 'a', now=149, omo_journal=path)
     assert entry_series['forecast']['target_price_usd'] == pytest.approx(.048)
     assert entry_series['forecast']['target_mcap_usd'] == 5000
     assert entry_series['forecast']['stop_price_usd'] == .02
     assert entry_series['forecast']['horizon_ends_at'] == 999
     assert entry_series['levels']['stop'] == pytest.approx(.0175)
-    latest = read({'pos_id': ['a']}, 170)['forecast']
+    latest = DPS.coin(ledgers, 'a', now=170, omo_journal=path)['forecast']
     assert latest['target_price_usd'] == .057 and latest['horizon_ends_at'] == 3750
+
+
+def test_floor_reads_closed_omo_history_without_opening_its_forecast_journal(tmp_path, monkeypatch):
+    monkeypatch.setattr(HR, 'chart_forecast', lambda *args, **kwargs: pytest.fail('opened the retired journal'))
+    monkeypatch.setattr(DPC, 'pool_candles', lambda *args: ([], 'test_unavailable'))
+    path = tmp_path / 'ledger.db'
+    ledgers = [ledger(path, state='closed')]
+    before = path.read_bytes()
+    read = floor_get(tmp_path, '/api/office/position_series', ledgers=ledgers,
+                     omo_pipeline_db=str(tmp_path / 'forecast.db'))
+    series = read({'pos_id': ['a']}, 450)
+    assert series['book_id'] == 'omo-1' and series['status'] == 'closed'
+    assert series['pnl'] == dict(usd=4.5, pct=18.0, basis='ledger_closed')
+    assert [fill['kind'] for fill in series['fills']] == ['entry', 'exit']
+    assert 'forecast' not in series
+    assert path.read_bytes() == before
