@@ -206,8 +206,12 @@ class Recorder:
         if self.cfg.get('ledger_db') and Path(self.cfg['ledger_db']).exists():
             try:
                 with closing(ro(self.cfg['ledger_db'])) as c:
-                    for chain, mint, pool in c.execute("SELECT network_id,mint,pool FROM orders WHERE state='open'"):
-                        keys[(chain or 'solana', norm(mint))] = (0, norm(pool))
+                    for chain, mint, pool, book in c.execute("SELECT network_id,mint,pool,book_id FROM orders WHERE state='open'"):
+                        key, watch = (chain or 'solana', norm(mint)), (0, norm(pool))
+                        if book == 'omo-invest':
+                            keys.setdefault(key, watch)
+                        else:
+                            keys[key] = watch
             except sqlite3.Error:
                 log.warning('ledger_unreadable')
         for chain, token in self.db.execute('SELECT chain,token FROM j7_signals WHERE watch_until>? AND recv_at<=?', (now, now)).fetchall() if self._has_signals() else ():
@@ -245,13 +249,13 @@ class Recorder:
             if hint and pair != hint:
                 # An open order's own pool beats a pair cached earlier for the token (a J7 lookup or another book's pool):
                 # the filler only takes ticks from the order's exact pool, so a stale pair here leaves the position unticked.
-                # ponytail: one pool per token; two books open on different pools of one token tick only the first.
+                # ponytail: one pool per token; other books take precedence over the investor book.
                 pair = self.resolve(chain, token, hint, now)
             if (pair is None and (row is None or now - row[1] >= self.cfg['pair_retry_s'])) and resolves < self.cfg['resolve_per_cycle']:
                 resolves += 1
                 reqs += 0 if hint else 1
                 pair = self.resolve(chain, token, hint, now)
-            if pair and self.oc and self.oc.healthy(chain, token) and now - self.ref_at.get((chain, token), 0.) < self.cfg['ref_s']:
+            if pair and self.oc and self.oc.healthy(chain, token, pair) and now - self.ref_at.get((chain, token), 0.) < self.cfg['ref_s']:
                 continue   # followed on chain: the provider is asked only every ref_s, for the quote token's USD
             if pair:
                 todo.setdefault((prio, chain), {})[pair] = token
@@ -286,7 +290,7 @@ class Recorder:
                     else:
                         self.ref_at[key] = at
                         self.db.execute('INSERT INTO onchain_ref(at,chain,token,onchain_usd,dex_usd,quote_usd,slot) VALUES(?,?,?,?,?,?,?)', (at, chain, token, info['onchain'], info['dex'], info['quote_usd'], info['slot']))
-                    if self.oc.healthy(chain, token):
+                    if self.oc.healthy(chain, token, pair):
                         self.miss[key] = 0
                         continue
                 self.db.execute('INSERT INTO ticks(at,chain,token,pair,price_usd,liquidity_usd,source,changed) VALUES(?,?,?,?,?,?,?,?)', (at, chain, token, pair, price, liq, SOURCE + (':reserves' if basis == 'reserves' else ''), int(self.last.get(key) != price)))
@@ -317,7 +321,7 @@ class Recorder:
         if not self.oc:
             return 0
         now, n = self.clock(), 0
-        for (chain, token) in list(self.watched):
+        for (chain, token), (_, hint) in self.watched.items():
             r = self.oc.read(chain, token)
             if r is None:
                 continue
@@ -326,7 +330,10 @@ class Recorder:
             moved = prev is None or prev[1] != r['price_usd']
             if not moved and now - prev[0] < self.cfg['heartbeat_s']:
                 continue
-            pair = (self.pair_of(chain, token) or (None,))[0]
+            selected = hint or (self.pair_of(chain, token) or (None,))[0]
+            if not CH.same_address(r['pair'], selected):
+                continue
+            pair = norm(r['pair'])
             self.db.execute('INSERT INTO ticks(at,chain,token,pair,price_usd,liquidity_usd,source,changed,slot,seen_at,chain_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                             (now, chain, token, pair, r['price_usd'], r['liquidity_usd'], r['source'], int(moved), r['slot'], r['seen_at'], r['chain_ts']))
             sample = r.get('reserve_sample')

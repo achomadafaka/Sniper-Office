@@ -11,7 +11,7 @@ from ..services.creator import _proofs
 from . import chains as CH, cluster_watch as CW, feed, market, network_feed, rugrails, seals
 from .feed import Feed
 
-SOURCES = frozenset({'omo_screen', 'j7'})
+SOURCES = frozenset({'omo_screen', 'j7', 'omo_invest'})
 OPERATOR_TICKET_PREFIX = 'omo:operator:'
 
 
@@ -92,7 +92,7 @@ class TicketWriter:
         return (rid, *row) if row is not None else None
 
     def _omo_policy(self):
-        if self.cfg.get('ledger_epoch') == 'omo-1' and self.cfg.get('book_policy'):
+        if self.cfg.get('ledger_epoch') in ('omo-1', 'omo-invest') and self.cfg.get('book_policy'):
             return common.load_config(Path(self.cfg['book_policy']))['policy']
         return {}
 

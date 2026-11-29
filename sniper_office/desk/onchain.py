@@ -22,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import ws as WS
+from . import chains as CH, ws as WS
 
 log = logging.getLogger('desk.onchain')
 WSOL = 'So11111111111111111111111111111111111111112'
@@ -231,9 +231,9 @@ class OnChain:
     def refresh_ref(self, chain, token, pair):
         """The provider's pair row, polled every ref_s: renews the quote USD reference and liquidity. Returns the (onchain, provider) prices for the cross-check log, or None."""
         e = self.entries.get((chain, token))
-        usd, nat = _f(pair.get('priceUsd')), _f(pair.get('priceNative'))
-        if e is None:
+        if e is None or not CH.same_address(e.pool['pk'], pair.get('pairAddress')):
             return None
+        usd, nat = _f(pair.get('priceUsd')), _f(pair.get('priceNative'))
         if usd and nat:
             e.ref = usd / nat   # the watched token is DexScreener's base: priceUsd / priceNative = USD of one quote token
         e.liq = _f((pair.get('liquidity') or {}).get('usd')) or e.liq
@@ -248,9 +248,9 @@ class OnChain:
                     self.pools.pop(a, None)
                     self.accts.pop(a, None)
 
-    def healthy(self, chain, token):
+    def healthy(self, chain, token, pair=None):
         e = self.entries.get((chain, token))
-        if e is None or e.ratio is None:
+        if e is None or e.ratio is None or (pair is not None and not CH.same_address(e.pool['pk'], pair)):
             return False
         if chain == 'solana':
             return self.ws_ok
@@ -263,14 +263,14 @@ class OnChain:
         return p if math.isfinite(p) and p > 0 else None
 
     def read(self, chain, token):
-        """(price_usd, liquidity_usd, kind, slot, seen_at, chain_ts) of a healthy coin, else None."""
+        """Price, timestamp and decoded pool identity of a healthy coin, else None."""
         e = self.entries.get((chain, token))
         if e is None or not self.healthy(chain, token):
             return None
         p = self.price(e)
         if p is None:
             return None
-        price = dict(price_usd=p, liquidity_usd=e.liq, source='onchain:' + e.pool['kind'], slot=e.slot, seen_at=e.seen_at, chain_ts=e.chain_ts)
+        price = dict(pair=e.pool['pk'], price_usd=p, liquidity_usd=e.liq, source='onchain:' + e.pool['kind'], slot=e.slot, seen_at=e.seen_at, chain_ts=e.chain_ts)
         if e.reserve_sample is not None:
             price['reserve_sample'] = e.reserve_sample
         return price

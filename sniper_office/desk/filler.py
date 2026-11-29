@@ -128,7 +128,7 @@ def pol_of(policy, rails):
     pol, defaulted = {}, []
     for k, d in DEFAULTS.items():
         v = policy.get(k)
-        if not (isinstance(v, str) if k == 'fill_model_version' else finite(v)) or (k == 'unpriced_writeoff_s' and v <= 0):
+        if not (isinstance(v, str) if k == 'fill_model_version' else finite(v)) or (k == 'unpriced_writeoff_s' and v < 0):
             v = d
             defaulted.append(k)
         pol[k] = v
@@ -491,6 +491,9 @@ class Filler:
         return self.close_order(row, now, reason, proof, ev, peak)
 
     def write_off_if_due(self, row, pol, now, now_host, unpriced_reason):
+        interval = pol.get('unpriced_writeoff_s', DEFAULTS['unpriced_writeoff_s'])
+        if interval == 0:
+            return 'unpriced'
         if pol['max_hold_s'] > 0 and now - row['filled_at'] < pol['max_hold_s']:   # with no time limit, the unpriced window alone decides
             return 'unpriced'
         mark = self.ledger.execute("""SELECT at,price_usd,value_usd,source FROM marks
@@ -498,7 +501,6 @@ class Filler:
                                        ORDER BY at DESC,id DESC LIMIT 1""", (row['order_id'],)).fetchone()
         last_priced_mark = dict(mark) if mark is not None else None
         unpriced_since = max(row['filled_at'], mark['at']) if mark is not None else row['filled_at']
-        interval = pol.get('unpriced_writeoff_s', DEFAULTS['unpriced_writeoff_s'])
         if now - unpriced_since < interval:
             return 'unpriced'
         reason = 'written_off_unpriced'

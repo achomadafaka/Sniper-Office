@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from test_j7_copy import EVM, NOW, Dex, listener, recorder, trade  # noqa: F401
+from test_j7_copy import EVM, EVM2, NOW, Dex, listener, recorder, trade  # noqa: F401
 
 from sniper_office.desk import onchain as O, ticks as TK
 
@@ -261,11 +261,11 @@ class StubOC:
     def sync(self, keys):
         pass
 
-    def healthy(self, chain, token):
+    def healthy(self, chain, token, pair=None):
         return self.ok
 
     def read(self, chain, token):
-        return dict(price_usd=self.price, liquidity_usd=50000., source='onchain:v2', slot=self.slot, seen_at=NOW, chain_ts=NOW - 1.) if self.ok else None
+        return dict(pair=EVM2, price_usd=self.price, liquidity_usd=50000., source='onchain:v2', slot=self.slot, seen_at=NOW, chain_ts=NOW - 1.) if self.ok else None
 
     def refresh_ref(self, chain, token, pair):
         return None if not self.entries else dict(onchain=self.price, dex=float(pair['priceUsd']), quote_usd=3000., slot=self.slot)
@@ -318,6 +318,85 @@ def test_when_the_onchain_feed_goes_unhealthy_the_provider_is_polled_again_every
     rec.cycle()
     assert rec.flush() == 0 and len(dex.calls) > before
     assert rec.db.execute('SELECT source FROM ticks ORDER BY id DESC LIMIT 1').fetchone() == (TK.SOURCE,)
+
+
+INVESTOR_POOL = '0x' + '99' * 20
+OTHER_POOL = '0x' + '88' * 20
+
+
+def pool_recorder(tmp_path, first_book):
+    clock = [NOW + 1.]
+    rpc = FakeEvm()
+    oc = O.OnChain(dict(evm_rpc={'base': 'https://rpc.invalid/'}), rpc=rpc, start=False, clock=lambda: clock[0])
+    pairs = {
+        INVESTOR_POOL: dict(evm_dex_pair(), chainId='base', baseToken={'address': FakeEvm.COIN}),
+        OTHER_POOL: dict(evm_dex_pair(6000., .06), pairAddress=OTHER_POOL, chainId='base', baseToken={'address': FakeEvm.COIN}),
+    }
+    first_pool = INVESTOR_POOL if first_book == 'omo-invest' else OTHER_POOL
+    assert oc.resolve('base', FakeEvm.COIN, pairs[first_pool])
+    ledger = tmp_path / 'ledger.db'
+    with sqlite3.connect(ledger) as conn:
+        conn.execute('CREATE TABLE orders(book_id TEXT, network_id TEXT, mint TEXT, pool TEXT, state TEXT)')
+    open_pool_order(ledger, first_book, first_pool)
+
+    def fetch(url, body=None):
+        requested = url.rsplit('/', 1)[-1].split(',')
+        return 200, {'pairs': [pairs[address] for address in requested if address in pairs]}, None
+
+    rec = TK.Recorder(dict(j7_db=str(tmp_path / 'ticks.db'), ledger_db=str(ledger), min_interval_s=0),
+                      fetch=fetch, clock=lambda: clock[0], sleep=lambda _: None, onchain=oc)
+    return rec, ledger, clock, pairs
+
+
+def open_pool_order(ledger, book, pool):
+    with sqlite3.connect(ledger) as conn:
+        conn.execute('INSERT INTO orders VALUES(?,?,?,?,?)', (book, 'base', FakeEvm.COIN, pool, 'open'))
+
+
+def last_pool_tick(rec):
+    return rec.db.execute('SELECT pair,price_usd,source,slot FROM ticks ORDER BY id DESC LIMIT 1').fetchone()
+
+
+@pytest.mark.parametrize('first_book', ['omo-invest', 'copy-book'])
+def test_investor_pool_does_not_displace_other_book_pool(tmp_path, first_book):
+    rec, ledger, clock, _ = pool_recorder(tmp_path, first_book)
+    rec.cycle()
+    assert rec.flush() == 1
+    second_book, second_pool = ('copy-book', OTHER_POOL) if first_book == 'omo-invest' else ('omo-invest', INVESTOR_POOL)
+    open_pool_order(ledger, second_book, second_pool)
+    clock[0] += 1.
+    cycle = rec.cycle()
+    flushed = rec.flush()
+    if first_book == 'omo-invest':
+        assert (cycle['ticks'], flushed) == (1, 0)
+        assert last_pool_tick(rec) == (OTHER_POOL, .06, TK.SOURCE, None)
+        assert rec.db.execute('SELECT COUNT(*) FROM onchain_ref').fetchone() == (1,)
+    else:
+        assert (cycle['ticks'], flushed) == (0, 1)
+        assert last_pool_tick(rec) == (OTHER_POOL, pytest.approx(.06), 'onchain:v2', 123)
+
+
+def test_mismatched_onchain_pool_leaves_gap_when_selected_pool_has_no_quote(tmp_path):
+    rec, ledger, clock, pairs = pool_recorder(tmp_path, 'omo-invest')
+    rec.cycle()
+    assert rec.flush() == 1
+    open_pool_order(ledger, 'copy-book', OTHER_POOL)
+    pairs.pop(OTHER_POOL)
+    clock[0] += 1.
+    cycle = rec.cycle()
+    assert (cycle['requests'], cycle['ticks'], rec.flush()) == (1, 0, 0)
+    assert last_pool_tick(rec) == (INVESTOR_POOL, pytest.approx(.03), 'onchain:v2', 123)
+    assert rec.db.execute('SELECT COUNT(*) FROM ticks').fetchone() == (1,)
+
+
+def test_single_book_keeps_exact_onchain_ticks_and_reference_cadence(tmp_path):
+    rec, _, clock, _ = pool_recorder(tmp_path, 'copy-book')
+    assert rec.cycle()['requests'] == 1 and rec.flush() == 1
+    clock[0] += 1.
+    assert rec.cycle()['requests'] == 0 and rec.flush() == 1
+    rows = rec.db.execute('SELECT pair,price_usd,source,slot,changed FROM ticks ORDER BY id').fetchall()
+    assert rows == [(OTHER_POOL, pytest.approx(.06), 'onchain:v2', 123, 1),
+                    (OTHER_POOL, pytest.approx(.06), 'onchain:v2', 123, 0)]
 
 
 def test_exit_path_records_price_source_slot_modeled_value_peak_and_drawdown_per_cycle(tmp_path):
