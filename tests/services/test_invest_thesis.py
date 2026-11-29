@@ -805,6 +805,36 @@ def test_exit_compares_observations_from_every_accepted_claim_version(db, varian
     assert append(db, exit_revision(new), 3, now=NOW + 2, positions=held)['state'] == 'appended'
 
 
+@pytest.mark.parametrize('variation', ['new-id', 'shorter', 'longer', 'mirror', 'changed-sentence'])
+def test_exit_compares_normalized_passages_across_claims_and_hosts(db, variation):
+    _, [new] = exit_evidence(db)
+    excerpt = PASSAGE
+    text = ABOUT + ' Navigation banner.'
+    url = 'https://harbor.example/docs'
+    if variation == 'shorter':
+        excerpt = PASSAGE[:-1]
+    if variation == 'longer':
+        excerpt = PASSAGE + ' Navigation banner.'
+    if variation == 'mirror':
+        url = 'https://mirror.example/notice'
+        excerpt = '  ' + PASSAGE.upper().replace(' ', '  ') + '  '
+        text = ABOUT.replace(PASSAGE, excerpt) + ' Mirrored page with a banner.'
+    if variation == 'changed-sentence':
+        excerpt = 'The settlement product no longer accepts interval receipts.'
+        text = ABOUT.replace(PASSAGE, excerpt)
+    receipt = make_receipt(db, url=url, text=text, observed=NOW - 30, retrieved=NOW + 1)
+    cited = dict(new, citations=[cite(receipt, passage=excerpt, stance='contradicts')])
+    details = None
+    if variation == 'new-id':
+        cited['id'] = 'C9'
+        details = {'new_material': [dict(claim='C9', why_material='A production failure undermines the thesis.')]}
+    result = append(db, exit_revision(cited, details=details), 1, now=NOW + 2, positions=[position('C1')])
+    if variation == 'changed-sentence':
+        assert result['state'] == 'appended'
+    else:
+        assert result['reason'] == 'exit_needs_new_observation'
+
+
 def test_trader_signal_alone_cannot_authorize_an_exit_under_another_kind(db):
     _, [new] = exit_evidence(db, kind='trader_signal')
     assert append(db, exit_revision(new, kind='core_claim_false'), 1, now=NOW + 2,

@@ -67,11 +67,12 @@ def _release_leases(path, seat, leases, *, refused_coins=()):
     if now is None:
         LOG.warning('invest_queue_release_clock_unavailable actor=%s', seat.actor)
         return
+    unattributed = None in refused_coins
     failed = []
     try:
         with closing(_rw(path)) as journal, write_transaction(journal):
             for item_id, lease, coin in leases:
-                outcome = Q.release(journal, item_id, lease, now=now, exhausted=coin in refused_coins)
+                outcome = Q.release(journal, item_id, lease, now=now, exhausted=unattributed or coin in refused_coins)
                 if outcome['state'] == 'failed':
                     failed.append(item_id)
     except (OSError, sqlite3.Error, ValueError):

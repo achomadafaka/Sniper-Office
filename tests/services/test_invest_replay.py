@@ -32,7 +32,7 @@ def connect(cfg, key='omo_pipeline_db'):
 
 
 def build(tmp_path, name='stx_633', *, run='first'):
-    cfg = E.prepare_run(fixture(name), run, tmp_path / 'runs')
+    cfg = E.prepare_run(fixture(name) if isinstance(name, str) else name, run, tmp_path / 'runs')
     host = Host({key: value for key, value in cfg.items() if key != 'invest_replay_case'})
     investor.register(host)
     host.cfg['invest_replay_case'] = cfg['invest_replay_case']
@@ -370,6 +370,20 @@ def test_replay_append_cap_limits_the_exact_coin_and_resets_next_wake(tmp_path):
         assert T.latest(journal, ident['network'], ident['mint'])['seq'] == 6
     tools.plugin_state = {}
     assert call(host, tools, 'invest_thesis_write', expected_seq=6, **args)['seq'] == 7
+
+
+def test_replay_move_alias_cannot_bypass_the_append_cap(tmp_path):
+    case = dict(cutoff=E.load_case(fixture())['cutoff'],
+                identity=dict(network='sui', mint='0xab::asset::COIN', pool='0x'+'cd'*20),
+                receipts=[], held=[], tickets=[], j7_signals=[], fomo_theses=dict(state='unavailable', authors=[]))
+    cfg, host, tools = build(tmp_path, case)
+    args = dict(network='sui', mint=case['identity']['mint'], revision=T.watch_example())
+    for seq in range(6):
+        assert call(host, tools, 'invest_thesis_write', expected_seq=seq, **args)['state'] == 'appended'
+    alias = dict(args, mint='0x000ab::asset::COIN')
+    assert call(host, tools, 'invest_thesis_write', expected_seq=6, **alias)['reason'] == 'revision_append_limit'
+    with connect(cfg) as journal:
+        assert T.latest(journal, 'sui', args['mint'])['seq'] == 6
 
 
 def test_append_limit_is_per_coin_and_only_successful_appends_spend_it():

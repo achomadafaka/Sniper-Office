@@ -136,6 +136,21 @@ def buy(tools, *, key='buy-one', thesis_seq=1, strategy='investment', pool=POOL)
                 strategy=strategy, idempotency_key=key)
 
 
+def test_live_evm_prefix_alias_shares_the_append_cap_and_limit_replies_are_not_refusals(office):
+    _, tools, _ = office
+    args = dict(network=NETWORK, mint=MINT, revision=T.watch_example())
+    for seq in range(6):
+        assert call(tools, 'invest_thesis_write', expected_seq=seq, **args)[1]['state'] == 'appended'
+    upper = dict(args, mint='0X' + MINT[2:].upper())
+    assert call(tools, 'invest_thesis_write', expected_seq=6, **upper)[1]['reason'] == 'revision_append_limit'
+    for _ in range(30):
+        assert call(tools, 'invest_thesis_write', expected_seq=6, **args)[1]['reason'] == 'revision_append_limit'
+    assert tools.wake_end_reason is None
+    assert not tools.plugin_state.get('refused_thesis_coins')
+    with connect(tools) as journal:
+        assert T.latest(journal, NETWORK, upper['mint'])['seq'] == 6
+
+
 def sell(tools, order_id, *, key='sell-one', thesis_seq=2):
     return call(tools, 'invest_sell', order_id=order_id, thesis_seq=thesis_seq, idempotency_key=key)
 

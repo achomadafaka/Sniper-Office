@@ -23,6 +23,10 @@ CREATE INDEX IF NOT EXISTS omo_dossier_cycles_at ON cycles(at);
 
 def _identity(row):
     network, mint = row.get('network'), row.get('mint')
+    if isinstance(mint, str) and mint.startswith('0X'):
+        mint = '0x' + mint[2:]
+        if not CH.EVM_ADDRESS.fullmatch(mint):
+            return None
     if CH.valid_chain(network) and CH.valid_address(mint):
         return network, mint.lower() if mint.startswith('0x') and '::' not in mint else mint
     return None

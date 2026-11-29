@@ -13,6 +13,7 @@ from sniper_office import quota_measurement as Q, seat_host as H, seat_main, wor
 from sniper_office.model_proxy import ModelProxy
 from sniper_office.desk import invest_wake, investor, paper
 from sniper_office.services import invest_queue as queue
+from sniper_office.services import invest_thesis as thesis
 
 
 NOW = 10000.
@@ -173,6 +174,63 @@ def test_terminal_revision_reply_releases_only_its_unfinished_claims(invest_admi
     assert s.parked is None
     end = next(data for kind, name, data in events if kind == 'lifecycle' and name == 'wake_end')
     assert end['refs']['reason'] == 'revision_attempts_exhausted' and end['refs']['outcome'] == 'failed'
+
+
+@pytest.mark.parametrize('mint_arg', ['omitted', 'trailing-space', 'uppercase-prefix'])
+def test_invalid_thesis_subject_cannot_keep_an_exhausted_item_pending(invest_admission_seat, tmp_path, monkeypatch, mint_arg):
+    s, admission, launches = invest_admission_seat
+    journal_path = tmp_path / 'invest.sqlite'
+    s.cfg.update(omo_pipeline_db=str(journal_path), invest_lease_s=120)
+    s.plugins.add_wake_source(invest_wake.wake_source)
+    now = [NOW]
+    s.clock = lambda: now[0]
+    launch, build = H.run_child, H.T.SeatTools
+    created = []
+    stopped = threading.Event()
+    mint = '0x' + 'ab' * 20
+    subject = dict(network='bsc', expected_seq=0, revision=thesis.watch_example())
+    if mint_arg == 'trailing-space':
+        subject['mint'] = mint + ' '
+    elif mint_arg == 'uppercase-prefix':
+        subject['mint'] = '0X' + mint[2:].upper()
+
+    def create(**kwargs):
+        tools = build(**kwargs)
+        tools.cfg, tools.clock = s.cfg, s.clock
+        tools.actor, tools.epoch, tools.incarnation = kwargs['actor'], kwargs['epoch'], kwargs['incarnation']
+        tools.db_path = kwargs['db_path']
+        created.append(tools)
+        return tools
+
+    def child(*args, **kwargs):
+        stopped.clear()
+        tools = created[-1]
+        first = investor.invest_thesis_write(tools, **subject)
+        assert json.loads(first['content'][0]['text'])['reason'] == 'revision_invalid:identity'
+        attributed = dict(subject, mint=mint, unexpected=True)
+        for _ in range(11):
+            output = investor.invest_thesis_write(tools, **attributed)
+        assert json.loads(output['content'][0]['text'])['reason'] == 'revision_attempts_exhausted'
+        tools.on_wake_end()
+        assert stopped.wait(1)
+        return launch(*args, **kwargs)
+
+    monkeypatch.setattr(H.T, 'SeatTools', create)
+    monkeypatch.setattr(H.subprocess, 'run', lambda *a, **kw: stopped.set())
+    monkeypatch.setattr(H, 'run_child', child)
+
+    with closing(sqlite3.connect(journal_path, isolation_level=None)) as journal:
+        for address in (mint, '0x' + 'bc' * 20):
+            queue.enqueue(journal, source_key=address, kind='held_review', priority=0, tier='health_check',
+                          network='bsc', mint=address, now=NOW)
+        for _ in range(3):
+            assert s.tick() == 'wake:invest_queue:off'
+            now[0] = s.state['not_before'] + 1
+            admission(at=now[0])
+        rows = journal.execute('SELECT state,last_error,attempts FROM invest_queue ORDER BY id').fetchall()
+        assert rows[0] == ('failed', 'revision_attempts_exhausted', 0)
+        assert rows[1] == (('pending', None, 0) if mint_arg == 'uppercase-prefix' else rows[0])
+    assert len(launches) == 3
 
 
 def test_live_seat_main_parks_next_launch_on_memory_only_proxy_stop(tmp_path, monkeypatch, caplog):

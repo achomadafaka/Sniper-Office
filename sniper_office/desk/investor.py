@@ -75,7 +75,7 @@ def _call(tools, fn, *, write=False):
 
 
 def _token(network, mint, pool=None):
-    return (CH.valid_chain(network) and isinstance(mint, str) and M._addr_ok(network, mint)
+    return (CH.valid_chain(network) and isinstance(mint, str) and not mint.startswith('0X') and M._addr_ok(network, mint)
             and (pool is None or isinstance(pool, str) and M._addr_ok(network, pool)))
 
 
@@ -417,17 +417,15 @@ def bounded_thesis_write(tools, write, *, network=None, mint=None):
             return attempts['final']
         appended = attempts['appends'].get(coin, 0)
         if appended >= _THESIS_APPEND_LIMIT:
-            response = P.out(_refusal('revision_append_limit', limit=_THESIS_APPEND_LIMIT,
-                                      message='Use the last saved revision. A later wake can append another.'), True)
-        else:
-            response = write()
+            return P.out(_refusal('revision_append_limit', limit=_THESIS_APPEND_LIMIT,
+                                  message='Use the last saved revision. A later wake can append another.'), True)
+        response = write()
         body = _paper_result(response)
         if body['state'] == 'appended' and coin is not None:
             attempts['appends'][coin] = appended + 1
-        if body['state'] != 'refused':
+        if body['state'] != 'refused' or body.get('reason') == 'revision_append_limit':
             return response
-        if coin is not None:
-            tools.plugin_state.setdefault('refused_thesis_coins', set()).add(coin)
+        tools.plugin_state.setdefault('refused_thesis_coins', set()).add(coin)
         attempts['total'] += 1
         attempts['shape'] += int(T.is_shape_refusal(body))
         if attempts['shape'] < _THESIS_SHAPE_REFUSAL_LIMIT and attempts['total'] < _THESIS_REFUSAL_LIMIT:
