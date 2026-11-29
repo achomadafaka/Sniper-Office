@@ -9,15 +9,14 @@ import sqlite3
 from urllib.parse import urldefrag, urlsplit
 
 from .. import desk as market
-from ..seat_tools import MAX_OUTPUT, result
+from ..seat_tools import MAX_OUTPUT, RELEASE, SANDBOX_PYTHON, result
 from ..services import invest_receipts as R, invest_thesis as T, omo_dossiers
 from ..store import canonical_json
-from . import chain_data as C, chains as CH, copydesk as CD, fomo_reader as FR, paper as P, seals
+from . import chain_data as C, chains as CH, copydesk as CD, fomo_reader as FR, paper as P, pump_page, seals
 from .feed import finite
 
 
 _FX_ORIGIN = 'https://api.fxtwitter.com'
-_PUMP_COIN_API = 'https://frontend-api-v3.pump.fun/coins-v2/'
 _PUMP_UNAVAILABLE = 'pump_reader_unavailable'
 _X_HOSTS = frozenset(('x.com', 'twitter.com', 'fxtwitter.com', 'fixupx.com', 'vxtwitter.com', 'fixvx.com'))
 _X_PROFILE_RESERVED = frozenset(('home', 'explore', 'search', 'settings', 'notifications', 'messages',
@@ -265,49 +264,33 @@ def _read_x(tools, url, offset, subject, handle, status_id):
                    evidence_cutoff=observation, api_capture=True)
 
 
-def _pump_fields(payload, mint):
-    if not isinstance(payload, dict) or payload.get('mint') != mint:
-        return None
-    fields = {key: _string(payload.get(key)) for key in ('name', 'symbol', 'description', 'website', 'twitter', 'telegram')}
-    if not (fields['name'] and fields['symbol']):
-        return None
-    fields['mint'] = mint
-    for key in ('creator', 'raydium_pool', 'pump_swap_pool'):
-        value = payload.get(key)
-        fields[key] = value if isinstance(value, str) and C.ADDRESS.fullmatch(value) else None
-    for key in ('created_timestamp', 'reply_count', 'king_of_the_hill_timestamp'):
-        value = payload.get(key)
-        fields[key] = value if type(value) is int and value >= 0 else None
-    for key in ('market_cap', 'usd_market_cap'):
-        value = payload.get(key)
-        fields[key] = value if type(value) in (int, float) and 0 <= value < float('inf') else None
-    fields['complete'] = payload.get('complete') if type(payload.get('complete')) is bool else None
-    return fields
-
-
 def _read_pump(tools, url, offset, subject, mint):
-    target = _PUMP_COIN_API + mint
-    page, error = _response(tools._browse_json(target))
-    # The tool may report a denied CONNECT as an unknown transport error with no HTTP status.
-    if (page.get('status') in (403, 429) or page.get('proxy_refusal') or page.get('state') == 'refused'
-            or page.get('state') == 'unknown' and page.get('reason') != 'response_too_large'):
-        return _answer(page, error=True, http_class=_http_class(page), reason=_PUMP_UNAVAILABLE)
-    fields = _pump_fields(_captured_json(page, error, target), mint)
-    if fields is None:
+    target = pump_page.coin_url(mint)
+    tools._browser_visit(target)
+    page, error = _response(tools._run_tool([SANDBOX_PYTHON, '-I', RELEASE+'desk/pump_page.py', mint], timeout_s=35))
+    classification = _http_class(page)
+    if (page.get('state') == 'unknown' and page.get('reason') == 'pump_parse_failed'
+            and page.get('status') == 200 and page.get('url') == target):
         return None
-    fields['original_url'] = url
+    coin, digest = page.get('coin'), page.get('sha256')
+    if (error or classification != 'success' or page.get('url') != target or page.get('response_url') != target
+            or not isinstance(coin, dict) or coin.get('mint') != mint
+            or not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)):
+        return _answer(page, error=True, http_class=classification, reason=_PUMP_UNAVAILABLE)
+    fields = dict(coin, original_url=url)
     capture = dict(url=target, response_url=target, status=page['status'], **fields)
     try:
-        if len(canonical_json(dict(capture, pump_capture_sha256='0'*64))) > R.STRUCTURED_MAX:
-            return None
+        capture_size = len(canonical_json(dict(capture, pump_capture_sha256='0'*64)))
     except ValueError:
-        return None
-    observation = R.api_created_at('pump', fields['created_timestamp'])
+        return _answer(dict(state='unknown', reason='pump_capture_invalid'), error=True, reason=_PUMP_UNAVAILABLE)
+    if capture_size > R.STRUCTURED_MAX:
+        return _answer(dict(state='unknown', reason='response_too_large'), error=True, reason=_PUMP_UNAVAILABLE)
+    observation = R.api_created_at('pump', fields.get('created_timestamp'))
     now = P._now(tools)
     if now is None or observation is not None and observation > now:
         observation = None
     return _record(tools, dict(state='known', url=target, status=page['status'], **fields),
-                   kind='web', source_url=target, text=page['text'], structured=capture,
+                   kind='web', source_url=target, text='', structured=capture, raw_sha256=digest,
                    query=dict(url=url, offset=offset), scope=dict(network='solana', mint=mint),
                    requested_url=url, http_status=page['status'], caller_subject=subject,
                    observed_at=observation, observed_basis='published' if observation is not None else 'unknown',
@@ -538,7 +521,7 @@ def register(host):
     string = {'type': 'string'}
     specs = (
         ('browse', 'Read an HTTPS page and record the final document receipt on a verified 2xx response. '
-                   'For FxTwitter and Pump.fun coin receipts, use the API publication time and omit date_passage.',
+                   'For FxTwitter and Pump.fun coin receipts, use the recorded creation time and omit date_passage.',
          dict(url=string, offset={'type': 'integer'}, subject=string), ['url'], browse),
         ('web_search', 'Search by project name, site and exact contract. Results have unknown observation time.',
          dict(query=string, subject=string), ['query'], web_search),

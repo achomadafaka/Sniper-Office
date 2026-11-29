@@ -239,10 +239,8 @@ def _citation(item, *, subject, identity, evidence, paths, branches):
         timestamp = R.api_created_at(reader, capture.get('created_timestamp')) if isinstance(capture, dict) else None
         if basis != 'published' or timestamp is None or timestamp != observed or not capture.get(f'{reader}_capture_sha256'):
             observed, basis = None, 'unknown'
-    elif R.is_pump_coin_page(source):
-        observed, basis = None, 'unknown'
     if 'date_passage' in item:
-        _require(not reader and not R.is_pump_coin_page(source), reason)
+        _require(not reader, reason)
         observed = R.dated_observed_at(receipt.get('extract'), item['date_passage'])
         _require(observed is not None, reason)
         basis = 'dated_passage'

@@ -169,12 +169,12 @@ PUMP_PAGE_HOSTS = frozenset(('pump.fun', 'www.pump.fun'))
 
 def api_reader(source_url):
     source = _url(source_url)
-    return _API_READERS.get(source[1].split(':', 1)[0]) if source else None
-
-
-def is_pump_coin_page(source_url):
-    source = _url(source_url)
-    return bool(source and source[1].split(':', 1)[0] in PUMP_PAGE_HOSTS and source[2].startswith('/coin/'))
+    if source is None:
+        return None
+    host = source[1].split(':', 1)[0]
+    if host in PUMP_PAGE_HOSTS and source[2].startswith('/coin/'):
+        return 'pump'
+    return _API_READERS.get(host)
 
 
 def api_created_at(reader, timestamp):
@@ -200,7 +200,7 @@ def _api_capture_digest(raw_digest, fields):
 
 def record(conn, *, actor_id, kind, source_url, text, now, query, scope, structured=None,
            observed_at=None, observed_basis='unknown', requested_url=None, http_status=None,
-           discovery=None, caller_subject=None, wake_context=None, api_capture=False):
+           discovery=None, caller_subject=None, wake_context=None, api_capture=False, raw_sha256=None):
     """Persist host scope and timestamps. Caller subject is an audit label."""
     if kind not in KINDS or observed_basis not in OBSERVED_BASIS or not _finite(now):
         raise ValueError('receipt_metadata_invalid')
@@ -221,6 +221,12 @@ def record(conn, *, actor_id, kind, source_url, text, now, query, scope, structu
         publisher = provider
     text = text or ''
     digest = sha256(text.encode('utf-8')).hexdigest() if text else None
+    if raw_sha256 is not None:
+        if (not api_capture or text or network != 'solana' or source != ('https', 'pump.fun', f'/coin/{mint}')
+                or not isinstance(raw_sha256, str)
+                or not re.fullmatch(r'[0-9a-f]{64}', raw_sha256)):
+            raise ValueError('prehashed_capture_invalid')
+        digest = raw_sha256  # The isolated helper hashed the full HTML before discarding it.
     if api_capture:
         reader = api_reader(source_url)
         if kind != 'web' or not reader or not digest or not isinstance(structured, dict):

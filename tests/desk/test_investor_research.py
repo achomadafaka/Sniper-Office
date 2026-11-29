@@ -10,7 +10,7 @@ import pytest
 from sniper_office import plugins, seat_browse
 from sniper_office.desk import invest_research as research
 from sniper_office.desk import paper as P
-from sniper_office.seat_tools import MAX_OUTPUT, result as tool_result
+from sniper_office.seat_tools import MAX_OUTPUT, RELEASE, SANDBOX_PYTHON
 from sniper_office.services import invest_receipts as R
 from test_desk_plugin import NOW, call, seat
 
@@ -22,7 +22,7 @@ SOL = 'So11111111111111111111111111111111111111112'
 SOL_B = '7VF1tPyTR1KcAiN2XxZVzTGd5nt84G3FkcGwVzpVHpST'
 SITE = 'https://harbor.example'
 PUMP_MINT = '2qEHjDLDLbuBgRYvsxhc5D6uDWAivNFZGan56P1tpump'
-PUMP_ENDPOINT = 'https://frontend-api-v3.pump.fun/coins-v2/' + PUMP_MINT
+PUMP_PAGE = 'https://pump.fun/coin/' + PUMP_MINT
 
 
 def configured(tmp_path, monkeypatch, *, role=P.INVEST_ROLE, book=P.INVEST_BOOK):
@@ -283,37 +283,38 @@ def pump_coin(**updates):
     ('pump.fun', (NOW+10)*1000, None),
     ('pump.fun', True, None),
 ])
-def test_pump_coin_uses_one_exact_json_read_and_keeps_provider_fields(tmp_path, monkeypatch, host, timestamp, observed):
+def test_pump_coin_uses_one_exact_html_read_and_keeps_provider_fields(tmp_path, monkeypatch, host, timestamp, observed):
     tools, _ = configured(tmp_path, monkeypatch)
     url = f'https://{host}/coin/{PUMP_MINT}?ref=ignored#about'
     fields = pump_coin(created_timestamp=timestamp)
     if type(timestamp) is not int:
         fields['created_timestamp'] = None
-    raw = json.dumps(pump_coin(created_timestamp=timestamp))
+    digest = hashlib.sha256(b'<html>Example original bytes</html>').hexdigest()
     calls = []
 
-    def fetch(address):
-        calls.append(address)
-        return browser_page(address, text=raw)
+    def fetch(command, *, timeout_s):
+        calls.append(command)
+        return P.out(dict(state='known', url=PUMP_PAGE, response_url=PUMP_PAGE, status=200, sha256=digest, coin=fields))
 
-    monkeypatch.setattr(tools, '_browse_json', fetch)
+    monkeypatch.setattr(tools, '_run_tool', fetch)
+    monkeypatch.setattr(tools, '_browse_json', lambda *a: pytest.fail('coin read used the JSON/browser helper'))
     monkeypatch.setattr(tools, '_browse', lambda *a, **kw: pytest.fail('successful coin read opened the browser'))
     error, response = call(tools, 'browse', url=url, subject=MINT_A)
-    assert not error and calls == [PUMP_ENDPOINT]
-    assert response['result'] == dict(state='known', url=PUMP_ENDPOINT, status=200, original_url=url, **fields)
+    assert not error and calls == [[SANDBOX_PYTHON, '-I', RELEASE+'desk/pump_page.py', PUMP_MINT]]
+    assert response['result'] == dict(state='known', url=PUMP_PAGE, status=200, original_url=url, **fields)
     receipt = load_receipt(tools, response)
-    assert (receipt['requested_url'], receipt['source_url']) == (url, PUMP_ENDPOINT)
+    assert (receipt['requested_url'], receipt['source_url']) == (url, PUMP_PAGE)
     assert (receipt['network'], receipt['mint'], receipt['caller_subject']) == ('solana', PUMP_MINT, MINT_A)
-    assert receipt['sha256'] == hashlib.sha256(raw.encode()).hexdigest()
+    assert receipt['sha256'] == digest
     assert receipt['structured']['description'] == fields['description']
     assert len(receipt['structured']['pump_capture_sha256']) == 64 and 'text' not in receipt['structured']
     assert (receipt['observed_at'], receipt['observed_basis']) == (observed, 'published' if observed else 'unknown')
-    identity = dict(network='solana', mint=PUMP_MINT, site='https://frontend-api-v3.pump.fun/coins-v2')
+    identity = dict(network='solana', mint=PUMP_MINT, site=PUMP_PAGE)
     with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as conn:
         assert list(R.prior_coin_receipts(conn, actor_id=tools.actor, identity=identity, through=NOW)) == [
             (receipt['id'], NOW, receipt['sha256'], '\n'.join((fields['name'], fields['symbol'], PUMP_MINT, fields['description'])))]
-    assert R.source_type(receipt, identity, verified_paths={('frontend-api-v3.pump.fun', '/coins-v2')}) == 'secondary'
-    assert R._official_path(R._url(PUMP_ENDPOINT)) is None
+    assert R.source_type(receipt, identity, verified_paths={('pump.fun', '/coin/' + PUMP_MINT)}) == 'secondary'
+    assert R._official_path(R._url(PUMP_PAGE)) is None
 
 
 @pytest.mark.parametrize('url, page_allowed', [
@@ -328,6 +329,7 @@ def test_pump_coin_uses_one_exact_json_read_and_keeps_provider_fields(tmp_path, 
 def test_only_pump_coin_urls_with_strict_base58_use_the_reader(tmp_path, monkeypatch, url, page_allowed):
     tools, _ = configured(tmp_path, monkeypatch)
     monkeypatch.setattr(tools, '_browse_json', lambda *_: pytest.fail('invalid origin or mint was rewritten'))
+    monkeypatch.setattr(tools, '_run_tool', lambda *_a, **_kw: pytest.fail('invalid origin or mint reached the helper'))
     pages = []
     monkeypatch.setattr(tools, '_browse', lambda address, offset=0: pages.append(address) or browser_page(address, text='Normal page.'))
     error, response = call(tools, 'browse', url=url)
@@ -337,44 +339,38 @@ def test_only_pump_coin_urls_with_strict_base58_use_the_reader(tmp_path, monkeyp
         assert error and pages == [] and not response['receipt_id']
 
 
-@pytest.mark.parametrize('issue', ['oversize', 'capture-limit', 'wrong-mint', 'not-found', 'malformed', 'invalid-text'])
-def test_pump_nonterminal_failure_preserves_normal_browse(tmp_path, monkeypatch, issue):
+def test_pump_parse_failure_preserves_normal_browse(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     url = 'https://pump.fun/coin/' + PUMP_MINT
     fetches = []
 
-    def fetch(address):
-        fetches.append(address)
-        if issue == 'capture-limit':
-            return P.out(dict(state='unknown', reason='response_too_large'))
-        coin = pump_coin(mint=SOL_B) if issue == 'wrong-mint' else pump_coin()
-        if issue in ('oversize', 'invalid-text'):
-            coin['description'] = 'x'*(MAX_OUTPUT+1) if issue == 'oversize' else chr(0xD800)
-        text = '<html>' if issue == 'malformed' else json.dumps(coin)
-        return tool_result(json.dumps(dict(state='known', status=404 if issue == 'not-found' else 200,
-                                           url=address, response_url=address, text=text)))
+    def fetch(command, *, timeout_s):
+        fetches.append(command[-1])
+        return P.out(dict(state='unknown', reason='pump_parse_failed', url=PUMP_PAGE, status=200))
 
-    monkeypatch.setattr(tools, '_browse_json', fetch)
+    monkeypatch.setattr(tools, '_run_tool', fetch)
     monkeypatch.setattr(tools, '_browse', lambda address, offset=0: fetches.append(address) or browser_page(address, text='Normal page.'))
     error, response = call(tools, 'browse', url=url)
-    assert not error and fetches == [PUMP_ENDPOINT, url]
+    assert not error and fetches == [PUMP_MINT, url]
     assert response['reason'] == 'pump_reader_unavailable' and response['result']['text'] == 'Normal page.'
     assert load_receipt(tools, response)['source_url'] == url
 
 
 @pytest.mark.parametrize('refusal', [
-    dict(state='known', status=429), dict(state='known', status=403),
-    dict(state='known', status=403, proxy_refusal='denied_rate'),
-    dict(state='unknown', reason='Error', detail='CONNECT rejected with 403'),
+    dict(state='refused', status=429), dict(state='refused', status=403),
+    dict(state='unknown', reason='pump_transport_unavailable'),
+    dict(state='unknown', reason='response_too_large', status=200), dict(state='unknown', status=404),
+    dict(state='known', url=PUMP_PAGE, response_url=PUMP_PAGE, status=200, sha256='a'*64, coin=pump_coin(mint=SOL_B)),
+    dict(state='known', url=PUMP_PAGE, response_url=PUMP_PAGE, status=200, sha256='bad', coin=pump_coin()),
 ])
-def test_pump_rate_or_proxy_refusal_ends_without_browser_retry(tmp_path, monkeypatch, refusal):
+def test_pump_nonparse_failure_ends_without_browser_retry(tmp_path, monkeypatch, refusal):
     tools, _ = configured(tmp_path, monkeypatch)
     url = 'https://pump.fun/coin/' + PUMP_MINT
     calls = []
-    monkeypatch.setattr(tools, '_browse_json', lambda address: calls.append(address) or P.out(refusal))
+    monkeypatch.setattr(tools, '_run_tool', lambda command, **_: calls.append(command[-1]) or P.out(refusal))
     monkeypatch.setattr(tools, '_browse', lambda *a, **kw: pytest.fail('retry after a proxy or rate refusal'))
     error, response = call(tools, 'browse', url=url)
-    assert error and calls == [PUMP_ENDPOINT] and response['receipt_id'] is None
+    assert error and calls == [PUMP_MINT] and response['receipt_id'] is None
     assert response['reason'] == 'pump_reader_unavailable' and response['result'] == refusal
 
 
