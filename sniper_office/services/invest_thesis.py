@@ -1,5 +1,6 @@
 """Append-only Investor Omo theses with claim-level evidence and review deadlines."""
 
+from collections import Counter
 import json
 import math
 import re
@@ -36,6 +37,8 @@ PASSAGE_MIN = 20
 TEXT_MAX = 600
 LIST_MAX = 40
 DOC_MAX_BYTES = 65536
+_NOTE_TEXT_MAX = 240
+_CORE_EVIDENCE_FIELDS = ('identity', 'assessment', 'modules', 'valuation', 'milestones', 'traders')
 
 _FIRM = ('strengthening', 'intact')
 _OPEN_LABELS = ('inference', 'speculation', 'contradicted')
@@ -149,6 +152,17 @@ def _refs(doc):
                 yield from (item for item in values if _text(item))
             else:
                 yield from _refs(value)
+
+
+def _checked_evidence(doc, receipts, now):
+    found = {}
+    for key in sorted(set(_refs(doc))):
+        _require(key in receipts, 'receipt_unknown:' + key)
+        row = receipts[key]
+        at = row.get('retrieved_at')
+        _require(_time(at) and at <= now, 'receipt_future:' + key)
+        found[key] = row
+    return found
 
 
 def _observation_matches(value, observation):
@@ -666,7 +680,9 @@ def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
     nudge = revision.get('chart_nudge', None if full else 0)
     _require(type(nudge) is int and -CHART_NUDGE_MAX <= nudge <= CHART_NUDGE_MAX, 'chart_nudge_invalid')
     proven = any(row['label'] in ('verified_fact', 'directly_tested') for row in doc['claims'])
-    _require((score != 'unknown' and proven) or doc['open_questions'], 'open_questions_required')
+    if (score == 'unknown' or not proven) and not doc['open_questions']:
+        _require(doc.get('unverified_notes'), 'open_questions_required')
+        doc['open_questions'] = ['What verified evidence would resolve the unverified claims?']
     doc.update(chart_nudge=nudge, demand_driver=demand, review_tier=tier)
     doc['modules'] = _modules(revision, evidence, doc['identity'], full=full,
                               require_search=tier == 'full_reassessment' or action == 'buy', previous_at=previous_at)
@@ -693,18 +709,90 @@ def _research(revision, doc, prior, *, previous_at, evidence, positions, now):
             _readiness(doc, now, strategy)
 
 
-def _validate(revision, identity, previous, previous_at, receipts, now, positions, default_branches):
+def _claim_note(row, issue, index):
+    key = row.get('id') if isinstance(row, dict) else None
+    body = row.get('text', row.get('statement')) if isinstance(row, dict) else row
+    return dict(claim_id=key[:TEXT_MAX] if isinstance(key, str) else None, index=index,
+                text=body[:_NOTE_TEXT_MAX] if isinstance(body, str) else '', reason=issue)
+
+
+def _claim_inputs(revision, strict):
+    if strict:
+        return list(_row_map(_list(revision, 'claims'), prefix='C', field='claims').values())
+    rows = revision.get('claims', [])
+    return rows[:LIST_MAX] if isinstance(rows, list) else [rows]
+
+
+def _claim_explanations(revision, ids, strict):
+    if strict:
+        changes = _list(revision, 'changes')
+    else:
+        raw = revision.get('changes')
+        changes = raw[:LIST_MAX] if isinstance(raw, list) else []
+    explanations, duplicates = {}, set()
+    for change in changes:
+        key = change.get('claim') if isinstance(change, dict) else None
+        if _text(key) and key in ids and _text(change.get('why')) and key not in explanations:
+            explanations[key] = change['why']
+        elif strict:
+            raise _Invalid('revision_invalid:changes')
+        elif _text(key) and key in ids:
+            duplicates.add(key)
+    return {key: value for key, value in explanations.items() if key not in duplicates}
+
+
+def _claims(revision, *, identity, prior, evidence, receipts, now, branches, strict):
+    rows = _claim_inputs(revision, strict)
+    ids = Counter(row['id'] for row in rows if isinstance(row, dict) and _text(row.get('id')))
+    if strict:
+        for missing in prior.keys() - ids.keys():
+            raise _Invalid('claim_dropped:' + missing)
+    explanations = _claim_explanations(revision, ids, strict)
+    class_claims = revision.get('class_claims', [])
+    if strict:
+        class_claims = _list(revision, 'class_claims')
+        _require(all(_text(key) and key in ids for key in class_claims), 'revision_invalid:class_claims')
+        _require(revision['class'] == 'unknown' or bool(class_claims), 'class_needs_evidence')
+    valid, notes, retained = [], [], {}
+    paths = R.anchored_source_paths(evidence.values(), identity, now=now, default_branches=branches) if strict else None
+    for index, row in enumerate(rows):
+        try:
+            key = row.get('id') if isinstance(row, dict) else None
+            _require(_text(key) and re.fullmatch(r'C[1-9][0-9]*', key) and ids[key] == 1, 'revision_invalid:claims')
+            if strict:
+                row_evidence, row_paths = evidence, paths
+            else:
+                # Evidence in a rejected row must never change another claim's source or prove identity.
+                row_evidence = evidence | _checked_evidence(row, receipts, now)
+                row_paths = R.anchored_source_paths(row_evidence.values(), identity, now=now, default_branches=branches)
+            item = _claim(row, before=prior.get(key), explanations=explanations, identity=identity,
+                          evidence=row_evidence, paths=row_paths, branches=branches, now=now)
+            valid.append(item)
+            if not strict:
+                retained.update({ref: row_evidence[ref] for ref in _refs(item)})
+        except _Invalid as exc:
+            if strict:
+                raise
+            notes.append(_claim_note(row, str(exc), index))
+    kept_ids = {row['id'] for row in valid}
+    if not strict:
+        class_claims = ([key for key in class_claims[:LIST_MAX] if _text(key) and key in kept_ids]
+                        if isinstance(class_claims, list) else [])
+    changes = [dict(claim=key, why=why) for key, why in explanations.items() if key in kept_ids]
+    return valid, notes, changes, class_claims, retained
+
+
+def _validate(revision, identity, previous, previous_at, receipts, now, positions, default_branches, archived_claims):
     _require(_time(now), 'clock_unavailable')
     _require(isinstance(revision, dict), 'revision_invalid:doc')
     _doc_bytes(revision)
     identity = _project_identity(identity)
     previous = previous or {}
-    needed = set(_refs(revision))
-    for key in sorted(needed):
-        _require(key in receipts, 'receipt_unknown:' + key)
-        at = receipts[key].get('retrieved_at')
-        _require(_time(at) and at <= now, 'receipt_future:' + key)
-    evidence = {key: row for key, row in receipts.items() if _time(row.get('retrieved_at')) and row['retrieved_at'] <= now}
+    tolerant = revision.get('action') in ('watch', 'hold', 'exit')
+    submitted = ({key: revision[key] for key in _CORE_EVIDENCE_FIELDS if key in revision} if tolerant else revision)
+    checked = _checked_evidence(submitted, receipts, now)
+    evidence = checked if tolerant else {key: row for key, row in receipts.items()
+                                         if _time(row.get('retrieved_at')) and row['retrieved_at'] <= now}
     for field, options in dict(strategy=STRATEGIES, action=ACTIONS, **{'class': CLASSES}).items():
         _require(revision.get(field) in options, 'revision_invalid:' + field)
     reason = revision.get('reason')
@@ -722,24 +810,20 @@ def _validate(revision, identity, previous, previous_at, receipts, now, position
         doc[field] = _list(revision, field)
         _require(all(map(_text, doc[field])), 'revision_invalid:' + field)
     _require(bool(doc['invalidators']), 'invalidators_required')
-    claims = _row_map(_list(revision, 'claims'), prefix='C', field='claims')
-    prior_claims = {row['id']: row for row in previous.get('claims', ())}
-    for missing in prior_claims.keys() - claims.keys():
-        raise _Invalid('claim_dropped:' + missing)
-    explanations = {}
-    for change in _list(revision, 'changes'):
-        _require(isinstance(change, dict) and _text(change.get('claim')) and change['claim'] in claims
-                 and change['claim'] not in explanations and _text(change.get('why')), 'revision_invalid:changes')
-        explanations[change['claim']] = change['why']
-    doc['changes'] = [dict(claim=key, why=why) for key, why in explanations.items()]
-    class_claims = _list(revision, 'class_claims')
-    _require(all(_text(key) and key in claims for key in class_claims), 'revision_invalid:class_claims')
-    _require(doc['class'] == 'unknown' or bool(class_claims), 'class_needs_evidence')
-    doc['class_claims'] = class_claims
+    active_claims = {row['id']: row for row in previous.get('claims', ())}
+    prior_claims = archived_claims | active_claims
     branches = R.github_default_branches(evidence.values(), now=now) if default_branches is None else default_branches
+    claims, notes, changes, class_claims, retained = _claims(
+        revision, identity=identity, prior=prior_claims, evidence=evidence, receipts=receipts,
+        now=now, branches=branches, strict=not tolerant)
+    if tolerant:
+        evidence.update(retained)
+        if notes:
+            doc['unverified_notes'] = notes
+        if not class_claims:
+            doc['class'] = 'unknown'
+    doc.update(claims=claims, changes=changes, class_claims=class_claims)
     paths = R.anchored_source_paths(evidence.values(), identity, now=now, default_branches=branches)
-    doc['claims'] = [_claim(row, before=prior_claims.get(key), explanations=explanations, identity=identity,
-                            evidence=evidence, paths=paths, branches=branches, now=now) for key, row in claims.items()]
     milestones = _row_map(_list(revision, 'milestones'), prefix='M', field='milestones')
     prior_milestones = {row['id']: row for row in previous.get('milestones', ())}
     for missing in prior_milestones.keys() - milestones.keys():
@@ -753,16 +837,23 @@ def _validate(revision, identity, previous, previous_at, receipts, now, position
     doc.update(identity=identity, identity_verified=bool(anchors), identity_anchor_receipts=sorted(anchors),
                identity_anchor_at=max(anchors.values(), default=None))
     _research(revision, doc, previous, previous_at=previous_at, evidence=evidence, positions=positions, now=now)
+    if tolerant and isinstance(readiness.get('material_supporting_claims'), list):
+        kept_ids = {row['id'] for row in claims}
+        doc['readiness'] = dict(readiness, material_supporting_claims=[
+            key for key in readiness['material_supporting_claims'][:LIST_MAX] if _text(key) and key in kept_ids])
+    if tolerant and doc['readiness']['state'] in ('ready_trade', 'ready_invest') and not readiness_claims_current(doc, now):
+        doc['readiness'] = dict(doc['readiness'], state='watch')
     _doc_bytes(doc)
     return doc
 
 
-def validate(revision, *, identity, previous, receipts, now, positions=(), default_branches=None):
+def validate(revision, *, identity, previous, receipts, now, positions=(), default_branches=None, archived_claims=None):
     """Validate host receipts and build a normalized revision suitable for persistence."""
     try:
         previous_at = previous.get('at') if previous and 'doc' in previous else None
         prior = previous.get('doc', previous) if previous else {}
-        return _validate(revision, identity, prior, previous_at, receipts, now, positions, default_branches), None
+        return _validate(revision, identity, prior, previous_at, receipts, now, positions, default_branches,
+                         archived_claims or {}), None
     except _Invalid as err:
         return None, str(err)
 
@@ -1011,6 +1102,17 @@ def revision(conn, network, mint, seq):
     return _revision(conn, network, mint, seq)
 
 
+def _archived_claims(conn, key, versions):
+    archived = {}
+    for seq in set(versions.values()):
+        revision = _revision(conn, *key, seq)
+        if revision:
+            for row in revision['doc']['claims']:
+                if versions.get(row['id']) == seq:
+                    archived[row['id']] = row
+    return archived
+
+
 def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positions=()):
     key = _identity(dict(network=network, mint=mint))
     if key is None or not isinstance(revision, dict):
@@ -1036,17 +1138,34 @@ def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positi
         comparisons = [claim.get('compared_to') for claim in claims if isinstance(claim, dict)
                        and claim.get('scope') == 'comparative'] if isinstance(claims, list) else []
         branches = R.journal_github_default_branches(conn, [identity, *comparisons], now=now)
+        previous_doc = before['doc'] if before else {}
+        versions = previous_doc.get('inactive_claim_versions', {})
+        archived = _archived_claims(conn, key, versions)
+        if archived.keys() != versions.keys():
+            return dict(state='unknown', reason='invest_claim_history_unavailable')
         doc, refusal = validate(revision, identity=dict(identity, network=key[0], mint=key[1]), previous=before,
                                 receipts=R.get(conn, _refs(revision)), now=now, positions=positions,
-                                default_branches=branches)
+                                default_branches=branches, archived_claims=archived)
         if refusal:
             return revision_refusal(refusal, revision, positions=positions)
         seq = current + 1
         conviction = doc['conviction'] if type(doc['conviction']) is int else None
+        kept = {row['id'] for row in doc['claims']}
+        # Keep previous accepted IDs reserved without carrying their proof into a current decision.
+        inactive = versions | {row['id']: current for row in previous_doc.get('claims', []) if row['id'] not in kept}
+        inactive = {claim_id: at_seq for claim_id, at_seq in inactive.items() if claim_id not in kept}
+        if inactive:
+            doc['inactive_claim_versions'] = inactive
+        dropped = [dict(claim_id=note['claim_id'], index=note['index'], reason=note['reason'],
+                        errors=_reason_repairs(note['reason'], revision, positions))
+                   for note in doc.get('unverified_notes', [])]
         conn.execute('INSERT INTO invest_theses VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                      (*key, seq, now, actor_id, doc['class'], doc['strategy'], doc['action'], doc['readiness']['state'],
                       conviction, doc['reason'], _doc_bytes(doc).decode('utf-8')))
-        return dict(state='appended', seq=seq, doc=doc, changed_claims=[change['claim'] for change in doc['changes']])
+        response = dict(state='appended', seq=seq, doc=doc, changed_claims=[change['claim'] for change in doc['changes']])
+        if dropped:
+            response['dropped_claims'] = dropped
+        return response
 
 
 def history(conn, network, mint, limit=50):

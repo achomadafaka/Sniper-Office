@@ -123,7 +123,7 @@ def test_case1_clone_with_mismatched_mint_is_unverified(db):
     doc, reason = validated(thesis(), R.get(db, [rid]))
     assert reason is None and doc['identity_verified'] is False
     verified = claim(label='verified_fact', status='intact', citations=[cite(rid)])
-    assert validated(thesis(verified), R.get(db, [rid]))[1] == 'receipt_other_subject:C1'
+    assert validated(thesis(verified, action='buy'), R.get(db, [rid]))[1] == 'receipt_other_subject:C1'
 
 
 def test_case4_echoed_claim_counts_as_one_source(db):
@@ -137,7 +137,7 @@ def test_case4_echoed_claim_counts_as_one_source(db):
 def test_discovery_receipt_cannot_support_verified_fact(db, kind):
     key = make_receipt(db, kind=kind)
     row = claim(label='verified_fact', status='intact', citations=[cite(key)])
-    assert append(db, thesis(row))['reason'] == 'label_unsupported:C1'
+    assert append(db, thesis(row, action='buy'))['reason'] == 'label_unsupported:C1'
 
 
 def test_dated_search_passage_cannot_validate_buy_readiness(db):
@@ -155,20 +155,20 @@ def test_search_passage_cannot_refresh_a_firm_third_party_claim(db):
     dated = 'The contract was listed on November 29, 2026.'
     key = make_receipt(db, kind='search', text=ABOUT + ' ' + dated, observed=None)
     row = claim(label='third_party_claim', status='intact', citations=[cite(key, date_passage=dated)])
-    assert append(db, thesis(row))['reason'] == 'claim_unverifiable_freshness:C1'
+    assert append(db, thesis(row, action='buy'))['reason'] == 'claim_unverifiable_freshness:C1'
 
 
 def test_citation_needs_exact_passage_and_proof_text(db):
     rid = make_receipt(db)
     receipts = R.get(db, [rid])
     for bad in (cite(rid, passage=PASSAGE.upper()), cite(rid, proves=''), cite(rid, does_not_prove=''), cite(rid, passage='public')):
-        doc, reason = validated(thesis(claim(citations=[bad])), receipts)
+        doc, reason = validated(thesis(claim(citations=[bad]), action='buy'), receipts)
         assert doc is None and reason == f'citation_invalid:C1:{rid}'
 
 
 def test_receipt_for_another_coin_cannot_support_subject_claim(db):
     rid = make_receipt(db, kind='market', scope=dict(network='bsc', mint=OTHER))
-    assert validated(thesis(claim(citations=[cite(rid)])), R.get(db, [rid]))[1] == 'receipt_other_subject:C1'
+    assert validated(thesis(claim(citations=[cite(rid)]), action='buy'), R.get(db, [rid]))[1] == 'receipt_other_subject:C1'
 
 
 def test_chain_fact_cites_exact_query(db):
@@ -179,14 +179,14 @@ def test_chain_fact_cites_exact_query(db):
                  proves='These accounts were in the sample.', does_not_prove='This does not cover the full supply.')
     assert validated(thesis(claim(label='verified_fact', status='intact', citations=[exact])), receipts)[1] is None
     wrong = dict(exact, chain_query={'mint': OTHER, 'sample': 20})
-    assert validated(thesis(claim(label='verified_fact', citations=[wrong])), receipts)[1] == f'citation_invalid:C1:{rid}'
+    assert validated(thesis(claim(label='verified_fact', citations=[wrong]), action='buy'), receipts)[1] == f'citation_invalid:C1:{rid}'
 
 
 def test_claim_id_cannot_be_repurposed(db):
     assert append(db, thesis(claim()))['state'] == 'appended'
-    assert append(db, thesis(claim(topic='team')), 1)['reason'] == 'claim_repurposed:C1'
-    assert append(db, thesis(), 1)['reason'] == 'claim_dropped:C1'
-    assert append(db, thesis(claim(status='invalidated'), changes=[]), 1)['reason'] == 'claim_change_unexplained:C1'
+    assert append(db, thesis(claim(topic='team'), action='buy'), 1)['reason'] == 'claim_repurposed:C1'
+    assert append(db, thesis(action='buy'), 1)['reason'] == 'claim_dropped:C1'
+    assert append(db, thesis(claim(status='invalidated'), action='buy', changes=[]), 1)['reason'] == 'claim_change_unexplained:C1'
 
 
 def test_milestone_met_requires_evidence(db):
@@ -211,7 +211,7 @@ def test_expired_claim_keeps_old_deadline_when_uncertain(db):
     old = claim(label='verified_fact', status='intact', citations=[cite(key)], review_by=NOW + 5)
     assert append(db, thesis(old))['state'] == 'appended'
     assert T.effective_status(T.latest(db, 'bsc', MINT)['doc']['claims'][0], NOW + 5) == 'uncertain'
-    assert append(db, thesis(old), 1, now=NOW + 6)['reason'] == 'review_by_invalid:C1'
+    assert append(db, thesis(old, action='buy'), 1, now=NOW + 6)['reason'] == 'review_by_invalid:C1'
     assert append(db, thesis(dict(old, status='uncertain')), 1, now=NOW + 6)['state'] == 'appended'
     assert len(T.claim_history(db, 'bsc', MINT, 'C1')) == 2
     assert T.diff(db, 'bsc', MINT, 1, 2)['claims']['changed']['C1']['status'] == ['intact', 'uncertain']
@@ -227,14 +227,14 @@ def test_contrary_or_foreign_citation_does_not_refresh(db):
     same = dict(original, citations=[cite(old), cite(newer, stance='contradicts'), cite(undated)])
     assert append(db, thesis(same), 1, now=NOW + 1)['state'] == 'appended'
     assert T.basis_at(db, 'bsc', MINT, 'C1', NOW + 1) == NOW - 2 * DAY
-    assert append(db, thesis(dict(same, citations=same['citations'] + [cite(foreign)])), 2, now=NOW + 2)['reason'] == 'receipt_other_subject:C1'
+    assert append(db, thesis(dict(same, citations=same['citations'] + [cite(foreign)]), action='buy'), 2, now=NOW + 2)['reason'] == 'receipt_other_subject:C1'
 
 
 def test_old_event_retrieved_today_remains_old(db):
     dated_text = 'The product launched on October 1, 2025.'
     key = make_receipt(db, text=ABOUT + ' ' + dated_text, observed=None)
     old = claim(label='verified_fact', status='intact', citations=[cite(key, date_passage=dated_text)])
-    assert append(db, thesis(old))['reason'] == 'review_by_invalid:C1'
+    assert append(db, thesis(old, action='buy'))['reason'] == 'review_by_invalid:C1'
 
 
 def test_undated_first_party_product_existence_can_only_stay_intact(db):
@@ -242,14 +242,14 @@ def test_undated_first_party_product_existence_can_only_stay_intact(db):
     existence = claim(label='verified_fact', status='intact', detail='product_existence', citations=[cite(key)])
     identity = dict(IDENTITY, receipts=[market_links(db)])
     assert append(db, thesis(existence, identity=identity))['state'] == 'appended'
-    assert append(db, thesis(dict(existence, status='strengthening'), identity=identity), 1)['reason'] == 'claim_unverifiable_freshness:C1'
+    assert append(db, thesis(dict(existence, status='strengthening'), identity=identity, action='buy'), 1)['reason'] == 'claim_unverifiable_freshness:C1'
 
 
 def test_product_test_receipt_required_for_directly_tested(db):
     page = make_receipt(db)
     tested = make_receipt(db, kind='product_test', scope=dict(network='bsc', mint=MINT))
     check = claim(label='directly_tested', status='intact', citations=[cite(page)], test_receipt=page)
-    assert append(db, thesis(check))['reason'] == 'directly_tested_needs_product_receipt:C1'
+    assert append(db, thesis(check, action='buy'))['reason'] == 'directly_tested_needs_product_receipt:C1'
     assert append(db, thesis(dict(check, citations=[cite(tested)], test_receipt=tested)))['state'] == 'appended'
 
 
@@ -276,7 +276,7 @@ def test_changed_proposition_cannot_inherit_old_observation(db):
     assert append(db, thesis(original))['state'] == 'appended'
     undated = make_receipt(db, observed=None, retrieved=NOW + 1)
     revised = dict(original, text='The product has paid users.', citations=[cite(undated)])
-    assert append(db, thesis(revised), 1, now=NOW + 1)['reason'] == 'claim_unverifiable_freshness:C1'
+    assert append(db, thesis(revised, action='buy'), 1, now=NOW + 1)['reason'] == 'claim_unverifiable_freshness:C1'
 
 
 def test_journal_time_cannot_move_back_past_existing_revision(db):
@@ -397,7 +397,7 @@ def test_one_anchored_path_does_not_make_another_witness_primary(db):
     assert stored['identity_verified']
     assert [item['source_type'] for item in stored['claims'][0]['citations']] == ['primary', 'secondary']
     claim_from_repo = dict(row, label='team_claim', status='intact', citations=[cite(repo)])
-    assert append(db, thesis(claim_from_repo, identity=identity), 1)['reason'] == 'label_unsupported:C1'
+    assert append(db, thesis(claim_from_repo, identity=identity, action='buy'), 1)['reason'] == 'label_unsupported:C1'
 
 
 @pytest.mark.parametrize('kind', ['search', 'fast_omo', 'trader_signal'])
@@ -497,6 +497,66 @@ def test_assessment_and_modules_reject_evidence_bound_to_another_coin(db, parts)
     assert refused['errors'][0]['field'] == f'{section}.{name}.receipts'
     doc[section][name]['receipts'] = [exact]
     assert append(db, doc)['state'] == 'appended'
+
+
+def test_nonbuy_watch_keeps_valid_claims_and_records_only_bounded_text_for_bad_ones(db):
+    valid = claim()
+    bad = claim(2, text='A' * 500, label='verified_fact', status='intact',
+                citations=[cite('missing-receipt')], test_receipt='another-missing-receipt')
+    revision = thesis(valid, bad, **{'class': 'tech'}, class_claims=['C2'],
+                      readiness=dict(state='ready_trade', material_supporting_claims=['C2']), open_questions=[])
+    result = append(db, revision)
+    assert result['state'] == 'appended', result
+    assert [(item['claim_id'], item['reason']) for item in result['dropped_claims']] == [
+        ('C2', 'receipt_unknown:another-missing-receipt')]
+    assert result['dropped_claims'][0]['errors']
+    saved = result['doc']
+    assert [item['id'] for item in saved['claims']] == ['C1']
+    note, = saved['unverified_notes']
+    assert set(note) == {'claim_id', 'index', 'text', 'reason'}
+    assert note['claim_id'] == 'C2' and 0 < len(note['text']) < len(bad['text'])
+    assert 'missing-receipt' not in set(T._refs(saved))
+    assert saved['class'] == 'unknown' and saved['class_claims'] == []
+    assert saved['readiness'] == dict(state='watch', material_supporting_claims=[])
+    assert saved['open_questions']
+    assert append(db, dict(revision, action='buy'), 1)['reason'] == 'receipt_unknown:another-missing-receipt'
+    assert append(db, thesis(action='add'), 1)['reason'] == 'revision_invalid:action'
+
+
+def test_rejected_claim_receipt_cannot_complete_an_identity_anchor(db):
+    site = make_receipt(db)
+    repo = make_receipt(db, url=IDENTITY['repo'], kind='repo', text=ABOUT + ' Repository notes.')
+    identity = dict(IDENTITY, receipts=[market_links(db)])
+    valid = claim(citations=[cite(site)])
+    rejected = claim(2, status='unverified', citations=[cite(repo)])
+    first = append(db, thesis(valid, rejected, identity=identity))['doc']
+    assert not first['identity_verified'] and first['identity_anchor_receipts'] == []
+    assert repo not in set(T._refs(first))
+    second = append(db, thesis(valid, dict(rejected, status='uncertain'), identity=identity), 1)['doc']
+    assert second['identity_verified']
+
+
+def test_dropped_claim_id_keeps_its_historical_meaning_for_later_buys(db):
+    assert append(db, thesis(claim()))['state'] == 'appended'
+    change = thesis(claim(topic='team'))
+    refused = append(db, change, 1)
+    assert refused['state'] == 'appended' and refused['doc']['claims'] == []
+    assert refused['dropped_claims'][0]['reason'] == 'claim_repurposed:C1'
+    assert append(db, thesis(), 2)['state'] == 'appended'
+    assert append(db, dict(change, action='buy'), 3)['reason'] == 'claim_repurposed:C1'
+    assert [row['seq'] for row in T.claim_history(db, 'bsc', MINT, 'C1')] == [1]
+
+
+def test_exit_may_drop_an_unrelated_bad_claim_but_cannot_use_it_as_basis(db):
+    _, [changed] = exit_evidence(db)
+    bad = claim(2, citations=[cite('missing-receipt')])
+    held = [position('C1')]
+    bad_exit = exit_revision(changed, bad, details={'claims': ['C2']})
+    assert append(db, bad_exit, 1, now=NOW+2, positions=held)['reason'] == 'exit_claim_not_material'
+    valid_exit = exit_revision(changed, bad, details={'claims': ['C1']})
+    result = append(db, valid_exit, 1, now=NOW+2, positions=held)
+    assert result['state'] == 'appended' and result['doc']['exit']['claims'] == ['C1']
+    assert result['dropped_claims'][0]['claim_id'] == 'C2'
 
 
 def test_minimal_trade_watch_accepts_unknowns_without_a_valuation(db):

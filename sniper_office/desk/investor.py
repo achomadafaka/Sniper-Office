@@ -58,7 +58,7 @@ def _call(tools, fn, *, write=False):
         with closing(conn):
             reply = fn(conn, now)
         if len(json.dumps(reply, default=str)) > P.MAX_OUTPUT:
-            summary = {key: reply[key] for key in ('state', 'seq', 'reason', 'changed_claims', 'deferred_urgent',
+            summary = {key: reply[key] for key in ('state', 'seq', 'reason', 'changed_claims', 'dropped_claims', 'deferred_urgent',
                        'reconcile_pending', 'reconcile_mismatch_count') if key in reply}
             if 'reconcile_mismatches' in reply:
                 rows = reply['reconcile_mismatches']
@@ -607,6 +607,7 @@ def register(host):
         (invest_sell, 'Paper sell for an open position and its exact latest conviction-loss revision. A price move alone cannot authorize a sell.',
          ('order_id', 'thesis_seq', 'idempotency_key'), ()),
         (invest_thesis_write, 'Append an exact-coin thesis using host receipt IDs. Use watch with a reason for a no-trade decision. '
+         'On watch, hold or exit, a rejected claim is recorded only as an unverified note with a repair hint. '
          'Minimal watch revision: ' + json.dumps(T.watch_example(), separators=(',', ':')) +
          '. Use revision field enums from the schema. A full reassessment still needs a fresh contradicting search.',
          ('network', 'mint', 'expected_seq', 'revision'), ()),

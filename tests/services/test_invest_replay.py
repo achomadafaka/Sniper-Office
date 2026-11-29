@@ -1,5 +1,6 @@
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import gzip
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ from sniper_office.seat_tools import SeatTools, TOOLS
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'invest_replay'
 REFUSED = json.loads(FIXTURES.with_name('invest_thesis_refusals.json').read_text())
+STX_RETRIES = json.loads(gzip.decompress(FIXTURES.with_name('invest_stx_watch_retries.json.gz').read_bytes()))
 
 
 def fixture(name='stx_633'):
@@ -87,6 +89,32 @@ def test_captured_stx_full_reassessment_persists_after_one_search_repair(tmp_pat
     with connect(cfg) as conn:
         saved = T.latest(conn, args['network'], args['mint'])
         assert saved['doc']['action'] == 'watch' and saved['doc']['review_tier'] == 'full_reassessment'
+
+
+@pytest.mark.parametrize('captured', STX_RETRIES, ids=lambda row: str(row['office_result_seq']))
+def test_captured_stx_watch_saves_without_retrying_invalid_claims(tmp_path, monkeypatch, captured):
+    cfg, host, tools = replay_captured(tmp_path, monkeypatch, captured)
+    args = captured['args']
+    reply = call(host, tools, 'invest_thesis_write', **args)
+    assert reply['state'] == 'appended', reply
+    assert reply['dropped_claims'] and all(entry['errors'] for entry in reply['dropped_claims'])
+    with connect(cfg) as journal:
+        saved = T.latest(journal, args['network'], args['mint'])['doc']
+        assert saved['action'] == 'watch' and saved['review_tier'] == 'full_reassessment'
+        assert saved['unverified_notes']
+        assert not T.readiness_claims_current(saved, E.load_case(fixture())['cutoff'])
+        assert {item['id'] for item in saved['claims']}.isdisjoint(
+            item['claim_id'] for item in saved['unverified_notes'])
+
+
+def test_exact_stx_retry_sequence_writes_once_and_does_not_exhaust(tmp_path, monkeypatch):
+    cfg, host, tools = replay_captured(tmp_path, monkeypatch, STX_RETRIES[0])
+    replies = [call(host, tools, 'invest_thesis_write', **capture['args']) for capture in STX_RETRIES]
+    assert replies[0]['state'] == 'appended'
+    assert [reply['reason'] for reply in replies[1:]] == ['stale_seq'] * 11
+    assert getattr(tools, 'wake_end_reason', None) is None
+    with connect(cfg) as journal:
+        assert journal.execute('SELECT COUNT(*) FROM invest_theses').fetchone() == (1,)
 
 
 def document(identity, *, claims=(), action='watch'):
@@ -348,11 +376,12 @@ def test_fixture_evidence_goes_through_production_validators(tmp_path):
                  topic='deployed', scope='subject', status='intact',
                  citations=[dict(receipt=rid, stance='supports', passage=entry['text'],
                                  proves='A registry names a token.', does_not_prove='Token demand.')])
-    response = call(host, tools, 'invest_thesis_write', **subject, expected_seq=0, revision=document(ident, claims=[claim]))
+    response = call(host, tools, 'invest_thesis_write', **subject, expected_seq=0, revision=document(ident, claims=[claim], action='buy'))
     assert response['state'] == 'refused'
     assert 'receipt_other_subject' in response['reason'] or 'label_unsupported' in response['reason']
-    response = call(host, tools, 'invest_thesis_write', **subject, expected_seq=0, revision=document(ident))
+    response = call(host, tools, 'invest_thesis_write', **subject, expected_seq=0, revision=document(ident, claims=[claim]))
     assert response['state'] == 'appended' and not response['doc']['identity_verified']
+    assert response['doc']['claims'] == [] and response['dropped_claims'][0]['claim_id'] == 'C1'
 
 
 def test_runs_are_isolated_and_foreign_run_revision_detected(tmp_path):
