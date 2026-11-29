@@ -36,14 +36,35 @@ def browse(url,offset=0):
             page.wait_for_timeout(1500)
             text=page.inner_text('body')
             links=page.eval_on_selector_all('a[href]','els=>els.map(e=>e.href)')[:MAX_LINKS]
-            return dict(state='known',url=page.url,status=response.status if response else None,
-                        response_url=response.url if response else None,title=page.title(),links=links,**window(text,offset))
+            doc=dict(state='known',url=page.url,status=response.status if response else None,
+                     response_url=response.url if response else None,title=page.title(),links=links,**window(text,offset))
+            if response and response.status==403 and (refusal:=response.headers.get('x-office-refusal')):
+                doc['proxy_refusal']=refusal
+            return doc
         finally:browser.close()
+
+
+def capture_json(url):
+    """One bounded response through the same TLS-verifying proxy, with a fresh cookie jar."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        request=p.request.new_context(proxy={'server':PROXY},ignore_https_errors=True,user_agent='Sniper-Office')
+        try:
+            response=request.get(url,max_redirects=0,timeout=30000,headers={'Accept':'application/json'})
+            raw=response.body() if 200<=response.status<=299 else b''
+            if len(raw)>MAX_WIRE:
+                return dict(state='unknown',reason='response_too_large')
+            return dict(state='known',url=response.url,response_url=response.url,status=response.status,text=raw.decode('utf-8'))
+        finally:request.dispose()
 
 
 if __name__=='__main__':
     from playwright.sync_api import Error,TimeoutError as PageTimeout
     offset=int(sys.argv[2]) if len(sys.argv)>2 and sys.argv[2].isdigit() else 0
-    try:out=browse(sys.argv[1],offset=offset)
-    except (Error,PageTimeout) as exc:out=dict(state='unknown',reason=type(exc).__name__,detail=str(exc)[:300])
-    print(wire_json(out))
+    raw=len(sys.argv)>3 and sys.argv[3]=='--capture-json'
+    try:out=capture_json(sys.argv[1]) if raw else browse(sys.argv[1],offset=offset)
+    except (Error,PageTimeout,UnicodeError) as exc:out=dict(state='unknown',reason=type(exc).__name__,detail=str(exc)[:300])
+    rendered=json.dumps(out,ensure_ascii=False) if raw else wire_json(out)
+    if raw and len(rendered.encode('utf-8'))+1>MAX_WIRE:
+        rendered=json.dumps(dict(state='unknown',reason='response_too_large'))
+    print(rendered)

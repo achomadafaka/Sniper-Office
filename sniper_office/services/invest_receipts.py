@@ -509,6 +509,8 @@ def _official_path(url, *, default_branches=None):
         return None
     host, prefix = path
     hostname = host.split(':', 1)[0]
+    if hostname == 'api.fxtwitter.com':
+        return None  # A mirror can never witness the publisher's identity.
     if hostname != 'github.com':
         if hostname.endswith(('.github.com', '.githubusercontent.com')) or hostname == 'githubusercontent.com':
             return None

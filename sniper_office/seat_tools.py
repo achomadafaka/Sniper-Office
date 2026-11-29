@@ -211,12 +211,20 @@ class SeatTools:
         return result(text or '(no output)',done['outcome']!='success')
 
     def _browse(self,url,offset=0):
+        return self._browse_capture(url,offset,capture_json=False)
+
+    def _browse_json(self,url):
+        return self._browse_capture(url,0,capture_json=True)
+
+    def _browse_capture(self,url,offset,*,capture_json):
         parts=urlsplit(url) if isinstance(url,str) else None
         if parts is None or parts.scheme!='https' or not parts.hostname:raise ValueError('https_url_required')
         self._taint()
         self._event('browser_visit',parts.hostname+parts.path[:200],refs=dict(host=parts.hostname,path=parts.path[:200]),web_tainted=1)
         if type(offset) is not int or offset<0:raise ValueError('bad_arguments')
-        return self._run_tool([SANDBOX_PYTHON,'-I',RELEASE+'seat_browse.py',url,str(offset)],timeout_s=90)
+        command=[SANDBOX_PYTHON,'-I',RELEASE+'seat_browse.py',url,str(offset)]
+        if capture_json:command.append('--capture-json')
+        return self._run_tool(command,timeout_s=90)
 
     def _notify_operator(self,case,evidence,risks):
         parts=dict(case=case,evidence=evidence,risks=risks)

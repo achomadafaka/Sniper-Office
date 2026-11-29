@@ -1,12 +1,13 @@
 import hashlib
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
+import sys
 from types import SimpleNamespace
 
 import pytest
 
-from sniper_office import plugins
+from sniper_office import plugins, seat_browse
 from sniper_office.desk import invest_research as research
 from sniper_office.desk import paper as P
 from sniper_office.seat_tools import MAX_OUTPUT
@@ -94,6 +95,153 @@ def test_browse_uses_final_document_url_and_its_status(tmp_path, monkeypatch):
     monkeypatch.setattr(tools, '_browse', lambda url, offset=0: browser_page(final_url, response_url=requested))
     _, invalid = call(tools, 'browse', url=requested)
     assert invalid['receipt_id'] is None and invalid['http_class'] == 'status_unknown'
+
+
+@pytest.mark.parametrize('host', ['x.com', 'www.twitter.com', 'mobile.x.com', 'fxtwitter.com', 'www.vxtwitter.com'])
+@pytest.mark.parametrize('created_at, observed', [('2023-11-13', 1699833600),
+                                                ('Mon Nov 13 20:10:00 +0000 2023', None),
+                                                ('2033-11-13', None)])
+def test_x_status_browse_records_actual_response_and_structures_post(tmp_path, monkeypatch, host, created_at, observed):
+    tools, _ = configured(tmp_path, monkeypatch)
+    url = f'https://{host}/Harbor/status/123?s=20#linked'
+    target = 'https://api.fxtwitter.com/Harbor/status/123'
+    text = f'Harbor ship update for BSC token {MINT_B}.'
+    tweet = dict(id='123', text=text, created_at=created_at, author=dict(screen_name='Harbor', name='Harbor Labs'),
+                 quote=dict(text='Quoted release.'), reply=dict(text='Parent announcement.'),
+                 media=dict(all=[dict(alt_text='Screenshot of the release.')]), likes=0, retweets=12, views=901)
+    raw = json.dumps(dict(code=200, tweet=tweet), indent=1)
+    visits = []
+
+    def fetch(address, offset=0, *, capture_json=False):
+        visits.append((address, offset, capture_json))
+        return browser_page(target, text=raw) if capture_json else browser_page(url, status=403, text='Forbidden')
+
+    monkeypatch.setattr(tools, '_browse', fetch)
+    monkeypatch.setattr(tools, '_browse_json', lambda address: fetch(address, capture_json=True))
+    error, response = call(tools, 'browse', url=url)
+    assert not error and visits == [(url, 0, False), (target, 0, True)]
+    post = dict(original_url=url, post_text=text, author_handle='Harbor', author_name='Harbor Labs',
+                created_at=created_at, quoted_text='Quoted release.', replied_text='Parent announcement.',
+                media_alt_text=['Screenshot of the release.'], likes=0, reposts=12, views=901)
+    assert response['result'] == dict(state='known', url=target, status=200, **post)
+    receipt = load_receipt(tools, response)
+    assert (receipt['source_url'], receipt['requested_url'], receipt['http_status']) == (target, url, 200)
+    assert receipt['sha256'] == hashlib.sha256(raw.encode()).hexdigest()
+    assert receipt['entities'] == [MINT_B]
+    assert receipt['structured'] == dict(url=target, response_url=target, status=200, text=raw, **post)
+    assert (receipt['observed_at'], receipt['observed_basis']) == (observed, 'dated_passage' if observed else 'unknown')
+    identity = dict(network='bsc', mint=MINT_B, site='https://api.fxtwitter.com/Harbor')
+    assert R.source_type(receipt, identity, verified_paths={('api.fxtwitter.com', '/Harbor')}) == 'secondary'
+
+
+def test_x_profile_uses_public_profile_and_no_publisher_witness(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    url = 'https://x.com/Harbor'
+    target = 'https://api.fxtwitter.com/Harbor'
+    raw = json.dumps(dict(code=200, user=dict(screen_name='harbor', name='Harbor Labs',
+                                            description=f'Harbor on BSC. Token address {MINT_B}.')))
+    visits = []
+
+    def fetch(address, offset=0, *, capture_json=False):
+        visits.append((address, capture_json))
+        return browser_page(target if capture_json else url, text=raw if capture_json else 'Sign in to continue')
+
+    monkeypatch.setattr(tools, '_browse', fetch)
+    monkeypatch.setattr(tools, '_browse_json', lambda address: fetch(address, capture_json=True))
+    error, response = call(tools, 'browse', url=url)
+    assert not error and visits == [(url, False), (target, True)]
+    receipt = load_receipt(tools, response)
+    assert receipt['structured']['original_url'] == url and receipt['source_url'] == target
+    assert receipt['structured']['bio'] == response['result']['bio'] == f'Harbor on BSC. Token address {MINT_B}.'
+    assert response['result']['author_handle'] == 'harbor'
+    assert receipt['observed_at'] is None
+    assert R._official_path(R._url(target)) is None
+
+
+@pytest.mark.parametrize('status, refusal', [(403, 'denied_funded_lane'), (403, 'denied_rate'), (429, None)])
+def test_x_browse_does_not_fallback_after_proxy_refusal_or_rate_limit(tmp_path, monkeypatch, status, refusal):
+    tools, _ = configured(tmp_path, monkeypatch)
+    url = 'https://x.com/Harbor/status/123'
+    page = dict(state='known', status=status, url=url, response_url=url, text='')
+    if refusal:
+        page['proxy_refusal'] = refusal
+    visits = []
+
+    def fetch(address, offset=0, *, capture_json=False):
+        visits.append(address)
+        return P.out(page)
+
+    monkeypatch.setattr(tools, '_browse', fetch)
+    monkeypatch.setattr(tools, '_browse_json', lambda address: fetch(address, capture_json=True))
+    error, response = call(tools, 'browse', url=url)
+    assert error and response == dict(receipt_id=None, result=page, http_class='client_error')
+    assert visits == [url]
+
+
+@pytest.mark.parametrize('host, body, status', [
+    ('api.fxtwitter.com', '<html>Bad gateway</html>', 200),
+    ('api.fxtwitter.com', '{"code": 429}', 429),
+    ('api.fxtwitter.com', '{"code":200,"tweet":{"id":"456"}}', 200),
+    ('mirror.example', '{"code":200,"tweet":{"id":"123"}}', 200),
+    ('api.fxtwitter.com', '{"code":403}', 403),
+])
+def test_fx_failure_keeps_original_403(tmp_path, monkeypatch, host, body, status):
+    tools, _ = configured(tmp_path, monkeypatch)
+    url = 'https://x.com/Harbor/status/123'
+    page = dict(state='known', status=403, url=url, response_url=url, text='')
+    visits = []
+
+    def fetch(address, offset=0, *, capture_json=False):
+        visits.append(address)
+        actual = f'https://{host}/Harbor/status/123'
+        return browser_page(actual, text=body, status=status) if capture_json else P.out(page)
+
+    monkeypatch.setattr(tools, '_browse', fetch)
+    monkeypatch.setattr(tools, '_browse_json', lambda address: fetch(address, capture_json=True))
+    error, response = call(tools, 'browse', url=url)
+    assert error and response == dict(receipt_id=None, result=page, http_class='client_error', reason='x_reader_unavailable')
+    assert visits == [url, 'https://api.fxtwitter.com/Harbor/status/123']
+    assert not tmp_path.joinpath('journal.sqlite').exists()
+
+
+@pytest.mark.parametrize('url', [
+    'https://x.com/@evil.com/status/1', 'https://x.com/%2F%2Fevil.com/status/1', 'https://x.com.evil.example/Harbor/status/1',
+    'https://x.com:444/Harbor/status/1', 'https://x.com/home', 'https://example.com/Harbor/status/1',
+])
+def test_non_x_post_or_profile_url_is_never_rewritten(tmp_path, monkeypatch, url):
+    tools, _ = configured(tmp_path, monkeypatch)
+    visits = []
+
+    def fetch(address, offset=0, *, capture_json=False):
+        visits.append((address, capture_json))
+        return browser_page(address, text='Original page')
+
+    monkeypatch.setattr(tools, '_browse', fetch)
+    monkeypatch.setattr(tools, '_browse_json', lambda address: fetch(address, capture_json=True))
+    error, response = call(tools, 'browse', url=url)
+    assert not error and response['result']['text'] == 'Original page' and 'original_url' not in response['result']
+    assert visits == [(url, False)]
+
+
+def test_json_capture_uses_clean_seat_proxy_and_does_not_follow_redirects(monkeypatch):
+    url = 'https://api.fxtwitter.com/Harbor'
+    raw = '{ "user": { "name": "港" } }\n'
+    visits = []
+
+    def get(address, **opts):
+        visits.append((address, opts))
+        return SimpleNamespace(url=url, status=200, body=lambda: raw.encode())
+
+    def new_context(**opts):
+        visits.append(opts)
+        return SimpleNamespace(get=get, dispose=lambda: visits.append('disposed'))
+
+    playwright = SimpleNamespace(request=SimpleNamespace(new_context=new_context))
+    monkeypatch.setitem(sys.modules, 'playwright.sync_api',
+                        SimpleNamespace(sync_playwright=lambda: nullcontext(playwright)))
+    assert seat_browse.capture_json(url) == dict(state='known', url=url, response_url=url, status=200, text=raw)
+    assert visits == [dict(proxy={'server': seat_browse.PROXY}, ignore_https_errors=True, user_agent='Sniper-Office'),
+                      (url, dict(max_redirects=0, timeout=30000, headers={'Accept': 'application/json'})), 'disposed']
 
 
 def test_browse_preserves_complete_github_repo_metadata(tmp_path, monkeypatch):

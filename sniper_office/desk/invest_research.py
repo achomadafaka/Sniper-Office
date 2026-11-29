@@ -3,14 +3,24 @@
 from contextlib import closing
 from functools import wraps
 import json
+import re
 import sqlite3
 from urllib.parse import urldefrag, urlsplit
 
 from .. import desk as market
 from ..seat_tools import MAX_OUTPUT, result
 from ..services import invest_receipts as R, invest_thesis as T, omo_dossiers
+from ..store import canonical_json
 from . import chain_data as C, chains as CH, copydesk as CD, fomo_reader as FR, paper as P, seals
 from .feed import finite
+
+
+_FX_ORIGIN = 'https://api.fxtwitter.com'
+_X_HOSTS = frozenset(('x.com', 'twitter.com', 'fxtwitter.com', 'fixupx.com', 'vxtwitter.com', 'fixvx.com'))
+_X_PROFILE_RESERVED = frozenset(('home', 'explore', 'search', 'settings', 'notifications', 'messages',
+                                 'compose', 'i', 'intent', 'share', 'hashtag', 'login', 'signup', 'logout'))
+_X_HANDLE = r'[a-zA-Z0-9_]{1,15}'
+_X_PATH = re.compile(rf'/({_X_HANDLE})(?:/status/([0-9]{{1,20}}))?/?')
 
 
 def _answer(doc, *, receipt_id=None, error=False, **fields):
@@ -143,9 +153,106 @@ def _read_page(tools, url, offset):
     return doc, classification
 
 
+def _x_parts(url):
+    parts = _https_url(url)
+    if parts and parts.port in (None, 443):
+        host = parts.hostname.removeprefix('www.').removeprefix('mobile.')
+        if host in _X_HOSTS:
+            return parts
+    return None
+
+
+def _fields(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _string(value):
+    return value if isinstance(value, str) else None
+
+
+def _media_alt_text(media):
+    descriptions = []
+    for kind in ('all', 'photos', 'videos'):
+        items = _fields(media).get(kind)
+        if isinstance(items, list):
+            for item in items:
+                item = _fields(item)
+                alt = item.get('alt_text') or item.get('altText') or item.get('alt')
+                if isinstance(alt, str) and alt:
+                    descriptions.append(alt)
+    return list(dict.fromkeys(descriptions))
+
+
+def _x_fields(payload, handle, status_id):
+    if not isinstance(payload, dict) or payload.get('code') != 200:
+        return None
+    tweet = _fields(payload.get('tweet')) if status_id else {}
+    author = _fields(tweet.get('author') if status_id else payload.get('user'))
+    screen_name, name = author.get('screen_name'), author.get('name')
+    if not isinstance(screen_name, str) or not re.fullmatch(_X_HANDLE, screen_name) or not isinstance(name, str):
+        return None
+    fields = dict(author_handle=screen_name, author_name=name)
+    if status_id is None:
+        if screen_name.lower() != handle.lower():
+            return None
+        return dict(fields, bio=_string(author.get('description')))
+    text = _string(tweet.get('text'))
+    if tweet.get('id') != status_id or text is None:
+        return None
+    reply = next((_fields(tweet.get(key))['text'] for key in ('reply', 'replied_to', 'replying_to')
+                  if isinstance(_fields(tweet.get(key)).get('text'), str)), None)
+    counts = {}
+    for output, field in (('likes', 'likes'), ('reposts', 'retweets'), ('views', 'views')):
+        count = tweet.get(field)
+        counts[output] = count if type(count) is int and count >= 0 else None
+    return dict(fields, post_text=text, created_at=_string(tweet.get('created_at')),
+                quoted_text=_string(_fields(tweet.get('quote')).get('text')), replied_text=reply,
+                media_alt_text=_media_alt_text(tweet.get('media')), **counts)
+
+
+def _read_x(tools, url, offset, subject, handle, status_id):
+    target = f'{_FX_ORIGIN}/{handle}' + (f'/status/{status_id}' if status_id else '')
+    page, error = _response(tools._browse_json(target))
+    raw = page.get('text')
+    if (error or _http_class(page) != 'success' or page.get('url') != target or page.get('response_url') != target
+            or not isinstance(raw, str)):
+        return None
+    try:
+        payload = json.loads(raw)
+        fields = _x_fields(payload, handle, status_id)
+        if fields is None:
+            return None
+        fields['original_url'] = url
+        capture = dict(url=target, response_url=target, status=page['status'], text=raw, **fields)
+        if len(canonical_json(capture)) > R.STRUCTURED_MAX:
+            return None  # The journal needs the original body to verify the digest.
+    except (ValueError, RecursionError):
+        return None
+    observation = R.dated_observed_at(raw, fields.get('created_at'))
+    now = P._now(tools)
+    if now is None or observation is not None and observation > now:
+        observation = None
+    return _record(tools, dict(state='known', url=target, status=page['status'], **fields),
+                   kind='web', source_url=target, text=raw, structured=capture,
+                   query=dict(url=url, offset=offset), scope=dict(entities=_web_entities(raw)),
+                   requested_url=url, http_status=page['status'], caller_subject=subject,
+                   observed_at=observation, observed_basis='dated_passage' if observation is not None else 'unknown',
+                   evidence_cutoff=observation)
+
+
 @_research_tool
 def browse(tools, url, offset=0, subject=None):
     doc, classification = _read_page(tools, url, offset)
+    parts = _x_parts(url)
+    match = _X_PATH.fullmatch(parts.path) if parts else None
+    if (match and classification in ('success', 'client_error') and doc.get('status') != 429
+            and not doc.get('proxy_refusal') and _x_parts(doc.get('url'))):
+        handle, status_id = match.groups()
+        if status_id is not None or handle.lower() not in _X_PROFILE_RESERVED:
+            reply = _read_x(tools, url, offset, subject, handle, status_id)
+            if reply is not None:
+                return reply
+            return _answer(doc, error=True, http_class=classification, reason='x_reader_unavailable')
     if classification != 'success':
         return _answer(doc, error=True, http_class=classification)
     final = doc['url']

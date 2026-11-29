@@ -463,8 +463,8 @@ def test_browse_refuses_a_bad_offset_before_launch(tools, monkeypatch, offset):
         tools._browse('https://example.com/a', offset=offset)
 
 
-@pytest.mark.parametrize('status', [200, None])
-def test_browse_keeps_captured_fields_and_reports_navigation_response_url(tools, monkeypatch, status):
+@pytest.mark.parametrize('status, refusal', [(200, None), (403, None), (403, 'denied_rate'), (None, None)])
+def test_browse_keeps_captured_fields_and_reports_navigation_response_url(tools, monkeypatch, status, refusal):
     from contextlib import nullcontext
     import sys
     from types import SimpleNamespace
@@ -480,7 +480,8 @@ def test_browse_keeps_captured_fields_and_reports_navigation_response_url(tools,
 
         def goto(self, url, *, wait_until, timeout):
             events.append(('goto', url, wait_until, timeout))
-            return SimpleNamespace(status=status, url=response_url) if status is not None else None
+            headers = {'x-office-refusal': refusal} if refusal else {}
+            return SimpleNamespace(status=status, url=response_url, headers=headers) if status is not None else None
 
         def wait_for_timeout(self, duration):
             events.append(('wait', duration))
@@ -512,10 +513,27 @@ def test_browse_keeps_captured_fields_and_reports_navigation_response_url(tools,
     doc = json.loads(result['content'][0]['text'])
 
     assert doc.pop('response_url') == (response_url if status is not None else None)
+    assert doc.pop('proxy_refusal', None) == refusal
     assert doc == dict(state='known', url=captured_url, status=status, title='Captured title',
                        links=[captured_url + '/next'], text='body', offset=9, text_length=13,
                        next_offset=None, truncated=False)
     assert events == [('goto', response_url, 'domcontentloaded', 30000), ('wait', 1500), ('close',)]
+
+
+def test_internal_json_capture_uses_same_tool_launcher(tools, monkeypatch):
+    url = 'https://api.example.org/profile'
+    calls = []
+
+    def run(command, *, timeout_s):
+        calls.append((command, timeout_s))
+        return T.result('{}')
+
+    monkeypatch.setattr(tools, '_run_tool', run)
+    assert not tools._browse_json(url)['isError']
+    assert calls == [([T.SANDBOX_PYTHON, '-I', T.RELEASE+'seat_browse.py',
+                       url, '0', '--capture-json'], 90)]
+    assert _call(tools, 'browse', url=url, capture_json=True)['isError']
+    assert len(calls) == 1
 
 
 def test_browse_audit_url_does_not_push_a_legacy_capture_past_the_wire_limit():
