@@ -240,7 +240,7 @@ def _citation(item, *, subject, identity, evidence, paths, branches):
         if basis != 'published' or timestamp is None or timestamp != observed or not capture.get(f'{reader}_capture_sha256'):
             observed, basis = None, 'unknown'
     if 'date_passage' in item:
-        _require(not reader, reason)
+        _require(not reader and receipt.get('kind') not in R.FOMO_KINDS, reason)
         observed = R.dated_observed_at(receipt.get('extract'), item['date_passage'])
         _require(observed is not None, reason)
         basis = 'dated_passage'

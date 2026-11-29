@@ -1,5 +1,9 @@
 
 from concurrent.futures import ThreadPoolExecutor
+import json
+from urllib.parse import parse_qsl, urlsplit
+
+import pytest
 
 from sniper_office.desk import fomo_reader as F, seals
 from sniper_office.plugins import load
@@ -9,6 +13,9 @@ OTHER = '11111111111111111111111111111111'
 ACTOR = 'actor'
 EPOCH = 'epoch'
 AT = 1000
+USER = '00000000-0000-4000-8000-000000000001'
+OTHER_USER = '00000000-0000-4000-8000-000000000002'
+API = 'https://prod-api.fomo.family'
 
 
 def add_seal(path, mint=MINT, passed=True, at=AT):
@@ -22,6 +29,141 @@ def secret(tmp_path, mode=0o600):
     path.write_text(F.ENV_KEY + '=test-refresh\n# keep\n')
     path.chmod(mode)
     return path
+
+
+@pytest.mark.parametrize('suffix, body', [
+    ('/v2/users/userHandle/alice', {}), ('/v2/users/current/followingIds', {'userId': USER}),
+    ('/v2/users/pin', None), ('/v2/transfers/with/'+USER, None), ('/swaps/v2', None),
+    ('/v2/users/'+USER+'/balances/extra', None), ('/v2/users/userHandle/%2fbar', None),
+    ('/feed/tradingActivity?limit=10&limit=1', None), ('/feed/tradingActivity?limit=20&cursor=other', None),
+    ('/feed/tradingActivity?limit=5000', None), ('/feed/token/thesis?tokenAddress=x&write=true', None),
+    ('/feed/tradingActivity?limit=10#extra', None),
+    ('/v2/users?userIds='+USER+'&userIds='+OTHER_USER, None), ('/v2/users?userIds='+USER, {}),
+])
+def test_authenticated_fetch_refuses_unlisted_paths_methods_and_queries(monkeypatch, suffix, body):
+    monkeypatch.setattr(F, 'build_opener', lambda *a: pytest.fail('unlisted request reached transport'))
+    assert F.fetch(API+suffix, {}, body) == (None, None)
+    assert F.fetch(F.SESSIONS, {}, {'refresh_token': 'test-refresh', 'extra': True}) == (None, None)
+    assert F.fetch(API+'.invalid/feed/tradingActivity?limit=10', {}) == (None, None)
+
+
+def test_fetch_bounds_body_and_only_uses_get_for_feed(monkeypatch):
+    class Response:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *exc): pass
+        def read(self, limit):
+            assert limit == 262145
+            return b' '*limit
+
+    class Opener:
+        def open(self, request, *, timeout):
+            assert timeout == 9 and request.get_method() == 'GET'
+            assert request.full_url == API+'/feed/tradingActivity?limit=10'
+            assert request.data is None
+            return Response()
+
+    monkeypatch.setattr(F, 'build_opener', lambda *a: Opener())
+    assert F.fetch(API+'/feed/tradingActivity?limit=10', {}) == (200, None)
+
+
+def fomo_fixture(tmp_path, routes):
+    env = secret(tmp_path)
+    now = [AT]
+    calls = []
+
+    def request(url, headers, body=None):
+        if url == F.SESSIONS:
+            return 200, dict(token='test-access', refresh_token='next-refresh')
+        path = urlsplit(url).path
+        calls.append((path, now[0]))
+        assert body is None and headers['authorization'] == 'Bearer test-access'
+        if path == '/feed/profileActivity':
+            assert parse_qsl(urlsplit(url).query) == [
+                ('userId', USER), ('limit', '50'), ('paginationVersion', '2'),
+                ('feedTypes', 'swap_buy'), ('feedTypes', 'perp_trade'), ('feedTypes', 'swap_sell'),
+                ('feedTypes', 'thesis'), ('feedTypes', 'perp_thesis')]
+        status, payload = routes[path]
+        return status, dict(success=True, responseObject=payload) if payload is not None else None
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    return F.Reader(env, None, request=request, clock=lambda: now[0], timer=lambda: now[0], sleep=sleep), now, calls
+
+
+def test_investor_profile_is_paced_and_rejects_cross_user_rows(tmp_path):
+    profile = '/v2/users/userHandle/alice'
+    balance = '/v2/users/'+USER+'/balances'
+    spotlight = '/v2/users/'+USER+'/spotlight'
+    activity = '/feed/profileActivity'
+    raw = dict(type='swap_buy', id='activity1', userId=USER, userHandle='alice', createdAt=980,
+               tokenAddress=MINT, networkId=F.NETWORKS['solana'], ticker='SOL', usdAmount=20)
+    routes = {profile: (200, dict(id=USER, userHandle='alice', displayName='contains test-access and next-refresh',
+                                 createdAt=900, followers=12, numTrades=4)),
+              balance: (200, dict(balances=[dict(
+                  balance=dict(tokenAddress=MINT, shiftedBalance='2'), userToken=dict(currentCostBasisUsd=15),
+                  tokenFilterResult=dict(priceUSD=10, token=dict(address=MINT, networkId=F.NETWORKS['solana'], symbol='SOL')))])),
+              spotlight: (200, dict(bestTrades=[dict(userId=USER, userHandle='alice', trade=dict(
+                  tokenAddress=MINT, networkId=F.NETWORKS['solana'], closedAt=970, realizedPnlUsd=5))], bestComments=[])),
+              activity: (200, dict(items=[raw, dict(raw, id='wrong', userId=OTHER_USER),
+                                          dict(raw, id='undated', createdAt='2026-11-29')]))}
+    reader, _, calls = fomo_fixture(tmp_path, routes)
+    doc = reader.profile_for_investor('@Alice', AT)
+    assert calls == [(profile, AT), (balance, AT+10), (spotlight, AT+20), (activity, AT+30)]
+    assert doc['state'] == 'known' and doc['profile']['user_id'] == USER and doc['profile']['joined_at'] == 900
+    assert doc['holdings'][0]['value_usd'] == 20 and doc['holdings'][0]['unrealized_pnl_usd'] == 5
+    assert doc['top_trades'][0]['observed_at'] == 970
+    assert [(item['id'], item['observed_at']) for item in doc['activity']] == [('activity1', 980), ('undated', None)]
+    assert all(token not in json.dumps(doc) for token in ('test-access', 'test-refresh', 'next-refresh'))
+
+
+def test_429_in_profile_aborts_batch_and_stops_the_shared_read_budget(tmp_path):
+    profile = '/v2/users/userHandle/alice'
+    balance = '/v2/users/'+USER+'/balances'
+    reader, now, calls = fomo_fixture(tmp_path, {
+        profile: (200, dict(id=USER, userHandle='alice')), balance: (429, None)})
+    assert reader.profile_for_investor('alice', AT)['reason'] == 'rate_limited'
+    assert calls == [(profile, AT), (balance, AT+10)]
+    now[0] += 59
+    assert reader.activity_for_investor(10, now[0])['reason'] == 'rate_limited'
+    other = F.Reader(reader.secret_path, None, clock=lambda: now[0], timer=lambda: now[0],
+                     request=lambda *_a, **_kw: pytest.fail('shared 429 stop was bypassed'))
+    assert other.theses_for_evidence(MINT, now[0])['reason'] == 'rate_limited'
+    assert len(calls) == 2
+
+
+def test_provider_zero_balances_can_prove_empty_current_holdings(tmp_path):
+    reader, _, _ = fomo_fixture(tmp_path, {
+        '/v2/users/userHandle/alice': (200, dict(id=USER, userHandle='alice')),
+        '/v2/users/'+USER+'/balances': (200, dict(balances=[dict(
+            balance=dict(tokenAddress=MINT, shiftedBalance='0'),
+            tokenFilterResult=dict(token=dict(address=MINT, networkId=F.NETWORKS['solana'])))])),
+        '/v2/users/'+USER+'/spotlight': (200, dict(bestTrades=[], bestComments=[])),
+        '/feed/profileActivity': (200, dict(items=[])),
+    })
+    doc = reader.profile_for_investor('alice', AT)
+    assert doc['state'] == 'known' and doc['holdings'] == []
+
+
+def test_following_resolves_at_most_five_single_ids_and_skips_known_ids(tmp_path):
+    ids = [f'00000000-0000-4000-8000-{n:012d}' for n in range(1, 9)]
+    reader, _, calls = fomo_fixture(tmp_path, {'/v2/users/current/followingIds': (200, dict(followingIds=ids)),
+                                             '/v2/users': (200, dict(users=[dict(id=ids[3], userHandle='trader_d')]))})
+    requested = []
+    request = reader.request
+
+    def get(url, headers, body=None):
+        if urlsplit(url).path == '/v2/users':
+            requested.append(urlsplit(url).query)
+        return request(url, headers, body)
+
+    reader.request = get
+    doc = reader.following_for_investor(AT, known={ids[0], ids[1]})
+    assert requested == [f'userIds={uid}' for uid in ids[2:7]]
+    assert [row for row in doc['follows'] if row['handle']] == [dict(user_id=ids[3], handle='trader_d')]
+    assert [started for _, started in calls] == [AT+n*10 for n in range(6)]
+    assert doc['lookup_limited'] is True
 
 
 def test_host_only_and_opt_in(tmp_path):

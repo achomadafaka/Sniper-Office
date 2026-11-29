@@ -11,8 +11,8 @@ from urllib.parse import urldefrag, urlsplit
 from .. import desk as market
 from ..seat_tools import MAX_OUTPUT, RELEASE, SANDBOX_PYTHON, result
 from ..services import invest_receipts as R, invest_thesis as T, omo_dossiers
-from ..store import canonical_json
-from . import chain_data as C, chains as CH, copydesk as CD, fomo_reader as FR, paper as P, pump_page, seals
+from ..store import canonical_json, write_transaction
+from . import chain_data as C, chains as CH, copydesk as CD, fomo_reader as FR, j7_roster_audit, paper as P, pump_page, seals
 from .feed import finite
 
 
@@ -474,14 +474,21 @@ def invest_product_test(tools, network, mint, url, objective, steps, observed, r
                    requested_url=url if url != final else None, http_status=doc['status'])
 
 
+def _fomo_reader(tools):
+    secret, desk_path = P.path_of(tools, 'fomo_env'), P.path_of(tools, 'desk_db')
+    if secret is None:
+        return None
+    seal_path = seals.config_path(tools.cfg, desk_path).absolute() if desk_path is not None else None
+    return FR._reader(secret.absolute(), seal_path)
+
+
 @_research_tool
 def invest_fomo_theses(tools, network, mint):
     if not CH.valid_chain(network) or not CH.valid_address(mint):
         return _failure('refused', 'invest_identity_invalid')
-    secret, desk_path = P.path_of(tools, 'fomo_env'), P.path_of(tools, 'desk_db')
-    if secret is None or desk_path is None:
+    reader = _fomo_reader(tools)
+    if reader is None:
         return _failure('unknown', 'fomo_config_unknown')
-    reader = FR._reader(secret.absolute(), seals.config_path(tools.cfg, desk_path).absolute())
     doc = reader.theses_for_evidence(mint, P._now(tools), network=network)
     if doc.get('state') != 'known' or not isinstance(doc.get('theses'), list):
         return _answer(doc, error=True)
@@ -491,6 +498,109 @@ def invest_fomo_theses(tools, network, mint):
     # Each post carries its own date; the board's fetch cannot date all of its posts.
     return _record(tools, doc, kind='fomo_thesis', query=dict(network=network, mint=mint),
                    scope=dict(network=chain, mint=token), source_url=CH.fomo_url(chain, token))
+
+
+def _record_fomo(tools, doc, kind, query, source_url, sections=()):
+    if doc.get('state') not in ('known', 'partial'):
+        return _answer(doc, error=True)
+    keys = {(row['network'], row['mint']) for section in sections for row in doc.get(section) or ()
+            if CH.valid_chain(row.get('network')) and CH.valid_address(row.get('mint'))}
+    entities = [dict(network=network, mint=mint) for network, mint in sorted(keys)]
+    return _record(tools, doc, kind=kind, query=query, source_url=source_url, scope=dict(entities=entities))
+
+
+def _j7_known_following(tools, now):
+    path = CD.j7_path(tools)
+    if path is None or now is None:
+        return {}
+    try:
+        with closing(P.ro(path)) as conn:
+            conn.row_factory = sqlite3.Row
+            snapshots = j7_roster_audit._snapshots(conn, now, j7_roster_audit.DEFAULT_MAX_AGE_S)
+    except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
+        return {}
+    labels = {}
+    for snap in snapshots:
+        if snap['kind'] != 'fomo' or snap['state'] != 'complete':
+            continue
+        for uid, name in snap['identities'].items():
+            names = labels.setdefault(uid, set())
+            if handle := FR.handle_key(name):
+                names.add(handle)
+    return {uid: next(iter(names)) if len(names) == 1 else None for uid, names in labels.items()}
+
+
+def _cached_fomo_handles(tools, now):
+    if now is None:
+        return {}
+    try:
+        with closing(P.ro(P.path_of(tools, 'omo_pipeline_db'))) as conn:
+            return dict(conn.execute('''SELECT user_id, handle FROM invest_fomo_handles
+                WHERE actor_id=? AND retrieved_at BETWEEN ? AND ? ORDER BY retrieved_at DESC LIMIT 500''',
+                                     (tools.actor, now-86400, now)))
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return {}
+
+
+def _cache_fomo_handles(tools, handles, now):
+    if not handles or now is None:
+        return
+    try:
+        with closing(sqlite3.connect(P.path_of(tools, 'omo_pipeline_db'), timeout=1.)) as conn, write_transaction(conn):
+            conn.execute('''CREATE TABLE IF NOT EXISTS invest_fomo_handles(
+                actor_id TEXT NOT NULL, user_id TEXT NOT NULL, handle TEXT NOT NULL, retrieved_at REAL NOT NULL,
+                PRIMARY KEY(actor_id,user_id))''')
+            conn.executemany('''INSERT INTO invest_fomo_handles VALUES(?,?,?,?)
+                ON CONFLICT(actor_id,user_id) DO UPDATE SET handle=excluded.handle,retrieved_at=excluded.retrieved_at
+                WHERE excluded.retrieved_at>=invest_fomo_handles.retrieved_at''',
+                             ((tools.actor, uid, handle, now) for uid, handle in handles.items()))
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        pass
+
+
+@_research_tool
+def invest_fomo_profile(tools, handle):
+    key = FR.handle_key(handle)
+    if key is None:
+        return _failure('refused', 'fomo_handle_invalid')
+    reader = _fomo_reader(tools)
+    if reader is None:
+        return _failure('unknown', 'fomo_config_unknown')
+    tools._taint()
+    doc = reader.profile_for_investor(key, P._now(tools))
+    return _record_fomo(tools, doc, 'fomo_profile', dict(handle=key), FR.API+'/v2/users/userHandle/'+key,
+                        ('holdings', 'top_trades', 'top_theses', 'activity'))
+
+
+@_research_tool
+def invest_fomo_following(tools):
+    reader = _fomo_reader(tools)
+    if reader is None:
+        return _failure('unknown', 'fomo_config_unknown')
+    tools._taint()
+    now = P._now(tools)
+    local, cached = _j7_known_following(tools, now), _cached_fomo_handles(tools, now)
+    known = {uid for uid, handle in local.items() if handle} | cached.keys()
+    doc = reader.following_for_investor(now, known=known)
+    if doc.get('state') == 'known':
+        resolved = {row['user_id']: row['handle'] for row in doc['follows'] if row['handle']}
+        _cache_fomo_handles(tools, resolved, P._now(tools))
+        doc['follows'] = [dict(row, handle=row['handle'] or cached.get(uid) or local.get(uid),
+                              j7_trader_id=uid if uid in local else None)
+                          for row in doc['follows'] if (uid := row['user_id'])]
+    return _record_fomo(tools, doc, 'fomo_following', {}, FR.API+FR.FOLLOWING)
+
+
+@_research_tool
+def invest_fomo_activity(tools, limit=10):
+    if type(limit) is not int or not 1 <= limit <= FR.ACTIVITY_MAX:
+        return _failure('refused', 'fomo_limit_invalid')
+    reader = _fomo_reader(tools)
+    if reader is None:
+        return _failure('unknown', 'fomo_config_unknown')
+    tools._taint()
+    doc = reader.activity_for_investor(limit, P._now(tools))
+    return _record_fomo(tools, doc, 'fomo_activity', dict(limit=limit), f'{FR.API}{FR.ACTIVITY}?limit={limit}', ('activity',))
 
 
 @_research_tool
@@ -539,6 +649,12 @@ def register(host):
          ['network', 'mint', 'url', 'objective', 'steps', 'observed', 'result', 'limitations'], invest_product_test),
         ('invest_fomo_theses', 'Read the budgeted FOMO thesis board for this exact coin. Each available post keeps its own date.',
          dict(network=string, mint=string), ['network', 'mint'], invest_fomo_theses),
+        ('invest_fomo_profile', 'Read a FOMO profile, sampled holdings, spotlight and recent trades and theses by handle.',
+         dict(handle=string), ['handle'], invest_fomo_profile),
+        ('invest_fomo_following', 'Read who the FOMO account follows and link exact IDs to available J7 records.',
+         {}, [], invest_fomo_following),
+        ('invest_fomo_activity', 'Read a bounded page of recent FOMO activity.',
+         dict(limit={'type': 'integer', 'minimum': 1, 'maximum': FR.ACTIVITY_MAX}), [], invest_fomo_activity),
         ('invest_omo_read', 'Read the retired Fast Omo dossier for this exact coin as historical evidence.',
          dict(network=string, mint=string), ['network', 'mint'], invest_omo_read),
     )

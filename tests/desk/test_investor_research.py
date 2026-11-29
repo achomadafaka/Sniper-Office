@@ -589,6 +589,88 @@ def test_research_needs_no_ticket_and_binds_fomo_board_to_returned_coin(tmp_path
     assert receipt['observed_at'] is None
 
 
+def test_fomo_activity_receipt_keeps_scope_and_provider_time_without_credentials(tmp_path, monkeypatch, caplog):
+    from test_fomo_reader import USER, fomo_fixture
+    tools, _ = configured(tmp_path, monkeypatch)
+    reader, _, _ = fomo_fixture(tmp_path, {'/feed/tradingActivity': (200, dict(items=[
+        dict(id='p1', type='thesis', userId=USER, userHandle='alice', networkId=research.FR.NETWORKS['solana'],
+             tokenAddress=SOL, createdAt=999, comment=dict(comment='Contains test-access / next-refresh / test-refresh')),
+        dict(id='p2', type='thesis', userId=USER, userHandle='test-access', networkId=research.FR.NETWORKS['bsc'],
+             tokenAddress=SOL, createdAt='2026-11-29T10:20:00Z'),
+    ]))})
+    tools.cfg['fomo_env'] = str(reader.secret_path)
+    monkeypatch.setattr(research.FR, '_reader', lambda *_: reader)
+    error, output = call(tools, 'invest_fomo_activity', limit=10)
+    assert not error
+    receipt = load_receipt(tools, output)
+    assert (receipt['kind'], receipt['observed_at']) == ('fomo_activity', None)
+    assert receipt['entities'] == [dict(network='solana', mint=SOL)]
+    assert R.source_type(receipt, dict(network='solana', mint=SOL)) == 'secondary'
+    assert [item['observed_at'] for item in output['result']['activity']] == [999]
+    for token in ('test-access', 'next-refresh', 'test-refresh'):
+        assert token not in json.dumps(output) + json.dumps(receipt) + caplog.text
+
+
+def test_fomo_following_uses_exact_j7_membership_and_keeps_unknown_handles(tmp_path, monkeypatch):
+    from sniper_office.desk import j7
+    from test_fomo_reader import USER, OTHER_USER, fomo_fixture
+    tools, _ = configured(tmp_path, monkeypatch)
+    reader, _, calls = fomo_fixture(tmp_path, {'/v2/users/current/followingIds': (200, dict(followingIds=[USER, OTHER_USER])),
+                                              '/v2/users': (200, dict(users=[dict(id=USER, userHandle='Wrong_for_id')]))})
+    path = tmp_path/'j7.db'
+    with sqlite3.connect(path) as conn:
+        conn.executescript(j7.SCHEMA)
+        conn.execute("INSERT INTO j7_roster_snapshot VALUES(1,'fomo',?,'complete',1,1,?)",
+                     (NOW-1, json.dumps({USER: 'Trader_A'})))
+        conn.execute("INSERT INTO j7_roster_snapshot VALUES(2,'pump',?,'complete',1,1,?)",
+                     (NOW-1, json.dumps({OTHER_USER: 'Wrong_source'})))
+    tools.cfg.update(fomo_env=str(reader.secret_path), j7_db=str(path))
+    monkeypatch.setattr(research.FR, '_reader', lambda *_: reader)
+    error, output = call(tools, 'invest_fomo_following')
+    assert not error
+    assert output['result']['follows'] == [
+        dict(user_id=USER, handle='trader_a', j7_trader_id=USER),
+        dict(user_id=OTHER_USER, handle=None, j7_trader_id=None)]
+    receipt = load_receipt(tools, output)
+    assert receipt['kind'] == 'fomo_following' and receipt['entities'] == []
+    assert [path for path, _ in calls] == ['/v2/users/current/followingIds', '/v2/users']
+
+
+def test_fomo_following_reuses_exact_api_handle_from_journal_cache(tmp_path, monkeypatch):
+    from test_fomo_reader import USER, fomo_fixture
+    tools, _ = configured(tmp_path, monkeypatch)
+    reader, now, calls = fomo_fixture(tmp_path, {'/v2/users/current/followingIds': (200, dict(followingIds=[USER])),
+                                                '/v2/users': (200, dict(users=[dict(id=USER, userHandle='alice')]))})
+    tools.cfg['fomo_env'] = str(reader.secret_path)
+    monkeypatch.setattr(research.FR, '_reader', lambda *_: reader)
+    for _ in range(2):
+        error, output = call(tools, 'invest_fomo_following')
+        assert not error
+        assert output['result']['follows'] == [dict(user_id=USER, handle='alice', j7_trader_id=None)]
+        now[0] += 10
+    assert [path for path, _ in calls] == ['/v2/users/current/followingIds', '/v2/users', '/v2/users/current/followingIds']
+
+
+def test_fomo_transport_fault_never_logs_provider_error_text(tmp_path, monkeypatch, caplog):
+    from test_fomo_reader import fomo_fixture
+    tools, _ = configured(tmp_path, monkeypatch)
+    reader, _, _ = fomo_fixture(tmp_path, {})
+    provider = reader.request
+
+    def fail(url, headers, body=None):
+        if url == research.FR.SESSIONS:
+            return provider(url, headers, body)
+        raise RuntimeError('provider fault contains test-access and next-refresh')
+
+    reader.request = fail
+    tools.cfg['fomo_env'] = str(reader.secret_path)
+    monkeypatch.setattr(research.FR, '_reader', lambda *_: reader)
+    error, output = call(tools, 'invest_fomo_activity', limit=10)
+    assert error and output['result']['reason'] == 'fomo_read_unavailable'
+    assert 'test-access' not in caplog.text and 'next-refresh' not in caplog.text
+    assert not tmp_path.joinpath('journal.sqlite').exists()
+
+
 def test_archive_rows_stay_historical_after_fast_omo_retirement(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     archive = tmp_path / 'retired.sqlite'

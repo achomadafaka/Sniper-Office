@@ -19,7 +19,7 @@
 # LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
-"""Authorized, read-only FOMO thesis data adapted from omo 48a86f9."""
+"""Authorized, host-only FOMO reads. Thesis sampling adapted from omo 48a86f9."""
 
 import base64
 import fcntl
@@ -38,7 +38,7 @@ import tempfile
 from threading import Lock
 import time
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import build_opener, ProxyHandler, Request
 
 from ..markets.common import _NoRedirect as NoRedirect
@@ -50,7 +50,20 @@ APP_ID = 'cm6h485o300n3zj9yl6vpedq7'
 BROWSER_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
               '(KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36')
 SESSIONS = 'https://auth.privy.io/api/v1/sessions'
-THESES = 'https://prod-api.fomo.family/feed/token/thesis'
+API = 'https://prod-api.fomo.family'
+THESES = API + '/feed/token/thesis'
+FOLLOWING = '/v2/users/current/followingIds'
+USERS = '/v2/users'
+ACTIVITY = '/feed/tradingActivity'
+PROFILE_ACTIVITY = '/feed/profileActivity'
+PROFILE_FEED_TYPES = ('swap_buy', 'perp_trade', 'swap_sell', 'thesis', 'perp_thesis')
+ACTIVITY_MAX, FOLLOW_MAX, HANDLE_LOOKUPS = 20, 50, 5
+PACE_S, BACKOFF_S = 10, 60
+_HANDLE = re.compile(r'[A-Za-z0-9_-]{1,64}')
+_UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+_USER_ID = re.compile(_UUID)
+_EVENT_ID = re.compile(r'[A-Za-z0-9_:-]{1,128}')
+_USER_READ = re.compile(rf'/v2/users/({_UUID})/(?:balances|spotlight)')
 # FOMO public web client's spot network enum. Office uses bsc for its bnb slug.
 NETWORKS = dict(solana=1399811149, bsc=56, base=8453, ethereum=1,
                 monad=143, robinhood=4663, arc=5042, elysium=99901)
@@ -61,9 +74,57 @@ SECRET = re.compile(r'[A-Za-z0-9._~+/=-]{1,4096}\Z')
 MAX_AGE_S = 120
 
 
+def handle_key(value):
+    handle = value.removeprefix('@') if isinstance(value, str) else ''
+    return handle.lower() if _HANDLE.fullmatch(handle) else None
+
+
+def _profile_activity_url(user_id):
+    return API + PROFILE_ACTIVITY + '?' + urlencode(
+        dict(userId=user_id, limit=50, paginationVersion=2, feedTypes=PROFILE_FEED_TYPES), doseq=True)
+
+
+def _allowed_request(url, body):
+    if url == SESSIONS:
+        return (isinstance(body, dict) and set(body) == {'refresh_token'}
+                and isinstance(body['refresh_token'], str) and SECRET.fullmatch(body['refresh_token']) is not None)
+    if body is not None or not isinstance(url, str) or len(url) > 800 or not url.startswith(API+'/'):
+        return False
+    if any(ord(char) <= 32 or ord(char) == 127 for char in url) or '#' in url:
+        return False
+    parts = urlsplit(url)
+    path = parts.path
+    if path == FOLLOWING or _USER_READ.fullmatch(path) or (
+            path.startswith('/v2/users/userHandle/') and _HANDLE.fullmatch(path.split('/')[-1])
+            and path.count('/') == 4):
+        return '?' not in url
+    try:
+        query = parse_qs(parts.query, strict_parsing=True, max_num_fields=8)
+    except ValueError:
+        return False
+    if path == ACTIVITY:
+        return url in (f'{API}{ACTIVITY}?limit={n}' for n in range(1, ACTIVITY_MAX+1))
+    if path == PROFILE_ACTIVITY:
+        user = query.get('userId', [])
+        return len(user) == 1 and bool(_USER_ID.fullmatch(user[0])) and url == _profile_activity_url(user[0])
+    if path == USERS:
+        user = query.get('userIds', [])
+        return len(user) == 1 and bool(_USER_ID.fullmatch(user[0])) and url == f'{API}{USERS}?userIds={user[0]}'
+    if path == '/feed/token/thesis':
+        networks = {str(value): key for key, value in NETWORKS.items()}
+        keys = ('tokenAddress', 'networkId', 'limit', 'threshold')
+        if set(query) != set(keys) or any(len(query[key]) != 1 for key in keys):
+            return False
+        address, chain_id, limit, threshold = (query[key][0] for key in keys)
+        return (chain_id in networks and token_key(address, networks[chain_id]) == address
+                and limit == '10' and threshold == '0'
+                and url == THESES+'?'+urlencode(dict(zip(keys, (address, chain_id, limit, threshold)))))
+    return False
+
+
 def fetch(url, headers, body=None):
     """One direct HTTPS request. Never include response bodies or headers in errors."""
-    if not (url == SESSIONS and body is not None or url.startswith(THESES + '?') and body is None):
+    if not _allowed_request(url, body):
         return None, None
     opener = build_opener(ProxyHandler({}), NoRedirect())
     request = Request(url, headers=headers, data=json.dumps(body).encode() if body is not None else None)
@@ -72,8 +133,9 @@ def fetch(url, headers, body=None):
             raw = response.read(262145)
             return response.status, json.loads(raw) if len(raw) <= 262144 else None
     except HTTPError as exc:
+        exc.close()
         return exc.code, None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None, None
 
 
@@ -243,10 +305,122 @@ def heat_score(summary):
                  + min(15, max(0, (pnl + 20) / 4)) + 15 * max(0, 1 - age / 3600))
 
 
+def _object(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _opaque(value, pattern, private):
+    return (value if isinstance(value, str) and pattern.fullmatch(value)
+            and not any(key and key in value for key in private) else None)
+
+
+def _public_text(value, limit, private):
+    text = _text(value, limit, private)
+    return text.encode('utf-8', 'replace')[:limit].decode('utf-8', 'ignore') if text else None
+
+
+def _stamp(now, *values):
+    for value in values:
+        at = numeric(value)
+        if at is not None:
+            at = at / 1000 if at >= 10**12 else at
+            if 0 < at <= now:
+                return at
+    return None
+
+
+def _amount(value):
+    if isinstance(value, str) and len(value) <= 48 and re.fullmatch(r'-?[0-9]+(?:\.[0-9]+)?', value):
+        value = float(value)
+    return numeric(value)
+
+
+def _coin(address, chain_id, private):
+    if type(chain_id) not in (int, str) or not isinstance(address, str) or any(p and p in address for p in private):
+        return None, None
+    chain = next((name for name, value in NETWORKS.items() if str(chain_id) == str(value)), None)
+    return (chain, token_key(address, chain)) if chain else (None, None)
+
+
+def _holding(item, user_id, now, private):
+    item = _object(item)
+    balance, details = _object(item.get('balance')), _object(item.get('tokenFilterResult'))
+    position, trade = _object(item.get('userToken')), _object(item.get('activeTrade'))
+    if any(row.get('userId') not in (None, user_id) for row in (item, balance, position, trade)):
+        return None
+    token = _object(details.get('token'))
+    network, mint = _coin(token.get('address'), token.get('networkId'), private)
+    if (mint is None or token_key(balance.get('tokenAddress'), network) != mint
+            or (balance.get('networkId') is not None and str(balance['networkId']) != str(NETWORKS[network]))):
+        return None
+    amount, price = _amount(balance.get('shiftedBalance')), numeric(details.get('priceUSD'))
+    if amount is None or amount < 0:
+        return None
+    value = numeric(amount * price) if price is not None and price >= 0 else None
+    realized, unrealized = _amount(position.get('totalRealizedPnlUsd')), _amount(trade.get('unrealizedPnlUsd'))
+    cost = _amount(position.get('currentCostBasisUsd'))
+    if unrealized is None and value is not None and cost is not None and cost >= 0:
+        unrealized = numeric(value - cost)
+    return dict(network=network, mint=mint, symbol=_public_text(token.get('symbol'), 28, private),
+                amount=amount, value_usd=value, realized_pnl_usd=realized, unrealized_pnl_usd=unrealized,
+                observed_at=_stamp(now, balance.get('updatedAt'), position.get('updatedAt'), trade.get('updatedAt')))
+
+
+def _feed_row(row, now, private, *, user_id=None, handle=None):
+    row = _object(row)
+    kind = row.get('type')
+    uid = _opaque(row.get('userId'), _USER_ID, private)
+    author = _opaque(row.get('userHandle'), _HANDLE, private)
+    if (kind not in PROFILE_FEED_TYPES or uid is None or (user_id and uid != user_id)
+            or (handle and row.get('userHandle') is not None and handle_key(author) != handle)):
+        return None
+    network, mint = _coin(row.get('tokenAddress'), row.get('networkId'), private)
+    if mint is None and kind not in ('perp_trade', 'perp_thesis'):
+        return None
+    event_id = _opaque(row.get('id'), _EVENT_ID, private)
+    if event_id is None:
+        return None
+    comment = row.get('comment')
+    text = _object(comment).get('comment') if isinstance(comment, dict) else comment
+    return dict(id=event_id, kind=kind, user_id=uid, handle=author, network=network, mint=mint,
+                symbol=_public_text(row.get('ticker'), 28, private), usd_amount=numeric(row.get('usdAmount')),
+                text_untrusted=_public_text(text, 240, private),
+                observed_at=_stamp(now, row.get('createdAt'), row.get('createdTimestamp'), row.get('timestamp')))
+
+
+def _spotlight(row, user_id, handle, now, private):
+    row = _object(row)
+    if row.get('userId') != user_id or (row.get('userHandle') is not None and handle_key(row['userHandle']) != handle):
+        return None
+    trade, comment = _object(row.get('trade')), row.get('comment')
+    token = _object(trade.get('token'))
+    network, mint = _coin(trade.get('tokenAddress', token.get('address')),
+                          trade.get('networkId', token.get('networkId')), private)
+    if mint is None or trade.get('userId') not in (None, user_id):
+        return None
+    return dict(network=network, mint=mint, trade_id=_opaque(trade.get('id'), _EVENT_ID, private),
+                realized_pnl_usd=_amount(trade.get('realizedPnlUsd')),
+                text_untrusted=_public_text(_object(comment).get('comment') if isinstance(comment, dict) else comment, 240, private),
+                observed_at=_stamp(now, trade.get('closedAt'), trade.get('updatedAt'), trade.get('createdAt')),
+                comment_at=_stamp(now, _object(comment).get('createdAt')))
+
+
+def _sample(rows, project, limit, *, scan=200):
+    if not isinstance(rows, list):
+        return None
+    items = [item for row in rows[:scan] if (item := project(row)) is not None]
+    return items[:limit] if items or not rows else None
+
+
+class _ReadStopped(Exception):
+    pass
+
+
 class Reader:
-    def __init__(self, secret_path, seal_path, *, request=fetch, clock=time.time, timer=time.monotonic):
+    def __init__(self, secret_path, seal_path, *, request=fetch, clock=time.time, timer=time.monotonic, sleep=time.sleep):
         self.secret_path, self.seal_path = secret_path, seal_path
         self.request, self.clock, self.timer = request, clock, timer
+        self.sleep = sleep
         self.lock = Lock()
         self.next_read = -math.inf
         self.access_token = None
@@ -275,6 +449,154 @@ class Reader:
         self.expires_at = lifetime(token, now)
         self.access_token = token if self.expires_at > now else None
         return self.access_token, rotated or refresh
+
+    def _reserve(self, budget, seconds=PACE_S):
+        self.next_read = self.timer() + seconds
+        set_budget(budget, self.clock() + seconds)
+
+    def _invest_reads(self, now, build):
+        """One batch under the thesis budget. Each FOMO GET separately pays for its interval."""
+        if numeric(now) is None:
+            return dict(state='unknown', reason='clock_unavailable')
+        if not self.lock.acquire(blocking=False):
+            return dict(state='unknown', reason='rate_limited')
+        try:
+            with open_budget(self.secret_path) as budget:
+                deadline = float(budget.read().strip() or 0)
+                if not math.isfinite(deadline) or deadline < 0:
+                    return dict(state='unknown', reason='rate_budget_unavailable')
+                remaining = max(deadline - self.clock(), self.next_read - self.timer())
+                if remaining > 0:
+                    return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(remaining))
+                self._reserve(budget)
+                try:
+                    previous, refresh = read_secret(self.secret_path)
+                    access, rotated = self.session(self.clock(), previous, refresh)
+                except (OSError, ValueError):
+                    raise _ReadStopped('session_unavailable') from None
+                if self.next_read - self.timer() > PACE_S:
+                    self._reserve(budget, BACKOFF_S)
+                    raise _ReadStopped('rate_limited')
+                if not access:
+                    raise _ReadStopped('session_unavailable')
+                headers = {'authorization': 'Bearer '+access, 'accept': 'application/json', 'user-agent': BROWSER_UA,
+                           'origin': 'https://fomo.family', 'x-supported-chains': '1,56,143,4663,8453,1399811149'}
+                first = True
+
+                def get(url):
+                    nonlocal first
+                    if not _allowed_request(url, None):
+                        raise _ReadStopped('fomo_route_refused')
+                    if not first:
+                        self.sleep(max(0, self.next_read - self.timer()))
+                        if self.timer() < self.next_read or self.clock() >= self.expires_at:
+                            raise _ReadStopped('fomo_read_interrupted')
+                    first = False
+                    self._reserve(budget)
+                    status, doc = self.request(url, headers)
+                    if status == 429:
+                        self._reserve(budget, BACKOFF_S)
+                        raise _ReadStopped('rate_limited')
+                    if status in (401, 403, 430, 431):
+                        if status == 401:
+                            self.access_token = None
+                        raise _ReadStopped('session_unavailable')
+                    if status != 200 or not isinstance(doc, dict) or doc.get('success') is False:
+                        return {}
+                    return _object(doc.get('responseObject'))
+
+                private = (access, refresh, rotated)
+                result = build(get, private)
+                encoded = json.dumps(result, ensure_ascii=False, allow_nan=False)
+                if any(key and key in encoded for key in private):
+                    return dict(state='unknown', reason='fomo_redaction_required')
+                return result
+        except _ReadStopped as exc:
+            return dict(state='unknown', reason=exc.args[0])
+        except BlockingIOError:
+            return dict(state='unknown', reason='rate_limited')
+        except Exception:
+            # No exception text can cross this boundary. Auth and provider errors may carry secrets.
+            return dict(state='unknown', reason='fomo_read_unavailable')
+        finally:
+            self.lock.release()
+
+    def profile_for_investor(self, handle, now):
+        key = handle_key(handle)
+        if key is None:
+            return dict(state='refused', reason='fomo_handle_invalid')
+
+        def build(get, private):
+            page = get(f'{API}/v2/users/userHandle/{key}')
+            uid = _opaque(page.get('id'), _USER_ID, private)
+            name = _opaque(page.get('userHandle'), _HANDLE, private)
+            if uid is None or handle_key(name) != key:
+                return dict(state='unknown', reason='fomo_profile_unverified')
+            profile = dict(user_id=uid, handle=name, display_name=_public_text(page.get('displayName'), 96, private),
+                           followers=numeric(page.get('followers')), trades=numeric(page.get('numTrades')),
+                           swaps=numeric(page.get('swapCount')), joined_at=_stamp(now, page.get('createdAt')))
+            base = f'{API}/v2/users/{uid}'
+            balances = get(base+'/balances')
+            spotlight = get(base+'/spotlight')
+            activity = get(_profile_activity_url(uid))
+            # All identity-bearing rows must agree with the verified profile. Holds and returns are provider estimates.
+            holdings = (_sample(balances.get('balances'), lambda row: _holding(row, uid, now, private), 200)
+                        if balances.get('userId') in (None, uid) else None)
+            if holdings is not None:
+                holdings = [row for row in holdings if row['amount'] > 0]
+                holdings.sort(key=lambda row: row['value_usd'] if row['value_usd'] is not None else -1, reverse=True)
+            top = _sample(spotlight.get('bestTrades'), lambda row: _spotlight(row, uid, key, now, private), 5)
+            posts = _sample(spotlight.get('bestComments'), lambda row: _spotlight(row, uid, key, now, private), 4)
+            recent = _sample(activity.get('items'), lambda row: _feed_row(row, now, private, user_id=uid, handle=key), 50, scan=50)
+            if recent is not None:
+                theses = [row for row in recent if row['kind'] in ('thesis', 'perp_thesis')][:8]
+                trades = [row for row in recent if row['kind'] not in ('thesis', 'perp_thesis')][:8]
+                recent = [row for row in recent if row in theses or row in trades]
+            return dict(state='known' if None not in (holdings, top, posts, recent) else 'partial', profile=profile,
+                        holdings=holdings[:10] if holdings is not None else None, top_trades=top, top_theses=posts,
+                        activity=recent, activity_more=(activity.get('hasNextPage') is True or
+                                                        recent is not None and len(activity['items']) > len(recent)),
+                        holdings_limited=isinstance(balances.get('balances'), list) and len(balances['balances']) > 10)
+
+        return self._invest_reads(now, build)
+
+    def following_for_investor(self, now, *, known=()):
+        def build(get, private):
+            rows = get(API+FOLLOWING).get('followingIds')
+            ids = _sample(rows, lambda value: _opaque(value, _USER_ID, private), FOLLOW_MAX, scan=FOLLOW_MAX)
+            if ids is None:
+                return dict(state='unknown', reason='fomo_following_unverified')
+            ids = list(dict.fromkeys(ids))
+            missing = [uid for uid in ids if uid not in known]
+            resolved = {}
+            for uid in missing[:HANDLE_LOOKUPS]:
+                # The captured app contract confirms one ID per query.
+                users = get(f'{API}{USERS}?userIds={uid}').get('users')
+                if not isinstance(users, list):
+                    continue
+                names = {handle for item in users[:FOLLOW_MAX] if isinstance(item, dict) and item.get('id') == uid
+                         and (handle := _opaque(item.get('userHandle'), _HANDLE, private))}
+                if len(names) == 1:
+                    resolved[uid] = names.pop()
+            return dict(state='known', follows=[dict(user_id=uid, handle=resolved.get(uid)) for uid in ids],
+                        limited=len(rows) > FOLLOW_MAX or len(ids) != len(rows),
+                        lookup_limited=len(missing) > HANDLE_LOOKUPS)
+
+        return self._invest_reads(now, build)
+
+    def activity_for_investor(self, limit, now):
+        if type(limit) is not int or not 1 <= limit <= ACTIVITY_MAX:
+            return dict(state='refused', reason='fomo_limit_invalid')
+
+        def build(get, private):
+            page = get(f'{API}{ACTIVITY}?limit={limit}')
+            items = _sample(page.get('items'), lambda row: _feed_row(row, now, private), limit, scan=limit)
+            if items is None:
+                return dict(state='unknown', reason='fomo_activity_unavailable')
+            return dict(state='known', activity=items,
+                        limited=page.get('hasNextPage') is True or len(page['items']) != len(items))
+
+        return self._invest_reads(now, build)
 
     def read(self, mint, actor, epoch, now, *, network='solana'):
         if numeric(now) is None:
