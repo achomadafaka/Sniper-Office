@@ -232,14 +232,17 @@ def _citation(item, *, subject, identity, evidence, paths, branches):
         _require(canonical_json(provider_query) == canonical_json(value), reason)
     observed = receipt.get('observed_at')
     basis = receipt.get('observed_basis', 'unknown')
-    fx_reader = R.is_fx_reader(receipt.get('source_url'))
-    if fx_reader:
+    source = receipt.get('source_url')
+    reader = R.api_reader(source)
+    if reader:
         capture = receipt.get('structured')
-        timestamp = capture.get('created_timestamp') if isinstance(capture, dict) else None
-        if basis != 'published' or type(timestamp) is not int or timestamp != observed or not capture.get('fx_capture_sha256'):
+        timestamp = R.api_created_at(reader, capture.get('created_timestamp')) if isinstance(capture, dict) else None
+        if basis != 'published' or timestamp is None or timestamp != observed or not capture.get(f'{reader}_capture_sha256'):
             observed, basis = None, 'unknown'
+    elif R.is_pump_coin_page(source):
+        observed, basis = None, 'unknown'
     if 'date_passage' in item:
-        _require(not fx_reader, reason)
+        _require(not reader and not R.is_pump_coin_page(source), reason)
         observed = R.dated_observed_at(receipt.get('extract'), item['date_passage'])
         _require(observed is not None, reason)
         basis = 'dated_passage'

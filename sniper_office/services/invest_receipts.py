@@ -163,12 +163,30 @@ def _finite(value):
     return type(value) in (float, int) and math.isfinite(value)
 
 
-def is_fx_reader(source_url):
+_API_READERS = {'api.fxtwitter.com': 'fx', 'frontend-api-v3.pump.fun': 'pump'}
+PUMP_PAGE_HOSTS = frozenset(('pump.fun', 'www.pump.fun'))
+
+
+def api_reader(source_url):
     source = _url(source_url)
-    return bool(source and source[1].split(':', 1)[0] == 'api.fxtwitter.com')
+    return _API_READERS.get(source[1].split(':', 1)[0]) if source else None
 
 
-def fx_evidence_text(fields):
+def is_pump_coin_page(source_url):
+    source = _url(source_url)
+    return bool(source and source[1].split(':', 1)[0] in PUMP_PAGE_HOSTS and source[2].startswith('/coin/'))
+
+
+def api_created_at(reader, timestamp):
+    if type(timestamp) is not int or not 0 < timestamp < 10**15:
+        return None
+    return timestamp / 1000 if reader == 'pump' and timestamp >= 10**12 else timestamp
+
+
+def api_evidence_text(reader, fields):
+    if reader == 'pump':
+        return '\n'.join(fields[key] for key in ('name', 'symbol', 'mint', 'description')
+                         if isinstance(fields.get(key), str) and fields[key])
     values = [fields.get(key) for key in ('post_text', 'bio', 'quoted_text', 'replied_text')]
     media = fields.get('media_alt_text')
     if isinstance(media, list):
@@ -176,13 +194,13 @@ def fx_evidence_text(fields):
     return '\n'.join(value for value in values if isinstance(value, str) and value)
 
 
-def _fx_capture_digest(raw_digest, fields):
+def _api_capture_digest(raw_digest, fields):
     return sha256(canonical_json([raw_digest, fields])).hexdigest()
 
 
 def record(conn, *, actor_id, kind, source_url, text, now, query, scope, structured=None,
            observed_at=None, observed_basis='unknown', requested_url=None, http_status=None,
-           discovery=None, caller_subject=None, wake_context=None, fx_capture=False):
+           discovery=None, caller_subject=None, wake_context=None, api_capture=False):
     """Persist host scope and timestamps. Caller subject is an audit label."""
     if kind not in KINDS or observed_basis not in OBSERVED_BASIS or not _finite(now):
         raise ValueError('receipt_metadata_invalid')
@@ -203,14 +221,15 @@ def record(conn, *, actor_id, kind, source_url, text, now, query, scope, structu
         publisher = provider
     text = text or ''
     digest = sha256(text.encode('utf-8')).hexdigest() if text else None
-    if fx_capture:
-        if kind != 'web' or not is_fx_reader(source_url) or not digest or not isinstance(structured, dict):
-            raise ValueError('fx_capture_invalid')
-        text = fx_evidence_text(structured)
-        structured = dict(structured, fx_capture_sha256=_fx_capture_digest(digest, structured))
+    if api_capture:
+        reader = api_reader(source_url)
+        if kind != 'web' or not reader or not digest or not isinstance(structured, dict):
+            raise ValueError('api_capture_invalid')
+        text = api_evidence_text(reader, structured)
+        structured = {**structured, f'{reader}_capture_sha256': _api_capture_digest(digest, structured)}
     packed = canonical_json(structured) if structured is not None else None
-    if fx_capture and len(packed) > STRUCTURED_MAX:
-        raise ValueError('fx_capture_too_large')
+    if api_capture and len(packed) > STRUCTURED_MAX:
+        raise ValueError('api_capture_too_large')
     key = uuid.uuid4().hex
     with write_transaction(conn):
         for statement in _DDL:
@@ -276,10 +295,11 @@ def prior_coin_receipts(conn, *, actor_id, identity, through, replay_run_id=None
     rows = conn.execute(f'''SELECT id, kind, network, mint, retrieved_at, sha256, extract, entities, windows,
         json_extract(query,'$._invest_wake'),
         CASE WHEN kind IN (?,?,?) THEN json_extract(structured,'$.text') END, source_url,
-        CASE WHEN json_type(structured,'$.fx_capture_sha256') IS NOT NULL THEN structured END
+        CASE WHEN COALESCE(json_type(structured,'$.fx_capture_sha256'),
+                           json_type(structured,'$.pump_capture_sha256')) IS NOT NULL THEN structured END
         FROM invest_receipts WHERE {owner} AND retrieved_at<=?
         ORDER BY retrieved_at,rowid''', (*_PAGE_CAPTURE_KINDS, actor_id if replay_run_id is None else replay_run_id, through))
-    for key, kind, network, mint, at, digest, extract, entities, windows, wake, captured, source_url, fx_capture in rows:
+    for key, kind, network, mint, at, digest, extract, entities, windows, wake, captured, source_url, api_capture in rows:
         context = json.loads(wake) if wake is not None else {}
         leased = any(_same_scope(_scope(item), scope) for item in context.get('leases', ()))
         row = dict(network=network, mint=mint, extract=extract, entities=json.loads(entities),
@@ -287,19 +307,19 @@ def prior_coin_receipts(conn, *, actor_id, identity, through, replay_run_id=None
         if not (replay_run_id is not None or leased or about(row, identity) in ('coin', 'mentions')
                 or (network is None and binding_of(row, identity) == 'mentions_contract')):
             continue
-        fx_source = is_fx_reader(source_url)
-        if fx_source and fx_capture is not None:
-            fields = json.loads(fx_capture)
-            saved = fields.pop('fx_capture_sha256')
-            history_text = fx_evidence_text(fields)
-            unverifiable = (saved != _fx_capture_digest(digest, fields) or history_text[:EXTRACT_MAX] != extract)
+        reader = api_reader(source_url)
+        if reader and api_capture is not None:
+            fields = json.loads(api_capture)
+            saved = fields.pop(f'{reader}_capture_sha256', None)
+            history_text = api_evidence_text(reader, fields)
+            unverifiable = (saved != _api_capture_digest(digest, fields) or history_text[:EXTRACT_MAX] != extract)
         else:
             prefix_len = len(extract or '')
             full = isinstance(captured, str) and len(captured) > prefix_len
             verified_capture = full or (wake is not None and captured is not None)
             complete = captured if verified_capture else extract if prefix_len < EXTRACT_MAX else None
             # A clipped page receipt from a wake needs the original captured slice.
-            missing_capture = (kind in _PAGE_CAPTURE_KINDS and (wake is not None or fx_source)
+            missing_capture = (kind in _PAGE_CAPTURE_KINDS and (wake is not None or reader)
                                and prefix_len >= EXTRACT_MAX and captured is None)
             unverifiable = (missing_capture or (complete is not None and (not isinstance(complete, str)
                             or (sha256(complete.encode()).hexdigest() if complete else None) != digest))
@@ -543,8 +563,8 @@ def _official_path(url, *, default_branches=None):
         return None
     host, prefix = path
     hostname = host.split(':', 1)[0]
-    if hostname == 'api.fxtwitter.com':
-        return None  # A mirror can never witness the publisher's identity.
+    if hostname in _API_READERS or (hostname in PUMP_PAGE_HOSTS and prefix.startswith('/coin/')):
+        return None  # Aggregated listings cannot witness the publisher's identity.
     if hostname != 'github.com':
         if hostname.endswith(('.github.com', '.githubusercontent.com')) or hostname == 'githubusercontent.com':
             return None
