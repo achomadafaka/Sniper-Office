@@ -455,6 +455,22 @@ def invest_portfolio(tools):
     return _call(tools, observe)
 
 
+def invest_scorecard(tools):
+    from .invest_scorecard import scorecard
+
+    def read(conn, now):
+        with closing(_ledger(tools)) as ledger:
+            report = scorecard(ledger, conn, now=now)
+        if report['state'] == 'known':
+            gaps = report['mark_gaps']
+            report['mark_gap_count'] = len(gaps)
+            report['mark_gaps_limited'] = len(gaps) > 50
+            report['mark_gaps'] = sorted(gaps, key=lambda item: (-item['gap_s'], item['order_id']))[:50]
+        return report
+
+    return _call(tools, read)
+
+
 def _follow_status(tools, trader_id, now):
     path = CD.j7_path(tools)
     if path is None:
@@ -562,6 +578,7 @@ def register(host):
         (invest_thesis_diff, 'Read the change between two saved thesis revisions.', ('network', 'mint', 'seq_a', 'seq_b'), ()),
         (invest_claim_history, 'Read the saved history for one claim.', ('network', 'mint', 'claim_id'), ()),
         (invest_portfolio, 'Read open paper positions, mark coverage, and pending decisions.', (), ()),
+        (invest_scorecard, 'Read the paper scorecard, net P&L, mark gaps, and queue coverage.', (), ()),
         (invest_trader_set, 'Add an exactly followed trader with receipts or drop a trader with a reason.',
          ('trader_id', 'action', 'reason'), ('receipts',)),
         (invest_traders_read, 'Read the Investor trader list and recorded reasons.', (), ('trader_id',)),
