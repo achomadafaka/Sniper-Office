@@ -1,9 +1,11 @@
 """Publishes what the sandbox user may read: this package, optionally a project's git-tracked tree, and a Python runtime. Nothing under /home is reachable from that user."""
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
 
 from . import seat_sandbox as B
+from .services import publish_hooks
 import re
 import shutil
 import stat
@@ -47,28 +49,37 @@ def seats_running():
     return 'bwrap' in out.split() or bool(units.strip())
 
 
+def _forbidden_name(rel):
+    return FORBIDDEN.search(rel) and not ALLOWED.search(rel)
+
+
 def refused(root):
     """Paths that must never be published: names on the list, private key text, or anything but plain files and dirs."""
     bad=[]
     root=Path(root)
     for path in root.rglob('*'):
         rel=path.relative_to(root).as_posix();mode=path.lstat().st_mode
+        if _forbidden_name(rel):bad.append(rel+':name');continue
         if stat.S_ISLNK(mode):
-            target=path.resolve()
+            try:target=path.resolve()
+            except (OSError,RuntimeError):bad.append(rel+':symlink_unreadable');continue
             if not target.is_relative_to(root.resolve()):bad.append(rel+':symlink_out')
             continue
         if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):bad.append(rel+':type');continue
-        if stat.S_ISREG(mode):
-            if FORBIDDEN.search(rel) and not ALLOWED.search(rel):bad.append(rel+':name')
-            elif _has_key(path):bad.append(rel+':private_key')
+        if stat.S_ISREG(mode) and _has_key(path):bad.append(rel+':private_key')
     return bad
+
+
+def _require_publishable(root):
+    bad=refused(root)
+    if bad:raise ValueError('publish_refused:'+','.join(sorted(bad)[:8]))
 
 
 def _swap(new,dest):
     """A bind mount pins the old directory, not its files, so deleting the old tree would break a running seat. Callers refuse while one runs."""
-    bad=refused(new)
-    if bad:
-        shutil.rmtree(new);raise ValueError('publish_refused:'+','.join(sorted(bad)[:8]))
+    try:_require_publishable(new)
+    except ValueError:
+        shutil.rmtree(new);raise
     # copytree's copystat drops setgid, so groups vary and the host user cannot chgrp to the sandbox user. The 2750 bridge dir is the gate; nothing inside is secret.
     subprocess.run(['chmod','-R','go+rX,go-w',str(new)],check=True)
     old=Path(str(dest)+'.old')
@@ -77,36 +88,53 @@ def _swap(new,dest):
     if old.exists():shutil.rmtree(old)
 
 
-def _check_filler_publish(repo,sha,filler_ledger):
-    if repo is None and filler_ledger is None:return
-    from .desk import invest_rollback
-
-    result=invest_rollback.check(repo,sha,filler_ledger,
-                                  package_filler=Path(__file__).resolve().parent/'desk'/'filler.py',
-                                  allow_other_projects=True)
-    if result['state']!='allowed':raise ValueError('publish_filler_check:'+result['reason'])
-
-
-def publish_release(repo,sha,bridge,*,running=seats_running,filler_ledger=None):
-    """This package, plus a project's git-tracked files at a full SHA when repo is given (so seats can read the code they work on). The `.env.example` is left out rather than allowed through."""
+@contextmanager
+def _checked_package(repo,sha,running,options):
     if repo is not None and not re.fullmatch(r'[0-9a-f]{40}',str(sha)):raise ValueError('publish_sha')
     if running():raise ValueError('publish_seats_running')
-    _check_filler_publish(repo,sha,filler_ledger)
+    with tempfile.TemporaryDirectory(prefix='office-release-check-') as scratch:
+        package=Path(scratch)/'sniper_office'
+        source=Path(__file__).resolve().parent
+
+        def ignore(directory,names):
+            relative=Path(directory).relative_to(source)
+            for name in names:
+                rel=(relative/name).as_posix()
+                if _forbidden_name(rel):raise ValueError('publish_refused:'+rel+':name')
+            return {'__pycache__'}
+
+        shutil.copytree(source,package,symlinks=True,ignore=ignore)
+        _require_publishable(package)
+        publish_hooks.check(repo,sha,package,**options)
+        yield package
+
+
+def _publish_checked_release(repo,sha,bridge,package):
     bridge=Path(bridge);new=bridge/('release.new')
     if new.exists():shutil.rmtree(new)
     new.mkdir()
-    if repo is not None:
-        with tempfile.TemporaryFile() as raw:
-            subprocess.run(['git','-C',str(repo),'archive','--format=tar',sha],stdout=raw,check=True)
-            raw.seek(0)
-            with tarfile.open(fileobj=raw) as tar:tar.extractall(new,filter='data')
-        (new/'.env.example').unlink(missing_ok=True)
-        (new/'PUBLISHED_SHA').write_text(sha+'\n')
-    # The sandbox children run from /opt/release/sniper_office. The running package wins over a copy in the project tree, so host and sandbox are one version.
-    package=new/'sniper_office'
-    if package.exists():shutil.rmtree(package)
-    shutil.copytree(Path(__file__).resolve().parent,package,ignore=shutil.ignore_patterns('__pycache__'))
-    _swap(new,bridge/'release')
+    try:
+        if repo is not None:
+            with tempfile.TemporaryFile() as raw:
+                subprocess.run(['git','-C',str(repo),'archive','--format=tar',sha],stdout=raw,check=True)
+                raw.seek(0)
+                with tarfile.open(fileobj=raw) as tar:tar.extractall(new,filter='data')
+            (new/'.env.example').unlink(missing_ok=True)
+            (new/'PUBLISHED_SHA').write_text(sha+'\n')
+        # The sandbox children run the checked package, which replaces any copy in the tracked tree.
+        destination=new/'sniper_office'
+        if destination.is_symlink():raise ValueError('publish_refused:sniper_office:symlink')
+        if destination.exists():shutil.rmtree(destination)
+        shutil.move(package,destination)
+        _swap(new,bridge/'release')
+    finally:
+        if new.exists():shutil.rmtree(new)
+
+
+def publish_release(repo,sha,bridge,*,running=seats_running,**options):
+    """Publish this package and the optional project's git-tracked files at a full SHA."""
+    with _checked_package(repo,sha,running,options) as package:
+        _publish_checked_release(repo,sha,bridge,package)
 
 
 def stale_pins():
@@ -149,15 +177,16 @@ def main(argv=None):
     import argparse
     parser=argparse.ArgumentParser()
     parser.add_argument('--repo');parser.add_argument('--sha');parser.add_argument('--bridge',default=str(B.BRIDGE))
-    parser.add_argument('--filler-ledger',type=Path,help='exact ledger the target filler will open')
-    args=parser.parse_args(argv)
+    publish_hooks.add_arguments(parser)
+    options=vars(parser.parse_args(argv))
+    repo,sha,bridge=(options.pop(name) for name in ('repo','sha','bridge'))
+    behind=stale_pins()
+    if behind:print('publish_pins_not_latest',behind)
     from sniper_office.seat_host import lifecycle
-    with lifecycle(args.bridge):   # the lock a wake holds for its whole run
-        _check_filler_publish(args.repo,args.sha,args.filler_ledger)
-        behind=stale_pins()
-        if behind:print('publish_pins_not_latest',behind)
-        publish_runtime(args.bridge)
-        publish_release(args.repo,args.sha,args.bridge,filler_ledger=args.filler_ledger)
+    with lifecycle(bridge):   # the lock a wake holds for its whole run
+        with _checked_package(repo,sha,seats_running,options) as package:
+            publish_runtime(bridge)
+            _publish_checked_release(repo,sha,bridge,package)
 
 
 if __name__=='__main__':

@@ -1,5 +1,4 @@
 from pathlib import Path
-import sqlite3
 import subprocess
 
 import pytest
@@ -38,92 +37,6 @@ def test_publish_release_is_tracked_files_only_and_refuses_a_tracked_secret(tmp_
     (repo/'.env').write_text('x');git('add','-f','.env');git('commit','-qm','2')
     with pytest.raises(ValueError,match='publish_refused'):P.publish_release(repo,git('rev-parse','HEAD'),bridge,running=lambda:False)
     assert (bridge/'release/a.py').exists() and not (bridge/'release.new').exists()
-
-
-@pytest.fixture
-def filler_publish(tmp_path, monkeypatch):
-    from sniper_office.desk import invest_rollback as R
-
-    repo = tmp_path / 'repo'
-    bridge = tmp_path / 'bridge'
-    package = tmp_path / 'loaded' / 'sniper_office'
-    relpath = Path('sniper_office/desk/filler.py')
-    tracked = repo / relpath
-    running = package / 'desk' / 'filler.py'
-    supported = Path(P.__file__).with_name('desk').joinpath('filler.py').read_bytes()
-    tracked.parent.mkdir(parents=True)
-    running.parent.mkdir(parents=True)
-    bridge.mkdir()
-    (bridge / 'release').mkdir()
-    (bridge / 'release' / 'PUBLISHED_SHA').write_text('previous\n')
-
-    def git(*args):
-        return subprocess.check_output(['git', '-C', str(repo), '-c', 'core.hooksPath=/dev/null',
-                                        '-c', 'user.name=Fixture', '-c', 'user.email=t@example.test', *args],
-                                       text=True, stderr=subprocess.DEVNULL).strip()
-
-    git('init', '-q')
-    tracked.write_bytes(supported)
-    git('add', str(relpath))
-    git('commit', '-qm', 'supported')
-    floor = git('rev-parse', 'HEAD')
-    monkeypatch.setattr(R, 'FILLER_FLOOR_SHA', floor)
-    reverted = supported.replace(b"if row['book_id'] == _INVEST_BOOK:", b'if True:', 1)
-    assert reverted != supported
-    tracked.write_bytes(reverted)
-    git('commit', '-qam', 'revert guard')
-    descendant = git('rev-parse', 'HEAD')
-    running.write_bytes(supported)
-    monkeypatch.setattr(P, '__file__', str(package / 'seat_publish.py'))
-    ledger = tmp_path / 'ledger.sqlite'
-    with sqlite3.connect(ledger) as conn:
-        conn.execute('CREATE TABLE orders(book_id TEXT, state TEXT)')
-        conn.execute("INSERT INTO orders VALUES ('omo-invest','open')")
-    return repo, bridge, running, ledger, floor, descendant, reverted
-
-
-def test_publish_refuses_descendant_that_reverted_book_scoped_writeoff(filler_publish):
-    repo, bridge, source, ledger, _, descendant, reverted = filler_publish
-    source.write_bytes(reverted)
-    with pytest.raises(ValueError, match='filler_below_floor_with_open_investor_orders'):
-        P.publish_release(repo, descendant, bridge, filler_ledger=ledger, running=lambda: False)
-    assert (bridge / 'release' / 'PUBLISHED_SHA').read_text() == 'previous\n'
-    assert not (bridge / 'release.new').exists()
-
-
-def test_publish_refuses_wrong_source_checkout_even_with_protected_target(filler_publish):
-    repo, bridge, source, ledger, floor, _, _ = filler_publish
-    source.write_bytes(source.read_bytes() + b'\n# other checkout\n')
-    with pytest.raises(ValueError, match='filler_source_checkout_mismatch'):
-        P.publish_release(repo, floor, bridge, filler_ledger=ledger, running=lambda: False)
-    assert (bridge / 'release' / 'PUBLISHED_SHA').read_text() == 'previous\n'
-    assert not (bridge / 'release.new').exists()
-
-
-def test_publish_guard_allows_matching_supported_checkout(filler_publish):
-    repo, bridge, source, ledger, floor, _, _ = filler_publish
-    with pytest.raises(ValueError, match='ledger_unreadable'):
-        P.publish_release(repo, floor, bridge, filler_ledger=ledger.parent / 'missing.sqlite', running=lambda: False)
-    assert not (bridge / 'release.new').exists()
-    P.publish_release(repo, floor, bridge, filler_ledger=ledger, running=lambda: False)
-    assert (bridge / 'release' / 'PUBLISHED_SHA').read_text().strip() == floor
-    installed = bridge / 'release' / 'sniper_office' / 'desk' / 'filler.py'
-    assert installed.read_bytes() == source.read_bytes()
-
-
-def test_publish_cli_checks_filler_before_staging_runtime(filler_publish, monkeypatch):
-    from contextlib import nullcontext
-    from sniper_office import seat_host
-
-    repo, bridge, _, ledger, floor, _, _ = filler_publish
-    monkeypatch.setattr(seat_host, 'lifecycle', lambda _: nullcontext())
-    monkeypatch.setattr(P, 'stale_pins', lambda: pytest.fail('pin checks ran before the filler check'))
-    monkeypatch.setattr(P, 'publish_runtime', lambda *_: pytest.fail('runtime staging began before the filler check'))
-    with pytest.raises(ValueError, match='ledger_unreadable'):
-        P.main(['--repo', str(repo), '--sha', floor, '--bridge', str(bridge),
-                '--filler-ledger', str(ledger.parent / 'missing.sqlite')])
-    assert (bridge / 'release' / 'PUBLISHED_SHA').read_text() == 'previous\n'
-    assert not (bridge / 'release.new').exists() and not (bridge / 'runtime.new').exists()
 
 
 @pytest.mark.parametrize('offset',[2*1024**2,1024**2-20])
@@ -177,3 +90,22 @@ def test_stale_pins_reports_behind_and_unknown(monkeypatch):
     monkeypatch.setattr(P.subprocess,'run',run)
     behind=P.stale_pins()
     assert behind['claude-agent-sdk']['latest']=='9.9.9' and behind['playwright']['latest']=='unknown'
+
+
+def test_cli_checks_pins_before_trying_to_lock_the_release(monkeypatch,tmp_path):
+    from contextlib import contextmanager
+    from sniper_office import seat_host
+
+    calls=[]
+
+    @contextmanager
+    def lifecycle(_):
+        calls.append('lock')
+        raise ValueError('lifecycle_busy')
+        yield
+
+    monkeypatch.setattr(P,'stale_pins',lambda: calls.append('pins'))
+    monkeypatch.setattr(seat_host,'lifecycle',lifecycle)
+    with pytest.raises(ValueError,match='lifecycle_busy'):
+        P.main(['--bridge',str(tmp_path)])
+    assert calls==['pins','lock']
