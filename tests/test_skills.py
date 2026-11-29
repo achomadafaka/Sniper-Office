@@ -70,4 +70,4 @@ def test_check_upstream_reports_changed_and_missing_originals(tmp_path):
 def test_seat_host_builds_its_system_prompt_through_skills():
     import inspect
     from sniper_office import seat_host as H
-    assert 'K.system_prompt(self.cfg)' in inspect.getsource(H.Seat.wake)
+    assert 'K.system_prompt(self.cfg)' in inspect.getsource(H.Seat._wake)

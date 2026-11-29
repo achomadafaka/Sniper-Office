@@ -30,10 +30,14 @@ def test_wake_rejects_a_result_followed_by_output_overflow(db,tmp_path,monkeypat
         seat.plugins.operator_note_source=lambda _: ([dict(id='n1',text=operator_text)],lambda:receipts.append('n1'))
     fake=SimpleNamespace(start=lambda:None,stop=lambda:None,sleep_until=None,tainted=False,operator_mail=False)
     monkeypatch.setattr(H.T,'SeatTools',lambda **k:fake)
+    def vetted_system(cfg):
+        assert cfg is seat.cfg
+        return 'compiled system prompt'
+    monkeypatch.setattr(H.K,'system_prompt',vetted_system)
     seat.state['operator_influence']=True   # read in the wake before: this wake is labelled, the next is not
     result=dict(kind='result',session_id='00000000-0000-0000-0000-000000000000',result_id='r',usage=COUNTS,sdk_version='test',is_error=False)
     marker=tmp_path/'finished'
-    code='import sys,json,pathlib; prompt=json.load(sys.stdin)["prompt"]; assert prompt.startswith("hello"); assert (%r in prompt) is %r; print(%r,flush=True); '%(operator_text,operator_note,json.dumps(result))
+    code='import sys,json,pathlib; request=json.load(sys.stdin); assert request["system"]=="compiled system prompt"; prompt=request["prompt"]; assert prompt.startswith("hello"); assert (%r in prompt) is %r; print(%r,flush=True); '%(operator_text,operator_note,json.dumps(result))
     if overflow:code+='sys.stdout.buffer.write(b"x"*2000000); '
     code+='pathlib.Path(%r).touch()'%str(marker)
     monkeypatch.setattr(H.B,'unit_args',lambda *a,**k:[sys.executable,'-c',code])
