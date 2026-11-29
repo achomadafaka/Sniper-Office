@@ -239,8 +239,9 @@ def test_old_event_retrieved_today_remains_old(db):
 def test_undated_first_party_product_existence_can_only_stay_intact(db):
     key = make_receipt(db, observed=None)
     existence = claim(label='verified_fact', status='intact', detail='product_existence', citations=[cite(key)])
-    assert append(db, thesis(existence))['state'] == 'appended'
-    assert append(db, thesis(dict(existence, status='strengthening')), 1)['reason'] == 'claim_unverifiable_freshness:C1'
+    identity = dict(IDENTITY, receipts=[market_links(db)])
+    assert append(db, thesis(existence, identity=identity))['state'] == 'appended'
+    assert append(db, thesis(dict(existence, status='strengthening'), identity=identity), 1)['reason'] == 'claim_unverifiable_freshness:C1'
 
 
 def test_product_test_receipt_required_for_directly_tested(db):
@@ -283,7 +284,7 @@ def test_journal_time_cannot_move_back_past_existing_revision(db):
     assert receipt['state'] == 'refused' and receipt['reason'] == 'clock_regressed'
 
 
-def market_links(db, *, network='bsc', mint=MINT, base=MINT, provider='dexscreener', url=IDENTITY['site']):
+def market_links(db, *, network='bsc', mint=MINT, base=MINT, provider='dexscreener', url=IDENTITY['site'] + '/docs'):
     return make_receipt(db, kind='market', url=None, text='', scope=dict(network=network, mint=mint),
                         structured=dict(provider=provider, provider_claim=dict(
                             reserves=dict(base_token=base, quote_token=MINT),
@@ -292,7 +293,7 @@ def market_links(db, *, network='bsc', mint=MINT, base=MINT, provider='dexscreen
 
 def test_verified_identity_needs_two_distinct_paths_and_upstream_sources(db):
     site = make_receipt(db)
-    repo = make_receipt(db, url=IDENTITY['repo'] + '/docs', kind='repo', text=ABOUT + ' Repository notes.')
+    repo = make_receipt(db, url=IDENTITY['repo'], kind='repo', text=ABOUT + ' Repository notes.')
     market = market_links(db)
     receipts = R.get(db, [site, repo, market])
     doc = thesis(claim(citations=[cite(site), cite(repo)]))
@@ -301,23 +302,55 @@ def test_verified_identity_needs_two_distinct_paths_and_upstream_sources(db):
     anchored = append(db, doc)['doc']
     assert anchored['identity_verified'] is True
     assert anchored['identity_anchor_receipts'] == [market]
+    assert anchored['identity_anchor_at'] == NOW - 30
     doc['claims'][0]['citations'][1]['restates'] = site
     assert validated(doc, receipts)[0]['identity_verified'] is False
 
 
 @pytest.mark.parametrize('mismatch', [
     {'network': 'base'}, {'mint': OTHER}, {'base': OTHER}, {'provider': 'other'},
-    {'url': 'http://harbor.example'}, {'url': 'https://harbor.example/open-community'},
+    {'url': 'http://harbor.example/docs'}, {'url': 'https://harbor.example/open-community'},
+    {'url': 'https://harbor.example/'}, {'url': 'https://harbor.example/doc'},
     {'url': 'https://fake.harbor.example'}, {'url': 'https://harbor.example.evil.test'},
 ])
 def test_unrelated_market_link_cannot_anchor_project_identity(db, mismatch):
     site = make_receipt(db)
-    repo = make_receipt(db, url=IDENTITY['repo'] + '/docs', kind='repo', text=ABOUT + ' Repository notes.')
+    repo = make_receipt(db, url=IDENTITY['repo'], kind='repo', text=ABOUT + ' Repository notes.')
     market = market_links(db, **mismatch)
     doc = thesis(claim(citations=[cite(site), cite(repo)]), identity=dict(IDENTITY, receipts=[market]))
     saved = append(db, doc)['doc']
     assert saved['identity_verified'] is False
     assert saved['identity_anchor_receipts'] == []
+
+
+def test_social_platform_root_does_not_anchor_an_arbitrary_account(db):
+    site = make_receipt(db)
+    account = make_receipt(db, url='https://x.com/evil', text=ABOUT + ' Profile notes.')
+    market = market_links(db, url='https://x.com/')
+    identity = dict(IDENTITY, accounts=['https://x.com/evil'], receipts=[market])
+    row = claim(citations=[cite(site), cite(account)])
+    assert append(db, thesis(row, identity=identity))['doc']['identity_verified'] is False
+
+
+def test_one_anchored_path_does_not_make_another_witness_primary(db):
+    site = make_receipt(db)
+    repo = make_receipt(db, url=IDENTITY['repo'], kind='repo', text=ABOUT + ' Repository notes.')
+    market = market_links(db)
+    identity = dict(IDENTITY, receipts=[market])
+    row = claim(citations=[cite(site), cite(repo)])
+    stored = append(db, thesis(row, identity=identity))['doc']
+    assert stored['identity_verified']
+    assert [item['source_type'] for item in stored['claims'][0]['citations']] == ['primary', 'secondary']
+    claim_from_repo = dict(row, label='team_claim', status='intact', citations=[cite(repo)])
+    assert append(db, thesis(claim_from_repo, identity=identity), 1)['reason'] == 'label_unsupported:C1'
+
+
+@pytest.mark.parametrize('kind', ['search', 'fast_omo', 'trader_signal'])
+def test_discovery_and_trader_receipts_do_not_support_valuation_numbers(db, kind):
+    key = make_receipt(db, kind=kind)
+    doc = thesis()
+    doc['valuation'].update(price_usd=1, receipts=[key])
+    assert append(db, doc)['reason'] == 'valuation_needs_exact_coin'
 
 
 def readiness(state='ready_trade', claims=('C1',)):

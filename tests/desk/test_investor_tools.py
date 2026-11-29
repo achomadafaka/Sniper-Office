@@ -76,17 +76,17 @@ def cite(receipt_id, passage=SUPPORT, stance='supports'):
                 does_not_prove='No proof of valuation or adoption.')
 
 
-def thesis(rig, tools, *, action='buy', strategy='investment', contradicted=False, exit=None):
+def thesis(rig, tools, *, action='buy', strategy='investment', contradicted=False, exit=None, market_age_s=0):
     with connect(tools) as journal:
         site = receipt(journal, now=rig.now, source=IDENTITY['site'] + '/docs')
-        repo = receipt(journal, now=rig.now, source=IDENTITY['repo'] + '/blob/main/README.md', kind='repo')
+        repo = receipt(journal, now=rig.now, source=IDENTITY['repo'], kind='repo')
         market = dict(provider='dexscreener', provider_claim=dict(
-            reserves=dict(base_token=MINT), listed_links=[dict(kind='website', url=IDENTITY['site'])],
+            reserves=dict(base_token=MINT), listed_links=[dict(kind='website', url=IDENTITY['site'] + '/docs')],
         ))
         anchor = R.record(journal, actor_id=tools.actor, kind='market', source_url='https://api.dexscreener.com/',
                           now=rig.now, text=json.dumps(market), query=dict(chain=NETWORK, mint=MINT),
                           scope=dict(network=NETWORK, mint=MINT), structured=market,
-                          observed_at=rig.now, observed_basis='measured')
+                          observed_at=rig.now - market_age_s, observed_basis='measured')
         search = receipt(journal, now=rig.now, source=None, kind='search') if action == 'buy' else None
         failed = receipt(journal, now=rig.now, source=IDENTITY['site'] + '/incident', passage=FAILURE) if contradicted else None
     fact = dict(id='C1', text='Settlement receipts are public.', topic='deployed', scope='subject', importance='material',
@@ -464,6 +464,33 @@ def test_buy_honors_the_latest_thesis_age_limit(office, ticket_requests, age, ex
     error, doc = buy(tools)
     assert doc['state'] == expected and error == (expected == 'refused')
     assert len(ticket_requests) == len(request_rows(tools)) == int(expected == 'queued')
+
+
+@pytest.mark.parametrize('age', [86400, 86401])
+def test_buy_checks_provider_observation_age_even_for_a_new_receipt(office, ticket_requests, age):
+    rig, tools, _ = office
+    seed_thesis(rig, tools, market_age_s=age)
+    error, result = buy(tools)
+    if age == 86400:
+        assert not error and result['state'] == 'queued'
+    else:
+        assert error and result['reason'] == 'identity_anchor_stale'
+        assert ticket_requests == [] and request_rows(tools) == []
+
+
+def test_buy_rechecks_identity_anchor_age_under_queue_lock(office, ticket_requests, monkeypatch):
+    rig, tools, _ = office
+    seed_thesis(rig, tools, market_age_s=86400)
+    submit = P._paper_order
+
+    def age_market_observation(*args, **kwargs):
+        rig.now += 1.
+        return submit(*args, **kwargs)
+
+    monkeypatch.setattr(P, '_paper_order', age_market_observation)
+    error, result = buy(tools)
+    assert error and result['reason'] == 'identity_anchor_stale'
+    assert len(ticket_requests) == 1 and request_rows(tools) == []
 
 
 @pytest.mark.parametrize('constraint, reason', [('identity', 'identity_unverified'), ('value', 'no_value_capture')])

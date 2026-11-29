@@ -1,4 +1,5 @@
 import hashlib
+import json
 import sqlite3
 from contextlib import closing
 from types import SimpleNamespace
@@ -93,6 +94,20 @@ def test_browse_uses_final_document_url_and_its_status(tmp_path, monkeypatch):
     monkeypatch.setattr(tools, '_browse', lambda url, offset=0: browser_page(final_url, response_url=requested))
     _, invalid = call(tools, 'browse', url=requested)
     assert invalid['receipt_id'] is None and invalid['http_class'] == 'status_unknown'
+
+
+def test_browse_preserves_complete_github_repo_metadata(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    url = 'https://api.github.com/repos/harbor/project'
+    body = json.dumps(dict(full_name='Harbor/Project', description='x' * 4500, default_branch='trunk'))
+    monkeypatch.setattr(tools, '_browse', lambda address, offset=0: P.out(
+        dict(state='known', status=200, url=address, response_url=address, title='', links=[], text=body,
+             offset=offset, text_length=len(body), next_offset=None, truncated=False)))
+    error, result = call(tools, 'browse', url=url)
+    assert not error
+    receipt = load_receipt(tools, result)
+    assert receipt['kind'] == 'repo' and receipt['structured']['text'] == body
+    assert R.github_default_branches([receipt])['harbor/project']['default_branch'] == 'trunk'
 
 
 def test_research_reads_return_receipts_for_partial_holder_and_exact_tx_entities(tmp_path, monkeypatch):
@@ -201,7 +216,7 @@ def test_product_receipt_requires_its_own_association_or_a_visible_verified_path
 
     def official(at):
         with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as conn:
-            R.record(conn, actor_id=tools.actor, kind='web', source_url=SITE + '/about', text=found,
+            R.record(conn, actor_id=tools.actor, kind='web', source_url=SITE + '/product/about', text=found,
                      now=at, query={}, scope={}, http_status=200)
 
     official(NOW + 1)
@@ -211,6 +226,15 @@ def test_product_receipt_requires_its_own_association_or_a_visible_verified_path
     assert load_receipt(tools, unverified)['mint'] is None
 
     official(NOW - 1)
+    _, self_asserted = call(tools, 'invest_product_test', **arguments)
+    assert load_receipt(tools, self_asserted)['mint'] is None
+
+    with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as conn:
+        R.record(conn, actor_id=tools.actor, kind='market', now=NOW - 1, source_url=None, text='',
+                 query={}, scope=dict(network='bsc', mint=MINT_B),
+                 structured=dict(provider='dexscreener', provider_claim=dict(reserves=dict(base_token=MINT_B),
+                                 listed_links=[dict(kind='website', url=SITE + '/product')])),
+                 observed_at=NOW - 1, observed_basis='measured')
     _, verified = call(tools, 'invest_product_test', **arguments)
     assert load_receipt(tools, verified)['mint'] == MINT_B
 

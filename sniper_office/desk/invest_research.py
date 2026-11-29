@@ -148,9 +148,13 @@ def browse(tools, url, offset=0, subject=None):
     if classification != 'success':
         return _answer(doc, error=True, http_class=classification)
     final = doc['url']
-    kind = 'repo' if _https_url(final).hostname == 'github.com' else 'web'
+    host = _https_url(final).hostname.rstrip('.')
+    kind = 'repo' if host in ('github.com', 'api.github.com') else 'web'
+    observations = _page_observations(doc)
+    if host == 'api.github.com':
+        observations['text'] = doc['text']
     return _record(tools, doc, kind=kind, source_url=final, text=doc['text'], query=dict(url=url, offset=offset),
-                   scope=dict(entities=_web_entities(doc['text'])), structured=_page_observations(doc),
+                   scope=dict(entities=_web_entities(doc['text'])), structured=observations,
                    requested_url=url if url != final else None, http_status=doc['status'], caller_subject=subject)
 
 
@@ -238,24 +242,11 @@ def _product_url(url, site):
 
 
 def _verified_product_path(journal, identity, final, now):
-    available = {location for _, location in R._paths(identity) if R._matches_path(location, final)}
-    if not available:
-        return False
-    publishers = {R._publisher((None, *location)) for location in available}
     try:
         with closing(P.ro(journal)) as conn:
-            ids = conn.execute('''SELECT id FROM invest_receipts
-                WHERE independent=1 AND kind IN ('web','repo','product_test')
-                  AND retrieved_at<=? AND http_status BETWEEN 200 AND 299
-                  AND publisher IN (SELECT value FROM json_each(?))''', (now, json.dumps(sorted(publishers))))
-            while batch := ids.fetchmany(64):
-                found = R.get(conn, (row[0] for row in batch))
-                for source in found.values():
-                    if available.intersection(R.identity_paths((source,), identity).values()):
-                        return True
+            return any(R._matches_path(path, final) for path in R.primary_paths(conn, identity, now=now))
     except (OSError, sqlite3.Error, ValueError):
         return False
-    return False
 
 
 @_research_tool

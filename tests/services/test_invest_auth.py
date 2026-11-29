@@ -207,7 +207,8 @@ def test_claim_expiring_before_buy_refuses_inside_reserve(dbs):
     doc = dict(readiness=dict(material_supporting_claims=['C1']),
                claims=[dict(id='C1', scope='subject', status='intact', importance='material',
                             review_by=NOW, topic='liquidity', citations=[
-                                dict(about='coin', stance='supports', observed_at=NOW - 40, retrieved_at=NOW - 12)])])
+                                dict(about='coin', stance='supports', source_kind='web',
+                                     observed_at=NOW - 40, retrieved_at=NOW - 12)])])
     assert T.readiness_claims_current(doc, NOW - 1)
 
     def recheck(conn, now):

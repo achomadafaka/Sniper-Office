@@ -47,6 +47,10 @@ _ADDRESS = re.compile(r'(?<!\w)(?:0x[0-9a-fA-F]{1,64}(?:::[A-Za-z_]\w{0,63}){2}|
 _WORD_CHAR = re.compile(r'\w')
 _PERCENT = re.compile(r'%([0-9a-fA-F]{2})')
 _UNRESERVED = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~')
+_GITHUB_OWNER = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\Z')
+_GITHUB_REPO = re.compile(r'[a-zA-Z0-9._-]{1,100}\Z')
+_BRANCH_PART = re.compile(r'[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,127}\Z')
+_SHA_LIKE = re.compile(r'[a-fA-F0-9]{4,64}\Z')
 _CHAINS = {'bsc': ('bsc', 'bnb chain', 'bnb smart chain', 'binance smart chain'),
            'base': ('on base', 'base chain', 'base network', 'base mainnet')}
 _MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
@@ -177,12 +181,21 @@ def _encode(value):
     return canonical_json(value).decode('utf-8')
 
 
-def _read(conn, column, keys):
+def _read(conn, column, keys, *, now=None, scope=None, require_http=False):
     keys = tuple(dict.fromkeys(keys))
     if not keys or not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invest_receipts'").fetchone():
         return {}
-    cursor = conn.execute(f'SELECT * FROM invest_receipts WHERE {column} IN (SELECT value FROM json_each(?))',
-                          (_encode(keys),))
+    where = [f'{column} IN (SELECT value FROM json_each(?))']
+    args = [_encode(keys)]
+    if now is not None:
+        where.append('retrieved_at<=?')
+        args.append(now)
+    if scope is not None:
+        where.append('network=? AND mint=?')
+        args.extend(scope)
+    if require_http:
+        where.append('http_status BETWEEN 200 AND 299')
+    cursor = conn.execute('SELECT * FROM invest_receipts WHERE ' + ' AND '.join(where), args)
     names = [item[0] for item in cursor.description]
     result = {}
     for row in cursor:
@@ -250,7 +263,7 @@ def about(receipt, identity):
     return 'other' if entities else 'unbound'
 
 
-def _paths(identity):
+def _paths(identity, *, default_branches=None):
     site = identity.get('site')
     if isinstance(site, str) and site and '://' not in site:
         site = 'https://' + site
@@ -259,7 +272,7 @@ def _paths(identity):
     if isinstance(accounts, (tuple, list)):
         sources.extend(('dev_account', _url(account)) for account in accounts)
     for kind, url in sources:
-        if path := _official_path(url):
+        if path := _official_path(url, default_branches=default_branches):
             host, prefix = path
             if kind == 'repo' and host != 'github.com':
                 continue
@@ -276,17 +289,103 @@ def _matches_path(official, requested):
     return host == official_host and (prefix == '/' or path == prefix or path.startswith(prefix + '/'))
 
 
-def _official_path(url):
+def _repo_key(owner, repo):
+    if _GITHUB_OWNER.fullmatch(owner) and _GITHUB_REPO.fullmatch(repo) and repo not in ('.', '..'):
+        return f'{owner.lower()}/{repo.lower()}'
+    return None
+
+
+def _branch_parts(branch):
+    if (not isinstance(branch, str) or not branch or len(branch) > 255 or branch.lower() == 'head'
+            or branch.startswith('-') or '..' in branch or _SHA_LIKE.fullmatch(branch)):
+        return ()
+    parts = tuple(branch.split('/'))
+    if all(_BRANCH_PART.fullmatch(part) and not part.endswith(('.', '.lock')) for part in parts):
+        return parts
+    return ()
+
+
+def _github_branch_receipt(receipt):
+    url = receipt.get('source_url')
+    source = _url(url)
+    path = _evidence_path(source)
+    status, at, receipt_id = (receipt.get(key) for key in ('http_status', 'retrieved_at', 'id'))
+    if (source is None or source[0] != 'https' or path is None or path[0] != 'api.github.com'
+            or receipt.get('kind') != 'repo' or not receipt.get('independent')
+            or type(status) is not int or not 200 <= status < 300 or not _finite(at)
+            or not isinstance(receipt_id, str) or not receipt_id):
+        return None
+    parsed = urlsplit(url)
+    segments = path[1].split('/')[1:]
+    if parsed.query or parsed.fragment or len(segments) != 3 or segments[0] != 'repos':
+        return None
+    repo = _repo_key(*segments[1:])
+    page = receipt.get('structured')
+    if repo is None or not isinstance(page, dict):
+        return None
+    text = page.get('text')
+    if (page.get('url') != url or page.get('response_url') != url or page.get('status') != status
+            or type(page.get('offset')) is not int or page['offset'] != 0 or page.get('truncated') is not False
+            or page.get('next_offset') is not None or not isinstance(text, str) or page.get('text_length') != len(text)
+            or sha256(text.encode('utf-8')).hexdigest() != receipt.get('sha256')):
+        return None
+    try:
+        payload = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    name = payload.get('full_name') if isinstance(payload, dict) else None
+    branch = payload.get('default_branch') if isinstance(payload, dict) else None
+    if not isinstance(name, str) or name.lower() != repo or not _branch_parts(branch):
+        return None
+    return repo, branch, at, receipt_id
+
+
+def github_default_branches(receipts):
+    """Index the latest exact GitHub API repo proof from receipts visible to the caller."""
+    latest = {}
+    for receipt in receipts:
+        if proof := _github_branch_receipt(receipt):
+            repo, branch, at, receipt_id = proof
+            newest, options = latest.get(repo, (None, {}))
+            if newest is None or at > newest:
+                latest[repo] = at, {branch: receipt_id}
+            elif at == newest:
+                options[branch] = min(receipt_id, options.get(branch, receipt_id))
+    return {repo: dict(default_branch=branch, receipt_id=receipt_id, retrieved_at=at)
+            for repo, (at, options) in latest.items() if len(options) == 1
+            for branch, receipt_id in options.items()}
+
+
+def _official_path(url, *, default_branches=None):
     path = _evidence_path(url)
-    if path and path[0] == 'github.com':
-        section = path[1].split('/')[3:4]
-        if section and section[0].lower() in ('issues', 'discussions', 'pull', 'pulls'):
+    if path is None or url[0] != 'https':
+        return None
+    host, prefix = path
+    hostname = host.split(':', 1)[0]
+    if hostname != 'github.com':
+        if hostname.endswith(('.github.com', '.githubusercontent.com')) or hostname == 'githubusercontent.com':
             return None
-    return path
+        return path
+    segments = prefix.split('/')[1:]
+    if host != 'github.com' or len(segments) < 2 or not all(segments):
+        return None
+    repo = _repo_key(*segments[:2])
+    if repo is None:
+        return None
+    if len(segments) == 2:
+        return path
+    proof = (default_branches or {}).get(repo)
+    branch = _branch_parts(proof.get('default_branch')) if isinstance(proof, dict) else ()
+    if not branch:
+        return None
+    section, tail = segments[2], tuple(segments[3:])
+    if (section == 'tree' and tail == branch) or (section == 'blob' and tail[:len(branch)] == branch and len(tail) > len(branch)):
+        return path
+    return None
 
 
-def market_link_paths(receipt, identity):
-    """Return HTTPS link paths from an exact base-mint provider receipt."""
+def market_link_paths(receipt, identity, *, default_branches=None):
+    """Return non-root HTTPS link prefixes from an exact base-mint provider receipt."""
     if receipt.get('kind') != 'market' or not _same_scope(_scope(receipt), _scope(identity)):
         return set()
     structured = receipt.get('structured')
@@ -300,17 +399,20 @@ def market_link_paths(receipt, identity):
     paths = set()
     for link in links if isinstance(links, list) else ():
         url = _url(link.get('url')) if isinstance(link, dict) else None
-        if url and url[0] == 'https' and (path := _official_path(url)):
+        if (path := _official_path(url, default_branches=default_branches)) and path[1] != '/':
             paths.add(path)
     return paths
 
 
-def identity_paths(receipts, identity):
+def identity_paths(receipts, identity, *, default_branches=None):
     """Find official paths with a passage tying the project name to its exact mint and chain."""
     found = {}
-    paths = tuple(_paths(identity))
+    receipts = tuple(receipts)
+    if default_branches is None:
+        default_branches = github_default_branches(receipts)
+    paths = tuple(_paths(identity, default_branches=default_branches))
     for receipt in receipts:
-        final = _official_path(_url(receipt.get('source_url')))
+        final = _official_path(_url(receipt.get('source_url')), default_branches=default_branches)
         if not final or not receipt.get('independent') or receipt.get('kind') not in ('web', 'repo', 'product_test'):
             continue
         if binding_of(receipt, identity) != 'associates' or about(receipt, identity) != 'coin':
@@ -321,15 +423,41 @@ def identity_paths(receipts, identity):
     return found
 
 
-def primary_paths(conn, identity):
-    """Read the exact host and path prefixes confirmed by stored association receipts."""
-    publishers = {_publisher((None, *path)) for _, path in _paths(identity)}
-    receipts = _read(conn, 'publisher', sorted(publishers))
-    return {path for receipt in receipts.values() for path in identity_paths((receipt,), identity).values()}
+def anchored_source_paths(receipts, identity, *, default_branches=None):
+    """Limit primary locations to listed prefixes with an association witness beneath them."""
+    receipts = tuple(receipts)
+    if default_branches is None:
+        default_branches = github_default_branches(receipts)
+    anchors = {path for receipt in receipts
+               for path in market_link_paths(receipt, identity, default_branches=default_branches)}
+    found = set()
+    for receipt in receipts:
+        witness = _official_path(_url(receipt.get('source_url')), default_branches=default_branches)
+        if witness is None:
+            continue
+        for official in identity_paths((receipt,), identity, default_branches=default_branches).values():
+            # Both paths prefix the witness. Keep whichever places the narrower limit.
+            for anchor in anchors:
+                if _matches_path(anchor, witness):
+                    found.add(anchor if _matches_path(official, anchor) else official)
+    return found
 
 
-def source_type(receipt, identity, *, verified_paths=None):
-    """Classify the receipt's final URL against verified host and path prefixes."""
+def primary_paths(conn, identity, *, now=None):
+    """Read anchored locations from exact-token and candidate publisher receipts as of the cutoff."""
+    scope = _scope(identity)
+    if scope is None:
+        return set()
+    branch_receipts = _read(conn, 'publisher', ('github.com',), now=now, require_http=True)
+    branches = github_default_branches(branch_receipts.values())
+    publishers = {_publisher((None, *path)) for _, path in _paths(identity, default_branches=branches)}
+    witnesses = _read(conn, 'publisher', sorted(publishers), now=now, require_http=True)
+    anchors = _read(conn, 'publisher', ('dexscreener',), now=now, scope=scope)
+    return anchored_source_paths((witnesses | anchors).values(), identity, default_branches=branches)
+
+
+def source_type(receipt, identity, *, verified_paths=None, default_branches=None):
+    """Classify final URLs against host-verified, market-anchored prefixes."""
     kind = receipt.get('kind')
     if kind == 'chain':
         return 'chain'
@@ -338,10 +466,8 @@ def source_type(receipt, identity, *, verified_paths=None):
     if kind in ('search', 'market'):
         return 'aggregator'
     if kind in ('web', 'repo', 'product_test'):
-        final = _official_path(_url(receipt.get('source_url')))
-        if verified_paths is None:
-            verified_paths = identity_paths((receipt,), identity).values()
-        if final and any(_matches_path(path, final) for path in verified_paths):
+        final = _official_path(_url(receipt.get('source_url')), default_branches=default_branches)
+        if final and any(path[1] != '/' and _matches_path(path, final) for path in verified_paths or ()):
             return 'primary'
     return 'secondary'
 

@@ -14,6 +14,7 @@ from .feed import finite
 
 BUY_AGE_S = 3600.
 SELL_AGE_S = 900.
+IDENTITY_ANCHOR_MAX_AGE_S = 86400.
 _RAW_TOOLS = ('paper_order', 'paper_exit', 'book_halt', 'feed_filter_set')
 _POSITION_FIELDS = ('order_id', 'network', 'mint', 'pool', 'filled_at')
 
@@ -160,6 +161,9 @@ def _buy_thesis_refusal(doc, strategy, now):
         return 'readiness_mismatch'
     if not doc.get('identity_verified') or not doc.get('identity_anchor_receipts'):
         return 'identity_unverified'
+    anchor_at = doc.get('identity_anchor_at')
+    if not finite(anchor_at) or not 0 <= now - anchor_at <= IDENTITY_ANCHOR_MAX_AGE_S:
+        return 'identity_anchor_stale'
     if not T.readiness_claims_current(doc, now):
         return 'readiness_claim_expired'
     if strategy == 'investment' and doc['assessment']['token_value_capture']['state'] == 'none':

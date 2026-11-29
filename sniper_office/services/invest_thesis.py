@@ -42,6 +42,7 @@ _OPEN_LABELS = ('inference', 'speculation', 'contradicted')
 _DURABLE_DETAILS = {'product_existence': 'product', 'tokenomics_design': 'tokenomics'}
 _TRADER_KINDS = ('fomo_thesis', 'trader_signal')
 _FACT_RECEIPTS = ('web', 'repo', 'chain', 'product_test')
+_VALUATION_RECEIPTS = (*_FACT_RECEIPTS, 'market')
 _SUPPORT_FIELDS = ('passage', 'observation', 'chain_query')
 _CLAIM_FIELDS = ('id', 'text', 'label', 'topic', 'importance', 'scope', 'compared_to', 'citations',
                  'test_receipt', 'status', 'review_by', 'detail')
@@ -159,7 +160,7 @@ def _observation_matches(value, observation):
     return canonical_json(value) == canonical_json(observation['value'])
 
 
-def _citation(item, *, subject, identity, evidence, paths):
+def _citation(item, *, subject, identity, evidence, paths, branches):
     _require(isinstance(item, dict) and _text(item.get('receipt')), 'revision_invalid:citations')
     key = item['receipt']
     reason = f'citation_invalid:{subject}:{key}'
@@ -191,7 +192,7 @@ def _citation(item, *, subject, identity, evidence, paths):
     if restates:
         result['restates'] = list(dict.fromkeys(restates))
     result.update(about=R.about(receipt, identity), binding=R.binding_of(receipt, identity),
-                  source_type=R.source_type(receipt, identity, verified_paths=paths),
+                  source_type=R.source_type(receipt, identity, verified_paths=paths, default_branches=branches),
                   source_kind=receipt.get('kind'),
                   observed_at=observed, observed_basis=basis, retrieved_at=receipt['retrieved_at'])
     if receipt.get('sha256'):
@@ -225,17 +226,25 @@ def _groups(evidence, keys, citations):
     return {key: root(key) for key in keys}
 
 
-def _identity_evidence(evidence, identity, citations):
+def _identity_anchors(evidence, identity, citations, branches):
     witnesses = [(kind, path, key) for key, receipt in evidence.items()
-                 for kind, path in R.identity_paths((receipt,), identity).items()]
+                 for kind, path in R.identity_paths((receipt,), identity, default_branches=branches).items()]
     groups = _groups(evidence, set(evidence), citations)
-    corroborated = {path for kind, path, key in witnesses
-                    if any(kind != other_kind and path != other_path and groups[key] != groups[other]
-                           for other_kind, other_path, other in witnesses)}
-    anchors = sorted(key for key, receipt in evidence.items()
-                     if any(R._matches_path(listed, path) for listed in R.market_link_paths(receipt, identity)
-                            for path in corroborated))
-    return anchors, {path for _, path, _ in witnesses}
+    corroborated = {
+        R._official_path(R._url(evidence[key]['source_url']), default_branches=branches)
+        for kind, path, key in witnesses
+        if any(kind != other_kind and path != other_path and groups[key] != groups[other]
+               for other_kind, other_path, other in witnesses)
+    }
+    anchors = {}
+    for key, receipt in evidence.items():
+        observed = receipt.get('observed_at')
+        if not _time(observed) or observed > receipt['retrieved_at']:
+            continue
+        listed_paths = R.market_link_paths(receipt, identity, default_branches=branches)
+        if any(R._matches_path(listed, path) for listed in listed_paths for path in corroborated):
+            anchors[key] = observed
+    return anchors
 
 
 def _label_valid(claim, citations, evidence):
@@ -284,7 +293,7 @@ def _claim_fields(row):
     return doc
 
 
-def _claim(row, *, before, explanations, identity, evidence, paths, now):
+def _claim(row, *, before, explanations, identity, evidence, paths, branches, now):
     cid = row['id']
     for field, options in dict(label=LABELS, topic=LIFETIME_S, importance=IMPORTANCE,
                                scope=('subject', 'comparative'), status=STATUSES).items():
@@ -305,8 +314,8 @@ def _claim(row, *, before, explanations, identity, evidence, paths, now):
                  'claim_repurposed:' + cid)
         if row['scope'] == 'comparative':
             _require(_identity(target) == _identity(before['compared_to']), 'claim_repurposed:' + cid)
-    target_paths = paths if target is identity else _identity_evidence(evidence, target, ())[1]
-    citations = [_citation(item, subject=cid, identity=target, evidence=evidence, paths=target_paths)
+    target_paths = paths if target is identity else R.anchored_source_paths(evidence.values(), target, default_branches=branches)
+    citations = [_citation(item, subject=cid, identity=target, evidence=evidence, paths=target_paths, branches=branches)
                  for item in _list(row, 'citations')]
     _require(all(item['about'] != 'other' for item in citations) or row['scope'] == 'comparative',
              'receipt_other_subject:' + cid)
@@ -342,7 +351,7 @@ def _claim(row, *, before, explanations, identity, evidence, paths, now):
     return summary
 
 
-def _milestone(row, prior, *, identity, evidence, paths, now):
+def _milestone(row, prior, *, identity, evidence, paths, branches, now):
     mid = row['id']
     original, deadline = row.get('original_deadline'), row.get('deadline')
     status = row.get('status')
@@ -361,7 +370,7 @@ def _milestone(row, prior, *, identity, evidence, paths, now):
     _require(history[:len(old_history)] == old_history
              and len(history) == len(old_history) + int(changed)
              and (not changed or history[-1]['deadline'] == deadline), 'milestone_deadline_change_unexplained:' + mid)
-    citations = [_citation(item, subject=mid, identity=identity, evidence=evidence, paths=paths)
+    citations = [_citation(item, subject=mid, identity=identity, evidence=evidence, paths=paths, branches=branches)
                  for item in _list(row, 'citations')]
     dated = [item['observed_at'] for item in citations if _qualifies(item, now)
              and item['observed_basis'] in ('measured', 'published', 'dated_passage')]
@@ -475,7 +484,8 @@ def _valuation(revision, prior, *, evidence, identity, now):
     _require(all(item == 'unknown' or _positive(item) for item in numbers.values()), 'revision_invalid:valuation')
     refs = _receipt_ids(value, 'revision_invalid:valuation')
     if any(_positive(item) for item in numbers.values()):
-        _require(any(R.about(evidence[key], identity) == 'coin' for key in refs), 'valuation_needs_exact_coin')
+        _require(any(evidence[key]['kind'] in _VALUATION_RECEIPTS and R.about(evidence[key], identity) == 'coin'
+                     for key in refs), 'valuation_needs_exact_coin')
     price = numbers['price_usd']
     if price == 'unknown' and _positive(numbers['mcap_usd']) and _positive(numbers['circulating_supply']):
         price = numbers['mcap_usd'] / numbers['circulating_supply']
@@ -675,19 +685,22 @@ def _validate(revision, identity, previous, previous_at, receipts, now, position
     _require(all(_text(key) and key in claims for key in class_claims), 'revision_invalid:class_claims')
     _require(doc['class'] == 'unknown' or bool(class_claims), 'class_needs_evidence')
     doc['class_claims'] = class_claims
-    _, paths = _identity_evidence(evidence, identity, ())
+    branches = R.github_default_branches(evidence.values())
+    paths = R.anchored_source_paths(evidence.values(), identity, default_branches=branches)
     doc['claims'] = [_claim(row, before=prior_claims.get(key), explanations=explanations, identity=identity,
-                            evidence=evidence, paths=paths, now=now) for key, row in claims.items()]
+                            evidence=evidence, paths=paths, branches=branches, now=now) for key, row in claims.items()]
     milestones = _row_map(_list(revision, 'milestones'), prefix='M', field='milestones')
     prior_milestones = {row['id']: row for row in previous.get('milestones', ())}
     for missing in prior_milestones.keys() - milestones.keys():
         raise _Invalid('milestone_dropped:' + missing)
-    doc['milestones'] = [_milestone(row, prior_milestones.get(key), identity=identity, evidence=evidence, paths=paths, now=now)
+    doc['milestones'] = [_milestone(row, prior_milestones.get(key), identity=identity, evidence=evidence,
+                                   paths=paths, branches=branches, now=now)
                          for key, row in milestones.items()]
     doc['traders'] = [_trader(row, identity, evidence) for row in _list(revision, 'traders')]
     citations = [citation for row in doc['claims'] + doc['milestones'] for citation in row['citations']]
-    anchors, _ = _identity_evidence(evidence, identity, citations)
-    doc.update(identity=identity, identity_verified=bool(anchors), identity_anchor_receipts=anchors)
+    anchors = _identity_anchors(evidence, identity, citations, branches)
+    doc.update(identity=identity, identity_verified=bool(anchors), identity_anchor_receipts=sorted(anchors),
+               identity_anchor_at=max(anchors.values(), default=None))
     _research(revision, doc, previous, previous_at=previous_at, evidence=evidence, positions=positions, now=now)
     _doc_bytes(doc)
     return doc
