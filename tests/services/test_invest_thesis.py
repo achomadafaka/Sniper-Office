@@ -173,15 +173,20 @@ def test_receipt_for_another_coin_cannot_support_subject_claim(db):
     assert validated(thesis(claim(citations=[cite(rid)]), action='buy'), R.get(db, [rid]))[1] == 'receipt_other_subject:C1'
 
 
-def test_chain_fact_cites_exact_query(db):
+@pytest.mark.parametrize('wake', [None, {'wake_id': 'host-wake', 'leases': []}], ids=['legacy', 'live-wake'])
+def test_chain_fact_cites_exact_query(db, wake):
     query = dict(mint=MINT, sample=20)
-    rid = make_receipt(db, kind='chain', text='', query=query, scope=dict(network='bsc', mint=MINT))
+    rid = make_receipt(db, kind='chain', text='', query=query, scope=dict(network='bsc', mint=MINT), wake_context=wake)
     receipts = R.get(db, [rid])
     exact = dict(receipt=rid, stance='supports', chain_query=query, relation='token_accounts',
                  proves='These accounts were in the sample.', does_not_prove='This does not cover the full supply.')
-    assert validated(thesis(claim(label='verified_fact', status='intact', citations=[exact])), receipts)[1] is None
+    doc, reason = validated(thesis(claim(label='verified_fact', status='intact', citations=[exact])), receipts)
+    assert reason is None and [row['citations'][0]['chain_query'] for row in doc['claims']] == [query]
     wrong = dict(exact, chain_query={'mint': OTHER, 'sample': 20})
-    assert validated(thesis(claim(label='verified_fact', citations=[wrong]), action='buy'), receipts)[1] == f'citation_invalid:C1:{rid}'
+    stamped = dict(exact, chain_query=dict(query, **{R.WAKE_CONTEXT: wake or {'wake_id': 'supplied'}}))
+    for invalid in (wrong, stamped):
+        assert validated(thesis(claim(label='verified_fact', citations=[invalid]), action='buy'),
+                         receipts)[1] == f'citation_invalid:C1:{rid}'
 
 
 def test_claim_id_cannot_be_repurposed(db):
@@ -1064,6 +1069,35 @@ def test_fresh_reclassification_inherits_the_original_shorter_deadline(db):
     assert saved['doc']['exit']['evidence_valid_until'] == NOW + 1 + T.LIFETIME_S['catalyst']
 
 
+@pytest.mark.parametrize('variant', ['short-line', 'inline-date'])
+def test_c9_cannot_renew_a_known_sentence_from_another_actors_accepted_receipt(db, variant):
+    _, [adverse] = exit_evidence(db, topic='catalyst')
+    held = [position('C1')]
+    sentence = 'The settlement rollout was suspended after the gateway shutdown.'
+    old = sentence.replace('The ', 'The May 12, 2026 ') if variant == 'inline-date' else sentence
+    later = sentence + '\nAmended notice.' if variant == 'short-line' else sentence
+    original = make_receipt(db, actor='archivist', text=f'{ABOUT} {old}', observed=NOW+1, retrieved=NOW+1)
+    adverse['citations'] = [cite(original, passage=old, stance='contradicts')]
+    assert append(db, thesis(adverse, action='hold'), 1, now=NOW+2, positions=held)['state'] == 'appended'
+    now = NOW+4*DAY
+    mirror = make_receipt(db, url='https://mirror.example/notice', text=f'{ABOUT} {later}', observed=now, retrieved=now)
+    result = append(db, relabeled_exit(adverse, now=now, citations=[cite(mirror, passage=later, stance='contradicts')]),
+                    2, now=now+1, positions=held)
+    assert result.get('reason') == 'exit_needs_new_observation', result
+
+
+def test_uncited_postfill_receipt_with_inline_date_still_blocks_an_old_sentence(db):
+    _, [adverse] = exit_evidence(db)
+    old = 'The May 12, 2026 rollout lost every production gateway and settlement node.'
+    make_receipt(db, text=f'{ABOUT} {old.upper()}', observed=NOW+1, retrieved=NOW+1)
+    sentence = 'The rollout lost every production gateway and settlement node.'
+    copied = make_receipt(db, url='https://mirror.example/rollout', text=f'{ABOUT} {sentence}',
+                          observed=NOW+3, retrieved=NOW+3)
+    cited = dict(adverse, citations=[cite(copied, passage=sentence, stance='contradicts')])
+    reply = append(db, exit_revision(cited), 1, now=NOW+4, positions=[position('C1')])
+    assert reply.get('reason') == 'exit_needs_new_observation', reply
+
+
 @pytest.mark.parametrize('variant', ['date-first', 'date-last', 'mirror-date', 'tight-date', 'new', 'mixed'])
 def test_exit_requires_a_new_substantive_sentence_instead_of_a_new_date(db, variant):
     _, [adverse] = exit_evidence(db)
@@ -1136,12 +1170,25 @@ def test_addressless_prior_receipt_is_attributed_only_by_verified_wake(db, linke
         assert result['state'] == 'appended', result
 
 
-def test_tampered_prior_page_refuses_exit_even_with_different_new_evidence(db, caplog):
+@pytest.mark.parametrize('damage', [
+    'digest', 'prefix', 'short-capture', 'missing-capture', 'missing-at-limit', 'missing-page-text',
+])
+def test_tampered_prior_page_refuses_exit_even_with_different_new_evidence(db, caplog, damage):
     _, [adverse] = exit_evidence(db)
-    body = ABOUT + ' ' + 'x' * R.EXTRACT_MAX + ' Recorded incident.'
-    old = make_receipt(db, text=body, structured={'text': body})
+    limits = {'missing-at-limit': R.EXTRACT_MAX, 'short-capture': R.EXTRACT_MAX - 5}
+    limit = limits.get(damage, R.EXTRACT_MAX + 60)
+    body = ABOUT.ljust(limit, 'x')
+    wake = dict(wake_id='host-wake', leases=[]) if damage.startswith('missing-') or damage == 'short-capture' else None
+    old = make_receipt(db, text=body, scope=dict(network='bsc', mint=MINT), structured={'text': body}, wake_context=wake)
     db.execute('DROP TRIGGER invest_receipts_immutable_update')
-    db.execute("UPDATE invest_receipts SET structured=json_set(structured,'$.text',?) WHERE id=?", (body+' altered', old))
+    if damage in ('digest', 'short-capture'):
+        altered = body+' altered' if damage == 'digest' else body[:-1]+'y'
+        db.execute("UPDATE invest_receipts SET structured=json_set(structured,'$.text',?) WHERE id=?", (altered, old))
+    elif damage == 'prefix':
+        db.execute('UPDATE invest_receipts SET extract=? WHERE id=?', (body[:R.EXTRACT_MAX-1]+'y', old))
+    else:
+        db.execute('UPDATE invest_receipts SET structured=? WHERE id=?',
+                   ('{}' if damage == 'missing-page-text' else None, old))
     result = append(db, exit_revision(adverse), 1, now=NOW+2, positions=[position('C1')])
     assert result.get('reason') == 'exit_history_unverifiable', result
     assert any(row.levelname == 'WARNING' and 'invest_exit_history_unverifiable' in row.message for row in caplog.records)
@@ -1157,7 +1204,7 @@ def test_same_revision_label_cannot_extend_the_evidence_lifetime(db):
     assert saved['doc']['exit']['evidence_valid_until'] == NOW+1+T.LIFETIME_S['catalyst']
 
 
-@pytest.mark.parametrize('reason', ['receipt-id', 'digest', 'stance', 'prior-anchor', 'raw-anchor-id'])
+@pytest.mark.parametrize('reason', ['receipt-id', 'digest', 'measurement', 'stance', 'prior-anchor', 'raw-anchor-id'])
 def test_exit_evidence_guards_compare_keys_hashes_and_observation_history_independently(reason):
     item = dict(receipt='candidate', observed_at=NOW+2, retrieved_at=NOW+2, stance='contradicts')
     prior = dict(item, observed_at=NOW+1, retrieved_at=NOW+1)
@@ -1167,6 +1214,12 @@ def test_exit_evidence_guards_compare_keys_hashes_and_observation_history_indepe
         item['source_sha256'] = prior['source_sha256'] = 'same-content'
         prior['receipt'] = 'different-key'
         assert T._same_exit_evidence(item, prior)
+    elif reason == 'measurement':
+        item.update(observation={'path': ['liquidity'], 'value': 0}, source_sha256='capture-one')
+        prior.update(receipt='different-key', source_sha256='capture-two',
+                     observation={'path': ['liquidity'], 'value': 0}, observed_at=item['observed_at'])
+        assert T._same_exit_evidence(item, prior)
+        assert not T._same_exit_evidence(item, dict(prior, observed_at=NOW+1))
     elif reason == 'raw-anchor-id':
         assert T._exit_observation(item, [], [(item['receipt'], NOW, None, '', '')], NOW, NOW+4) is None
     else:

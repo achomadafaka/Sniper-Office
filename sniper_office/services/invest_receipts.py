@@ -23,6 +23,7 @@ WINDOW_CHARS = 200
 MARKET_ANCHOR_MAX_AGE_S = 24 * 3600
 GITHUB_BRANCH_MAX_AGE_S = 30 * 86400
 WAKE_CONTEXT = '_invest_wake'
+_PAGE_CAPTURE_KINDS = ('web', 'repo', 'product_test')
 LOG = logging.getLogger(__name__)
 
 
@@ -248,12 +249,12 @@ def prior_coin_receipts(conn, *, actor_id, identity, through, replay_run_id=None
         return
     owner = ('actor_id=?' if replay_run_id is None else
              'id IN (SELECT receipt_id FROM invest_replay_receipt_sources WHERE run_id=?)')
-    rows = conn.execute(f'''SELECT id, network, mint, retrieved_at, sha256, extract, entities, windows,
-        json_extract(query,'$._invest_wake'),
-        CASE WHEN kind IN ('web','repo','product_test') THEN json_extract(structured,'$.text') END
+    rows = conn.execute(f'''SELECT id, kind, network, mint, retrieved_at, sha256, extract, entities, windows,
+        json_extract(query,'$._invest_wake'), structured IS NULL,
+        CASE WHEN kind IN (?,?,?) THEN json_extract(structured,'$.text') END
         FROM invest_receipts WHERE {owner} AND retrieved_at<=?
-        ORDER BY retrieved_at,rowid''', (actor_id if replay_run_id is None else replay_run_id, through))
-    for key, network, mint, at, digest, extract, entities, windows, wake, captured in rows:
+        ORDER BY retrieved_at,rowid''', (*_PAGE_CAPTURE_KINDS, actor_id if replay_run_id is None else replay_run_id, through))
+    for key, kind, network, mint, at, digest, extract, entities, windows, wake, structured_missing, captured in rows:
         context = json.loads(wake) if wake is not None else {}
         leased = any(_same_scope(_scope(item), scope) for item in context.get('leases', ()))
         row = dict(network=network, mint=mint, extract=extract, entities=json.loads(entities),
@@ -261,10 +262,14 @@ def prior_coin_receipts(conn, *, actor_id, identity, through, replay_run_id=None
         if not (replay_run_id is not None or leased or about(row, identity) in ('coin', 'mentions')
                 or (network is None and binding_of(row, identity) == 'mentions_contract')):
             continue
-        full = isinstance(captured, str) and len(captured) > len(extract or '')
+        prefix_len = len(extract or '')
+        full = isinstance(captured, str) and len(captured) > prefix_len
         verified_capture = full or (wake is not None and captured is not None)
-        complete = captured if verified_capture else extract if len(extract or '') < EXTRACT_MAX else None
-        if ((complete is not None and (not isinstance(complete, str)
+        complete = captured if verified_capture else extract if prefix_len < EXTRACT_MAX else None
+        # A clipped wake receipt needs the original page slice or a recorded non-page result.
+        missing_capture = (wake is not None and prefix_len >= EXTRACT_MAX and captured is None
+                           and (structured_missing or kind in _PAGE_CAPTURE_KINDS))
+        if (missing_capture or (complete is not None and (not isinstance(complete, str)
                 or (sha256(complete.encode()).hexdigest() if complete else None) != digest))
                 or (verified_capture and captured[:EXTRACT_MAX] != extract)):
             LOG.warning('invest_exit_history_unverifiable actor=%s receipt=%s', actor_id, key)

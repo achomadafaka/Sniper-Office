@@ -207,8 +207,10 @@ def _citation(item, *, subject, identity, evidence, paths, branches):
     elif field == 'observation':
         _require(_observation_matches(receipt.get('structured'), value), reason)
     else:
-        _require(receipt.get('kind') == 'chain' and canonical_json(receipt.get('query')) == canonical_json(value)
-                 and _text(item.get('relation')), reason)
+        query = receipt.get('query')
+        _require(receipt.get('kind') == 'chain' and isinstance(query, dict) and _text(item.get('relation')), reason)
+        provider_query = {name: arg for name, arg in query.items() if name != R.WAKE_CONTEXT}
+        _require(canonical_json(provider_query) == canonical_json(value), reason)
     observed = receipt.get('observed_at')
     basis = receipt.get('observed_basis', 'unknown')
     if 'date_passage' in item:

@@ -94,6 +94,31 @@ def test_reserved_wake_context_cannot_be_supplied_in_a_query(db):
         record(db, query={R.WAKE_CONTEXT: {'wake_id': 'model-supplied'}})
 
 
+def test_prior_receipts_return_retrieval_order_with_stable_insertion_ties(db):
+    db.execute('PRAGMA reverse_unordered_selects=ON')
+    latest = record(db, now=NOW)
+    first = record(db, now=NOW-5)
+    next_at_same_time = record(db, now=NOW-5)
+    rows = R.prior_coin_receipts(db, actor_id='investor', identity=IDENTITY, through=NOW)
+    assert [row[0] for row in rows] == [first, next_at_same_time, latest]
+
+
+@pytest.mark.parametrize('variant', ['available', 'missing', 'legacy'])
+def test_long_chain_receipt_requires_its_structured_result_in_a_wake(db, variant):
+    body = 'Stored token account balances. ' * 180
+    assert len(body) > R.EXTRACT_MAX
+    wake = None if variant == 'legacy' else {'wake_id': 'host-wake', 'leases': []}
+    structured = {'balances': [1, 2]} if variant == 'available' else None
+    key = record(db, kind='chain', text=body, scope=dict(network='bsc', mint=ALPHA),
+                 structured=structured, wake_context=wake)
+    rows = R.prior_coin_receipts(db, actor_id='investor', identity=IDENTITY, through=NOW)
+    if variant == 'missing':
+        with pytest.raises(R.ExitHistoryUnverifiable, match=key):
+            list(rows)
+    else:
+        assert list(rows) == [(key, NOW, hashlib.sha256(body.encode()).hexdigest(), body[:R.EXTRACT_MAX])]
+
+
 def test_address_alone_does_not_bind(db):
     cases = [(f'Contract address {ALPHA.lower()}.', 'mentions_contract'),
              (f'{ALPHA} ' + 'word ' * 50 + 'River Project on BSC', 'mentions_contract'),
