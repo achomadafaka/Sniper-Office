@@ -108,3 +108,13 @@ Two omos, each with its own paper book:
 ## Settled after review
 
 - **Tech-specialist list:** Investor omo builds and maintains its own list of respected traders from their track records on tech calls (operator, 2026-11-29). Its reasons for adding or dropping a trader are logged. Changing who J7 follows in `run/config/j7_traders.json` is still a config edit that needs the operator's OK, so Investor omo proposes those additions through `request()`.
+
+## Revision 2 decisions (2026-11-29, after an external adversarial review)
+
+- Evidence is host-recorded receipts only (source, trusted retrieval time, content hash, bounded extract, binding to the exact chain and mint). Independence comes from receipt provenance, not from the model.
+- Theses are persistent claims (labelled, receipt-backed, with a review-by time) plus milestones with preserved original deadlines. Expired critical claims become uncertain and queue a review.
+- Conviction comes from a 12-dimension assessment and 9 research modules; "no value capture caps conviction" stays, the 2-source hype cap goes.
+- Buying needs an explicit decision bound to the latest thesis revision, a numeric conviction, a posture (`trade`, `invest`, or `add` with its own reason) and an idempotency key. The fresh 120 s PASS ticket is fetched inside the buy; research never needs one.
+- **Operator:** trade from day one (paper). **Operator:** a respected trader's exit queues an investigation; it never authorizes a sell by itself.
+- Work runs from a persistent prioritized queue (P0 fraud … P5 routine). No automatic write-off on `omo-invest`; positions show priced / stale_price / unpriced (needs a filler change, operator OK pending).
+- Fast omo gets the investor block in shadow mode first. Four frozen replay cases, including STX, run against the real seat before go-live.
