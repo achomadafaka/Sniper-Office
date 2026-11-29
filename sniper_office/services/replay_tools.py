@@ -158,6 +158,17 @@ def _relabel(value, old, new):
             _relabel(item, old, new)
 
 
+def _replay_fingerprint(code, *, max_hold_s, **arguments):
+    """Hash effective arguments in a fixed field order, preserving strategy parameter order."""
+    try:
+        effective_hold = float(max_hold_s) if type(max_hold_s) in (int, float) else max_hold_s
+        encoded = json.dumps(dict(arguments, max_hold_s=effective_hold),
+                             separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return None
+    return hashlib.sha256(hashlib.sha256(code).digest() + encoded).digest()
+
+
 def automatic_backtest(tools, previous):
     """One explicit workspace job after a successful Researcher wake."""
     try:
@@ -221,6 +232,10 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
     except (OSError, TypeError, ValueError):
         return T.unknown("workspace_file_unavailable", stage="workspace_file")
 
+    state = getattr(tools, "plugin_state", None)
+    completed = state.setdefault("completed_backtest_runs", {}) if role == "researcher" and isinstance(state, dict) else None
+    fingerprint = None
+
     ledger_path = tools.cfg.get("markets_ledger_db")
     try:
         with closing(H.reader(ledger_path)) as ledger:
@@ -246,8 +261,23 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
             if coverage["missing_symbols"] or sum(counts.values()) != len(bars):
                 return T.unknown("bar_coverage_unavailable", stage="bar_coverage", coverage=coverage)
             pol = B.policy(tools.cfg)
-            if max_hold_s is not None:   # the source rule's own holding limit instead of the live book's
+            if max_hold_s is not None:   # use the source rule's own holding limit
                 pol["perp_max_hold_s"] = float(max_hold_s)
+            if completed is not None:
+                effective_train, effective_test = train, test
+                if train is None and test is None:
+                    # Match the default split in replay_reports.report after loading the actual bars.
+                    windows = len({b.start for b in bars} | {b.end for b in bars}) - 1
+                    effective_train = windows * 2 // 3
+                    effective_test = windows - effective_train
+                fingerprint = _replay_fingerprint(
+                    code, symbols=symbols, timeframe=timeframe, start=start, end=end, venue=venue,
+                    configs=configs, train=effective_train, test=effective_test, min_n=min_n,
+                    max_hold_s=pol["perp_max_hold_s"], rule_id=rule_id,
+                )
+                if snapshot is not None and fingerprint is not None and fingerprint in completed:
+                    identifier = completed[fingerprint]
+                    return T.out(dict(state="known", backtest_id=identifier, reason=f"duplicate_of={identifier}"))
             doc = R.report(db, bars, symbols, code, configs, train, test, pol, min_n, venue=venue)
     except (OSError, KeyError, sqlite3.Error):
         return T.unknown("history_unavailable", stage="bar_coverage")
@@ -277,6 +307,8 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
         return T.refused("backtest_failed", stage="report", detail=str(exc)[:240])
     if snapshot is not None:
         return T.out(dict(state="known", backtest_id=identifier))
+    if completed is not None and fingerprint is not None:
+        completed[fingerprint] = identifier
     curve = R.curve_points(doc)
     last_stats = doc["folds"][-1]["out_of_sample"]["stats"]
     return T.out(dict(state="known", backtest_id=identifier, files=files,

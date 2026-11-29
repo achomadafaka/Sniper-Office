@@ -1,10 +1,13 @@
-from types import SimpleNamespace
+from contextlib import closing
+import hashlib
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from sniper_office.markets import common as C
+from sniper_office.seat_host import Seat
 from sniper_office.services import replay_tools as R
 from sniper_office.services.replay_workspace import LocalWorkspace
 
@@ -100,3 +103,173 @@ def test_saved_video_replay_updates_only_its_own_rule(tmp_path, monkeypatch, own
         assert not list(tmp_path.glob("bt_*.json"))
     assert R.automatic_backtest(tools, digest) is None
     ledger.close()
+
+
+@pytest.fixture
+def duplicate_replay(tmp_path, monkeypatch):
+    monkeypatch.setattr(R.T, "role_of", lambda _: "researcher")
+    monkeypatch.setattr(R, "SandboxWorkspace", lambda tools: LocalWorkspace(tools.workspace))
+    cfg = {key: tmp_path / file for key, file in (
+        ("markets_ledger_db", "ledger.db"), ("history_db", "history.db"), ("bybit_history_db", "bybit.db"),
+    )}
+    with closing(C.connect(cfg["markets_ledger_db"], C.LEDGER_SCHEMA)) as ledger:
+        ledger.executemany(
+            "INSERT INTO bk_video_rules VALUES (?, 'researcher', NULL, 'Video', 'Rule', 'BTCUSDT', 'testing', NULL, 1)",
+            [("vr_rule",), ("vr_other",)],
+        )
+    for key, venue in (("history_db", "hyperliquid"), ("bybit_history_db", "bybit")):
+        with R.H.writer(cfg[key]) as history:
+            history.executemany("INSERT INTO bars VALUES (?, ?, ?, ?, ?, 100, 100, 100, 100, 1, 'fixture')", [
+                (venue, symbol, timeframe, at, at + step)
+                for symbol in ("BTCUSDT", "ETHUSDT")
+                for timeframe, step in (("1m", 60), ("5m", 300))
+                for at in range(0, 900, step)
+            ])
+
+    launches = []
+
+    def report(db, bars, symbols, code, configs, train, test, policy, min_n, venue):
+        launches.append((symbols, code, configs, train, test, policy["perp_max_hold_s"], min_n, venue))
+        return dict(symbols=symbols, code_sha256=hashlib.sha256(code).hexdigest(), coverage_complete=True,
+                    out_of_sample=dict(n=0), verdict="fixture", passed=False, warning=None,
+                    folds=[dict(out_of_sample=dict(stats=dict(n=0)))], equity_curve=[dict(at=0, equity=1000.)])
+
+    monkeypatch.setattr(R.R, "report", report)
+    tools = SimpleNamespace(actor="researcher-1", epoch="epoch-1", clock=lambda: 900, cfg=cfg, plugin_state={},
+                            workspace=tmp_path, _names=lambda: {"backtest_run"})
+    job = dict(path_to_strategy_file="strategy.py", symbols=["BTCUSDT"], timeframe="1m", start=0, end=600,
+               rule_id="vr_rule")
+    strategy = tmp_path / "strategy.py"
+    strategy.write_bytes(b"# exact captured bytes")
+    return tools, job, strategy, launches
+
+
+def replay_ids(tools):
+    with closing(sqlite3.connect(tools.cfg["markets_ledger_db"])) as ledger:
+        return [record[0] for record in ledger.execute("SELECT id FROM bk_backtests ORDER BY rowid")]
+
+
+def explicit_replay(tools, job):
+    result = R.backtest_run(tools, **job)
+    return json.loads(result["content"][0]["text"])
+
+
+def test_equivalent_explicit_windows_match_default_saved_windows(duplicate_replay):
+    tools, job, _, launches = duplicate_replay
+    # The 600-second interval contains ten bars. The default split uses six and four.
+    identifier = explicit_replay(tools, job | {"train": 6, "test": 4})["backtest_id"]
+    saved_replay(tools, job)
+    _, automatic = R.automatic_backtest(tools, None)
+    assert automatic["reason"] == f"duplicate_of={identifier}"
+    assert len(launches) == 1
+
+
+def saved_replay(tools, job):
+    (tools.workspace / "backtest.json").write_text(json.dumps(job, indent=2))
+
+
+def test_completed_explicit_replay_skips_identical_saved_job_and_settles_memo(duplicate_replay):
+    tools, job, _, launches = duplicate_replay
+    tools.cfg["perp_max_hold_s"] = 14400
+    explicit = explicit_replay(tools, dict(job, sweep=[], max_hold_s=14400))
+    identifier = explicit["backtest_id"]
+    saved_replay(tools, dict(job, params={}, venue="hyperliquid", min_n=10, train=None, test=None))
+    events = []
+    persisted = []
+    host = SimpleNamespace(state={}, _event=lambda *args, **kwargs: events.append((args, kwargs)))
+    host._save = lambda: persisted.append(host.state.copy())
+
+    Seat._run_saved_backtest(host, tools)
+    assert events == [(("lifecycle", "automatic_backtest"), {"refs": dict(
+        state="known", reason=f"duplicate_of={identifier}", backtest_id=identifier,
+    )})]
+    assert persisted == [host.state] and host.state["automatic_backtest"]
+    assert replay_ids(tools) == [identifier] and len(launches) == 1
+    assert sorted(path.name for path in tools.workspace.glob("bt_*")) == [identifier + ".json", identifier + ".svg"]
+
+    tools.plugin_state = {}
+    Seat._run_saved_backtest(host, tools)
+    assert len(events) == 1 and replay_ids(tools) == [identifier] and len(launches) == 1
+
+    second = explicit_replay(tools, job)["backtest_id"]
+    assert second != identifier and replay_ids(tools) == [identifier, second]
+
+
+@pytest.mark.parametrize(("direct_changes", "saved_changes", "code_change"), [
+    ({}, {"symbols": ["ETHUSDT"]}, False),
+    ({}, {"timeframe": "5m"}, False),
+    ({}, {"start": 60}, False),
+    ({}, {"end": 540}, False),
+    ({}, {"venue": "bybit"}, False),
+    ({}, {"params": {"risk": 0.5}}, False),
+    ({"params": {"a": 1, "b": 2}}, {"params": {"b": 2, "a": 1}}, False),
+    ({"sweep": [{"risk": 0.5}]}, {}, False),
+    ({"train": 2, "test": 2}, {"train": 3, "test": 2}, False),
+    ({"train": 2, "test": 2}, {"train": 2, "test": 3}, False),
+    ({}, {"min_n": 11}, False),
+    ({}, {"max_hold_s": 300}, False),
+    ({}, {"rule_id": "vr_other"}, False),
+    ({}, {}, True),
+])
+def test_changed_replay_input_runs_saved_job(duplicate_replay, direct_changes, saved_changes, code_change):
+    tools, job, strategy, launches = duplicate_replay
+    first = explicit_replay(tools, job | direct_changes)["backtest_id"]
+    if code_change:
+        strategy.write_bytes(strategy.read_bytes() + b"\n")
+    saved_replay(tools, job | saved_changes)
+
+    _, replay = R.automatic_backtest(tools, None)
+    second = replay["backtest_id"]
+    assert replay == dict(state="known", backtest_id=second)
+    assert second != first and replay_ids(tools) == [first, second] and len(launches) == 2
+
+
+def test_explicit_replay_with_failed_store_does_not_settle_saved_job(duplicate_replay, monkeypatch):
+    tools, job, _, launches = duplicate_replay
+    original = R.R.store
+
+    def fail_store(*args, **kwargs):
+        raise OSError("fixture report write failed")
+
+    monkeypatch.setattr(R.R, "store", fail_store)
+    assert explicit_replay(tools, job)["reason"] == "workspace_report_unavailable"
+    monkeypatch.setattr(R.R, "store", original)
+    saved_replay(tools, job)
+
+    _, replay = R.automatic_backtest(tools, None)
+    assert replay == dict(state="known", backtest_id=replay["backtest_id"])
+    assert len(launches) == 2 and replay_ids(tools) == [replay["backtest_id"]]
+
+
+def test_fingerprint_uses_bytes_captured_before_scoring(duplicate_replay, monkeypatch):
+    tools, job, strategy, launches = duplicate_replay
+    original_code = strategy.read_bytes()
+    original_report = R.R.report
+
+    def edit_while_scoring(*args, **kwargs):
+        strategy.write_bytes(b"# changed after capture")
+        return original_report(*args, **kwargs)
+
+    monkeypatch.setattr(R.R, "report", edit_while_scoring)
+    identifier = explicit_replay(tools, job)["backtest_id"]
+    saved_replay(tools, job)
+    strategy.write_bytes(original_code)
+    _, reply = R.automatic_backtest(tools, None)
+    assert reply["reason"] == f"duplicate_of={identifier}"
+    assert replay_ids(tools) == [identifier] and len(launches) == 1
+
+
+def test_explicit_fingerprint_matches_any_success_in_its_own_wake(duplicate_replay):
+    tools, job, _, launches = duplicate_replay
+    first = explicit_replay(tools, job)["backtest_id"]
+    second = explicit_replay(tools, dict(job, min_n=22))["backtest_id"]
+    saved_replay(tools, job)
+    _, reply = R.automatic_backtest(tools, None)
+    assert reply["reason"] == f"duplicate_of={first}"
+    assert replay_ids(tools) == [first, second] and len(launches) == 2
+
+    tools.plugin_state = {}
+    _, replay = R.automatic_backtest(tools, None)
+    third = replay["backtest_id"]
+    assert replay == dict(state="known", backtest_id=third)
+    assert replay_ids(tools) == [first, second, third] and len(launches) == 3
