@@ -176,7 +176,7 @@ def test_terminal_revision_reply_releases_only_its_unfinished_claims(invest_admi
     assert end['refs']['reason'] == 'revision_attempts_exhausted' and end['refs']['outcome'] == 'failed'
 
 
-@pytest.mark.parametrize('mint_arg', ['omitted', 'trailing-space', 'uppercase-prefix', 'embedded-identity', 'last-read', 'last-write'])
+@pytest.mark.parametrize('mint_arg', ['omitted', 'trailing-space', 'uppercase-prefix', 'embedded-identity', 'last-read', 'last-write', 'neighbour-read-last'])
 def test_invalid_thesis_subject_cannot_keep_an_exhausted_item_pending(invest_admission_seat, tmp_path, monkeypatch, mint_arg):
     s, admission, launches = invest_admission_seat
     journal_path = tmp_path / 'invest.sqlite'
@@ -215,6 +215,10 @@ def test_invalid_thesis_subject_cannot_keep_an_exhausted_item_pending(invest_adm
             for address in (mint, '0x' + 'ef' * 20):
                 reply = investor.invest_thesis_read(tools, 'bsc', address)
                 assert json.loads(reply['content'][0]['text'])['state'] == 'absent'
+        if mint_arg == 'neighbour-read-last':
+            for address in (mint, other):
+                reply = investor.invest_thesis_read(tools, 'bsc', address)
+                assert json.loads(reply['content'][0]['text'])['state'] == 'absent'
         if mint_arg == 'last-write':
             reply = investor.bounded_thesis_write(tools, lambda: paper.out(dict(state='appended', seq=1)),
                                                    network='bsc', mint=mint)
@@ -243,7 +247,7 @@ def test_invalid_thesis_subject_cannot_keep_an_exhausted_item_pending(invest_adm
             admission(at=now[0])
         rows = journal.execute('SELECT state,last_error,attempts FROM invest_queue ORDER BY id').fetchall()
         assert rows[0] == ('failed', 'revision_attempts_exhausted', 0)
-        expected = rows[0] if mint_arg in ('omitted', 'trailing-space') else ('pending', None, 0)
+        expected = rows[0] if mint_arg == 'omitted' else ('pending', None, 0)
         assert rows[1:] == [expected] * 3
     assert len(launches) == 3
 

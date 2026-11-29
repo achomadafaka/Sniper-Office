@@ -836,6 +836,15 @@ def test_exit_compares_normalized_passages_across_claims_and_hosts(db, variation
         assert result['reason'] == 'exit_needs_new_observation'
 
 
+def test_identical_page_bytes_with_a_different_passage_are_not_new_exit_evidence(db):
+    _, [new] = exit_evidence(db)
+    again = make_receipt(db, retrieved=NOW + 1)
+    other = f'Harbor Tech is deployed on BSC at {MINT}.'
+    cited = dict(new, citations=[cite(again, passage=other, stance='contradicts')])
+    result = append(db, exit_revision(cited), 1, now=NOW + 2, positions=[position('C1')])
+    assert result['reason'] == 'exit_needs_new_observation'
+
+
 def test_moving_a_pages_date_line_does_not_create_new_exit_evidence(db):
     old_date = 'Updated November 28, 2026.'
     new_date = 'Updated November 29, 2026.'

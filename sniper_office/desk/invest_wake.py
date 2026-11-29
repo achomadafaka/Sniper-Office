@@ -67,7 +67,7 @@ def _exhausted_coins(tools, leases):
     refused = set(tools.plugin_state.get('refused_thesis_coins', ()))
     hints = tools.plugin_state.get('unattributed_thesis_coins', set())
     refused.update(hints & leased)
-    if hints - leased:
+    if hints - leased and not refused & leased:
         access = tools.plugin_state.get('thesis_access', {})
         last = max(leased & access.keys(), key=access.__getitem__, default=None)
         refused.update(leased if last is None else (last,))
