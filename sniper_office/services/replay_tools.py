@@ -21,12 +21,13 @@ I = {"type": "integer"}
 O = {"type": "object"}
 PROPERTIES = {
     "symbols": {"type": "array", "items": S, "minItems": 1, "maxItems": 32},
-    "timeframe": {"type": "string", "enum": list(H.INTERVALS)},
+    "timeframe": {"type": "string", "enum": list(H.INTERVALS) + ["15m", "8h"]},   # 15m and 8h: venue bybit only, built from 1m
     "start": I, "end": I,
 }
 REQUIRED = list(PROPERTIES)
 
 
+BYBIT_INTERVALS = {**H.INTERVALS, "15m": 900, "8h": 28800}
 BYBIT_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "HYPEUSDT")   # 1m candles, funding and terms in bybit_history.db
 
 
@@ -120,7 +121,7 @@ BYBIT_PAGES = 12   # 1m pages of 100k bars: about 2.3 years, enough for the arch
 
 def _bybit_bars(db, symbols, timeframe, start, end):
     """Bybit's archive holds 1m candles only: page through them and build the asked timeframe from closed 1m bars."""
-    step = H.INTERVALS[timeframe]
+    step = BYBIT_INTERVALS[timeframe]
     rows, after = [], None
     for _ in range(BYBIT_PAGES):
         page = list(islice(H.read_bars(db, BH.VENUE, symbols, "1m", start, end, after=after), 99999))
@@ -195,8 +196,8 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
         return T.refused("seat_not_in_epoch")
     try:
         checked(symbols, start, end, now)
-        if timeframe not in H.INTERVALS:
-            raise ValueError("unsupported timeframe")
+        if timeframe not in (BYBIT_INTERVALS if venue == BH.VENUE else H.INTERVALS):
+            raise ValueError("unsupported timeframe" + (" (15m and 8h need venue bybit)" if timeframe in BYBIT_INTERVALS else ""))
         configs = [params if params is not None else {}, *(sweep or [])]
         if len(configs) > 8 or any(not isinstance(x, dict) for x in configs):
             raise ValueError("expected at most eight parameter objects")

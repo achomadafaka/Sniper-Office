@@ -57,3 +57,21 @@ def test_backtest_run_accepts_the_archived_bybit_symbols(symbols, monkeypatch):
     monkeypatch.setattr(RT.T, "role_of", lambda tools: "researcher")
     with pytest.raises(AttributeError):   # past parameter validation, it reaches the workspace (absent on the fake tools object)
         RT._backtest_run(object(), "s.py", symbols, "1h", 0, 3600, venue="bybit")
+
+
+def test_bybit_builds_15m_and_8h_from_1m(tmp_path):
+    db, start = archive(tmp_path, 8 * 60 * 2)   # two 8h periods of complete minutes
+    with closing(db):
+        assert len(RT._bybit_bars(db, ["BTCUSDT"], "15m", start, start + 16 * 3600)) == 64
+        eight = RT._bybit_bars(db, ["BTCUSDT"], "8h", start - start % 28800, start + 16 * 3600 + 28800)
+        assert all(b.end - b.start == 28800 for b in eight)
+
+
+@pytest.mark.parametrize("timeframe", ["15m", "8h"])
+def test_15m_and_8h_are_bybit_only(timeframe, monkeypatch):
+    monkeypatch.setattr(RT.T, "now_of", lambda tools: 10 ** 10)
+    monkeypatch.setattr(RT.T, "role_of", lambda tools: "researcher")
+    out = RT._backtest_run(object(), "s.py", ["BTC"], timeframe, 0, 3600)
+    assert "need venue bybit" in out["content"][0]["text"]
+    with pytest.raises(AttributeError):   # accepted for bybit: reaches the workspace on the fake tools object
+        RT._backtest_run(object(), "s.py", ["BTCUSDT"], timeframe, 0, 3600, venue="bybit")
