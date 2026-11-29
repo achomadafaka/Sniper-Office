@@ -81,6 +81,7 @@ def test_eval_fixture_registers_offline_replay_for_a_prepared_run(tmp_path, monk
     monkeypatch.setattr(socket.socket, 'connect_ex', offline)
     monkeypatch.setattr(request, 'urlopen', offline)
     prepared = invest_replay.prepare_run(CASE, 'seat-fixture', tmp_path)
+    assert cfg['plugins'] == prepared['plugins'] == ['sniper_office.desk.investor']
     for key in ('plugins', 'tool_groups', 'denied_tools'):
         prepared.pop(key, None)
     cfg.update(prepared)

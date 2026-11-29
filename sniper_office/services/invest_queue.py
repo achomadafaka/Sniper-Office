@@ -1,5 +1,6 @@
 """Versioned Investor work queue, leased reviews, and atomic ingest checkpoints."""
 
+from contextlib import closing
 import json
 import math
 import re
@@ -61,6 +62,7 @@ _DDL = (
         kind TEXT NOT NULL, priority INTEGER NOT NULL, tier TEXT NOT NULL, due_at REAL NOT NULL, refs TEXT NOT NULL,
         PRIMARY KEY(item_id,bucket))''',
     'CREATE INDEX IF NOT EXISTS invest_queue_unseen_coin ON invest_queue_unseen(network,mint)',
+    'CREATE INDEX IF NOT EXISTS invest_queue_unseen_urgent ON invest_queue_unseen(network,mint) WHERE bucket=1',
     '''CREATE TABLE IF NOT EXISTS invest_queue_unseen_counts (
         item_id INTEGER NOT NULL, bucket INTEGER NOT NULL, kind TEXT NOT NULL, events INTEGER NOT NULL, refs INTEGER,
         PRIMARY KEY(item_id,bucket,kind))''',
@@ -70,25 +72,18 @@ _DDL = (
     '''CREATE TABLE IF NOT EXISTS invest_queue_daily_rollovers (
         network TEXT NOT NULL, mint TEXT NOT NULL, day INTEGER NOT NULL, count INTEGER NOT NULL,
         PRIMARY KEY(network,mint,day))''',
-    '''CREATE TABLE IF NOT EXISTS invest_queue_preemptions (
-        item_id INTEGER PRIMARY KEY, lease_owner TEXT NOT NULL, lease_epoch INTEGER NOT NULL,
-        lease_token TEXT NOT NULL, claimed_at REAL NOT NULL, baseline_seq INTEGER NOT NULL,
-        lease_until REAL NOT NULL, preempted_at REAL NOT NULL)''',
-    '''CREATE TABLE IF NOT EXISTS invest_queue_revision_leases (
-        item_id INTEGER NOT NULL, network TEXT NOT NULL, mint TEXT NOT NULL, thesis_seq INTEGER NOT NULL,
-        lease_epoch INTEGER NOT NULL, lease_owner TEXT NOT NULL, lease_token TEXT NOT NULL, at REAL NOT NULL,
-        PRIMARY KEY(network,mint,thesis_seq))''',
+    'CREATE TABLE IF NOT EXISTS invest_queue_preempted_items (item_id INTEGER PRIMARY KEY)',
 )
 
 
 def ensure_schema(conn):
     """Install queue tables within the caller's transaction when one exists."""
-    if _has_table(conn, 'invest_queue_ref_counts') and _has_table(conn, 'invest_queue_revision_leases'):
+    if _has_table(conn, 'invest_queue_ref_counts') and _has_table(conn, 'invest_queue_preempted_items'):
         return
     with write_transaction(conn):
         has_counts = _has_table(conn, 'invest_queue_ref_counts')
-        has_provenance = _has_table(conn, 'invest_queue_revision_leases')
-        if has_counts and has_provenance:
+        has_unseen = _has_table(conn, 'invest_queue_unseen')
+        if has_counts and _has_table(conn, 'invest_queue_preempted_items'):
             return
         for statement in _DDL:
             conn.execute(statement)
@@ -101,8 +96,12 @@ def ensure_schema(conn):
                 WHEN EXISTS(SELECT 1 FROM {table} WHERE {identity}) BEGIN SELECT RAISE(ABORT,'append_only'); END''')
         if not has_counts:
             _migrate_evidence(conn)
-        if not has_provenance:
+        if not has_unseen:
             _migrate_unseen(conn)
+        if _has_table(conn, 'invest_queue_preemptions'):
+            conn.execute('INSERT OR IGNORE INTO invest_queue_preempted_items SELECT item_id FROM invest_queue_preemptions')
+            conn.execute('DROP TABLE invest_queue_preemptions')
+        conn.execute('DROP TABLE IF EXISTS invest_queue_revision_leases')
 
 
 def _migrate_evidence(conn):
@@ -234,11 +233,15 @@ def _clear_unseen(conn, item_id, bucket):
         conn.execute(f'DELETE FROM {table} WHERE item_id=? AND bucket=?', (item_id, bucket))
 
 
-def _deferred(conn, network, mint, priority):
-    return conn.execute('''SELECT q.id,u.bucket,u.kind,u.priority,u.tier,u.due_at,u.refs
+def _deferred(conn, network, mint, priority, *, failed_before=None):
+    cutoff = '' if failed_before is None else ' AND q.finished_at<?'
+    args = (network, mint, _URGENT, priority, _ROUTINE)
+    if failed_before is not None:
+        args = (*args, failed_before)
+    return conn.execute(f'''SELECT q.id,u.bucket,u.kind,u.priority,u.tier,u.due_at,u.refs
         FROM invest_queue_unseen u JOIN invest_queue q ON q.id=u.item_id
-        WHERE u.network=? AND u.mint=? AND q.state='failed' AND (u.bucket=? OR ?>=?)
-        ORDER BY q.finished_at,q.id,u.bucket''', (network, mint, _URGENT, priority, _ROUTINE)).fetchall()
+        WHERE u.network=? AND u.mint=? AND q.state='failed' AND (u.bucket=? OR ?>=?){cutoff}
+        ORDER BY q.finished_at,q.id,u.bucket''', args).fetchall()
 
 
 def _attach_deferred(conn, item_id, carried):
@@ -249,6 +252,22 @@ def _attach_deferred(conn, item_id, carried):
             ON CONFLICT(item_id,kind) DO UPDATE SET
                 events=events+excluded.events,refs=refs+excluded.refs''', (item_id, previous, bucket))
         _clear_unseen(conn, previous, bucket)
+
+
+def _seed_pending(conn, identity, *, now, kind, priority, tier, due_at, refs, carried=()):
+    accumulated = []
+    for _, _, pending_kind, pending_priority, pending_tier, pending_due, pending_refs in carried:
+        accumulated = json.loads(_retain_refs(accumulated, json.loads(pending_refs)))
+        if pending_priority < priority:
+            kind, priority = pending_kind, pending_priority
+        tier = max((tier, pending_tier), key=_TIER_RANK.__getitem__)
+        due_at = min(due_at, pending_due)
+    item_id = conn.execute('''INSERT INTO invest_queue
+        (kind,priority,tier,network,mint,refs,version,state,attempts,created_at,due_at)
+        VALUES(?,?,?,?,?,?,1,'pending',0,?,?)''',
+                           (kind, priority, tier, *identity, _retain_refs(accumulated, refs), now, due_at)).lastrowid
+    _attach_deferred(conn, item_id, carried)
+    return item_id
 
 
 def enqueue(conn, *, source_key, kind, priority, tier, network, mint, refs=(), now, due_at=None):
@@ -268,27 +287,14 @@ def enqueue(conn, *, source_key, kind, priority, tier, network, mint, refs=(), n
                                       identity).fetchone())
         if previous is None:
             carried = _deferred(conn, *identity, priority)
-            accumulated = []
-            lead_kind, lead_priority, lead_tier, lead_due = kind, priority, tier, due_at
-            for _, _, pending_kind, pending_priority, pending_tier, pending_due, pending_refs in carried:
-                accumulated = json.loads(_retain_refs(accumulated, json.loads(pending_refs)))
-                if pending_priority < lead_priority:
-                    lead_kind, lead_priority = pending_kind, pending_priority
-                lead_tier = max((lead_tier, pending_tier), key=_TIER_RANK.__getitem__)
-                lead_due = min(lead_due, pending_due)
-            item_id = conn.execute('''INSERT INTO invest_queue
-                (kind,priority,tier,network,mint,refs,version,state,attempts,created_at,due_at)
-                VALUES(?,?,?,?,?,?,1,'pending',0,?,?)''',
-                                   (lead_kind, lead_priority, lead_tier, *identity,
-                                    _retain_refs(accumulated, refs), now, lead_due)).lastrowid
-            _attach_deferred(conn, item_id, carried)
+            item_id = _seed_pending(conn, identity, now=now, kind=kind, priority=priority, tier=tier,
+                                    due_at=due_at, refs=refs, carried=carried)
         else:
             item_id = previous['id']
             preempt = False
             if priority == 0 and previous['state'] == 'processing' and previous['lease_until'] > now:
-                preempt = conn.execute('''INSERT OR IGNORE INTO invest_queue_preemptions
-                    SELECT id,lease_owner,lease_epoch,lease_token,claimed_at,baseline_seq,lease_until,?
-                    FROM invest_queue WHERE id=?''', (now, item_id)).rowcount == 1
+                preempt = conn.execute('INSERT OR IGNORE INTO invest_queue_preempted_items VALUES (?)',
+                                       (item_id,)).rowcount == 1
             if previous['claimed_version'] is not None:
                 _record_unseen(conn, item_id, identity, kind, priority, tier, due_at, refs)
             lead_kind = kind if priority < previous['priority'] else previous['kind']
@@ -366,6 +372,12 @@ def select_candidates(conn, *, now, limit, urgent=None):
     return [dict(zip(_SELECTION_FIELDS, row)) for row in rows]
 
 
+def _use_rollover(conn, identity, day):
+    return conn.execute('''INSERT INTO invest_queue_daily_rollovers VALUES(?,?,?,1)
+        ON CONFLICT(network,mint,day) DO UPDATE SET count=count+1 WHERE count<?''',
+                        (*identity, day, MAX_DAILY_ROLLOVERS)).rowcount == 1
+
+
 def _reap(conn, now):
     exhausted = conn.execute('''SELECT q.id,q.network,q.mint,q.claimed_refs,u.kind,u.priority,u.tier,u.due_at,u.refs
         FROM invest_queue q JOIN invest_queue_unseen u ON u.item_id=q.id AND u.bucket=?
@@ -377,10 +389,8 @@ def _reap(conn, now):
         last_error='lease_expired',{_CLEAR_LEASE} WHERE state='processing' AND lease_until<=?''',
                         (MAX_ATTEMPTS, MAX_ATTEMPTS, now, now)).rowcount
     for old_id, network, mint, frozen, kind, priority, tier, due_at, refs in exhausted:
-        budget = conn.execute('''INSERT INTO invest_queue_daily_rollovers VALUES(?,?,?,1)
-            ON CONFLICT(network,mint,day) DO UPDATE SET count=count+1 WHERE count<?''',
-                              (network, mint, int(now // 86400), MAX_DAILY_ROLLOVERS))
-        if budget.rowcount != 1:
+        identity = network, mint
+        if not _use_rollover(conn, identity, int(now // 86400)):
             continue
         # Carry the lease snapshot plus urgent unseen evidence. Routine evidence waits for a routine seed.
         rolled_refs = _retain_refs(json.loads(frozen or '[]'), json.loads(refs))
@@ -407,6 +417,41 @@ def reap(conn, *, now):
     with write_transaction(conn):
         ensure_schema(conn)
         return _reap(conn, now)
+
+
+def _reseedable(conn, day):
+    # Start from urgent buckets, independent of the size of the terminal queue history.
+    return conn.execute('''SELECT DISTINCT u.network,u.mint FROM invest_queue_unseen u
+        CROSS JOIN invest_queue failed ON failed.id=u.item_id
+        LEFT JOIN invest_queue_daily_rollovers d ON d.network=u.network AND d.mint=u.mint AND d.day=?
+        WHERE u.bucket=1 AND failed.state='failed' AND failed.finished_at<? AND coalesce(d.count,0)<?
+        AND NOT EXISTS (SELECT 1 FROM invest_queue active
+                        WHERE active.network=u.network AND active.mint=u.mint AND active.state IN ('pending','processing'))
+        ORDER BY u.network,u.mint''', (day, day * 86400, MAX_DAILY_ROLLOVERS))
+
+
+def reseed_deferred_urgent(conn, *, now):
+    """Create new work for capped urgent evidence once its UTC rollover budget refreshes."""
+    now = _clock(now)
+    if not _installed(conn):
+        return 0
+    ensure_schema(conn)
+    day = int(now // 86400)
+    # Most ingest passes have nothing to reseed. Recheck once under the write lock if work exists.
+    with closing(_reseedable(conn, day)) as candidates:
+        if candidates.fetchone() is None:
+            return 0
+    with write_transaction(conn):
+        count = 0
+        for identity in _reseedable(conn, day).fetchall():
+            if not _use_rollover(conn, identity, day):
+                continue
+            carried = _deferred(conn, *identity, _URGENT, failed_before=day * 86400)
+            _, _, kind, priority, tier, due_at, _ = carried[0]
+            _seed_pending(conn, identity, now=now, kind=kind, priority=priority, tier=tier,
+                          due_at=due_at, refs=(), carried=carried)
+            count += 1
+        return count
 
 
 def _deadline(now, lease_s):
@@ -519,41 +564,6 @@ def release(conn, item_id, lease, *, now):
         return dict(state='released', id=item_id)
 
 
-def record_revision(conn, *, item_id, lease, network, mint, seq, actor_id, now):
-    """Stamp a new revision using the exact lease captured by the host, in the append transaction."""
-    identity = _identity(dict(network=network, mint=mint))
-    authority = _authority(item_id, lease, _clock(now))
-    if (not conn.in_transaction or identity is None or authority is None or not _integer(seq, 1)
-            or actor_id != lease['owner'].rsplit(':', 1)[0] or not _installed(conn)):
-        return False
-    ensure_schema(conn)
-    _, owner, epoch, token, at = authority
-    active = conn.execute('''SELECT baseline_seq,claimed_at,lease_until FROM invest_queue
-        WHERE id=? AND network=? AND mint=? AND state='processing'
-        AND lease_owner=? AND lease_epoch=? AND lease_token=?''', (item_id, *identity, owner, epoch, token)).fetchone()
-    if active is None:
-        active = conn.execute('''SELECT p.baseline_seq,p.claimed_at,p.lease_until FROM invest_queue_preemptions p
-            JOIN invest_queue q ON q.id=p.item_id WHERE p.item_id=? AND q.network=? AND q.mint=?
-            AND q.state IN ('pending','processing') AND q.lease_epoch<=p.lease_epoch+1
-            AND p.lease_owner=? AND p.lease_epoch=? AND p.lease_token=?''', (item_id, *identity, owner, epoch, token)).fetchone()
-    if active is None or not (active[0] < seq and active[1] < at < active[2]):
-        return False
-    return conn.execute('''INSERT OR IGNORE INTO invest_queue_revision_leases
-        SELECT ?,network,mint,seq,?,?,?,at FROM invest_theses WHERE network=? AND mint=? AND seq=? AND actor_id=? AND at=?
-        AND seq=(SELECT max(seq) FROM invest_theses WHERE network=? AND mint=?)''',
-                        (item_id, epoch, owner, token, *identity, seq, actor_id, at, *identity)).rowcount == 1
-
-
-def _credited_lease(conn, item, revision):
-    return conn.execute('''SELECT p.lease_epoch FROM invest_queue_preemptions p
-        JOIN invest_queue_revision_leases r ON r.item_id=p.item_id AND r.lease_epoch=p.lease_epoch
-                                             AND r.lease_owner=p.lease_owner AND r.lease_token=p.lease_token
-        WHERE p.item_id=? AND p.lease_epoch=? AND p.lease_owner=? AND r.network=? AND r.mint=?
-        AND r.thesis_seq=? AND r.at=? AND p.baseline_seq<r.thesis_seq AND p.claimed_at<r.at AND r.at<p.lease_until''',
-                        (item['id'], item['lease_epoch'] - 1, item['lease_owner'], item['network'], item['mint'],
-                         revision['seq'], revision['at'])).fetchone()
-
-
 def _work(conn, item, now, thesis_seq, check):
     if item['claimed_tier'] == 'health_check':
         if not isinstance(check, dict) or check.get('conclusion') not in ('no_material_change', 'escalate'):
@@ -562,17 +572,13 @@ def _work(conn, item, now, thesis_seq, check):
         if not isinstance(checked, list) or not 1 <= len(checked) <= 20 or not all(_text(ref, 128) for ref in checked):
             return None
         return dict(thesis_seq=None, conclusion=check['conclusion'], checked=checked)
-    if not _integer(thesis_seq, 1):
+    if not _integer(thesis_seq, 1) or thesis_seq <= item['baseline_seq']:
         return None
     revision = T.revision(conn, item['network'], item['mint'], thesis_seq)
-    if revision is None or revision['at'] > now or revision['doc'].get('review_tier') != item['claimed_tier']:
+    if (revision is None or not item['claimed_at'] < revision['at'] <= now
+            or revision['doc'].get('review_tier') != item['claimed_tier']):
         return None
-    if item['baseline_seq'] < thesis_seq and item['claimed_at'] < revision['at']:
-        return dict(thesis_seq=thesis_seq, conclusion='revised')
-    credit = _credited_lease(conn, item, revision)
-    if credit is None:
-        return None
-    return dict(thesis_seq=thesis_seq, conclusion='revised', credited_lease_epoch=credit[0])
+    return dict(thesis_seq=thesis_seq, conclusion='revised')
 
 
 def complete(conn, item_id, lease, *, now, thesis_seq=None, check=None):
@@ -614,6 +620,18 @@ def last_review_at(conn, network, mint):
     return conn.execute('SELECT MAX(at) FROM invest_reviews WHERE network=? AND mint=?', identity).fetchone()[0]
 
 
+def _deferred_count(conn, bucket):
+    if not _has_table(conn, 'invest_queue_unseen'):
+        return 0
+    return conn.execute('''SELECT count(*) FROM invest_queue_unseen u CROSS JOIN invest_queue q ON q.id=u.item_id
+                          WHERE u.bucket=? AND q.state='failed' ''', (bucket,)).fetchone()[0]
+
+
+def deferred_urgent(conn):
+    """Count urgent evidence buckets still deferred in the journal without writing it."""
+    return _deferred_count(conn, _URGENT)
+
+
 def stats(conn, now):
     now = _clock(now)
     states = ('pending', 'processing', 'completed', 'failed')
@@ -632,9 +650,5 @@ def stats(conn, now):
     report.update(oldest_pending_age_s=None if oldest is None else max(0., now - oldest),
                   oldest_due_lag_s=None if due is None else now - due, reviews_last_hour=reviews,
                   last_ingest_at=ingest, ingest_lag_s=None if ingest is None else max(0., now - ingest))
-    if _has_table(conn, 'invest_queue_unseen'):
-        urgent, routine = conn.execute('''SELECT count(*) FILTER(WHERE u.bucket=?), count(*) FILTER(WHERE u.bucket=?)
-            FROM invest_queue_unseen u JOIN invest_queue q ON q.id=u.item_id WHERE q.state='failed' ''',
-                                       (_URGENT, _ROUTINE)).fetchone()
-        report.update(deferred_urgent=urgent, deferred_routine=routine)
+    report.update(deferred_urgent=deferred_urgent(conn), deferred_routine=_deferred_count(conn, _ROUTINE))
     return report

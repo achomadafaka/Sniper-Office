@@ -144,33 +144,6 @@ def write_thesis(tools, expected_seq, doc):
     return call(tools, 'invest_thesis_write', network=NETWORK, mint=MINT, expected_seq=expected_seq, revision=doc)
 
 
-@pytest.mark.parametrize('host_bound', [True, False])
-def test_preempted_revision_requires_the_host_lease_for_credit(office, host_bound):
-    rig, tools, _ = office
-    owner = f'{tools.actor}:{tools.incarnation}'
-    tier = 'targeted_investigation'
-    scope = dict(network=NETWORK, mint=MINT, tier=tier, refs=[])
-    with connect(tools) as conn:
-        item = Q.enqueue(conn, source_key='initial', kind='held_review', priority=1, now=rig.now, **scope)
-        old, = Q.claim(conn, owner=owner, now=rig.now, limit=1, lease_s=60)
-        Q.enqueue(conn, source_key='p0', kind='held_review', priority=0, now=rig.now + 1, **scope)
-    if host_bound:
-        tools.plugin_state['invest_wake_leases'] = (dict(item_id=item['id'], network=NETWORK,
-                                                       mint=MINT, lease=old['lease']),)
-    rig.now += 2
-    doc = thesis(rig, tools, action='watch')
-    doc['review_tier'] = tier
-    error, written = write_thesis(tools, 0, doc)
-    assert not error and written['state'] == 'appended', written
-    with connect(tools) as conn:
-        current, = Q.claim(conn, owner=owner, now=rig.now + 1, limit=1, lease_s=60, urgent=True)
-        result = Q.complete(conn, item['id'], current['lease'], now=rig.now + 2, thesis_seq=written['seq'])
-    if host_bound:
-        assert result['state'] == 'completed' and result['result']['credited_lease_epoch'] == old['lease']['epoch']
-    else:
-        assert result == {'state': 'work_not_done'}
-
-
 def fill_buy(rig, tools, *, strategy='investment'):
     seed_thesis(rig, tools, strategy=strategy)
     error, queued = buy(tools, strategy=strategy)
@@ -931,3 +904,25 @@ def test_portfolio_uses_own_mark_coverage_and_pending_decisions(office, ticket_r
     assert {field: position[field] for field in ('order_id', 'pricing_state', 'basis_strategy', 'last_action', 'latest_seq', 'overdue_claims')} == dict(
         order_id=queued['request_id'], pricing_state='stale_price', basis_strategy='investment', last_action='buy', latest_seq=1,
         overdue_claims=[])
+
+
+def test_portfolio_surfaces_deferred_urgent_queue_evidence(office):
+    rig, tools, _ = office
+    with connect(tools) as conn:
+        Q.ensure_schema(conn)
+    assert call(tools, 'invest_portfolio')[1]['deferred_urgent'] == 0
+    scope = dict(network=NETWORK, mint=MINT, tier='health_check')
+    owner = f'{tools.actor}:{tools.incarnation}'
+    with connect(tools) as conn:
+        Q.enqueue(conn, source_key='initial', kind='held_review', priority=2, now=rig.now, **scope)
+        with conn:
+            conn.execute('INSERT INTO invest_queue_daily_rollovers VALUES (?,?,?,?)',
+                         (NETWORK, MINT, int(rig.now // 86400), Q.MAX_DAILY_ROLLOVERS))
+        for offset in range(Q.MAX_ATTEMPTS):
+            assert Q.claim(conn, owner=owner, now=rig.now + offset, limit=1, lease_s=1)
+        Q.enqueue(conn, source_key='urgent-merge', kind='held_review', priority=1,
+                  now=rig.now + Q.MAX_ATTEMPTS - .5, **scope)
+        Q.reap(conn, now=rig.now + Q.MAX_ATTEMPTS)
+    rig.now += Q.MAX_ATTEMPTS
+    error, portfolio = call(tools, 'invest_portfolio')
+    assert not error and portfolio['deferred_urgent'] == 1

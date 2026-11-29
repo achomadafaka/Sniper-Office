@@ -1,7 +1,7 @@
 """Frozen Investor evidence and simulated paper decisions in an isolated evaluation run."""
 
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -38,6 +38,17 @@ _EVIDENCE_TIME = frozenset((
     'first_at', 'last_at', 'holder_count_at',
 ))
 _EVIDENCE_TIME_MS = frozenset(('timestamp_ms', 'time_ms', 'block_time_ms', 'pair_created_at_ms', 'pairCreatedAt'))
+_FORWARD_TIME = frozenset(('deadline', 'watch_until', 'due'))
+# Unlabelled numbers overlap token amounts. Treat only the modern epoch band as a date by shape.
+# Explicit occurrence fields are checked without this limit.
+_EPOCH_MIN = 100_000_000  # First nine-digit Unix second (1973 UTC).
+_EPOCH_MAX = 9_999_999_999  # Last ten-digit Unix second (2286 UTC).
+_EPOCH_TOKEN = re.compile(r'(?<![\w.$+-])[0-9]{9,13}(?:\.[0-9]+)?(?!\w|\.[0-9])')
+_ISO_TOKEN = re.compile(
+    r'(?<!\w)[0-9]{4}-[0-9]{2}-[0-9]{2}'
+    r'(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2})?)?)?'
+    r'(?!\w)'
+)
 _OFFICE_TOOLS = frozenset(TOOLS) - {'browse', 'web_search'}
 _FILES = dict(office_db='office.db', ledger_db='ledger.db', omo_pipeline_db='omo_pipeline.db',
               workspace='workspace', state_dir='state', host_state='seat_state.json',
@@ -98,26 +109,52 @@ def _denied_content(node):
                                           for key, value in node.items())
 
 
+def _epoch_after(value, cutoff):
+    if not _number(value):
+        return False
+    return any(_EPOCH_MIN <= at <= _EPOCH_MAX and at > cutoff for at in (value, value / 1000))
+
+
+def _text_after(value, cutoff):
+    for match in _ISO_TOKEN.finditer(value):
+        token = match.group().replace('z', 'Z')
+        try:
+            timestamp = datetime.fromisoformat(token)
+        except ValueError:
+            continue
+        if timestamp.utcoffset() is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        if timestamp.timestamp() > cutoff:
+            return True
+    return any(_epoch_after(float(match.group()), cutoff) for match in _EPOCH_TOKEN.finditer(value))
+
+
+def _occurrence_by(key, value, cutoff):
+    if value is None:
+        return True
+    if isinstance(value, str):
+        timestamp = datetime.fromisoformat(value)
+        return timestamp.utcoffset() is not None and 0 <= timestamp.timestamp() <= cutoff
+    if key in _EVIDENCE_TIME_MS and _number(value):
+        value /= 1000
+    return _time(value) and value <= cutoff
+
+
 def _visible_by(node, cutoff):
     if isinstance(node, list):
         return all(_visible_by(item, cutoff) for item in node)
-    if not isinstance(node, dict):
-        return True
-    for key, value in node.items():
-        if key not in _EVIDENCE_TIME and key not in _EVIDENCE_TIME_MS:
-            if not _visible_by(value, cutoff):
-                return False
-        elif value is not None:
-            if isinstance(value, str):
-                timestamp = datetime.fromisoformat(value)
-                if timestamp.utcoffset() is None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in _FORWARD_TIME and (_number(value) or isinstance(value, str) and (
+                    _ISO_TOKEN.fullmatch(value) or _EPOCH_TOKEN.fullmatch(value))):
+                continue
+            if key in _EVIDENCE_TIME or key in _EVIDENCE_TIME_MS:
+                if not _occurrence_by(key, value, cutoff):
                     return False
-                value = timestamp.timestamp()
-            elif key in _EVIDENCE_TIME_MS and _number(value):
-                value /= 1000
-            if not _time(value) or value > cutoff:
+            elif not _visible_by(value, cutoff):
                 return False
-    return True
+        return True
+    return not (_text_after(node, cutoff) if isinstance(node, str) else _epoch_after(node, cutoff))
 
 
 def _pair(row):
@@ -486,7 +523,7 @@ def _local(conn, tools, case, tool, args, now, run_id):
             rows = investor._open_positions(ledger)
             for row in rows:
                 row['basis'] = IA.position_basis(conn,row['order_id'])
-            return dict(state='known',positions=rows)
+            return dict(state='known',positions=rows,deferred_urgent=Q.deferred_urgent(conn))
     if tool in ('invest_thesis_write','invest_thesis_read','invest_thesis_diff','invest_claim_history','invest_candidate_add'):
         if not _matches(ident,args.get('network'),args.get('mint'),args.get('pool')):
             return _absent()

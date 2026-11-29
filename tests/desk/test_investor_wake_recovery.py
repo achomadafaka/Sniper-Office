@@ -57,8 +57,7 @@ def invest_admission_seat(tmp_path, monkeypatch):
     monkeypatch.setattr(H.M, 'read_token', lambda path: ('test', 'account'))
     monkeypatch.setattr(H.T, 'stop_unit', lambda *a: True)
     monkeypatch.setattr(H.T, 'SeatTools', lambda **kw: SimpleNamespace(
-        start=lambda: None, stop=lambda: True, sleep_until=None, tainted=False, operator_mail=False,
-        actor=kw['actor'], epoch=kw['epoch'], generation=kw['generation'], incarnation=kw['incarnation'], plugin_state={}))
+        start=lambda: None, stop=lambda: True, sleep_until=None, tainted=False, operator_mail=False))
     launches = []
 
     def child(argv, *, input_bytes, **kwargs):
@@ -119,6 +118,70 @@ def test_replay_request_flag_comes_from_validated_host_config(invest_admission_s
     assert 'The case cutoff time is now; ignore any other date.' in launches[-1]['prompt']
 
 
+@pytest.mark.parametrize('replay', [False, True])
+def test_every_investor_codex_wake_is_cold_without_rotating_the_incarnation(invest_admission_seat, monkeypatch, replay):
+    s, _, launches = invest_admission_seat
+    previous = '00000000-0000-0000-0000-000000000001'
+    s.state.update(session_id=previous, note_pending=True)
+    s._read_note = lambda: 'saved handover'
+    if replay:
+        s.cfg.update(invest_replay_case='validated-case', _invest_replay_clock=lambda: NOW)
+    retained = []
+
+    def session_exists(state_dir, session_id, **kwargs):
+        retained.append(session_id)
+        return True
+
+    monkeypatch.setattr(H.R, 'session_exists', session_exists)
+    prompts = []
+
+    def prompt(wake, note, new_session):
+        prompts.append((note, new_session))
+        return 'host prompt'
+
+    s._prompt = prompt
+    child_sessions = []
+
+    def child(argv, *, input_bytes, **kwargs):
+        launches.append(json.loads(input_bytes))
+        child_sessions.append(f'00000000-0000-0000-0000-{len(launches) + 1:012d}')
+        output = dict(kind='result', result_id=f'r{len(launches)}', session_id=child_sessions[-1], usage=COUNTS,
+                      sdk_version='test', is_error=False)
+        return dict(outcome='success', stdout=json.dumps(output).encode(), returncode=0)
+
+    monkeypatch.setattr(H, 'run_child', child)
+    for _ in range(2):
+        assert s.wake('standup')['outcome'] == 'ok'
+        assert s.state['session_id'] is None and s.state['incarnation'] == 1
+
+    assert retained == [previous]
+    assert prompts == [('saved handover', True), (None, True)]
+    assert all(wake['fresh_codex_home'] is True and wake['session_id'] is None for wake in launches)
+    assert all(wake.get('offline_replay', False) is replay for wake in launches)
+    assert [json.loads(row[0])['session_id'] for row in s.quota.execute('SELECT payload_json FROM quota_wakes ORDER BY rowid')] == child_sessions
+
+
+@pytest.mark.parametrize('family, role', [('claude', 'head'), ('codex', 'perps_trader'), ('codex', 'researcher')])
+def test_non_investor_seats_keep_their_resumable_host_request(invest_admission_seat, monkeypatch, family, role):
+    s, _, launches = invest_admission_seat
+    s.cfg.update(family=family, role=role, fresh_codex_home=True)
+    previous = '00000000-0000-0000-0000-000000000001'
+    s.state.update(session_id=previous, fresh_codex_home=True)
+    s._snapshot_credential = lambda: None
+    monkeypatch.setattr(H.B, 'harness_args', lambda *args, **kwargs: [])
+    monkeypatch.setattr(H.R, 'session_exists', lambda *args, **kwargs: True)
+    prompts = []
+
+    def prompt(wake, note, new_session):
+        prompts.append(new_session)
+        return 'host prompt'
+
+    s._prompt = prompt
+    assert s.wake('standup')['outcome'] == 'ok'
+    assert launches[0]['session_id'] == previous and 'fresh_codex_home' not in launches[0]
+    assert prompts == [False] and s.state['session_id'] == previous
+
+
 @pytest.mark.parametrize('typed', [None, False, 1, 'true'])
 def test_investor_hourly_cap_requires_typed_exception(invest_admission_seat, typed):
     s, admission, launches = invest_admission_seat
@@ -174,7 +237,7 @@ def _provider_locked_child(monkeypatch, launches):
     monkeypatch.setattr(H.R, 'session_exists', lambda *a, **kw: True)
 
 
-def test_investor_provider_lock_retry_rechecks_admission_and_keeps_exact_pending_operator_mail(invest_admission_seat, monkeypatch):
+def test_cold_failed_wake_rechecks_admission_and_keeps_exact_pending_operator_mail(invest_admission_seat, monkeypatch):
     s, admission, launches = invest_admission_seat
     current = [NOW]
     s.clock = lambda: current[0]
@@ -185,12 +248,12 @@ def test_investor_provider_lock_retry_rechecks_admission_and_keeps_exact_pending
     admission('paused', 'invest_hourly_cap', operator_mail_only=True)
 
     assert s.tick() == 'wake:mail:off'
-    assert len(launches) == 1 and launches[0]['require_host_admission_retry'] is True
-    assert s.state['session_id'] is None and s.state['incarnation'] == 2 and s.state['note_pending'] is True
-    assert s.office.execute('SELECT incarnation FROM office_v2_roster').fetchone() == (2,)
+    assert len(launches) == 1 and launches[0]['fresh_codex_home'] is True and launches[0]['session_id'] is None
+    assert s.state['session_id'] is None and s.state['incarnation'] == 1
+    assert s.office.execute('SELECT incarnation FROM office_v2_roster').fetchone() == (1,)
     assert s.office.execute('SELECT message_id FROM office_dm_pending').fetchone() == (message_id,)
     recorded = json.loads(s.quota.execute('SELECT payload_json FROM quota_wakes').fetchone()[0])
-    assert (recorded['incarnation'], recorded['outcome']) == ('1', 'failed')
+    assert (recorded['incarnation'], recorded['outcome'], recorded['session_id']) == ('1', 'failed', 'none')
 
     current[0] = s.state['not_before'] + 1
     assert s.tick() == 'parked:host_guard:guard_stale'
@@ -201,7 +264,7 @@ def test_investor_provider_lock_retry_rechecks_admission_and_keeps_exact_pending
     assert s.office.execute('SELECT message_id FROM office_dm_pending').fetchone() is None
 
 
-def test_investor_provider_lock_releases_exact_old_lease_and_retry_reclaims(invest_admission_seat, tmp_path, monkeypatch):
+def test_cold_wake_cannot_release_a_lease_based_on_a_provider_lock_claim(invest_admission_seat, tmp_path, monkeypatch):
     s, admission, launches = invest_admission_seat
     journal_path = tmp_path / 'invest.sqlite'
     s.cfg.update(default_sleep_s=600, omo_pipeline_db=str(journal_path), invest_lease_s=120)
@@ -231,67 +294,19 @@ def test_investor_provider_lock_releases_exact_old_lease_and_retry_reclaims(inve
 
         s.plugins.add_wake_source(source)
         assert s.tick() == 'wake:invest_queue:off'
-        assert len(launches) == 1 and s.state['incarnation'] == 2
-        assert queue.claimed(journal, owner='investor:1', now=NOW) == []
-        assert journal.execute('SELECT state, attempts FROM invest_queue').fetchone() == ('pending', 0)
+        assert len(launches) == 1 and s.state['incarnation'] == 1
+        assert len(queue.claimed(journal, owner='investor:1', now=NOW)) == 1
+        assert journal.execute('SELECT state, attempts FROM invest_queue').fetchone() == ('processing', 0)
         current[0] = s.state['not_before'] + 1
         admission(at=current[0])
+        assert s.tick() == 'idle'
         assert current[0] < NOW + 120
+        current[0] = NOW + 121
+        admission(at=current[0])
         assert s.tick() == 'wake:invest_queue:off'
         assert len(launches) == 2 and launches[1]['session_id'] is None
-        assert [(lease['owner'], lease['epoch']) for lease in leases] == [('investor:1', 1), ('investor:2', 2)]
+        assert [(lease['owner'], lease['epoch']) for lease in leases] == [('investor:1', 1), ('investor:1', 2)]
         assert leases[0]['token'] != leases[1]['token']
-
-
-@pytest.mark.parametrize('mismatch', [None, 'actor', 'epoch', 'generation', 'incarnation', 'roster'])
-def test_investor_passes_only_exact_post_recovery_lease_bindings_to_host_tools(
-        invest_admission_seat, tmp_path, monkeypatch, mismatch):
-    s, _, launches = invest_admission_seat
-    journal_path = tmp_path / 'invest.sqlite'
-    s.cfg['omo_pipeline_db'] = str(journal_path)
-    s.state['session_id'] = 'missing-session'
-    s._read_note = lambda: 'saved handover'
-    monkeypatch.setattr(H.R, 'session_exists', lambda *a, **kw: False)
-    s.plugins.add_wake_source(invest_wake.wake_source)
-
-    started = []
-    original_tools = H.T.SeatTools
-
-    def tools(**kwargs):
-        tool = original_tools(**kwargs)
-        if mismatch in ('actor', 'epoch', 'generation', 'incarnation'):
-            current = getattr(tool, mismatch)
-            setattr(tool, mismatch, current + 1 if isinstance(current, int) else 'different')
-        tool.start = lambda: started.append(dict(tool.plugin_state))
-        return tool
-
-    monkeypatch.setattr(H.T, 'SeatTools', tools)
-    if mismatch == 'roster':
-        def prompt(*args):
-            s.office.execute('UPDATE office_v2_roster SET epoch_id=? WHERE actor_id=?', ('changed', s.actor))
-            return 'host prompt'
-
-        s._prompt = prompt
-
-    with closing(sqlite3.connect(journal_path)) as journal:
-        item = queue.enqueue(journal, source_key='watch:one', kind='held_review', priority=0, tier='health_check',
-                             network='bsc', mint='0x'+'ab'*20, now=NOW)
-        assert s.tick() == 'wake:invest_queue:off'
-        assert s.state['incarnation'] == 2 and len(launches) == 1
-        claimed, = queue.claimed(journal, owner=f'{s.actor}:2', now=NOW)
-        snapshot, = started
-        if mismatch is None:
-            binding, = snapshot['invest_wake_leases']
-            assert binding['item_id'] == item['id']
-            assert dict(binding['lease']) == claimed['lease']
-            assert (binding['network'], binding['mint'], binding['claimed_at'], binding['baseline_seq']) == (
-                claimed['network'], claimed['mint'], claimed['claimed_at'], claimed['baseline_seq'],
-            )
-        else:
-            assert 'invest_wake_leases' not in snapshot
-        assert all(value not in json.dumps(launches[0]) for value in (
-            claimed['lease']['token'], claimed['lease']['owner'], claimed['mint'], 'lease_bindings',
-        ))
 
 
 @pytest.mark.parametrize('path', ['final_park', 'skip', 'setup_error', 'launched'])

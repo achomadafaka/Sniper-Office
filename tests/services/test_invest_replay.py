@@ -1,5 +1,5 @@
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import socket
@@ -105,14 +105,77 @@ def test_case_checks_nested_utc_iso_timestamps(field):
         E.load_case(doc)
 
 
+@pytest.mark.parametrize('shape', ['seconds', 'milliseconds', 'numeric_string', 'iso', 'far_future_seconds'])
+def test_case_rejects_future_values_under_unlisted_nested_keys(shape):
+    doc = E.load_case(fixture())
+    stamp = doc['cutoff'] + 60
+    value = {
+        'seconds': stamp,
+        'milliseconds': int(stamp * 1000),
+        'numeric_string': str(int(stamp * 1000)),
+        'iso': datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+        'far_future_seconds': 4733510400,
+    }[shape]
+    doc['receipts'][0]['structured']['events'] = [dict(raw=dict(updatedAt=value))]
+    with pytest.raises(ValueError, match='invest_replay_case_invalid'):
+        E.load_case(doc)
+
+
+@pytest.mark.parametrize('shape', ['date', 'iso', 'epoch_s', 'epoch_ms'])
+def test_case_rejects_future_values_embedded_in_receipt_prose(shape):
+    doc = E.load_case(fixture())
+    tomorrow = datetime.fromtimestamp(doc['cutoff'] + 86400, timezone.utc)
+    stamp = {
+        'date': tomorrow.date().isoformat(),
+        'iso': tomorrow.isoformat().replace('+00:00', 'Z'),
+        'epoch_s': int(tomorrow.timestamp()),
+        'epoch_ms': int(tomorrow.timestamp() * 1000),
+    }[shape]
+    doc['receipts'][0]['text'] += f' The next filing settled on {stamp}.'
+    with pytest.raises(ValueError, match='invest_replay_case_invalid'):
+        E.load_case(doc)
+
+
+@pytest.mark.parametrize('key', ['review_by', 'due_at', 'expected_at', 'Deadline', 'watchUntil'])
+def test_case_forward_exemption_requires_exact_key(key):
+    doc = E.load_case(fixture())
+    doc['receipts'][0]['structured']['projection'] = {key: doc['cutoff'] + 60}
+    with pytest.raises(ValueError, match='invest_replay_case_invalid'):
+        E.load_case(doc)
+
+
 def test_case_keeps_future_modeled_deadlines_and_large_non_time_values():
     doc = E.load_case(fixture('real_drawdown'))
     assert doc['held'][0]['entry_milestone']['deadline'] > doc['cutoff']
     doc['receipts'][0]['structured']['projection'] = dict(
-        deadline=doc['cutoff']+500, watch_until=doc['cutoff']+500, review_by=doc['cutoff']+500,
-        due_at=doc['cutoff']+500, expected_at=doc['cutoff']+500,
-        market_cap_usd=doc['cutoff']*10, price_usd=doc['cutoff']*2)
+        deadline=doc['cutoff']+500, watch_until='2099-01-01', due=int((doc['cutoff']+500)*1000),
+        market_cap_usd=doc['cutoff']*10, price_usd=123.45, token_supply=10**30)
+    digits = str(int(doc['cutoff'] + 60))
+    past = datetime.fromtimestamp(doc['cutoff'] - 60, timezone.utc).isoformat()
+    doc['receipts'][0]['text'] += f' Prior update {past}. Contract 0x{digits}{"a" * 30} and SDK build v{digits}.'
     assert E.load_case(doc) == doc
+
+
+def test_case_forward_key_does_not_exempt_unrelated_nested_receipt_values():
+    doc = E.load_case(fixture())
+    doc['receipts'][0]['structured']['deadline'] = {'raw': [doc['cutoff'] + 60]}
+    with pytest.raises(ValueError, match='invest_replay_case_invalid'):
+        E.load_case(doc)
+
+
+def test_case_compares_iso_text_using_the_encoded_utc_offset():
+    doc = E.load_case(fixture())
+    cutoff = doc['cutoff']
+    east = timezone(timedelta(hours=9))
+    west = timezone(timedelta(hours=-9))
+    past = datetime.fromtimestamp(cutoff - 60, east).isoformat().removesuffix('+09:00') + '+09'
+    future = datetime.fromtimestamp(cutoff + 60, west).isoformat().removesuffix('-09:00') + '-09'
+    receipt = doc['receipts'][0]
+    receipt['text'] = f'The prior observation was {past}.'
+    assert E.load_case(doc) == doc
+    receipt['text'] = f'The next observation was {future}.'
+    with pytest.raises(ValueError, match='invest_replay_case_invalid'):
+        E.load_case(doc)
 
 
 def test_replay_tools_make_no_network_or_order_calls(tmp_path, monkeypatch):
@@ -271,6 +334,35 @@ def test_replay_clock_lets_queue_items_complete(tmp_path, monkeypatch):
     assert host.cfg['_invest_replay_clock']() == cutoff + 2
     with connect(cfg) as conn:
         assert Q.last_review_at(conn, ident['network'], ident['mint']) == cutoff + 2
+
+
+def test_replay_replacement_claim_requires_review_of_the_new_p0(tmp_path, monkeypatch):
+    tick = [100.]
+    monkeypatch.setattr(E.time, 'monotonic', lambda: tick[0])
+    cfg, host, tools = build(tmp_path, 'unproven_new')
+    case = E.load_case(fixture('unproven_new'))
+    ident, cutoff = case['identity'], case['cutoff']
+    [old] = call(host, tools, 'invest_queue_claimed')['items']
+    tick[0] += 2
+    search = call(host, tools, 'web_search', query='Mica Mesh node public trial BSC')
+    saved = document(ident)
+    saved['review_tier'] = 'full_reassessment'
+    saved['modules']['contradicting_search'] = dict(status='completed', receipts=[search['receipt_id']])
+    revision = call(host, tools, 'invest_thesis_write', network=ident['network'], mint=ident['mint'],
+                    expected_seq=0, revision=saved)
+    assert revision['state'] == 'appended'
+    with connect(cfg) as conn:
+        Q.enqueue(conn, source_key='fresh-risk', kind='critical_claim_contradicted', priority=0,
+                  tier='full_reassessment', network=ident['network'], mint=ident['mint'], now=cutoff + 3.)
+
+    tick[0] += 4
+    [current] = call(host, tools, 'invest_queue_claimed')['items']
+    assert current['lease']['epoch'] == old['lease']['epoch'] + 1
+    assert current['baseline_seq'] == revision['seq']
+    result = call(host, tools, 'invest_queue_done', item_id=current['id'], lease=current['lease'],
+                  thesis_seq=revision['seq'])
+    assert result['state'] == 'work_not_done'
+    assert call(host, tools, 'invest_queue_claimed')['items'][0]['lease'] == current['lease']
 
 
 def write_rubric(tmp_path, action, **extra):

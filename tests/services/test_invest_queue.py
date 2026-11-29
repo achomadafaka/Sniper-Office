@@ -260,52 +260,36 @@ def test_urgent_rollovers_are_capped_for_exact_coin_and_reset_at_utc_midnight(jo
     assert journal.execute('SELECT count(*) FROM invest_queue_rollovers').fetchone() == (5,)
 
 
-@pytest.mark.parametrize("append_before_preemption", [True, False])
-def test_successor_credits_only_proven_work_of_preempted_lease(journal, append_before_preemption):
+def test_successor_requires_new_work_even_with_legacy_preempted_revision_credit(journal):
     thesis(journal, 1, NOW - 1.)
     item = enqueue(journal, tier='full_reassessment')
     [old] = claim(journal)
-    old_at = NOW + (1. if append_before_preemption else 3.)
-
-    def merge_urgent():
-        enqueue(journal, 'new-p0', priority=0, tier='full_reassessment', now=NOW + 2.)
-
-    if not append_before_preemption:
-        merge_urgent()
+    thesis(journal, 2, NOW + 1.)
+    enqueue(journal, 'new-p0', priority=0, tier='full_reassessment', now=NOW + 2.)
+    # Recreate an intermediate journal containing a stamp for work before the urgent evidence.
     with write_transaction(journal):
-        thesis(journal, 2, old_at)
-        assert Q.record_revision(journal, item_id=item['id'], lease=old['lease'], network='bsc', mint=MINT,
-                                 seq=2, actor_id=OWNER.rsplit(':', 1)[0], now=old_at)
-        thesis(journal, 3, old_at + .1)
-        assert not Q.record_revision(
-            journal, item_id=item['id'], lease=old['lease'] | {'token': 'untrusted'}, network='bsc',
-            mint=MINT, seq=3, actor_id=OWNER.rsplit(':', 1)[0], now=old_at + .1,
-        )
-    if append_before_preemption:
-        merge_urgent()
+        journal.execute('DROP TABLE IF EXISTS invest_queue_preempted_items')
+        journal.execute('''CREATE TABLE IF NOT EXISTS invest_queue_preemptions
+            (item_id INTEGER PRIMARY KEY, lease_owner, lease_epoch, lease_token, claimed_at, baseline_seq,
+            lease_until, preempted_at)''')
+        journal.execute('INSERT OR IGNORE INTO invest_queue_preemptions VALUES (?,?,?,?,?,?,?,?)',
+                        (item['id'], OWNER, old['lease']['epoch'], old['lease']['token'], NOW, 1, NOW + 10, NOW + 2))
+        journal.execute('''CREATE TABLE IF NOT EXISTS invest_queue_revision_leases
+            (item_id,network,mint,thesis_seq,lease_epoch,lease_owner,lease_token,at)''')
+        journal.execute('INSERT INTO invest_queue_revision_leases VALUES (?,?,?,?,?,?,?,?)',
+                        (item['id'], 'bsc', MINT, 2, old['lease']['epoch'], OWNER, old['lease']['token'], NOW + 1))
     [new] = claim(journal, now=NOW + 4.)
-    assert new['baseline_seq'] == 3 and new['lease_epoch'] == old['lease_epoch'] + 1
+    assert new['baseline_seq'] == 2 and new['lease_epoch'] == old['lease_epoch'] + 1
     assert Q.complete(journal, item['id'], old['lease'], now=NOW + 5., thesis_seq=2)['state'] == 'lease_lost'
-    assert Q.complete(journal, item['id'], new['lease'], now=NOW + 5., thesis_seq=3)['state'] == 'work_not_done'
-    reviewed = Q.complete(journal, item['id'], new['lease'], now=NOW + 5., thesis_seq=2)
-    assert reviewed['state'] == 'completed' and reviewed['result']['credited_lease_epoch'] == old['lease_epoch']
-
-
-@pytest.mark.parametrize(('owner', 'new_tier'), [
-    ('different-investor:3', 'targeted_investigation'),
-    (OWNER, 'full_reassessment'),
-    (OWNER.rsplit(':', 1)[0] + ':4', 'targeted_investigation'),
-])
-def test_preempted_revision_cannot_credit_different_owner_or_review_tier(journal, owner, new_tier):
-    item = enqueue(journal, tier='targeted_investigation')
-    [old] = claim(journal)
-    with write_transaction(journal):
-        thesis(journal, 1, NOW + 1., tier='targeted_investigation')
-        assert Q.record_revision(journal, item_id=item['id'], lease=old['lease'], network='bsc', mint=MINT,
-                                 seq=1, actor_id=OWNER.rsplit(':', 1)[0], now=NOW + 1.)
-    enqueue(journal, 'new-p0', priority=0, tier=new_tier, now=NOW + 2.)
-    [new] = claim(journal, now=NOW + 3., owner=owner)
-    assert Q.complete(journal, item['id'], new['lease'], now=NOW + 4., thesis_seq=1)['state'] == 'work_not_done'
+    assert Q.complete(journal, item['id'], new['lease'], now=NOW + 5., thesis_seq=2)['state'] == 'work_not_done'
+    assert journal.execute("SELECT name FROM sqlite_master WHERE name IN ('invest_queue_preemptions', "
+                           "'invest_queue_revision_leases')").fetchall() == []
+    newer_p0 = enqueue(journal, 'second-p0', priority=0, now=NOW + 5.)
+    assert newer_p0['lease'] == new['lease']
+    thesis(journal, 3, NOW + 6.)
+    reviewed = Q.complete(journal, item['id'], new['lease'], now=NOW + 7., thesis_seq=3)
+    assert reviewed['state'] == 'pending'
+    assert reviewed['result']['superseded'] is True and 'credited_lease_epoch' not in reviewed['result']
 
 
 def test_release_keeps_new_version_and_does_not_consume_an_attempt(journal):
@@ -341,6 +325,13 @@ def test_ref_retention_keeps_only_newest_200_and_counts_all_incoming_by_kind(jou
     }
 
 
+def test_empty_urgent_reseed_pass_takes_no_write_lock(journal):
+    journal.execute('PRAGMA query_only=ON')
+    assert Q.reseed_deferred_urgent(journal, now=NOW) == 0
+    assert Q.deferred_urgent(journal) == 0
+    assert not journal.in_transaction
+
+
 def test_ref_migration_preserves_legacy_work_and_marks_unknown_historical_counts(journal):
     first = enqueue(journal, 'old-source')
     [leased] = claim(journal)
@@ -369,9 +360,10 @@ def test_queue_upgrade_keeps_unclassified_outstanding_sources_and_same_day_rollo
     earlier_rollover = enqueue(journal, 'old-rollover', mint=OTHER)
     with write_transaction(journal):
         journal.execute('INSERT INTO invest_queue_rollovers VALUES (?,?)', (1000, earlier_rollover['id']))
-        for table in ('invest_queue_revision_leases', 'invest_queue_preemptions', 'invest_queue_daily_rollovers',
+        for table in ('invest_queue_preempted_items', 'invest_queue_revision_leases', 'invest_queue_preemptions',
+                      'invest_queue_daily_rollovers',
                       'invest_queue_deferred_links', 'invest_queue_unseen_counts', 'invest_queue_unseen'):
-            journal.execute(f'DROP TABLE {table}')
+            journal.execute(f'DROP TABLE IF EXISTS {table}')
 
     Q.ensure_schema(journal)
     assert Q.claimed(journal, owner=OWNER, now=NOW + 1.)[0]['lease'] == old['lease']

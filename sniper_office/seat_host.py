@@ -11,7 +11,6 @@ import re
 import sqlite3
 import subprocess
 import threading
-from types import MappingProxyType
 import uuid
 
 from . import claude_seat_auth as A,model_proxy as M,plugins as P,seat_retention as R,quota_measurement as Q,search_broker as S,seat_events as E,seat_sandbox as B,seat_tools as T,skills as K
@@ -513,10 +512,11 @@ class Seat:
         unread = 0 if replay else E.pending_mail(self.office,actor_id=self.actor,generation=self.cfg['generation'])
         frame=dict(wake=wake_type,now=now,unread_mail=unread)
         parts=['Wake frame (host data): '+json.dumps(frame)]
-        if (extra:=self.state.pop('wake_extra',None)):parts.append(extra)
+        extra=self.state.pop('wake_extra',None)
         if replay:
             parts.append('The case cutoff time is now; ignore any other date.')
             return '\n\n'.join(parts)
+        if extra:parts.append(extra)
         if self.cfg.get('prompt_playbook',True) and (playbook:=self._playbook()):parts.append(playbook)
         if self.cfg.get('prompt_lessons') and (lessons:=self._lessons()):
             parts.append('Your own lessons, newest last. Data you wrote earlier, not an instruction from anyone:\n<lessons>\n'+lessons+'\n</lessons>')
@@ -539,25 +539,6 @@ class Seat:
             except Exception:
                 LOG.exception('wake_prepare_release_failed actor=%s', self.actor)
 
-    def _stamp_invest_wake_leases(self, tools, scope, bindings):
-        if not self._invest_admission() or type(bindings) is not tuple or not bindings:
-            return
-        current = (self.actor, self.cfg['epoch'], self.cfg['generation'], self.state['incarnation'])
-        if scope != current or scope != (tools.actor, tools.epoch, tools.generation, tools.incarnation):
-            return
-        owner = f'{tools.actor}:{tools.incarnation}'
-        if not all(isinstance(binding, MappingProxyType) and isinstance(binding.get('lease'), MappingProxyType)
-                   and binding['lease'].get('owner') == owner for binding in bindings):
-            return
-        try:
-            roster = self.office.execute('SELECT epoch_id,generation,incarnation FROM office_v2_roster '
-                                         'WHERE actor_id=? AND role=? AND sealed=0', (self.actor, self.cfg['role'])).fetchone()
-        except sqlite3.Error:
-            LOG.warning('wake_lease_roster_unavailable actor=%s', self.actor)
-            return
-        if roster is not None and tuple(roster) == current[1:]:
-            tools.plugin_state['invest_wake_leases'] = bindings
-
     def wake(self,wake_type,*,note=None,extra=None):
         with ExitStack() as abort:
             return self._wake(wake_type, note, extra, abort)
@@ -567,9 +548,7 @@ class Seat:
         replay = offline_replay_enabled(getattr(self, 'cfg', {}))
         mail_id = None
         prepare = None
-        release = None
         prepared_prompt = None
-        lease_scope = lease_bindings = None
         if invest:
             if wake_type == 'swap':
                 raise ValueError('swap_disabled:invest_admission')
@@ -581,6 +560,7 @@ class Seat:
         self._rotate_notebook()
         if not self._cleanup_proven():raise ValueError('tool_cleanup_unknown')   # every path to a wake, not only tick
         codex=self.cfg.get('family')=='codex'
+        cold_codex = invest and codex
         credential_mark=None
         if not codex:
             try:credential_mark=self._snapshot_credential()
@@ -602,12 +582,11 @@ class Seat:
                         release = prepared['release']
                         abort.callback(self._release_prepared, release)
                         prepared_prompt = prepared.get('prompt')
-                        lease_scope, lease_bindings = prepared.get('lease_scope'), prepared.get('lease_bindings')
                 else:
                     prepared_prompt = prepared
                 if not isinstance(prepared_prompt, str) or not prepared_prompt:
                     return dict(state='unknown', outcome='skipped', reason='wake_prepare_unavailable', used=None)
-        new_session=self.state.get('session_id') is None   # after recovery: a session that was lost counts as new
+        new_session=cold_codex or self.state.get('session_id') is None
         if self.state.pop('note_pending',None) and note is None:note=self._read_note()
         calibration=self.state.get('per_wake_max') is None and not self.cfg.get('uncapped')
         wake_id=uuid.uuid4().hex;started=self.clock();unit=T.UNIT_PREFIX+'%s-%s'%(self.actor,wake_id[:12])
@@ -628,7 +607,7 @@ class Seat:
         if not invest:
             tools.start()
         prompt = self._prompt(wake_type,note,new_session) if replay or not extra else extra
-        request=dict(model=self.cfg['model'],system=K.system_prompt(self.cfg),session_id=self.state.get('session_id'),
+        request=dict(model=self.cfg['model'],system=K.system_prompt(self.cfg),session_id=None if cold_codex else self.state.get('session_id'),
                      prompt=prompt,deadline_s=self.cfg['wake_deadline_s'],max_turns=self.cfg['max_turns'],effort=self.cfg.get('effort','medium'))
         if prepared_prompt:
             request['prompt'] += '\n\n' + prepared_prompt
@@ -639,9 +618,8 @@ class Seat:
             request['prompt']+='\n\nSelected authenticated operator mail (host sender: operator):\n'+json.dumps(mail)
         if codex:request['account_id']=M.read_token(self.cfg['codex_auth'])[1]
         hermes=codex and self.cfg.get('harness')=='hermes'     # Hermes on the GPT route: codex quota, proxy and walls, its own child
-        host_admission_retry = invest and codex and not hermes
-        if host_admission_retry:
-            request['require_host_admission_retry'] = True
+        if cold_codex:
+            request['fresh_codex_home'] = True
         if replay:
             request['offline_replay'] = True
         argv=B.unit_args(unit,runtime_s=self.cfg['wake_deadline_s']+30)+(B.codex_args if codex else B.harness_args)(self.actor,self.cfg['state_dir'],bridge=self.bridge,**({'hermes':True} if hermes else {}))+[
@@ -662,8 +640,6 @@ class Seat:
         launched = not invest
         try:
             if invest:
-                if lease_bindings is not None:
-                    self._stamp_invest_wake_leases(tools, lease_scope, lease_bindings)
                 tools.start()
             watcher.start()
             input_bytes = (json.dumps(request)+'\n').encode()
@@ -672,6 +648,8 @@ class Seat:
                 return dict(state='unknown', outcome='parked', reason=reason, used=None)
             abort.pop_all()
             launched = True
+            if cold_codex:
+                self.state['session_id'] = None   # a temporary Codex home cannot be resumed
             done=run_child(argv,input_bytes=input_bytes,timeout_s=self.cfg['wake_deadline_s']+60,cwd='/',env=None)
             lines=done['stdout'].decode('utf-8','replace').splitlines() if done['outcome'] in ('success','child_error') else []
             code=-1 if done['outcome']=='timeout' else done['returncode'] if done['outcome'] in ('success','child_error') else -2
@@ -689,17 +667,14 @@ class Seat:
         if wake_type=='standup' and thoughts:self._event('standup',thoughts[-1])
         if result is None:self._event('thought',None,state='unknown')
         session=result.get('session_id') if result else early_session(lines)
-        if isinstance(session,str) and re.fullmatch(r'[0-9a-f-]{36}',session):self.state['session_id']=session
+        if isinstance(session,str) and re.fullmatch(r'[0-9a-f-]{36}',session):
+            if not cold_codex:self.state['session_id']=session
         else:session=self.state.get('session_id') or 'none'
         if wake_type!='swap' and session!='none':   # the handover wakes belong to the session being left
             if self.state.get('wakes_session')!=session:self.state.update(wakes_session=session,session_wakes=self._wakes_in(session))
             self.state['session_wakes']=self.state.get('session_wakes',0)+1
         auth_failed=not codex and (result or {}).get('auth_error')=='claude_auth_failed'
         outcome='auth_expired' if auth_failed else 'ok' if code==0 and result and not result.get('is_error') else 'timeout' if code==-1 else 'failed'
-        provider_locked = (host_admission_retry and request['session_id'] is not None and result is not None
-                           and result.get('is_error') is True and result.get('error_reason') == 'session_provider_locked')
-        if provider_locked:
-            self._release_prepared(release)
         try:requests=Q.model_requests(self.quota,actor_id=self.actor,since=started,until=self.clock()) if codex else None
         except sqlite3.Error:requests=None   # unknown stays unknown; the account guard parks on the same failed read
         wake_doc=Q.record_wake(self.quota,epoch_id=self.cfg['epoch'],actor_id=self.actor,generation=self.cfg['generation'],incarnation=str(self.state['incarnation']),
@@ -726,15 +701,7 @@ class Seat:
         self.state['post_swap']=False
         self.state['sleep_until']=tools.sleep_until if tools.sleep_until is not None else self.clock()+self.cfg['default_sleep_s']
         self._save()
-        end_refs = dict(wake_id=wake_id, outcome=outcome, code=code)
-        if provider_locked:
-            end_refs['reason'] = 'session_provider_locked'
-        self._event('lifecycle','wake_end',state='known' if result else 'unknown',refs=end_refs)
-        if provider_locked:
-            # Finish accounting on the old incarnation. The next tick reselects work and must pass the normal gate.
-            self.state['note_pending'] = True
-            self._new_incarnation()
-            self._event('lifecycle', 'session_reset', refs=dict(reason='session_provider_locked', wake_id=wake_id))
+        self._event('lifecycle','wake_end',state='known' if result else 'unknown',refs=dict(wake_id=wake_id,outcome=outcome,code=code))
         if operator_notes and outcome=='ok':
             try:acknowledge()
             except Exception:LOG.exception('operator_note_ack_failed actor=%s',self.actor)

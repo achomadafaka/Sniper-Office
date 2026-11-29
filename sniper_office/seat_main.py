@@ -117,8 +117,14 @@ def _window_reset_since(quota,alias,latest,now):
 def poll_codex_sandboxed(cfg):
     """Never the CLI on the real home: its rate-limit read can refresh and rotate the real credential. Here it holds the placeholder token only."""
     try:
-        done=subprocess.run(['sudo','-n','-u',B.USER]+B.codex_args(cfg['actor'],cfg['state_dir'],bridge=cfg.get('bridge'),host_sock=False)+['/opt/runtime/bin/python3',T.RELEASE+'codex_child.py','--poll'],
-                            input=json.dumps(dict(account_id=MP.read_token(cfg['codex_auth'])[1]))+'\n',capture_output=True,text=True,timeout=60,cwd='/')
+        fresh_home = H.invest_admission_enabled(cfg) and cfg.get('family') == 'codex'
+        launch = (['sudo', '-n', '-u', B.USER]
+                  + B.codex_args(cfg['actor'], cfg['state_dir'], bridge=cfg.get('bridge'), host_sock=False)
+                  + ['/opt/runtime/bin/python3', T.RELEASE + 'codex_child.py', '--poll'])
+        request = dict(account_id=MP.read_token(cfg['codex_auth'])[1])
+        if fresh_home:
+            request['fresh_codex_home'] = True
+        done = subprocess.run(launch, input=json.dumps(request) + '\n', capture_output=True, text=True, timeout=60, cwd='/')
         doc=json.loads(done.stdout.splitlines()[-1])
         return doc['raw'],doc['error']
     except (OSError,ValueError,KeyError,TypeError,IndexError,subprocess.SubprocessError):

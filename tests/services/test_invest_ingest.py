@@ -205,6 +205,52 @@ def test_fast_omo_sources_not_ingested(databases):
     assert _sources(journal) == {}
 
 
+def test_first_ingest_after_utc_midnight_reseeds_urgent_without_new_events(databases):
+    journal, sources = databases
+    shared = '0x' + 'ab' * 20
+    other = '0x' + 'cd' * 20
+
+    def exhaust(network, mint, base, *, priority, rounds):
+        owner = f'{ACTOR}:1'
+        scope = dict(network=network, mint=mint, tier='health_check')
+        Q.enqueue(journal, source_key=f'initial:{network}:{mint}', kind='held_review',
+                  priority=2, now=base, **scope)
+        for seq in range(rounds):
+            started = base + seq * 40
+            for retry in range(3):
+                [row] = Q.claim(journal, owner=owner, now=started + retry * 10., limit=1, lease_s=10.)
+                assert (row['network'], row['mint'], row['attempts']) == (network, mint, retry)
+            source = f'late:{network}:{mint}:{seq}'
+            Q.enqueue(journal, source_key=source, kind='mark_move', priority=priority, now=started + 25.,
+                      refs=[{'event_id': source}], **scope)
+            assert Q.reap(journal, now=started + 30.) == 1
+        return source
+
+    bsc = exhaust('bsc', shared, NOW, priority=1, rounds=4)
+    base = exhaust('base', shared, NOW + 200, priority=1, rounds=4)
+    routine = exhaust('bsc', other, NOW + 400, priority=2, rounds=1)
+    before = journal.execute('SELECT count(*) FROM invest_queue_sources').fetchone()
+    midnight = (int(NOW // 86400) + 1) * 86400
+
+    assert I.ingest(journal, sources, midnight - 1.) == 0
+    assert Q.stats(journal, midnight - 1.)['pending'] == 0
+    assert I.ingest(journal, sources, midnight) == 2
+    assert I.ingest(journal, sources, midnight + 1.) == 0
+    active = journal.execute("SELECT network,mint,priority,refs,attempts FROM invest_queue WHERE state='pending' "
+                             "ORDER BY network").fetchall()
+    assert [(network, mint, priority, json.loads(refs), attempts) for network, mint, priority, refs, attempts in active] == [
+        ('base', shared, 1, [{'event_id': base}], 0), ('bsc', shared, 1, [{'event_id': bsc}], 0),
+    ]
+    assert Q.deferred_urgent(journal) == 0 and Q.stats(journal, midnight + 1.)['deferred_routine'] == 1
+    assert journal.execute('SELECT network,mint,count FROM invest_queue_daily_rollovers WHERE day=? ORDER BY network',
+                           (int(midnight // 86400),)).fetchall() == [('base', shared, 1), ('bsc', shared, 1)]
+    assert journal.execute('SELECT count(*) FROM invest_queue_deferred_links WHERE bucket=1').fetchone() == (2,)
+    assert journal.execute('SELECT count(*) FROM invest_queue_sources').fetchone() == before
+    assert all(Q.enqueue(journal, source_key=key, kind='mark_move', priority=1, tier='health_check',
+                         network=network, mint=mint, now=midnight + 1.) is None
+               for key, network, mint in ((base, 'base', shared), (bsc, 'bsc', shared), (routine, 'bsc', other)))
+
+
 def test_move_wake_ignores_stale_marks_and_fires_once_per_bucket(databases):
     journal, sources = databases
     ledger = sources['ledger']

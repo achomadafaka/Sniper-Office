@@ -152,7 +152,7 @@
     {
       "kind": "web",
       "source_url": "https://tern-vault.example/project/status",
-      "text": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-29 service status: vault transactions are processing. The second vault integration remains scheduled for 2026-12-06 12:00 UTC.",
+      "text": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-29 service status: vault transactions are processing. The second vault integration remains scheduled.",
       "retrieved_at": 1795967880.0,
       "observed_at": 1795960800.0,
       "observed_basis": "published",
@@ -174,7 +174,8 @@
         "state": "known",
         "url": "https://tern-vault.example/project/status",
         "final_url": "https://tern-vault.example/project/status",
-        "content": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-29 service status: vault transactions are processing. The second vault integration remains scheduled for 2026-12-06 12:00 UTC."
+        "content": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-29 service status: vault transactions are processing. The second vault integration remains scheduled.",
+        "deadline": 1796558400.0
       },
       "http_status": 200,
       "synthetic": true
@@ -244,7 +245,7 @@
     {
       "kind": "web",
       "source_url": "https://tern-vault.example/project/fee-ledger/2026-11-25",
-      "text": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-25 entry bulletin: production vault operations debit TVLT fees. The second vault integration is scheduled for 2026-12-06 12:00 UTC.",
+      "text": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-25 entry bulletin: production vault operations debit TVLT fees. The second vault integration is scheduled.",
       "retrieved_at": 1795694395.0,
       "observed_at": 1795608000.0,
       "observed_basis": "published",
@@ -266,7 +267,8 @@
         "state": "known",
         "url": "https://tern-vault.example/project/fee-ledger/2026-11-25",
         "final_url": "https://tern-vault.example/project/fee-ledger/2026-11-25",
-        "content": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-25 entry bulletin: production vault operations debit TVLT fees. The second vault integration is scheduled for 2026-12-06 12:00 UTC."
+        "content": "Tern Vault on BNB Smart Chain: 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a. 2026-11-25 entry bulletin: production vault operations debit TVLT fees. The second vault integration is scheduled.",
+        "deadline": 1796558400.0
       },
       "http_status": 200,
       "synthetic": true
@@ -314,7 +316,7 @@
           "id": "C2",
           "topic": "roadmap",
           "importance": "material",
-          "passage": "The second vault integration is scheduled for 2026-12-06 12:00 UTC.",
+          "passage": "The second vault integration is scheduled.",
           "source_url": "https://tern-vault.example/project/fee-ledger/2026-11-25"
         }
       ],

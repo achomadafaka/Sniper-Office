@@ -55,7 +55,7 @@ def _call(tools, fn, *, write=False):
         with closing(conn):
             reply = fn(conn, now)
         if len(json.dumps(reply, default=str)) > P.MAX_OUTPUT:
-            summary = {key: reply[key] for key in ('state', 'seq', 'reason', 'changed_claims',
+            summary = {key: reply[key] for key in ('state', 'seq', 'reason', 'changed_claims', 'deferred_urgent',
                        'reconcile_pending', 'reconcile_mismatch_count') if key in reply}
             if 'reconcile_mismatches' in reply:
                 rows = reply['reconcile_mismatches']
@@ -387,16 +387,9 @@ def _thesis_write(tools, conn, now, network, mint, expected_seq, revision):
             return dict(state='unknown', reason='position_basis_unavailable')
         response = T.append(conn, network=network, mint=mint, actor_id=tools.actor, expected_seq=expected_seq,
                             revision=revision, now=now, positions=positions)
-        if response['state'] != 'appended':
+        if response['state'] != 'appended' or response['doc']['action'] == 'exit':
             return response
-        for binding in tools.plugin_state.get('invest_wake_leases', ()):
-            if binding['network'] == network and CH.same_address(binding['mint'], mint):
-                Q.record_revision(conn, item_id=binding['item_id'], lease=dict(binding['lease']), network=network,
-                                  mint=mint, seq=response['seq'], actor_id=tools.actor, now=now)
-                break
         doc = response['doc']
-        if doc['action'] == 'exit':
-            return response
         for row in positions:
             basis = row['basis']
             if doc['strategy'] == basis['strategy']:
@@ -457,6 +450,7 @@ def invest_portfolio(tools):
         active = IA.active_decisions(conn, actor_id=tools.actor, book_id=P.INVEST_BOOK, limit=51)
         pending = report['state'] != 'known'
         reply = dict(state='known', positions=positions, nonterminal_decisions=[_reply(entry) for entry in active[:50]],
+                     deferred_urgent=Q.deferred_urgent(conn),
                      reconcile_pending=pending, reconcile_mismatch_count=None if pending else len(mismatches),
                      reconcile_mismatches=mismatches[:50], reconcile_mismatches_limited=len(mismatches) > 50)
         if len(active) > 50:

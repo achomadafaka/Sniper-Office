@@ -2,16 +2,20 @@ import builtins
 import io
 import json
 from pathlib import Path
+import stat
+import subprocess
 from types import SimpleNamespace
 import tomllib
 
 import pytest
 
 from sniper_office import codex_child as child
+from sniper_office import quota_read
 
 
-DISABLED_FEATURES = {'apps', 'plugins', 'shell_tool', 'unified_exec', 'view_image',
-                     'browser_use', 'computer_use', 'image_generation'}
+COLD_FEATURES = {'apps', 'plugins', 'hooks', 'memories', 'multi_agent', 'goals'}
+DISABLED_FEATURES = COLD_FEATURES | {'shell_tool', 'unified_exec', 'view_image',
+                                    'browser_use', 'computer_use', 'image_generation'}
 
 
 def request(**fields):
@@ -30,6 +34,54 @@ def test_offline_settings_live_at_the_expected_toml_paths(tmp_path):
     assert config['web_search'] == 'disabled'
     assert set(config['features']) == DISABLED_FEATURES
     assert all(value is False for value in config['features'].values())
+
+
+@pytest.mark.parametrize('offline_replay', [False, True])
+@pytest.mark.parametrize('fail', [False, True])
+def test_cold_launch_uses_only_new_home_files_and_cleans_up(tmp_path, monkeypatch, offline_replay, fail):
+    old_home = tmp_path / 'persistent'
+    old_home.mkdir()
+    (old_home / 'hooks.json').write_text('fixture hook')
+    (old_home / 'AGENTS.override.md').write_text('fixture instruction')
+    homes = []
+
+    def check(env, cwd, expected):
+        home = Path(env['CODEX_HOME'])
+        assert home.parent == tmp_path and home != old_home
+        assert env['HOME'] == cwd == str(home) and env['TMPDIR'] == str(tmp_path)
+        assert stat.S_IMODE(home.stat().st_mode) == 0o700 and home.stat().st_uid == child.os.geteuid()
+        assert {entry.name for entry in home.iterdir()} == {'auth.json', 'config.toml'}
+        config = tomllib.loads((home / 'config.toml').read_text())
+        assert config['features'] == dict.fromkeys(expected, False)
+        assert config.get('web_search') == ('disabled' if offline_replay else None)
+        homes.append(home)
+
+    expected = DISABLED_FEATURES if offline_replay else COLD_FEATURES
+
+    def version(*args, env, cwd, **kwargs):
+        check(env, cwd, expected)
+        return SimpleNamespace(stdout='codex fixture')
+
+    def popen(argv, *, env, cwd, **kwargs):
+        check(env, cwd, expected)
+        assert 'resume' not in argv
+        if fail:
+            raise subprocess.TimeoutExpired(argv, 1)
+        (Path(env['CODEX_HOME']) / 'sessions').mkdir()
+        return SimpleNamespace(stdin=io.StringIO(), stdout=iter(()), wait=lambda: 0)
+
+    child_stubs(tmp_path, monkeypatch, version, popen)
+    monkeypatch.setattr(child, 'HOME', str(old_home))
+    doc = request(fresh_codex_home=True, offline_replay=offline_replay, session_id='fixture-resume')
+    if fail:
+        with pytest.raises(subprocess.TimeoutExpired):
+            child.run(doc)
+    else:
+        assert child.run(doc) == 0
+        child.attempt(doc, {}, 'fixture-retry')
+    assert len(homes) == len(set(homes)) == (2 if fail else 3)
+    assert all(not home.exists() for home in homes)
+    assert {entry.name for entry in old_home.iterdir()} == {'hooks.json', 'AGENTS.override.md'}
 
 
 @pytest.mark.parametrize('role', ['investor', 'head', 'perps_trader', 'researcher'])
@@ -83,11 +135,12 @@ def assert_refused(result, capsys):
 def test_missing_or_wrong_config_refuses_before_executing_cli(config, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(child, 'HOME', str(tmp_path))
 
-    def write(_):
+    def write(_, *, HOME):
         if config is not None:
-            (tmp_path / 'config.toml').write_text(config)
+            (Path(HOME) / 'config.toml').write_text(config)
 
     monkeypatch.setattr(child, 'write_home', write)
+    monkeypatch.setattr(child, 'SANDBOX_TMP', str(tmp_path))
     monkeypatch.setattr(child.subprocess, 'run', forbid_cli)
     monkeypatch.setattr(child.subprocess, 'Popen', forbid_cli)
     monkeypatch.setattr(child.seat_forward, 'start', forbid_cli)
@@ -98,18 +151,17 @@ def test_failed_write_refuses_even_if_a_safe_file_already_exists(tmp_path, monke
     child.write_home(request(offline_replay=True), HOME=str(tmp_path))
     monkeypatch.setattr(child, 'HOME', str(tmp_path))
 
-    def fail(_):
+    def fail(_, **_kwargs):
         raise PermissionError('synthetic write failure')
 
     monkeypatch.setattr(child, 'write_home', fail)
+    monkeypatch.setattr(child, 'SANDBOX_TMP', str(tmp_path))
     monkeypatch.setattr(child.subprocess, 'run', forbid_cli)
     monkeypatch.setattr(child.subprocess, 'Popen', forbid_cli)
     assert_refused(child.run(request(offline_replay=True)), capsys)
 
 
 def child_stubs(tmp_path, monkeypatch, version, popen):
-    home = str(tmp_path)
-    original = child.write_home
     original_os = child.os
 
     class FixtureOS:
@@ -123,8 +175,7 @@ def child_stubs(tmp_path, monkeypatch, version, popen):
                 return original_os.makedirs(path, **kwargs)
 
     monkeypatch.setattr(child, 'os', FixtureOS())
-    monkeypatch.setattr(child, 'HOME', home)
-    monkeypatch.setattr(child, 'write_home', lambda doc: original(doc, HOME=home))
+    monkeypatch.setattr(child, 'SANDBOX_TMP', str(tmp_path))
     monkeypatch.setattr(child.subprocess, 'run', version)
     monkeypatch.setattr(child.subprocess, 'Popen', popen)
     monkeypatch.setattr(child.seat_forward, 'start', lambda: {})
@@ -132,16 +183,40 @@ def child_stubs(tmp_path, monkeypatch, version, popen):
                         if path == '/opt/workspace/tmp/codex-wake.log' else builtins.open(path, *args, **kw), raising=False)
 
 
-def test_rechecks_generated_config_after_version_before_exec(tmp_path, monkeypatch, capsys):
-    config = tmp_path / 'config.toml'
+def test_verifies_the_fresh_exec_config_after_a_successful_version_probe(tmp_path, monkeypatch, capsys):
+    original = child.write_home
+    probed = False
 
-    def version(*args, **kwargs):
+    def version(*args, env, **kwargs):
+        nonlocal probed
+        config = Path(env['CODEX_HOME']) / 'config.toml'
         assert tomllib.loads(config.read_text())['features']['shell_tool'] is False
-        config.write_text('web_search="disabled"\n[features]\nshell_tool=true\n')
+        probed = True
         return SimpleNamespace(stdout='codex fixture')
 
+    def write(doc, *, HOME):
+        original(doc, HOME=HOME)
+        if probed:
+            path = Path(HOME) / 'config.toml'
+            path.write_text(path.read_text().replace('shell_tool=false', 'shell_tool=true'))
+
     child_stubs(tmp_path, monkeypatch, version, forbid_cli)
+    monkeypatch.setattr(child, 'write_home', write)
     assert_refused(child.run(request(offline_replay=True)), capsys)
+
+
+@pytest.mark.parametrize('name', ['hooks.json', 'AGENTS.override.md'])
+def test_unexpected_file_in_new_home_blocks_launch(tmp_path, monkeypatch, capsys, name):
+    original = child.write_home
+
+    def write(doc, *, HOME):
+        original(doc, HOME=HOME)
+        (Path(HOME) / name).write_text('fixture')
+
+    child_stubs(tmp_path, monkeypatch, forbid_cli, forbid_cli)
+    monkeypatch.setattr(child, 'write_home', write)
+    assert_refused(child.run(request(offline_replay=True)), capsys)
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize('change', [
@@ -164,11 +239,11 @@ def test_rechecks_generated_config_after_version_before_exec(tmp_path, monkeypat
 ])
 def test_unexpected_missing_or_enabled_config_setting_blocks_cli(change, tmp_path, monkeypatch, capsys):
     original = child.write_home
-    config = tmp_path / 'config.toml'
-    monkeypatch.setattr(child, 'HOME', str(tmp_path))
+    monkeypatch.setattr(child, 'SANDBOX_TMP', str(tmp_path))
 
-    def write(doc):
-        original(doc, HOME=str(tmp_path))
+    def write(doc, *, HOME):
+        original(doc, HOME=HOME)
+        config = Path(HOME) / 'config.toml'
         config.write_text(change(config.read_text()))
 
     monkeypatch.setattr(child, 'write_home', write)
@@ -178,40 +253,46 @@ def test_unexpected_missing_or_enabled_config_setting_blocks_cli(change, tmp_pat
 
 
 @pytest.mark.parametrize('missing', [True, False])
-def test_verified_replay_executes_with_that_home_and_rechecks_before_retry(missing, tmp_path, monkeypatch, capsys):
+def test_replay_verifies_again_before_a_second_attempt(missing, tmp_path, monkeypatch):
     children = []
+    original = child.write_home
 
     def version(*args, env, **kwargs):
-        assert Path(env['CODEX_HOME']) == tmp_path
+        assert Path(env['CODEX_HOME']).parent == tmp_path
         return SimpleNamespace(stdout='codex fixture')
 
     def popen(argv, *, env, **kwargs):
         file = Path(env['CODEX_HOME']) / 'config.toml'
         config = tomllib.loads(file.read_text())
-        assert file == tmp_path / 'config.toml'
+        assert file.parent.parent == tmp_path
         assert config['web_search'] == 'disabled' and config['features']['shell_tool'] is False
         assert config['features']['unified_exec'] is False
         children.append(argv)
-        return SimpleNamespace(stdin=io.StringIO(), stdout=iter(()), wait=lambda:1)
+        return SimpleNamespace(stdin=io.StringIO(), stdout=iter(()), wait=lambda: 0)
 
-    def locked():
-        path = tmp_path / 'config.toml'
-        if missing:
-            path.unlink()
-        else:
-            path.write_text(path.read_text().replace('browser_use=false', 'browser_use=true'))
-        return True
+    def write(doc, *, HOME):
+        original(doc, HOME=HOME)
+        if children:
+            path = Path(HOME) / 'config.toml'
+            if missing:
+                path.unlink()
+            else:
+                path.write_text(path.read_text().replace('browser_use=false', 'browser_use=true'))
 
     child_stubs(tmp_path, monkeypatch, version, popen)
-    monkeypatch.setattr(child, 'provider_locked', locked)
-    assert_refused(child.run(request(offline_replay=True, session_id='fixture-resume')), capsys)
-    assert len(children) == 1 and 'resume' in children[0]
+    monkeypatch.setattr(child, 'write_home', write)
+    doc = request(offline_replay=True, session_id='fixture-resume')
+    assert child.run(doc) == 0
+    with pytest.raises(child._LaunchConfigUnavailable):
+        child.attempt(doc, {}, 'fixture-resume')
+    assert len(children) == 1 and 'resume' not in children[0]
 
 
 def test_auth_only_request_cannot_reuse_an_existing_replay_config(tmp_path, monkeypatch, capsys):
     child.write_home(request(offline_replay=True), HOME=str(tmp_path))
     monkeypatch.setattr(child, 'HOME', str(tmp_path))
-    monkeypatch.setattr(child, 'write_home', lambda doc: None)
+    monkeypatch.setattr(child, 'SANDBOX_TMP', str(tmp_path))
+    monkeypatch.setattr(child, 'write_home', lambda doc, **kw: None)
     monkeypatch.setattr(child.subprocess, 'run', forbid_cli)
     monkeypatch.setattr(child.subprocess, 'Popen', forbid_cli)
     assert_refused(child.run(dict(account_id='fixture', offline_replay=True)), capsys)
@@ -223,3 +304,28 @@ def test_quota_poll_rejects_the_replay_flag_without_executing_cli(monkeypatch, c
     monkeypatch.setattr(child.subprocess, 'Popen', forbid_cli)
     assert child.poll(dict(account_id='fixture', offline_replay=True)) == 4
     assert json.loads(capsys.readouterr().out) == dict(raw=None, error='replay_config_unavailable')
+
+
+def test_cold_quota_poll_uses_a_verified_two_file_home(tmp_path, monkeypatch, capsys):
+    homes = []
+
+    def start(argv, *, env, cwd, **kwargs):
+        home = Path(env['CODEX_HOME'])
+        assert home.parent == tmp_path
+        assert env['HOME'] == cwd == str(home)
+        assert {entry.name for entry in home.iterdir()} == {'auth.json', 'config.toml'}
+        assert tomllib.loads((home / 'config.toml').read_text()) == {
+            'features': dict.fromkeys(COLD_FEATURES, False), 'analytics': {'enabled': False},
+        }
+        assert argv == [child.CLI, 'app-server']
+        homes.append(home)
+
+    def poll(*, popen, timeout_s):
+        popen(['codex', 'app-server'])
+        return {'fixture': True}, None
+
+    child_stubs(tmp_path, monkeypatch, forbid_cli, start)
+    monkeypatch.setattr(quota_read, 'poll_codex', poll)
+    child.poll(dict(account_id='fixture', fresh_codex_home=True))
+    assert json.loads(capsys.readouterr().out) == dict(raw={'fixture': True}, error=None)
+    assert len(homes) == 1 and not homes[0].exists()

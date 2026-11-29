@@ -121,7 +121,10 @@ def test_eval_wake_prompt_uses_replay_as_of_time_not_host_clock(tmp_path, monkey
         seat.cfg['prompt_playbook'] = False
         for step in (0., 1., 19.):
             elapsed[0] = 42000. + step
+            seat.state['wake_extra'] = 'Stored future discovery from the live seat.'
             prompt = seat._prompt('invest_queue')
             frame = json.loads(prompt.splitlines()[0].removeprefix('Wake frame (host data): '))
             assert frame['now'] == case['cutoff'] + step
             assert 'The case cutoff time is now; ignore any other date.' in prompt
+            assert 'Stored future discovery' not in prompt
+            assert 'wake_extra' not in seat.state

@@ -2,12 +2,14 @@
 
 The live tool boundary is the sandbox and proxies. Offline replay disables native tools. Reads a JSON request on stdin, prints seat_child's event shape."""
 import base64
+from contextlib import contextmanager
 import queue
 import threading
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import uuid
@@ -18,8 +20,10 @@ from sniper_office import seat_child,seat_forward
 CLI='/opt/codex'
 HOME='/opt/workspace/.codex'
 CA='/opt/ca.pem'
+SANDBOX_TMP='/tmp'  # The harness mounts this as its own tmpfs, which also vanishes on unit kill.
 _LIVE_FEATURES=('apps','plugins')
-_REPLAY_FEATURES=(*_LIVE_FEATURES,'shell_tool','unified_exec','view_image','browser_use','computer_use','image_generation')
+_FRESH_FEATURES=(*_LIVE_FEATURES,'hooks','memories','multi_agent','goals')
+_REPLAY_FEATURES=(*_FRESH_FEATURES,'shell_tool','unified_exec','view_image','browser_use','computer_use','image_generation')
 
 
 def emit(kind,**fields):
@@ -36,24 +40,36 @@ def _bridge_env():
     return {k:os.environ[k] for k in ('PYTHONHOME','LD_LIBRARY_PATH') if k in os.environ}
 
 
+def _cold(doc):
+    return doc.get('fresh_codex_home') is True or doc.get('offline_replay') is True
+
+
+def _features(doc):
+    if doc.get('offline_replay') is True:
+        return _REPLAY_FEATURES
+    return _FRESH_FEATURES if _cold(doc) else _LIVE_FEATURES
+
+
 def write_home(doc,HOME=HOME):
     os.makedirs(HOME,exist_ok=True)
     token=fake_token(doc['account_id'])
     # chatgptAuthTokens with an empty refresh token: the CLI never calls /oauth/token (offline matrix in the auth evidence).
     with open(os.open(HOME+'/auth.json',os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600),'w') as f:
         json.dump(dict(auth_mode='chatgptAuthTokens',OPENAI_API_KEY=None,tokens=dict(id_token=token,access_token=token,account_id=doc['account_id'],refresh_token=''),last_refresh='2026-10-30T00:00:00Z'),f)
+    feature_lines=['[features]',*(f'{name}=false' for name in _features(doc)),'[analytics]','enabled=false']
+    if 'model' not in doc:
+        if _cold(doc):
+            with open(HOME+'/config.toml','w') as f:f.write('\n'.join(feature_lines)+'\n')
+        return   # a quota read has no model or bridge settings
     env=_bridge_env()
-    if 'model' not in doc:return   # the quota read needs only the token
     # Websocket transport bypasses HTTPS_PROXY and has no route out of the sandbox, so every websocket attempt fails and the CLI backs off (2026-11-25 seat stalls).
     # Built-in providers cannot be overridden: same endpoint under our own id, HTTP streaming only, which the host proxy carries.
     provider=['[model_providers.office_openai]','name="OpenAI"','base_url="https://chatgpt.com/backend-api/codex"','wire_api="responses"','requires_openai_auth=true','supports_websockets=false']
     lines=['model=%s'%json.dumps(doc['model']),'model_provider="office_openai"','model_reasoning_effort=%s'%json.dumps(doc.get('effort','medium')),'developer_instructions=%s'%json.dumps(doc['system'])]
-    offline_replay = doc.get('offline_replay') is True
-    if offline_replay:
+    if doc.get('offline_replay') is True:
         lines.append('web_search="disabled"')
-    lines.append('[features]')
-    lines.extend(f'{name}=false' for name in (_REPLAY_FEATURES if offline_replay else _LIVE_FEATURES))
-    lines.extend(['[analytics]','enabled=false','[mcp_servers.office]','command=%s'%json.dumps(sys.executable),'args=%s'%json.dumps(['-c',seat_child.BRIDGE]),'startup_timeout_sec=180','tool_timeout_sec=3600','[mcp_servers.office.env]']+['%s=%s'%(k,json.dumps(v)) for k,v in env.items()]+provider)
+    lines.extend(feature_lines)
+    lines.extend(['[mcp_servers.office]','command=%s'%json.dumps(sys.executable),'args=%s'%json.dumps(['-c',seat_child.BRIDGE]),'startup_timeout_sec=180','tool_timeout_sec=3600','[mcp_servers.office.env]']+['%s=%s'%(k,json.dumps(v)) for k,v in env.items()]+provider)
     with open(HOME+'/config.toml','w') as f:f.write('\n'.join(lines)+'\n')
 
 
@@ -105,63 +121,81 @@ def relay(doc,stream,**limits):
 PROVIDER_LOCK="Cannot change this thread's model provider"
 
 
-class _ReplayConfigUnavailable(ValueError):
+class _LaunchConfigUnavailable(ValueError):
     pass
 
 
-def _require_replay_config(home,doc):
-    # Check the complete config and the sole MCP bridge independently of the TOML writer.
-    model,effort,system=doc.get('model'),doc.get('effort','medium'),doc.get('system')
-    if not all(isinstance(value,str) for value in (model,effort,system)):
-        raise _ReplayConfigUnavailable
-    expected=dict(
-        model=model,model_provider='office_openai',model_reasoning_effort=effort,developer_instructions=system,
-        web_search='disabled',features=dict.fromkeys(_REPLAY_FEATURES,False),analytics=dict(enabled=False),
-        mcp_servers=dict(office=dict(command=sys.executable,args=['-c',seat_child.BRIDGE],startup_timeout_sec=180,
-                                    tool_timeout_sec=3600,env=_bridge_env())),
-        model_providers=dict(office_openai=dict(name='OpenAI',base_url='https://chatgpt.com/backend-api/codex',
-                                               wire_api='responses',requires_openai_auth=True,supports_websockets=False)),
-    )
+def _require_launch_config(home,doc,*,quota_only=False):
+    # Check the entire config and the sole MCP bridge independently of the writer.
+    expected=dict(features=dict.fromkeys(_features(doc),False),analytics=dict(enabled=False))
+    if not quota_only:
+        model,effort,system=doc.get('model'),doc.get('effort','medium'),doc.get('system')
+        if not all(isinstance(value,str) for value in (model,effort,system)):
+            raise _LaunchConfigUnavailable
+        expected.update(
+            model=model,model_provider='office_openai',model_reasoning_effort=effort,developer_instructions=system,
+            mcp_servers=dict(office=dict(command=sys.executable,args=['-c',seat_child.BRIDGE],startup_timeout_sec=180,
+                                        tool_timeout_sec=3600,env=_bridge_env())),
+            model_providers=dict(office_openai=dict(name='OpenAI',base_url='https://chatgpt.com/backend-api/codex',
+                                                   wire_api='responses',requires_openai_auth=True,supports_websockets=False)),
+        )
+        if doc.get('offline_replay') is True:
+            expected['web_search']='disabled'
     try:
+        with os.scandir(home) as entries:
+            files={entry.name:entry.is_file(follow_symlinks=False) for entry in entries}
+        if files != {'auth.json':True,'config.toml':True}:
+            raise _LaunchConfigUnavailable
         with open(os.path.join(home,'config.toml'),'rb') as handle:
             config=tomllib.load(handle)
         # JSON comparison distinguishes boolean settings from TOML integers.
         matches=json.dumps(config,sort_keys=True,allow_nan=False)==json.dumps(expected,sort_keys=True,allow_nan=False)
     except (OSError,TypeError,ValueError) as exc:
-        raise _ReplayConfigUnavailable from exc
+        raise _LaunchConfigUnavailable from exc
     if not matches:
-        raise _ReplayConfigUnavailable
+        raise _LaunchConfigUnavailable
+
+
+@contextmanager
+def _fresh_home(doc,*,quota_only=False):
+    with tempfile.TemporaryDirectory(prefix='office-codex-',dir=SANDBOX_TMP) as home:
+        try:
+            write_home(doc,HOME=home)
+        except (OSError,KeyError,TypeError,ValueError) as exc:
+            raise _LaunchConfigUnavailable from exc
+        _require_launch_config(home,doc,quota_only=quota_only)
+        yield home
+
+
+def _fresh_env(env,home):
+    return dict(env,CODEX_HOME=home,HOME=home,TMPDIR=SANDBOX_TMP)
 
 
 def run(doc):
     try:
         return _run(doc)
-    except _ReplayConfigUnavailable:
+    except _LaunchConfigUnavailable:
         emit('result',sdk_version=None,session_id=None,result_id=uuid.uuid4().hex,usage=None,
-             is_error=True,error_reason='replay_config_unavailable')
+             is_error=True,error_reason='replay_config_unavailable' if doc.get('offline_replay') is True else 'fresh_config_unavailable')
         return 4
 
 
 def _run(doc):
-    version_kwargs={}
-    if doc.get('offline_replay') is True:
-        if 'model' not in doc:
-            raise _ReplayConfigUnavailable
-        try:
-            write_home(doc)
-        except (OSError,KeyError,TypeError,ValueError) as exc:
-            raise _ReplayConfigUnavailable from exc
-        _require_replay_config(HOME,doc)
-        version_kwargs['env']=dict(os.environ,CODEX_HOME=HOME)
+    version_args=dict(capture_output=True,text=True,timeout=30)
+    if _cold(doc):
+        with _fresh_home(doc) as home:
+            version=subprocess.run([CLI,'--version'],env=_fresh_env(os.environ,home),cwd=home,**version_args)
     else:
         write_home(doc)
-    version=subprocess.run([CLI,'--version'],capture_output=True,text=True,timeout=30,**version_kwargs).stdout.split()[-1]
+        version=subprocess.run([CLI,'--version'],**version_args)
+    version=version.stdout.split()[-1]
     env=dict(os.environ,**seat_forward.start(),CODEX_HOME=HOME,HOME='/opt/workspace',CODEX_CA_CERTIFICATE=CA,SSL_CERT_FILE=CA)
     env.setdefault('RUST_LOG','warn,codex_core=info,codex_api=info,codex_client=info')
     os.makedirs('/opt/workspace/tmp',exist_ok=True)
-    session,usage,failed,code=attempt(doc,env,doc.get('session_id'))
+    session_id=None if _cold(doc) else doc.get('session_id')
+    session,usage,failed,code=attempt(doc,env,session_id)
     error = {}
-    if doc.get('session_id') and provider_locked():
+    if session_id and provider_locked():
         # A thread made before the HTTP-only provider cannot resume under it: start a fresh session with the same prompt (2026-11-25 provider switch).
         if doc.get('require_host_admission_retry') is True:
             if failed or code != 0:
@@ -180,13 +214,19 @@ def provider_locked(path='/opt/workspace/tmp/codex-wake.log'):
 
 
 def attempt(doc,env,session_id):
+    if _cold(doc):
+        with _fresh_home(doc) as home:
+            # The old home can also be a project-level .codex directory when the CLI starts there.
+            return _attempt(doc,_fresh_env(env,home),None,cwd=home)
+    return _attempt(doc,env,session_id)
+
+
+def _attempt(doc,env,session_id,*,cwd='/opt/workspace'):
     """One CLI run. Its log (fake token only) is the latest wake's, so a hang shows where it stopped."""
     head=[CLI,'exec','--json','--skip-git-repo-check','--dangerously-bypass-approvals-and-sandbox']
     argv=head+(['resume',session_id,'-'] if session_id else ['-'])
-    if doc.get('offline_replay') is True:
-        _require_replay_config(env.get('CODEX_HOME'),doc)
     with open('/opt/workspace/tmp/codex-wake.log','w') as log:
-        child=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,text=True,env=env,cwd='/opt/workspace')
+        child=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log,text=True,env=env,cwd=cwd)
         child.stdin.write(doc['prompt']);child.stdin.close()
         session,usage,failed,stalled=relay(dict(doc,session_id=session_id),child.stdout)
         if stalled:
@@ -200,12 +240,27 @@ def poll(doc):
     if doc.get('offline_replay') is True:
         print(json.dumps(dict(raw=None,error='replay_config_unavailable')),flush=True)
         return 4
-    home='/opt/workspace/.codex-poll'
-    write_home(doc,home)
+    try:
+        if _cold(doc):
+            with _fresh_home(doc,quota_only=True) as home:
+                raw,error=_poll(doc,home)
+        else:
+            home='/opt/workspace/.codex-poll'
+            write_home(doc,home)
+            raw,error=_poll(doc,home)
+    except _LaunchConfigUnavailable:
+        raw,error=None,'fresh_config_unavailable'
+    print(json.dumps(dict(raw=raw,error=error)),flush=True)
+
+
+def _poll(doc,home):
     from sniper_office import quota_read as R
     env=dict(os.environ,**seat_forward.start(),CODEX_HOME=home,HOME='/opt/workspace',CODEX_CA_CERTIFICATE=CA,SSL_CERT_FILE=CA)
-    raw,error=R.poll_codex(popen=lambda argv,**kw:subprocess.Popen([CLI]+argv[1:],env=env,**kw),timeout_s=doc.get('timeout_s',30))
-    print(json.dumps(dict(raw=raw,error=error)),flush=True)
+    cwd={}
+    if _cold(doc):
+        env=_fresh_env(env,home)
+        cwd={'cwd':home}
+    return R.poll_codex(popen=lambda argv,**kw:subprocess.Popen([CLI]+argv[1:],env=env,**cwd,**kw),timeout_s=doc.get('timeout_s',30))
 
 
 if __name__=='__main__':

@@ -40,7 +40,7 @@
   "quota_db": "/path/to/prepared-run/quota.db",
   "ledger_db": "/path/to/prepared-run/ledger.db",
   "omo_pipeline_db": "/path/to/prepared-run/omo_pipeline.db",
-  "plugins": ["sniper_office.desk", "sniper_office.desk.investor"],
+  "plugins": ["sniper_office.desk.investor"],
   "tool_groups": ["invest"],
   "skills": ["onchain", "osint", "grounded_citations"],
   "denied_tools": ["paper_order", "paper_exit", "book_halt", "feed_filter_set", "perp_order", "perp_exit", "pm_order", "pm_exit", "stock_order", "stock_exit", "sheet_read", "chain_wallet_history", "chain_funding_trace", "cluster_check"],

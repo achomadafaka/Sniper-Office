@@ -448,17 +448,17 @@ def _ingest_source(conn, name, now, read, *upstream):
 
 
 def ingest(conn, sources, now):
-    """Merge durable IDs and observations with the checkpoint for each readable source."""
+    """Reseed due urgent work and merge events with each readable source checkpoint."""
     if not _time(now):
         raise ValueError('clock_unavailable')
     Q.ensure_schema(conn)
     Q.reap(conn, now=now)
+    count = Q.reseed_deferred_urgent(conn, now=now)
     T.ensure_schema(conn)
     ledger, j7, cluster = (sources.get(name) for name in ('ledger', 'j7', 'cluster'))
     review_s, move_pct = sources.get('invest_review_s', REVIEW_S), sources.get('invest_move_pct', MOVE_PCT)
     if not all(_number(value) and value > 0 for value in (review_s, move_pct)):
         raise ValueError('invest_review_settings_invalid')
-    count = 0
     report = sources.get('reconcile', {})
     if report.get('state') == 'known':
         count += _ingest_source(conn, 'reconcile', now, lambda cur: (_mismatch_events(conn, report, now), cur))
