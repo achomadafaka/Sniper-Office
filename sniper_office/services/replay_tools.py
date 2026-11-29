@@ -27,6 +27,9 @@ PROPERTIES = {
 REQUIRED = list(PROPERTIES)
 
 
+BYBIT_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "HYPEUSDT")   # 1m candles, funding and terms in bybit_history.db
+
+
 def bybit_archive(tools):
     return H.reader(tools.cfg.get("bybit_history_db") or Path(tools.cfg["markets_db"]).with_name("bybit_history.db"))
 
@@ -201,8 +204,8 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
             raise ValueError("invalid minimum trade count")
         if rule_id is not None and (not isinstance(rule_id, str) or not 0 < len(rule_id) <= 64):
             raise ValueError("invalid Video Lab rule id")
-        if venue not in ("hyperliquid", BH.VENUE) or (venue == BH.VENUE and symbols != [BH.SYMBOL]):
-            raise ValueError(f'venue is hyperliquid, or bybit with symbols ["{BH.SYMBOL}"]')
+        if venue not in ("hyperliquid", BH.VENUE) or (venue == BH.VENUE and (not symbols or not set(symbols) <= set(BYBIT_SYMBOLS))):
+            raise ValueError(f"venue is hyperliquid, or bybit with symbols from {list(BYBIT_SYMBOLS)}")
         if max_hold_s is not None and (type(max_hold_s) is not int or not 60 <= max_hold_s <= MAX_HOLD_CAP_S):
             raise ValueError(f"max_hold_s is whole seconds from 60 to {MAX_HOLD_CAP_S}")
     except (TypeError, ValueError) as exc:

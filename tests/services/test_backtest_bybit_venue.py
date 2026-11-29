@@ -34,7 +34,7 @@ def test_bybit_funding_uses_its_own_venue_and_eight_hour_cadence(tmp_path):
         assert hl("BTCUSDT", 1000 + 3600)[0] is None and missing_hl == {"BTCUSDT"}    # never another venue's funding
 
 
-@pytest.mark.parametrize("venue,symbols", [("binance", ["BTC"]), ("bybit", ["BTC"]), ("bybit", ["BTCUSDT", "ETHUSDT"])])
+@pytest.mark.parametrize("venue,symbols", [("binance", ["BTC"]), ("bybit", ["BTC"]), ("bybit", ["BTCUSDT", "XRPUSDT"])])
 def test_backtest_run_refuses_an_unknown_venue_or_symbol(venue, symbols, monkeypatch):
     monkeypatch.setattr(RT.T, "now_of", lambda tools: 10 ** 10)
     monkeypatch.setattr(RT.T, "role_of", lambda tools: "researcher")
@@ -49,3 +49,11 @@ def test_backtest_run_refuses_an_out_of_range_max_hold(bad, monkeypatch):
     out = RT._backtest_run(object(), "s.py", ["BTC"], "1h", 0, 3600, max_hold_s=bad)
     assert "max_hold_s is whole seconds" in out["content"][0]["text"]
 
+
+
+@pytest.mark.parametrize("symbols", [["ETHUSDT"], ["SOLUSDT", "DOGEUSDT", "HYPEUSDT"], ["BTCUSDT", "ETHUSDT"]])
+def test_backtest_run_accepts_the_archived_bybit_symbols(symbols, monkeypatch):
+    monkeypatch.setattr(RT.T, "now_of", lambda tools: 10 ** 10)
+    monkeypatch.setattr(RT.T, "role_of", lambda tools: "researcher")
+    with pytest.raises(AttributeError):   # past parameter validation, it reaches the workspace (absent on the fake tools object)
+        RT._backtest_run(object(), "s.py", symbols, "1h", 0, 3600, venue="bybit")
