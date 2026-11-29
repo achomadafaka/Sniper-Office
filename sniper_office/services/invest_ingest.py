@@ -28,6 +28,8 @@ MARK_MAX_AGE_S = 120
 MARK_GAP_S = 3600
 WATCH_S = 86400
 REVIEW_S = 14400
+BACKFILL_S = 21600
+BACKFILL_LIMIT = 20
 MOVE_PCT = 30
 _HEALTH = 'health_check'
 _TARGETED = 'targeted_investigation'
@@ -36,6 +38,8 @@ _READ_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError, LookupError, Attr
 _ORDER_FIELDS = ('order_id', 'network', 'mint', 'pool', 'filled_at', 'entry_price_usd', 'state')
 _OUTCOME_FIELDS = ('n_ticks', 'first_lag_s', 'window_s', 'first_price', 'last_price',
                    'ret_pct', 'max_up_pct', 'max_dn_pct')
+_J7_SIGNALS = '''SELECT rowid,trader_id,recv_at,signal_id,chain,token,side,trade_at,j7_at,watch_until
+                 FROM j7_signals'''
 _PENDING = '''CREATE TABLE IF NOT EXISTS invest_j7_outcomes_pending(
     signal_id TEXT PRIMARY KEY, observation_id NOT NULL, trader_id TEXT NOT NULL,
     network TEXT NOT NULL, mint TEXT NOT NULL, due_at REAL NOT NULL, checked_at REAL NOT NULL)'''
@@ -131,41 +135,75 @@ def _latest_theses(conn, now):
             for network, mint, seq, at, action, raw in rows if (doc := _json_value(raw, dict)) is not None}
 
 
+def _j7_event(conn, row, held, now):
+    _, trader_id, received, signal_id, network, mint, side, trade, relayed, window = row
+    scope = _scope(network, mint)
+    if scope is None or not _id(signal_id) or not _time(received) or side not in ('buy', 'sell', 'thesis'):
+        return 0
+    at = next((t for t in (trade, relayed, received) if _time(t) and t <= received), received)
+    base = TR.observe(conn, trader_id=trader_id, network=scope[0], mint=scope[1], kind=side,
+                     source_ref=signal_id, at=at)
+    if 'id' not in base:
+        raise ValueError('j7_observation_unavailable')
+    if side in ('buy', 'thesis') and _time(window) and window >= received:
+        conn.execute('INSERT OR IGNORE INTO invest_j7_outcomes_pending VALUES(?,?,?,?,?,?,?)',
+                     (signal_id, base['id'], trader_id, *scope, window, 0))
+    thesis_known = conn.execute('SELECT 1 FROM invest_theses WHERE network=? AND mint=? AND at<=? LIMIT 1',
+                                (*scope, received)).fetchone() is not None
+    known = scope in held or thesis_known
+    if side == 'sell' and not known:
+        return 0
+    kind, priority, tier = {
+        'sell': ('trader_sell', 1, _TARGETED),
+        'thesis': ('trader_thesis', 3, _FULL),
+        'buy': ('trader_buy', 5 if known else 3, _HEALTH if known else _FULL),
+    }[side]
+    return _enq(conn, kind, _source_key('j7', signal_id), priority, tier, scope,
+                dict(signal_id=signal_id, trader_id=trader_id, at=at), now, received)
+
+
 def _j7_events(conn, j7, ledger, now, cursor):
     listed = {row['trader_id'] for row in TR.traders(conn)}
     held = {_scope(row['network'], row['mint']) for row in _recent_orders(ledger)}
     conn.execute(_PENDING)
-    rows = j7.execute('''SELECT rowid,signal_id,trader_id,chain,token,side,trade_at,j7_at,recv_at,watch_until
-                         FROM j7_signals WHERE rowid>? ORDER BY rowid LIMIT ?''', (cursor, BATCH)).fetchall()
+    rows = j7.execute(_J7_SIGNALS + ' WHERE rowid>? ORDER BY rowid LIMIT ?', (cursor, BATCH))
     count = 0
-    for rowid, signal_id, trader_id, network, mint, side, trade, relayed, received, window in rows:
+    for row in rows:
+        rowid, trader_id, received, *_ = row
         if _time(received) and received > now:
             break
         cursor = rowid
-        scope = _scope(network, mint)
-        if (scope is None or not _id(signal_id) or trader_id not in listed or not _time(received)
-                or side not in ('buy', 'sell', 'thesis')):
+        if trader_id in listed:
+            count += _j7_event(conn, row, held, now)
+    return count, cursor
+
+
+def _j7_trader_adds(conn, j7, ledger, now, cursor, backfill_s):
+    """Replay each recorded add against its own J7 receive-time window."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invest_traders'").fetchone():
+        return 0, cursor
+    actions = conn.execute('''SELECT seq,at,trader_id,action FROM invest_traders
+                              WHERE seq>? ORDER BY seq LIMIT ?''', (cursor, BATCH)).fetchall()
+    if not actions:
+        return 0, cursor
+    held = {_scope(row['network'], row['mint']) for row in _recent_orders(ledger)}
+    conn.execute(_PENDING)
+    count = 0
+    for seq, added_at, trader_id, action in actions:
+        if added_at > now:
+            break
+        cursor = seq
+        if action != 'add':
             continue
-        at = next((t for t in (trade, relayed, received) if _time(t) and t <= received), received)
-        base = TR.observe(conn, trader_id=trader_id, network=scope[0], mint=scope[1], kind=side,
-                         source_ref=signal_id, at=at)
-        if 'id' not in base:
-            raise ValueError('j7_observation_unavailable')
-        if side in ('buy', 'thesis') and _time(window) and window >= received:
-            conn.execute('INSERT OR IGNORE INTO invest_j7_outcomes_pending VALUES(?,?,?,?,?,?,?)',
-                         (signal_id, base['id'], trader_id, *scope, window, 0))
-        thesis_known = conn.execute('SELECT 1 FROM invest_theses WHERE network=? AND mint=? AND at<=? LIMIT 1',
-                                    (*scope, received)).fetchone() is not None
-        known = scope in held or thesis_known
-        if side == 'sell' and not known:
-            continue
-        kind, priority, tier = {
-            'sell': ('trader_sell', 1, _TARGETED),
-            'thesis': ('trader_thesis', 3, _FULL),
-            'buy': ('trader_buy', 5 if known else 3, _HEALTH if known else _FULL),
-        }[side]
-        count += _enq(conn, kind, _source_key('j7', signal_id), priority, tier, scope,
-                      dict(signal_id=signal_id, trader_id=trader_id, at=at), now, received)
+        signals = j7.execute(_J7_SIGNALS + ''' WHERE trader_id=? AND recv_at BETWEEN ? AND ?
+                              AND side IN ('buy','sell','thesis') ORDER BY recv_at DESC,rowid DESC''',
+                             (trader_id, added_at-backfill_s, added_at))
+        queued = 0
+        for row in signals:
+            queued += _j7_event(conn, row, held, now)
+            if queued == BACKFILL_LIMIT:
+                break
+        count += queued
     return count, cursor
 
 
@@ -459,6 +497,9 @@ def ingest(conn, sources, now):
     review_s, move_pct = sources.get('invest_review_s', REVIEW_S), sources.get('invest_move_pct', MOVE_PCT)
     if not all(_number(value) and value > 0 for value in (review_s, move_pct)):
         raise ValueError('invest_review_settings_invalid')
+    backfill_s = sources.get('invest_backfill_s', BACKFILL_S)
+    if not _number(backfill_s) or backfill_s <= 0:
+        raise ValueError('invest_backfill_s_invalid')
     report = sources.get('reconcile', {})
     if report.get('state') == 'known':
         count += _ingest_source(conn, 'reconcile', now, lambda cur: (_mismatch_events(conn, report, now), cur))
@@ -467,6 +508,8 @@ def ingest(conn, sources, now):
     if 'cluster' in sources:
         count += _ingest_source(conn, 'cluster', now, lambda cur: (_cluster_events(conn, cluster, ledger, now), cur), cluster, ledger)
     count += _ingest_source(conn, 'j7', now, lambda cur: _j7_events(conn, j7, ledger, now, cur), j7, ledger)
+    count += _ingest_source(conn, 'j7_trader_adds', now,
+                            lambda cur: _j7_trader_adds(conn, j7, ledger, now, cur, backfill_s), j7, ledger)
     count += _ingest_source(conn, 'j7_outcomes', now, lambda cur: (_j7_outcomes(conn, j7, now), cur), j7)
     return count
 
@@ -528,7 +571,8 @@ def tick(cfg, *, host_now=None):
                 journal = stack.enter_context(closing(sqlite3.connect(cfg['omo_pipeline_db'], timeout=1, isolation_level=None)))
                 report = (invest_auth.reconcile(journal, upstream['office'], upstream['ledger'], now, actor_id=cfg['actor'])
                           if upstream['office'] is not None and upstream['ledger'] is not None else {'state': 'unknown'})
-                ingest(journal, dict(upstream, reconcile=report, invest_review_s=cfg.get('invest_review_s', REVIEW_S),
+                ingest(journal, dict(upstream, reconcile=report, invest_backfill_s=cfg.get('invest_backfill_s', BACKFILL_S),
+                                     invest_review_s=cfg.get('invest_review_s', REVIEW_S),
                                      invest_move_pct=cfg.get('invest_move_pct', MOVE_PCT)), now)
                 result = admission(cfg, upstream['quota'], upstream['office'], host_now)
                 if report['state'] != 'known' and (result['state'] == 'ready' or result.get('operator_mail_only')):

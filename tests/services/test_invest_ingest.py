@@ -45,6 +45,18 @@ def _signal(conn, ident='sell-1', *, side='sell', mint=MINT, trader='listed', at
                   'raw text must stay upstream', at, at+5, window, json.dumps(outcome) if outcome else None))
 
 
+def _trader_action(conn, action, at=NOW, trader='incoming'):
+    receipts = []
+    if action == 'add':
+        receipts.append(R.record(conn, actor_id=ACTOR, kind='trader_signal', source_url=None, text='', now=at-1,
+                                 query={}, scope=dict(network='solana', mint=MINT),
+                                 structured=dict(trader_id=trader, signal_id=f'proof-{at}')))
+    result = TR.set_trader(conn, actor_id=ACTOR, trader_id=trader, action=action,
+                           reason='Fixture trader decision.', receipts=receipts, now=at)
+    assert result['state'] == 'recorded'
+    return result['seq']
+
+
 def _order(conn, *, ident='held', mint=MINT, pool=POOL, at=NOW-60, book='omo-invest', voided=None):
     conn.execute("""INSERT INTO orders(order_id,book_id,epoch_id,network_id,mint,pool,state,
                     requested_at,filled_at,entry_price_usd,voided_at) VALUES(?,?,'fixture','solana',?,?,'open',?,?,1,?)""",
@@ -152,6 +164,122 @@ def test_trader_sell_queues_p1_investigation_not_an_exit(databases):
     assert _sources(journal)['j7:thesis-2'] == 3
     assert 'raw text' not in str(refs)
     assert sources['ledger'].execute('SELECT count(*) FROM request_outcomes').fetchone()[0] == 0
+
+
+def test_trader_add_backfills_skipped_j7_signals_with_live_rules(databases):
+    journal, sources = databases
+    _thesis(journal, mint=OTHER_MINT, at=NOW-3600)
+    j7db = sources['j7']
+    _signal(j7db, 'buy', side='buy', trader='incoming', at=NOW-21600-5)
+    _signal(j7db, 'thesis', side='thesis', trader='incoming', at=NOW-360)
+    _signal(j7db, 'known-sell', trader='incoming', mint=OTHER_MINT)
+    _signal(j7db, 'unknown-sell', trader='incoming')
+    _signal(j7db, 'too-old', side='buy', trader='incoming', at=NOW-21600-6)
+    _signal(j7db, 'wrong-trader', side='buy', trader='unrelated')
+    _signal(j7db, 'wrong-scope', side='buy', trader='incoming', mint='invalid')
+    assert I.ingest(journal, sources, NOW-1) == 0
+    assert Q.cursor(journal, 'j7') == 7
+    added = _trader_action(journal, 'add')
+
+    # The recorded add anchors the window even when the service is late.
+    assert I.ingest(journal, sources, NOW+600) == 3
+    assert _sources(journal) == {'j7:buy': 3, 'j7:thesis': 3, 'j7:known-sell': 1}
+    assert journal.execute('SELECT kind,tier FROM invest_queue WHERE mint=?', (OTHER_MINT,)).fetchone() == (
+        'trader_sell', 'targeted_investigation')
+    assert Q.cursor(journal, 'j7_trader_adds') == added
+    assert Q.cursor(journal, 'j7') == 7
+
+
+def test_trader_backfill_respects_the_configured_window_in_tick(databases, tmp_path, monkeypatch):
+    journal, sources = databases
+    j7db = sources['j7']
+    _signal(j7db, 'inside', side='buy', trader='incoming', at=NOW-65)
+    _signal(j7db, 'outside', side='buy', trader='incoming', at=NOW-66)
+    assert I.ingest(journal, sources, NOW-1) == 0
+    _trader_action(journal, 'add')
+
+    cfg = dict(_config(tmp_path), invest_backfill_s=60)
+    monkeypatch.setattr(I.common, 'clock_now', lambda path, host_now: host_now)
+    I.tick(cfg, host_now=NOW)
+    assert _sources(journal) == {'j7:inside': 3}
+
+
+def test_trader_backfill_and_live_signal_share_one_queue_source(databases, monkeypatch):
+    journal, sources = databases
+    _trader_action(journal, 'add')
+    _signal(sources['j7'], 'overlap', side='buy', trader='incoming')
+    enqueue = Q.enqueue
+    attempts = []
+
+    def record_attempt(conn, **kwargs):
+        attempts.append(kwargs['source_key'])
+        return enqueue(conn, **kwargs)
+
+    monkeypatch.setattr(Q, 'enqueue', record_attempt)
+
+    assert I.ingest(journal, sources, NOW) == 1
+    assert I.ingest(journal, sources, NOW+1) == 0
+    assert attempts == ['j7:overlap', 'j7:overlap']
+    assert _sources(journal) == {'j7:overlap': 3}
+    assert journal.execute('SELECT version FROM invest_queue').fetchall() == [(1,)]
+    assert journal.execute('SELECT source_ref FROM invest_trader_observations').fetchall() == [('overlap',)]
+
+
+def test_trader_backfill_caps_newest_eligible_signals_once_per_add(databases):
+    journal, sources = databases
+    j7db = sources['j7']
+    for i in range(23):
+        _signal(j7db, f'buy-{i}', side='buy', trader='incoming', at=NOW-200+i)
+    _signal(j7db, 'unknown-sell', trader='incoming')
+    assert I.ingest(journal, sources, NOW-1) == 0
+    _trader_action(journal, 'add')
+
+    assert I.ingest(journal, sources, NOW) == 20
+    assert _sources(journal) == {f'j7:buy-{i}': 3 for i in range(3, 23)}
+    assert I.ingest(journal, sources, NOW+1) == 0
+    assert len(_sources(journal)) == 20
+
+
+def test_trader_drop_does_not_backfill_and_readd_reuses_dedupe(databases):
+    journal, sources = databases
+    j7db = sources['j7']
+    _signal(j7db, 'first', side='thesis', trader='incoming')
+    assert I.ingest(journal, sources, NOW-1) == 0
+    _trader_action(journal, 'add')
+    assert I.ingest(journal, sources, NOW) == 1
+    dropped = _trader_action(journal, 'drop', NOW+10)
+    _signal(j7db, 'second', side='buy', trader='incoming', at=NOW+3)
+    assert I.ingest(journal, sources, NOW+10) == 0
+    assert Q.cursor(journal, 'j7_trader_adds') == dropped
+    assert _sources(journal) == {'j7:first': 3}
+
+    _trader_action(journal, 'add', NOW+20)
+    assert I.ingest(journal, sources, NOW+20) == 1
+    assert _sources(journal) == {'j7:first': 3, 'j7:second': 3}
+    assert journal.execute('SELECT version FROM invest_queue').fetchall() == [(2,)]
+
+
+def test_trader_backfill_cursor_rolls_back_on_checkpoint_failure(databases, monkeypatch):
+    journal, sources = databases
+    _signal(sources['j7'], 'skipped', side='buy', trader='incoming')
+    assert I.ingest(journal, sources, NOW-1) == 0
+    before = Q.cursor(journal, 'j7_trader_adds')
+    added = _trader_action(journal, 'add')
+    advance = Q.advance_cursor
+
+    def fail(conn, source, value, **kwargs):
+        if source == 'j7_trader_adds':
+            assert 'j7:skipped' in _sources(conn)
+            raise sqlite3.OperationalError('checkpoint fault')
+        return advance(conn, source, value, **kwargs)
+
+    monkeypatch.setattr(Q, 'advance_cursor', fail)
+    assert I.ingest(journal, sources, NOW) == 0
+    assert _sources(journal) == {}
+    assert Q.cursor(journal, 'j7_trader_adds') == before
+    monkeypatch.setattr(Q, 'advance_cursor', advance)
+    assert I.ingest(journal, sources, NOW+1) == 1
+    assert Q.cursor(journal, 'j7_trader_adds') == added
 
 
 def test_delayed_outcome_links_to_base_observation_after_checkpoint(databases):
