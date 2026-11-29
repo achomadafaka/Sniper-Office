@@ -230,6 +230,26 @@ def get(conn, ids):
     return _read(conn, 'id', (ids,) if isinstance(ids, str) else ids)
 
 
+def prior_coin_receipts(conn, *, actor_id, identity, through):
+    """Read indexed actor history, including unscoped page captures that identify the contract."""
+    scope = _scope(identity)
+    if scope is None:
+        return
+    rows = conn.execute('''SELECT id, network, mint, retrieved_at, sha256, extract, entities, windows,
+        CASE WHEN kind IN ('web','repo','product_test') THEN json_extract(structured,'$.text') END
+        FROM invest_receipts WHERE actor_id=? AND retrieved_at<=?
+        AND (network IS NULL OR (network=? AND mint=?))''', (actor_id, through, *scope))
+    for key, network, mint, at, digest, extract, entities, windows, captured in rows:
+        # The full captured slice is usable only when it matches the host's original digest.
+        if isinstance(captured, str) and len(captured) > len(extract or '') and sha256(captured.encode()).hexdigest() == digest:
+            extract = captured
+        row = dict(network=network, mint=mint, extract=extract, entities=json.loads(entities),
+                   windows=json.loads(windows) if windows is not None else [])
+        if (about(row, identity) in ('coin', 'mentions')
+                or (network is None and binding_of(row, identity) == 'mentions_contract')):
+            yield key, at, digest, extract
+
+
 def _term(value, *, flags=re.IGNORECASE):
     return re.compile(r'(?<!\w)' + re.escape(value) + r'(?!\w)', flags)
 

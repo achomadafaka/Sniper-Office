@@ -122,7 +122,7 @@ def _http_class(doc):
 
 def _page_observations(doc):
     return {key: doc[key] for key in ('url', 'response_url', 'status', 'title', 'offset', 'text_length',
-                                       'next_offset', 'truncated') if key in doc} | dict(text=doc['text'][:R.EXTRACT_MAX])
+                                       'next_offset', 'truncated', 'text') if key in doc}
 
 
 def _web_entities(text):
@@ -150,11 +150,8 @@ def browse(tools, url, offset=0, subject=None):
     final = doc['url']
     host = _https_url(final).hostname.rstrip('.')
     kind = 'repo' if host in ('github.com', 'api.github.com') else 'web'
-    observations = _page_observations(doc)
-    if host == 'api.github.com':
-        observations['text'] = doc['text']
     return _record(tools, doc, kind=kind, source_url=final, text=doc['text'], query=dict(url=url, offset=offset),
-                   scope=dict(entities=_web_entities(doc['text'])), structured=observations,
+                   scope=dict(entities=_web_entities(doc['text'])), structured=_page_observations(doc),
                    requested_url=url if url != final else None, http_status=doc['status'], caller_subject=subject)
 
 

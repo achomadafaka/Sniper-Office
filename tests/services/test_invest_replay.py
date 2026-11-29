@@ -14,6 +14,7 @@ import pytest
 
 from sniper_office.desk import invest_replay as E, investor, paper
 from sniper_office.plugins import Host, load as load_plugins
+from sniper_office.services import invest_auth as IA
 from sniper_office.services import invest_queue as Q, invest_receipts as R, invest_thesis as T
 from sniper_office.seat_tools import SeatTools, TOOLS
 
@@ -77,6 +78,21 @@ def test_exact_captured_exit_after_interim_hold_can_simulate_sell(tmp_path, monk
     assert sale['state'] == 'simulated_order', sale
     with connect(cfg, 'ledger_db') as ledger:
         assert ledger.execute('SELECT state FROM orders').fetchone() == ('open',)
+
+
+def test_replay_rejects_a_stored_entry_basis_that_differs_from_the_frozen_case(tmp_path, monkeypatch):
+    captured = next(row for row in EXIT_AFTER_HOLD if row['run_id'] == 'rising_deteriorating-2')
+    _, host, tools = replay_captured(tmp_path, monkeypatch, captured)
+    assert call(host, tools, 'invest_thesis_write', **captured['hold_args'])['seq'] == 2
+    read = IA.position_basis
+
+    def mismatched_entry(conn, order_id, *, seq=None):
+        row = read(conn, order_id, seq=seq)
+        return dict(row, reason='A different entry receipt.') if seq == 1 else row
+
+    monkeypatch.setattr(IA, 'position_basis', mismatched_entry)
+    reply = call(host, tools, 'invest_thesis_write', **captured['args'])
+    assert reply.get('reason') == 'position_basis_unavailable', reply
 
 
 @pytest.mark.parametrize('captured', REFUSED, ids=lambda row: f"{row['run_id']}-{row['office_result_seq']}")

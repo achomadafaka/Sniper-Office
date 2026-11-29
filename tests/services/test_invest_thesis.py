@@ -1,5 +1,6 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from datetime import datetime, timezone
 import json
 from threading import Barrier
@@ -32,8 +33,9 @@ def db():
 
 
 def make_receipt(conn, *, url='https://harbor.example/docs', text=ABOUT, kind='web',
-                 scope=None, observed=NOW - 30, retrieved=NOW - 1, query=None, structured=None, http_status=None):
-    return R.record(conn, actor_id='test', kind=kind, source_url=url, text=text, now=retrieved,
+                 scope=None, observed=NOW - 30, retrieved=NOW - 1, query=None, structured=None, http_status=None,
+                 actor='test'):
+    return R.record(conn, actor_id=actor, kind=kind, source_url=url, text=text, now=retrieved,
                     query=query or {}, scope=scope or {}, structured=structured, http_status=http_status,
                     observed_at=observed, observed_basis='published' if observed is not None else 'unknown')
 
@@ -772,6 +774,65 @@ def test_new_supporting_claim_after_conversion_is_anchored_at_adoption(db):
     assert append(db, exit_revision(second_drop), 3, now=NOW + 4, positions=[held])['state'] == 'appended'
 
 
+@pytest.mark.parametrize('defect', [
+    'first-row', 'last-row', 'entry-at', 'first-after-fill', 'first-strategy', 'first-action', 'first-claims',
+    'first-bull', 'replay-at', 'conversion-time', 'conversion-action', 'conversion-strategy', 'conversion-claims',
+    'conversion-reason', 'conversion-bull',
+])
+def test_exit_refuses_forged_position_basis(db, monkeypatch, defect):
+    [initial], _ = exit_evidence(db, entry_action='buy')
+    held = position('C1')
+    fill, adopted = NOW + 1, NOW + 2
+    frozen_bull = dict(implied_token_price='unknown', mcap_usd='unknown')
+    entry = dict(held['entry_basis'], at=fill, reason='entry_filled', bull_at=frozen_bull)
+    reason = 'The research supports a longer investment horizon.'
+    conversion = thesis(initial, action='hold', strategy='investment', strategy_reason=reason,
+                        demand_driver='utility', readiness=readiness('ready_invest'))
+    assert append(db, conversion, 1, now=adopted, positions=[held])['state'] == 'appended'
+    later = dict(entry, seq=2, at=adopted, strategy='investment', thesis_seq=2, reason=reason)
+    held.update(filled_at=fill, entry_basis=entry, basis=later, basis_history=[deepcopy(entry), deepcopy(later)])
+    key = ('bsc', MINT.lower())
+    assert T._exit_anchors(db, key, held)['C1'][0] == fill
+
+    first, last = held['basis_history']
+    first_changes = {
+        'first-strategy': ('strategy', 'investment'), 'first-action': ('action', 'hold'),
+        'first-claims': ('readiness', {'material_supporting_claims': []}),
+        'first-bull': ('valuation', {'cases': {'bull': {'implied_token_price': 5, 'mcap_usd': 500}}}),
+    }
+    conversion_changes = {
+        'conversion-action': ('action', 'exit'), 'conversion-strategy': ('strategy', 'trade'),
+        'conversion-claims': ('readiness', {'material_supporting_claims': []}),
+        'conversion-reason': ('strategy_reason', 'Wrong conversion reason.'),
+    }
+    if defect in first_changes or defect in conversion_changes:
+        fetch = T._revision
+        seq, (field, value) = (1, first_changes[defect]) if defect in first_changes else (2, conversion_changes[defect])
+
+        def forged(conn, network, mint, requested=None, **kwargs):
+            row = fetch(conn, network, mint, requested, **kwargs)
+            if requested == seq:
+                row['doc'][field] = value
+            return row
+
+        monkeypatch.setattr(T, '_revision', forged)
+    elif defect == 'first-row':
+        first['reason'] = 'Wrong first row.'
+    elif defect == 'last-row':
+        held['basis']['reason'] = 'Wrong latest row.'
+    elif defect == 'entry-at':
+        held['filled_at'] = NOW + .5
+    elif defect == 'first-after-fill':
+        held['filled_at'] = first['at'] = entry['at'] = NOW - 1
+    elif defect == 'replay-at':
+        first['reason'] = entry['reason'] = 'frozen_replay_entry'
+    elif defect == 'conversion-time':
+        last['at'] = later['at'] = adopted + 1
+    elif defect == 'conversion-bull':
+        last['bull_at'] = later['bull_at'] = {'implied_token_price': 5, 'mcap_usd': 500}
+    assert T._exit_anchors(db, key, held) is None, defect
+
+
 def test_new_minor_claim_cannot_be_promoted_into_an_exit_basis(db):
     [existing], [weakened] = exit_evidence(db)
     report = claim(2, text='The treasury signer is the published signer.', topic='deployed', importance='minor',
@@ -814,7 +875,7 @@ def test_hold_can_record_deterioration_without_consuming_the_exit_evidence(db):
     assert reply['doc']['exit']['evidence_valid_until'] == NOW + 1 + T.LIFETIME_S['deployed']
 
 
-@pytest.mark.parametrize('observed', [None, NOW - 1, NOW, NOW + 4])
+@pytest.mark.parametrize('observed', [None, NOW - 1, NOW, NOW + 2.5, NOW + 4])
 def test_postfill_retrieval_requires_its_own_valid_postfill_observation(db, observed):
     _, [new] = exit_evidence(db)
     excerpt = 'The production system has stopped processing settlement requests.'
@@ -868,6 +929,68 @@ def test_refetched_postfill_evidence_expires_from_its_original_observation(db):
     assert reply['reason'] == 'exit_needs_new_observation'
 
 
+def relabeled_exit(row, *, citations=None, now=NOW):
+    renamed = dict(row, id='C9', topic='deployed', text='Loss of settlement undermines the deployed product.',
+                   review_by=now + DAY)
+    if citations is not None:
+        renamed['citations'] = citations
+    return exit_revision(renamed, details={'new_material': [
+        dict(claim='C9', why_material='Deployed settlement is a requirement for the position.')]})
+
+
+@pytest.mark.parametrize('copy', ['receipt', 'excerpt'])
+def test_expired_adverse_evidence_cannot_gain_a_longer_lifetime_under_a_new_claim(db, copy):
+    _, [new] = exit_evidence(db, topic='catalyst')
+    held = [position('C1')]
+    assert append(db, thesis(new, action='hold'), 1, now=NOW + 2, positions=held)['state'] == 'appended'
+    origin = new['citations'][0]
+    cutoff = NOW + 1 + T.LIFETIME_S['catalyst'] + 10
+    if copy == 'excerpt':
+        passage = origin['passage'].upper()
+        receipt = make_receipt(db, text=ABOUT + ' Mirror banner. ' + passage, url='https://mirror.example/incident',
+                               observed=cutoff - 1, retrieved=cutoff)
+        origin = dict(origin, receipt=receipt, passage=passage)
+    assert append(db, exit_revision(new), 2, now=cutoff, positions=held).get('reason') == 'exit_needs_new_observation'
+    assert append(db, relabeled_exit(new, citations=[origin], now=cutoff), 2, now=cutoff,
+                  positions=held).get('reason') == 'exit_needs_new_observation'
+
+
+@pytest.mark.parametrize('variant', ['date-line', 'mirror', 'mirror-tail', 'same-hash', 'changed', 'other-actor', 'other-coin'])
+def test_uncited_prefill_receipts_are_checked_for_the_same_actor_and_coin(db, variant):
+    _, [new] = exit_evidence(db)
+    excerpt = 'The deployed settlement program no longer processes interval receipts.'
+    spacer = 'x' * R.EXTRACT_MAX + '\n' if variant == 'mirror-tail' else ''
+    old_text = f'{ABOUT}\n{spacer}{excerpt}\nPublished November 28, 2026.'
+    scope = dict(network='bsc', mint=OTHER) if variant == 'other-coin' else {}
+    make_receipt(db, text=old_text, url='https://harbor.example/incident', scope=scope,
+                 actor='neighbor' if variant == 'other-actor' else 'test',
+                 structured={'text': old_text} if variant == 'mirror-tail' else None)
+    after_fill = NOW + DAY + 1
+    if variant == 'changed':
+        excerpt = 'The new production incident disabled settlement across all networks.'
+    url = 'https://mirror.example/incident' if variant in ('mirror', 'mirror-tail') else 'https://harbor.example/incident'
+    date = 'Published November 30, 2026.'
+    text = (old_text if variant == 'same-hash' else f'{ABOUT}\n{excerpt}\n{date}')
+    item = cite(make_receipt(db, text=text, url=url, observed=after_fill, retrieved=after_fill),
+                passage=excerpt, stance='contradicts')
+    if variant == 'date-line':
+        item['date_passage'] = date
+    if variant in ('mirror', 'mirror-tail'):
+        text = f'{ABOUT} Banner. {excerpt.upper()}'
+        item.update(receipt=make_receipt(db, text=text, url=url, observed=after_fill, retrieved=after_fill),
+                    passage=excerpt.upper())
+    if variant == 'same-hash':
+        item.pop('passage')
+        item.update(receipt=make_receipt(db, text=text, url=url, observed=after_fill, retrieved=after_fill,
+                                        structured={'state': 'halted'}),
+                    observation={'path': ['state'], 'value': 'halted'})
+    result = append(db, exit_revision(dict(new, citations=[item])), 1, now=after_fill+1, positions=[position('C1')])
+    if variant in ('changed', 'other-actor', 'other-coin'):
+        assert result['state'] == 'appended', result
+    else:
+        assert result.get('reason') == 'exit_needs_new_observation', result
+
+
 def test_later_exact_coin_support_supersedes_old_adverse_evidence(db):
     _, [new] = exit_evidence(db, topic='catalyst')
     held = [position('C1')]
@@ -879,10 +1002,85 @@ def test_later_exact_coin_support_supersedes_old_adverse_evidence(db):
     renamed = dict(new, text='The settlement product exposes public proofs of receipt.')
     assert append(db, exit_revision(renamed), 3, now=NOW + 5,
                   positions=held)['reason'] == 'exit_needs_new_observation'
+    assert append(db, relabeled_exit(new), 3, now=NOW + 5,
+                  positions=held).get('reason') == 'exit_needs_new_observation'
+    mirrored = new['citations'][0]['passage'].upper()
+    copied = make_receipt(db, url='https://mirror.example/incident', text=ABOUT + ' ' + mirrored + ' New menu.',
+                          observed=NOW + 5, retrieved=NOW + 5)
+    cross_claim_copy = relabeled_exit(new, citations=[cite(copied, passage=mirrored, stance='contradicts')])
+    assert append(db, cross_claim_copy, 3, now=NOW + 5,
+                  positions=held).get('reason') == 'exit_needs_new_observation'
     failure = 'The relaunched system has halted production and removed all public receipts.'
     fresh = make_receipt(db, text=ABOUT + ' ' + failure, observed=NOW + 5, retrieved=NOW + 5)
     renamed['citations'] = [cite(fresh, passage=failure, stance='contradicts')]
-    assert append(db, exit_revision(renamed), 3, now=NOW + 6, positions=held)['state'] == 'appended'
+    assert append(db, relabeled_exit(renamed), 3, now=NOW + 6, positions=held)['state'] == 'appended'
+
+
+@pytest.mark.parametrize('variant', ['firm-same-time', 'uncertain', 'unrelated'])
+def test_only_firm_support_on_a_related_claim_at_or_after_the_adverse_event_supersedes(db, variant):
+    [_, unrelated], [adverse, _] = exit_evidence(db, count=2)
+    held = [position('C1')]
+    assert append(db, thesis(adverse, unrelated, action='hold'), 1, now=NOW + 2, positions=held)['state'] == 'appended'
+    passage = 'The restored system supports public settlement receipts again.'
+    at = NOW + 1 if variant == 'firm-same-time' else NOW + 3
+    restored = dict(unrelated if variant == 'unrelated' else adverse, label='verified_fact',
+                    status='uncertain' if variant == 'uncertain' else 'intact',
+                    citations=[cite(make_receipt(db, text=ABOUT + ' ' + passage, observed=at, retrieved=NOW + 3),
+                                    passage=passage)])
+    claims = (adverse, restored) if variant == 'unrelated' else (restored, unrelated)
+    assert append(db, thesis(*claims, action='hold'), 2, now=NOW + 4, positions=held)['state'] == 'appended'
+    result = append(db, exit_revision(adverse), 3, now=NOW + 5, positions=held)
+    if variant == 'firm-same-time':
+        assert result.get('reason') == 'exit_needs_new_observation', result
+    else:
+        assert result['state'] == 'appended', result
+
+
+def test_fresh_reclassification_inherits_the_original_shorter_deadline(db):
+    _, [adverse] = exit_evidence(db, topic='catalyst')
+    held = [position('C1')]
+    assert append(db, thesis(adverse, action='hold'), 1, now=NOW + 2, positions=held)['state'] == 'appended'
+    saved = append(db, relabeled_exit(adverse), 2, now=NOW + 3, positions=held)
+    assert saved['state'] == 'appended', saved
+    assert saved['doc']['exit']['evidence_valid_until'] == NOW + 1 + T.LIFETIME_S['catalyst']
+
+
+@pytest.mark.parametrize('variant', ['across-claims', 'nontrader'])
+def test_exit_deadline_uses_each_required_claims_last_receipt_and_requires_nontrader_evidence(db, variant):
+    base = make_receipt(db)
+    before = [claim(1, topic='liquidity', label='verified_fact', status='intact', review_by=NOW + 3600,
+                    citations=[cite(base)]),
+              claim(2, topic='deployed', label='verified_fact', status='intact', citations=[cite(base)])]
+    assert append(db, thesis(*before))['state'] == 'appended'
+    scope = dict(network='bsc', mint=MINT)
+    items = [('The reserve of the largest pool drained during morning trade.', 1, 'web'),
+             ('The smaller backup pool also lost most of its liquidity.', 2, 'trader_signal' if variant == 'nontrader' else 'web'),
+             ('The settlement contract permanently stopped processing deposits.', 3, 'trader_signal' if variant == 'nontrader' else 'web')]
+    cited = [cite(make_receipt(db, text=ABOUT + ' ' + passage, scope=scope, kind=kind,
+                              observed=NOW + at, retrieved=NOW + at), passage=passage, stance='contradicts')
+             for passage, at, kind in items]
+    adverse = [dict(old, label='contradicted', status='invalidated', citations=citations)
+               for old, citations in zip(before, (cited[:2], cited[2:]))]
+    saved = append(db, exit_revision(*adverse, kind='cumulative_thesis_deterioration'), 1,
+                   now=NOW + 4, positions=[position('C1', 'C2')])
+    assert saved['state'] == 'appended', saved
+    assert saved['doc']['exit']['evidence_valid_until'] == NOW + (1 if variant == 'nontrader' else 2) + DAY
+
+
+@pytest.mark.parametrize('issue', ['supports', 'search', 'fast_omo', 'mentions', 'unchanged_status'])
+def test_exit_requires_new_exact_coin_contradiction_and_deteriorated_status(db, issue):
+    _, [adverse] = exit_evidence(db)
+    excerpt = 'The foundation has stopped servicing every settlement interface.'
+    scope = {'entities': [MINT]} if issue == 'mentions' else dict(network='bsc', mint=MINT)
+    kind = issue if issue in ('search', 'fast_omo') else 'web'
+    receipt = make_receipt(db, kind=kind, text=excerpt, scope=scope, observed=NOW + 1, retrieved=NOW + 1)
+    adverse['citations'] = [cite(receipt, passage=excerpt, stance='supports' if issue == 'supports' else 'contradicts')]
+    if issue == 'supports':
+        adverse['label'] = 'inference'
+    if issue == 'unchanged_status':
+        adverse['status'] = 'intact'
+    result = append(db, exit_revision(adverse), 1, now=NOW + 2, positions=[position('C1')])
+    assert result.get('reason') == 'exit_needs_new_observation', result
 
 
 @pytest.mark.parametrize('interim_action', ['watch', 'hold'])

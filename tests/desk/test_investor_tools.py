@@ -945,6 +945,35 @@ def test_exit_keeps_the_entry_basis_after_strategy_conversion(office, ticket_req
     assert sell(tools, order_id, thesis_seq=3)[1]['state'] == 'queued'
 
 
+@pytest.mark.parametrize('field', ['entry_thesis_seq', 'basis_seq'])
+@pytest.mark.parametrize('seam', ['authorize', 'queue'])
+def test_sell_refuses_wrong_entry_or_basis_sequence_independently(office, ticket_requests, monkeypatch, field, seam):
+    rig, tools, _ = office
+    order_id = fill_buy(rig, tools)
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    assert write_thesis(tools, 1, reviewed)[1]['state'] == 'appended'
+    lookup = I._known_thesis
+
+    def confused_basis(*args, **kwargs):
+        doc = lookup(*args, **kwargs)
+        return dict(doc, exit=dict(doc['exit'], **{field: 42})) if doc and kwargs['action'] == 'exit' else doc
+
+    if seam == 'authorize':
+        monkeypatch.setattr(I, '_known_thesis', confused_basis)
+    else:
+        send = P._paper_exit
+
+        def confuse_basis_before_insert(*args, **kwargs):
+            monkeypatch.setattr(I, '_known_thesis', confused_basis)
+            return send(*args, **kwargs)
+
+        monkeypatch.setattr(P, '_paper_exit', confuse_basis_before_insert)
+    error, reply = sell(tools, order_id)
+    expected = 'position_basis_unavailable' if seam == 'authorize' else 'position_basis_changed'
+    assert error and reply.get('reason') == expected, reply
+    assert [row[1] for row in request_rows(tools)] == ['order']
+
+
 def test_thesis_read_diff_and_claim_history_use_saved_revisions(office):
     rig, tools, _ = office
     first = thesis(rig, tools, action='watch')

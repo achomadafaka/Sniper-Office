@@ -577,23 +577,21 @@ def _readiness(doc, now, strategy):
              'readiness_claims_invalid')
 
 
-def _normalized_passage(citation):
-    return ' '.join(citation.get('passage', '').casefold().split())
+def _normalized_passage(text):
+    return ' '.join(text.casefold().split())
 
 
-def _repeated_observation(citation, earlier):
+def _same_exit_evidence(citation, prior):
+    if citation['receipt'] == prior['receipt']:
+        return True
     digest = citation.get('source_sha256')
-    time = citation['observed_at']
-    passage = _normalized_passage(citation)
-    for prior in earlier:
-        same_text = digest and digest == prior.get('source_sha256')
-        same_measurement = (citation.get('observation') is not None and citation['observation'] == prior.get('observation')
-                            and time == prior.get('observed_at') and time is not None)
-        prior_passage = _normalized_passage(prior)
-        same_excerpt = passage and prior_passage and (passage in prior_passage or prior_passage in passage)
-        if same_text or same_measurement or same_excerpt:
-            return True
-    return False
+    observed = citation['observed_at']
+    same_text = digest and digest == prior.get('source_sha256')
+    same_measurement = (citation.get('observation') is not None and citation['observation'] == prior.get('observation')
+                        and observed is not None and observed == prior.get('observed_at'))
+    passage = _normalized_passage(citation.get('passage', ''))
+    prior_passage = _normalized_passage(prior.get('passage', ''))
+    return same_text or same_measurement or (passage and prior_passage and (passage in prior_passage or prior_passage in passage))
 
 
 def _exit_anchors(conn, key, position):
@@ -644,13 +642,17 @@ def _exit_anchors(conn, key, position):
     return anchors
 
 
-def _exit_observation(item, history, anchor, now):
+def _exit_observation(item, matches, prior_receipts, anchor, now):
     observed, retrieved = item['observed_at'], item['retrieved_at']
     if not (_time(observed) and anchor < observed <= retrieved <= now):
         return None
-    for at, _, prior in history:
-        if not _repeated_observation(item, (prior,)):
-            continue
+    digest = item.get('source_sha256')
+    passage = _normalized_passage(item.get('passage', ''))
+    if any(at <= anchor and (key == item['receipt'] or (digest and sha == digest)
+                             or (passage and passage in extract))
+           for key, at, sha, extract in prior_receipts):
+        return None
+    for at, _, prior in matches:
         if at <= anchor or prior['retrieved_at'] <= anchor or prior['stance'] != item['stance']:
             return None
         # A refetch or a new date line cannot renew an already recorded observation.
@@ -659,10 +661,12 @@ def _exit_observation(item, history, anchor, now):
     return observed if observed > anchor else None
 
 
-def _restoration_at(claim_id, history, anchor, now):
-    dates = (_exit_observation(item, (row for row in history if row[0] < at), anchor, now)
+def _restoration_at(claim_ids, history, prior_receipts, anchor, now):
+    dates = (_exit_observation(item, (row for row in history if row[0] < at and _same_exit_evidence(item, row[2])),
+                               prior_receipts, anchor, now)
              for at, prior, item in history
-             if prior['id'] == claim_id and prior['status'] in _FIRM and item['about'] == 'coin' and _qualifies(item, now))
+             if prior['id'] in claim_ids and prior['scope'] == 'subject' and prior['status'] in _FIRM
+             and item['about'] == 'coin' and _qualifies(item, now))
     return _latest_time(dates)
 
 
@@ -687,6 +691,7 @@ def _exit(revision, doc, prior_claims, *, citation_history, positions, evidence,
     current = {row['id']: row for row in doc['claims']}
     deadlines, nontrader = [], []
     earlier = citation_history or ()
+    prior_receipts = position['prior_receipts']
     for key in keys:
         claim = current.get(key)
         old = prior_claims.get(key)
@@ -702,16 +707,23 @@ def _exit(revision, doc, prior_claims, *, citation_history, positions, evidence,
             # A newly discovered material invalidator needs the explicit new_material explanation.
             worse = claim['status'] == 'invalidated'
         _require(worse, 'exit_needs_new_observation')
-        restored = _restoration_at(key, earlier, anchor, now)
         valid = []
         for item in claim['citations']:
             kind_of_receipt = evidence[item['receipt']]['kind']
             if item['about'] != 'coin' or item['stance'] != 'contradicts' or kind_of_receipt in ('search', 'fast_omo'):
                 continue
-            observed = _exit_observation(item, earlier, anchor, now)
-            if observed is None or (restored is not None and observed <= restored):
+            matches = [row for row in earlier if _same_exit_evidence(item, row[2])]
+            observed = _exit_observation(item, matches, prior_receipts, anchor, now)
+            if observed is None:
                 continue
-            until = observed + LIFETIME_S[claim['topic']]
+            related = {key, *(prior['id'] for _, prior, _ in matches if prior['scope'] == 'subject')}
+            restored = _restoration_at(related, earlier, prior_receipts, anchor, now)
+            if restored is not None and observed <= restored:
+                continue
+            topics = {claim['topic'], *(prior['topic'] for _, prior, _ in matches)}
+            topics.update(row['topic'] for row in current.values()
+                          if any(_same_exit_evidence(item, citation) for citation in row['citations']))
+            until = observed + min(LIFETIME_S[topic] for topic in topics)
             if now < until:
                 valid.append(until)
                 if kind_of_receipt != 'trader_signal':
@@ -1219,20 +1231,31 @@ def _archived_claims(conn, key, versions):
 
 def _exit_citation_history(conn, key):
     rows = conn.execute('''SELECT MIN(thesis.at), json_extract(claim.value,'$.id'),
-        json_extract(claim.value,'$.status'), citation.value, receipt.sha256
+        json_extract(claim.value,'$.status'), json_extract(claim.value,'$.scope'),
+        json_extract(claim.value,'$.topic'), citation.value, receipt.sha256
         FROM invest_theses AS thesis
         JOIN json_each(thesis.doc,'$.claims') AS claim
         JOIN json_each(claim.value,'$.citations') AS citation
         LEFT JOIN invest_receipts AS receipt ON receipt.id=json_extract(citation.value,'$.receipt')
         WHERE thesis.network=? AND thesis.mint=?
-        GROUP BY 2,3,4,5''', key)
+        GROUP BY 2,3,4,5,6,7''', key)
     history = []
-    for at, cid, status, raw, digest in rows:
+    for at, cid, status, scope, topic, raw, digest in rows:
         citation = json.loads(raw)
         if digest:
             citation['source_sha256'] = digest
-        history.append((at, dict(id=cid, status=status), citation))
+        history.append((at, dict(id=cid, status=status, scope=scope, topic=topic), citation))
     return history
+
+
+def _position_exit_context(conn, key, row, identity, actor_id):
+    anchors = _exit_anchors(conn, key, row)
+    if anchors is None:
+        return row
+    through = max((at for at, _ in anchors.values()), default=row['filled_at'])
+    receipts = R.prior_coin_receipts(conn, actor_id=actor_id, identity=identity, through=through)
+    return dict(row, exit_anchors=anchors, prior_receipts=[
+        (receipt, at, sha, _normalized_passage(extract or '')) for receipt, at, sha, extract in receipts])
 
 
 def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positions=()):
@@ -1265,15 +1288,16 @@ def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positi
         archived = _archived_claims(conn, key, versions)
         if archived.keys() != versions.keys():
             return dict(state='unknown', reason='invest_claim_history_unavailable')
+        identity = dict(identity, network=key[0], mint=key[1])
         receipts = R.get(conn, _refs(revision))
         citation_history = (_exit_citation_history(conn, key)
                             if before and receipts and revision.get('action') == 'exit' else None)
         proposed = revision.get('exit')
-        if revision.get('action') == 'exit' and isinstance(proposed, dict):
-            positions = [dict(row, exit_anchors=_exit_anchors(conn, key, row))
+        if revision.get('action') == 'exit' and receipts and isinstance(proposed, dict):
+            positions = [_position_exit_context(conn, key, row, identity, actor_id)
                          if row.get('entry_basis') and row['order_id'] == proposed.get('order_id') else row
                          for row in positions]
-        doc, refusal = validate(revision, identity=dict(identity, network=key[0], mint=key[1]), previous=before,
+        doc, refusal = validate(revision, identity=identity, previous=before,
                                 receipts=receipts, now=now, positions=positions, default_branches=branches,
                                 archived_claims=archived, citation_history=citation_history)
         if refusal:

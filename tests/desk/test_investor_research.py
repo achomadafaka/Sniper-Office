@@ -110,6 +110,21 @@ def test_browse_preserves_complete_github_repo_metadata(tmp_path, monkeypatch):
     assert R.github_default_branches([receipt])['harbor/project']['default_branch'] == 'trunk'
 
 
+def test_browse_preserves_tail_for_prefill_receipt_matching(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tail = 'Settlement stopped across all production endpoints.'
+    body = f'Harbor on BSC at {MINT_B}. ' + 'x' * R.EXTRACT_MAX + ' ' + tail
+    monkeypatch.setattr(tools, '_browse', lambda url, offset=0: browser_page(url, text=body))
+    error, result = call(tools, 'browse', url=SITE + '/incident')
+    assert not error
+    receipt = load_receipt(tools, result)
+    assert tail not in receipt['extract']
+    with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as conn:
+        history = list(R.prior_coin_receipts(conn, actor_id=tools.actor, through=receipt['retrieved_at'],
+                                            identity=dict(network='bsc', mint=MINT_B, name='Harbor')))
+    assert history == [(receipt['id'], receipt['retrieved_at'], receipt['sha256'], body)]
+
+
 def test_research_reads_return_receipts_for_partial_holder_and_exact_tx_entities(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     monkeypatch.setattr(research.market, 'chain_token_holders', lambda *_, **__: P.out(dict(
