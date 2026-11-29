@@ -11,6 +11,7 @@ Verdict, ported from the source project's hard filter (hf2 + intake bounds): a k
 mcap) or an unknown required-collected check (chart, holders) => SKIP; otherwise PASS. Unknown soft checks (lp, dump_group) never refuse; a kill from any of them does. Once the cluster check has run, a top funder over top_funder_kill_pct (25) is a kill (an unresolved cluster too, only with cluster_unresolved_kills, off by default); top10 kills at holders_top10_kill_pct (50). lp and cluster are ported in rugcheck.py (cluster runs last, only when every other check passes).
 Dropped, because they need the source project's private tape: dump_group, mayhem flag, 60 s chart prints, pumpswap pool-math sell probe (replaced by a public route quote round trip)."""
 import argparse
+from contextlib import closing
 import fcntl
 import hashlib
 import json
@@ -28,12 +29,15 @@ from datetime import datetime, timezone
 from ..markets.common import _NoRedirect
 from . import chains as CH
 from . import gt_shared as GS
+from . import launchpad_curve as LC
 from . import omo as OMO
 from . import rugcheck as RC
+from . import seals as SL
 from .rugcheck import WSOL, check
 
 log = logging.getLogger('desk.feed')
 TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'
+USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 B58 = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')
 HOSTS = {'api.dexscreener.com': 'dexscreener', 'api.geckoterminal.com': 'geckoterminal',
          'lite-api.jup.ag': 'jupiter', 'api.honeypot.is': 'honeypot', 'api.gopluslabs.io': 'goplus', 'four.meme': 'four_meme'}
@@ -322,9 +326,8 @@ def public_presence(snapshot, mint, network, *, net=None, gecko_priority=GS.ORDE
     return presence
 
 
-def market_checks(pair, now, cfg, at):
-    """market_data, liquidity, mcap, chart (age + activity), flow: all from one DexScreener pair, which is a provider claim."""
-    src = 'dexscreener:pairs'
+def market_checks(pair, now, cfg, at, *, src='dexscreener:pairs'):
+    """Market data, liquidity, cap, chart and flow from one exact pair observation."""
     claim = {k: pair.get(k) for k in ('dexId', 'pairAddress', 'priceUsd', 'marketCap', 'fdv', 'pairCreatedAt', 'liquidity', 'txns', 'quoteToken')}
     price = num(pair.get('priceUsd'))
     checks = dict(market_data=check('pass' if price and price > 0 else 'unknown', 'price_present' if price and price > 0 else 'price_missing', src, at, price_usd=price, provider_claim=claim))
@@ -449,7 +452,7 @@ def sell_probe(net, clock, mint, probe_sol):
                  price_impact_pct=dict(buy=buy.get('priceImpactPct'), sell=sell.get('priceImpactPct')))
 
 
-def pool_origin(pair, mint, holders, at):
+def pool_origin(pair, mint, holders, at, *, src='dexscreener:pairs'):
     """Who can pull the liquidity. A pump.fun mint on PumpSwap, or a Bonk mint on Raydium, came from a launchpad migration that burns the LP. Any other pool was
     seeded by someone who may still hold the LP. Kill: a Meteora pool whose top 10 (pool vault not excluded) is >= 90%, the creator-seeded single-sided
     launch that rugged 4 of 6 paper entries on 2026-11-25/26 (-$96, every one drained within 5 min). Mint suffix is a heuristic, not proof of a burn."""
@@ -458,7 +461,7 @@ def pool_origin(pair, mint, holders, at):
     top10 = holders.get('top10_incl_pool_pct', holders.get('top10_pct')) if holders.get('status') == 'pass' else None
     if dex == 'meteora' and finite(top10) and top10 >= 90:
         return check('kill', 'creator_seeded_meteora', 'dexscreener:pairs+rpc', at, dex=dex, top10_pct=top10)
-    return check('pass', 'launchpad_migrated' if migrated else 'creator_pool', 'dexscreener:pairs', at, dex=dex, lp_burn_likely=migrated)
+    return check('pass', 'launchpad_migrated' if migrated else 'creator_pool', src, at, dex=dex, lp_burn_likely=migrated)
 
 
 def verdict(checks, cfg):
@@ -517,21 +520,75 @@ class Feed:
         cur = self.db.execute('INSERT OR IGNORE INTO feed_seen(mint,first_seen,source,claim_json) VALUES(?,?,?,?)', (mint, now, source, json.dumps(claim, default=str)))
         return cur.rowcount == 1
 
+    def _followed_buy(self, mint, now):
+        path = self.cfg.get('j7_db') or Path(self.cfg['desk_db']).with_name('j7.db')
+        try:
+            with closing(SL.readonly(path)) as db:
+                return db.execute("""SELECT 1 FROM j7_signals s JOIN desk_tickets t ON t.ticket_id=s.ticket_id
+                    WHERE s.chain='solana' AND s.token=? AND s.side='buy' AND s.recv_at<=? AND s.watch_until>?
+                      AND t.network_id=s.chain AND t.mint=s.token AND t.stage='hard_filter'
+                      AND t.verdict='PASS' AND t.reason='j7_signal'
+                      AND json_extract(CASE WHEN json_valid(t.inputs_json) THEN t.inputs_json END,
+                                       '$.evidence.trader.tier') IN ('armed','watch') LIMIT 1""", (mint, now, now)).fetchone() is not None
+        except (OSError, sqlite3.Error):
+            return False
+
+    def _discovery_curve(self, mint, dex_pair):
+        if dex_pair is not None:
+            quote, liquidity = dex_pair.get('quoteToken'), dex_pair.get('liquidity')
+            depth = num(liquidity.get('quote')) if isinstance(liquidity, dict) else None
+            if not isinstance(quote, dict) or quote.get('address') != WSOL or depth is None or depth >= self.cfg['liq_min_quote_sol']:
+                return None
+        if not self._followed_buy(mint, self.clock()):
+            return None
+        # An independent SOL/USD claim from an exact WSOL/USDC pair, on the
+        # same paced DexScreener lane. The candidate's price never sets the reference.
+        doc, _ = self.net.get('https://api.dexscreener.com/latest/dex/tokens/' + WSOL)
+        ref_at = self.clock()
+        pairs = doc.get('pairs') if isinstance(doc, dict) else None
+        if not isinstance(pairs, list):
+            return None
+        ref = best_pair(dict(pairs=[p for p in pairs if isinstance(p, dict)
+                                    and all(isinstance(p.get(k), dict) for k in ('baseToken', 'quoteToken', 'liquidity'))
+                                    and p['quoteToken'].get('address') == USDC]), WSOL)
+        sol_usd = num(ref.get('priceUsd')) if ref else None
+        if sol_usd is None or sol_usd <= 0 or not self._followed_buy(mint, ref_at):
+            return None
+        pair, _ = LC.read_market_pair(self.net.rpc, mint, sol_usd=sol_usd, clock=self.clock)
+        if pair is None or not self._followed_buy(mint, self.clock()):
+            return None
+        pair['curve_proof']['sol_usd_ref'] = dict(source='dexscreener:pairs', pool=ref['pairAddress'],
+                                                  price_usd=sol_usd, fetched_at=ref_at)
+        return pair
+
     def evaluate(self, mint, source, claim, now, *, pair=None, early=False, watch_low_cap=True):
         """The ticket row for one mint, or None while it is too early to decide (a transport failure, retried until retry_unknown_s)."""
+        curve_pair = None
         if pair is None:
             doc, _ = self.net.get('https://api.dexscreener.com/latest/dex/tokens/' + mint)
             pair = best_pair(doc, mint) if doc else None
+            if not early:
+                curve_pair = self._discovery_curve(mint, pair)
+        if curve_pair is not None:
+            pair = curve_pair
         at = self.clock()
         if pair is None:
             return None   # not indexed yet, or the provider failed: retried until retry_unknown_s, then written as unknown
         pool = pair['pairAddress']
-        checks = market_checks(pair, now, self.cfg, at)
-        market = dict(snapshot(pair, now), source='dexscreener:pairs', fetched_at=at, note='provider claim at decision time')
+        market_src = LC.SOURCE if curve_pair is not None else 'dexscreener:pairs'
+        curve_proof = pair['curve_proof'] if curve_pair is not None else None
+        market_at = at if curve_proof is None else curve_proof['fetched_at']
+        check_now = now if curve_proof is None else market_at
+        checks = market_checks(pair, check_now, self.cfg, market_at, src=market_src)
+        market = dict(snapshot(pair, check_now), source=market_src, fetched_at=market_at)
+        if curve_proof is None:
+            market['note'] = 'provider claim at decision time'
+        else:
+            market['curve_proof'] = curve_proof
         checks.update(token_checks(self.net, self.clock, mint, pool, 50. if early else self.cfg['holders_top10_kill_pct']))
         book = checks['holders'].pop('_book', None)
         checks['sell_probe'] = sell_probe(self.net, self.clock, mint, self.cfg['probe_sol'])
-        checks['pool_origin'] = pool_origin(pair, mint, checks['holders'], at)
+        checks['pool_origin'] = pool_origin(pair, mint, checks['holders'], at, src=market_src)
         checks['lp'] = RC.lp_check(self.net, self.clock, pair, mint, pool)
         checks['dump_group'] = check('unknown', 'not_collected_here', 'none', at)
         checks['cluster'] = check('unknown', 'not_run_other_check_failed', 'none', at)
