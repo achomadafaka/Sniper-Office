@@ -64,6 +64,9 @@ _UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 _USER_ID = re.compile(_UUID)
 _EVENT_ID = re.compile(r'[A-Za-z0-9_:-]{1,128}')
 _USER_READ = re.compile(rf'/v2/users/({_UUID})/(?:balances|spotlight)')
+_ISO_STAMP = re.compile(
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?'
+    r'(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])')
 # FOMO public web client's spot network enum. Office uses bsc for its bnb slug.
 NETWORKS = dict(solana=1399811149, bsc=56, base=8453, ethereum=1,
                 monad=143, robinhood=4663, arc=5042, elysium=99901)
@@ -324,8 +327,13 @@ def _stamp(now, *values):
         at = numeric(value)
         if at is not None:
             at = at / 1000 if at >= 10**12 else at
-            if 0 < at <= now:
-                return at
+        elif isinstance(value, str) and len(value) <= 40 and _ISO_STAMP.fullmatch(value):
+            try:
+                at = datetime.fromisoformat(value).timestamp()
+            except (ValueError, OverflowError, OSError):
+                continue
+        if at is not None and 0 < at <= now:
+            return at
     return None
 
 

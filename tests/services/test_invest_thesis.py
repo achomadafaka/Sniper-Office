@@ -135,6 +135,25 @@ def test_case4_echoed_claim_counts_as_one_source(db):
     assert reason is None and doc['claims'][0]['independent_sources'] == 1
 
 
+@pytest.mark.parametrize('kind', ['fomo_profile', 'fomo_following', 'fomo_activity', 'fomo_thesis', 'trader_signal'])
+def test_trader_receipts_do_not_count_as_independent_or_support_third_party_claims(db, kind):
+    receipt = make_receipt(db, url='https://provider.example/reading', kind=kind)
+    written = R.get(db, [receipt])[receipt]
+    assert written['independent'] == 0
+    assert R.source_type(written, IDENTITY) == 'trader'
+    cited = [cite(receipt)]
+    # Previously recorded receipts may have an independent bit set.
+    legacy = {receipt: dict(written, independent=1)}
+    inferred, reason = validated(thesis(claim(citations=cited)), legacy)
+    assert reason is None and inferred['claims'][0]['independent_sources'] == 0
+    row = claim(label='third_party_claim', citations=cited)
+    assert validated(thesis(row, action='buy'), legacy)[1] == 'label_unsupported:C1'
+    separate = make_receipt(db, url='https://index.example/guide', text=ABOUT + ' Independent observation.')
+    legacy.update(R.get(db, [separate]))
+    accepted, reason = validated(thesis(dict(row, citations=[*cited, cite(separate)])), legacy)
+    assert reason is None and accepted['claims'][0]['independent_sources'] == 1
+
+
 @pytest.mark.parametrize('kind', ['search', 'fast_omo'])
 def test_discovery_receipt_cannot_support_verified_fact(db, kind):
     key = make_receipt(db, kind=kind)

@@ -14,7 +14,8 @@ from ..store import canonical_json, write_transaction
 
 
 FOMO_KINDS = ('fomo_thesis', 'fomo_profile', 'fomo_following', 'fomo_activity')
-KINDS = ('web', 'search', 'repo', 'chain', 'market', 'product_test', *FOMO_KINDS, 'trader_signal', 'fast_omo')
+TRADER_KINDS = (*FOMO_KINDS, 'trader_signal')
+KINDS = ('web', 'search', 'repo', 'chain', 'market', 'product_test', *TRADER_KINDS, 'fast_omo')
 SOURCE_TYPES = ('primary', 'secondary', 'aggregator', 'trader', 'chain')
 OBSERVED_BASIS = ('measured', 'published', 'dated_passage', 'unknown')
 EXTRACT_MAX = 4000
@@ -250,7 +251,7 @@ def record(conn, *, actor_id, kind, source_url, text, now, query, scope, structu
                       _encode(scope.get('entities') or []), _encode(query), http_status,
                       now, observed_at, observed_basis, digest, text[:EXTRACT_MAX],
                       packed.decode('utf-8') if packed is not None and len(packed) <= STRUCTURED_MAX else None,
-                      _encode(_windows(text)), int(kind not in ('fast_omo', 'search'))))
+                      _encode(_windows(text)), int(kind not in (*TRADER_KINDS, 'fast_omo', 'search'))))
     return key
 
 
@@ -693,7 +694,7 @@ def source_type(receipt, identity, *, verified_paths=None, default_branches=None
     kind = receipt.get('kind')
     if kind == 'chain':
         return 'chain'
-    if kind in ('fomo_thesis', 'trader_signal'):
+    if kind in TRADER_KINDS:
         return 'trader'
     if kind in ('search', 'market'):
         return 'aggregator'

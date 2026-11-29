@@ -71,7 +71,7 @@ _CORE_EVIDENCE_FIELDS = ('identity', 'assessment', 'modules', 'valuation', 'mile
 _FIRM = ('strengthening', 'intact')
 _OPEN_LABELS = ('inference', 'speculation', 'contradicted')
 _DURABLE_DETAILS = {'product_existence': 'product', 'tokenomics_design': 'tokenomics'}
-_TRADER_KINDS = ('fomo_thesis', 'trader_signal')
+_TRADER_THESIS_KINDS = ('fomo_thesis', 'trader_signal')
 _FACT_RECEIPTS = ('web', 'repo', 'chain', 'product_test')
 _VALUATION_RECEIPTS = (*_FACT_RECEIPTS, 'market')
 _SUPPORT_FIELDS = ('passage', 'observation', 'chain_query')
@@ -328,7 +328,7 @@ def _label_valid(claim, citations, evidence):
     elif label == 'team_claim':
         valid = any(item['source_type'] == 'primary' and item['stance'] == 'supports' for item in citations)
     elif label == 'third_party_claim':
-        valid = any(item['source_type'] in ('secondary', 'aggregator', 'trader') and item['stance'] == 'supports'
+        valid = any(item['source_type'] in ('secondary', 'aggregator') and item['stance'] == 'supports'
                     for item in citations)
     else:
         valid = any(item['stance'] == 'contradicts' for item in citations)
@@ -409,7 +409,8 @@ def _claim(row, *, before, explanations, identity, evidence, paths, branches, no
         _require(due == before.get('review_by') or now < due <= now + life, 'review_by_invalid:' + cid)
     keys = {item['receipt'] for item in citations}
     groups = _groups(evidence, keys, citations)
-    independent = len({groups[key] for key in keys if evidence[key].get('independent')})
+    independent = len({groups[key] for key in keys
+                       if evidence[key].get('independent') and evidence[key]['kind'] not in R.TRADER_KINDS})
     summary.update(citations=citations, basis_at=basis, basis_receipt=basis_receipt,
                    durable_retrieved_at=undated, independent_sources=independent)
     return summary
@@ -452,7 +453,7 @@ def _trader(row, identity, evidence):
     state, key = row.get('thesis_state'), row.get('thesis_receipt')
     _require(state in ('stored', 'not_stored', 'unavailable'), 'trader_thesis_invalid')
     if state == 'stored':
-        _require(_text(key) and evidence[key]['kind'] in _TRADER_KINDS
+        _require(_text(key) and evidence[key]['kind'] in _TRADER_THESIS_KINDS
                  and R.about(evidence[key], identity) in ('coin', 'mentions'), 'trader_thesis_invalid')
     else:
         _require(key is None, 'trader_thesis_invalid')

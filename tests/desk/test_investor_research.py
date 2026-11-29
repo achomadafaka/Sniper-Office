@@ -594,7 +594,8 @@ def test_fomo_activity_receipt_keeps_scope_and_provider_time_without_credentials
     tools, _ = configured(tmp_path, monkeypatch)
     reader, _, _ = fomo_fixture(tmp_path, {'/feed/tradingActivity': (200, dict(items=[
         dict(id='p1', type='thesis', userId=USER, userHandle='alice', networkId=research.FR.NETWORKS['solana'],
-             tokenAddress=SOL, createdAt=999, comment=dict(comment='Contains test-access / next-refresh / test-refresh')),
+             tokenAddress=SOL, createdAt='1970-01-01T00:16:39.000Z',
+             comment=dict(comment='Contains test-access / next-refresh / test-refresh')),
         dict(id='p2', type='thesis', userId=USER, userHandle='test-access', networkId=research.FR.NETWORKS['bsc'],
              tokenAddress=SOL, createdAt='2026-11-29T10:20:00Z'),
     ]))})
@@ -605,7 +606,7 @@ def test_fomo_activity_receipt_keeps_scope_and_provider_time_without_credentials
     receipt = load_receipt(tools, output)
     assert (receipt['kind'], receipt['observed_at']) == ('fomo_activity', None)
     assert receipt['entities'] == [dict(network='solana', mint=SOL)]
-    assert R.source_type(receipt, dict(network='solana', mint=SOL)) == 'secondary'
+    assert receipt['independent'] == 0 and R.source_type(receipt, dict(network='solana', mint=SOL)) == 'trader'
     assert [item['observed_at'] for item in output['result']['activity']] == [999]
     for token in ('test-access', 'next-refresh', 'test-refresh'):
         assert token not in json.dumps(output) + json.dumps(receipt) + caplog.text

@@ -1,7 +1,11 @@
 
 from concurrent.futures import ThreadPoolExecutor
+from email.message import Message
+from io import BytesIO
 import json
 from urllib.parse import parse_qsl, urlsplit
+from urllib.response import addinfourl
+import urllib.request
 
 import pytest
 
@@ -39,6 +43,10 @@ def secret(tmp_path, mode=0o600):
     ('/feed/tradingActivity?limit=5000', None), ('/feed/token/thesis?tokenAddress=x&write=true', None),
     ('/feed/tradingActivity?limit=10#extra', None),
     ('/v2/users?userIds='+USER+'&userIds='+OTHER_USER, None), ('/v2/users?userIds='+USER, {}),
+    ('/v2/users/userHandle/alice#extra', None), ('/v2/users/userHandle/ali\tce', None),
+    ('/v2/users/userHandle/ali\nce', None), ('/v2/users/userHandle/ali\rce', None),
+    ('/v2/users/current/followingIds?x=1', None), ('/v2/users/'+USER+'/spotlight?', None),
+    ('/v2/users/'+USER+'/balances?limit=1', None), ('/v2/users/userHandle/alice?', None),
 ])
 def test_authenticated_fetch_refuses_unlisted_paths_methods_and_queries(monkeypatch, suffix, body):
     monkeypatch.setattr(F, 'build_opener', lambda *a: pytest.fail('unlisted request reached transport'))
@@ -65,6 +73,47 @@ def test_fetch_bounds_body_and_only_uses_get_for_feed(monkeypatch):
 
     monkeypatch.setattr(F, 'build_opener', lambda *a: Opener())
     assert F.fetch(API+'/feed/tradingActivity?limit=10', {}) == (200, None)
+
+
+def test_url_size_cap_refuses_before_parsing(monkeypatch):
+    monkeypatch.setattr(F, 'urlsplit', lambda *_: pytest.fail('oversized input reached the parser'))
+    assert F.fetch(API+'/v2/users/userHandle/'+'a'*800, {}) == (None, None)
+
+
+def test_fetch_never_uses_environment_proxy_or_follows_redirect(monkeypatch):
+    seen = []
+    opener = urllib.request.build_opener
+
+    class Transport(urllib.request.HTTPSHandler):
+        def https_open(self, request):
+            seen.append((request.host, request.get_full_url()))
+            headers = Message()
+            status = 302 if len(seen) == 1 else 200
+            if status == 302:
+                headers['Location'] = 'https://elsewhere.example/redirect'
+            reply = addinfourl(BytesIO(b'{}'), headers, request.get_full_url(), status)
+            reply.msg = 'fixture'
+            return reply
+
+    monkeypatch.setattr(urllib.request, 'getproxies', lambda: {'https': 'http://relay.invalid:8080'})
+    monkeypatch.setattr(urllib.request, 'proxy_bypass', lambda _: False)
+    monkeypatch.setattr(F, 'build_opener', lambda *handlers: opener(*handlers, Transport()))
+    url = API+'/feed/tradingActivity?limit=10'
+    assert F.fetch(url, {'authorization': 'Bearer synthetic-secret'}) == (302, None)
+    assert seen == [('prod-api.fomo.family', url)]
+
+
+@pytest.mark.parametrize('value, expected', [
+    ('1970-01-01T00:16:30Z', 990), ('1970-01-01T00:16:30+00:00', 990),
+    ('1970-01-01T01:16:30.125+01:00', 990.125),
+    ('1970-01-01T00:16:30', None), ('1970-01-01T00:16:41Z', None),
+    ('1970-01-01T00:00:00Z', None), ('1970-01-01T00:16:30+00:65', None),
+    ('1970-01-01 00:16:30Z', None), ('1970-02-30T00:16:30Z', None),
+    ('1970-01-01T00:16:30.'+'1'*44+'Z', None),
+    ('garbage', None), ('990', None), (990, 990),
+])
+def test_fomo_timestamp_needs_bounded_timezone_qualified_provider_time(value, expected):
+    assert F._stamp(AT, value) == expected
 
 
 def fomo_fixture(tmp_path, routes):
@@ -131,6 +180,67 @@ def test_429_in_profile_aborts_batch_and_stops_the_shared_read_budget(tmp_path):
                      request=lambda *_a, **_kw: pytest.fail('shared 429 stop was bypassed'))
     assert other.theses_for_evidence(MINT, now[0])['reason'] == 'rate_limited'
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize('status', [401, 403, 430, 431])
+def test_fomo_auth_refusals_stop_profile_without_followup_requests(tmp_path, status):
+    profile, balances = '/v2/users/userHandle/alice', '/v2/users/'+USER+'/balances'
+    reader, _, calls = fomo_fixture(tmp_path, {
+        profile: (200, dict(id=USER, userHandle='alice')), balances: (status, None),
+        '/v2/users/'+USER+'/spotlight': (200, dict(bestTrades=[], bestComments=[])),
+        '/feed/profileActivity': (200, dict(items=[])),
+    })
+    assert reader.profile_for_investor('alice', AT)['reason'] == 'session_unavailable'
+    assert calls == [(profile, AT), (balances, AT+10)]
+    assert (reader.access_token is None) == (status == 401)
+
+
+def balance_row():
+    return dict(balance=dict(tokenAddress=MINT, shiftedBalance='2'),
+                tokenFilterResult=dict(priceUSD=10, token=dict(address=MINT, networkId=F.NETWORKS['solana'])),
+                activeTrade={}, userToken={})
+
+
+@pytest.mark.parametrize('location', [None, 'balance', 'activeTrade', 'userToken'])
+def test_a_holding_cannot_belong_to_another_user(location):
+    row = balance_row()
+    assert F._holding(row, USER, AT, ())['value_usd'] == 20
+    target = row if location is None else row[location]
+    target['userId'] = OTHER_USER
+    assert F._holding(row, USER, AT, ()) is None
+
+
+def test_a_spotlight_trade_cannot_belong_to_another_user():
+    row = dict(userId=USER, userHandle='alice', trade=dict(tokenAddress=MINT, networkId=F.NETWORKS['solana'],
+                                                         closedAt=970, realizedPnlUsd=5))
+    assert F._spotlight(row, USER, 'alice', AT, ())['observed_at'] == 970
+    assert F._spotlight(dict(row, userId=OTHER_USER), USER, 'alice', AT, ()) is None
+    assert F._spotlight(dict(row, trade=dict(row['trade'], userId=OTHER_USER)), USER, 'alice', AT, ()) is None
+
+
+def test_a_profile_feed_row_needs_the_matching_handle_even_with_the_right_id():
+    row = dict(type='swap_sell', id='activity1', userId=USER, userHandle='alice',
+               tokenAddress=MINT, networkId=F.NETWORKS['solana'], createdAt=970)
+    assert F._feed_row(row, AT, (), user_id=USER, handle='alice')['id'] == 'activity1'
+    assert F._feed_row(dict(row, userHandle='bob'), AT, (), user_id=USER, handle='alice') is None
+
+
+def test_a_mismatched_profile_handle_stops_before_reading_that_users_data(tmp_path):
+    profile = '/v2/users/userHandle/alice'
+    reader, _, calls = fomo_fixture(tmp_path, {profile: (200, dict(id=USER, userHandle='bob'))})
+    assert reader.profile_for_investor('alice', AT)['reason'] == 'fomo_profile_unverified'
+    assert calls == [(profile, AT)]
+
+
+def test_a_mismatched_balance_envelope_never_contributes_holdings(tmp_path):
+    reader, _, _ = fomo_fixture(tmp_path, {
+        '/v2/users/userHandle/alice': (200, dict(id=USER, userHandle='alice')),
+        '/v2/users/'+USER+'/balances': (200, dict(userId=OTHER_USER, balances=[balance_row()])),
+        '/v2/users/'+USER+'/spotlight': (200, dict(bestTrades=[], bestComments=[])),
+        '/feed/profileActivity': (200, dict(items=[])),
+    })
+    doc = reader.profile_for_investor('alice', AT)
+    assert doc['state'] == 'partial' and doc['holdings'] is None
 
 
 def test_provider_zero_balances_can_prove_empty_current_holdings(tmp_path):
