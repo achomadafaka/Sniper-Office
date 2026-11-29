@@ -296,18 +296,30 @@ def check(conn, decision_id, *, kind, actor_id, epoch_id, incarnation, book_id, 
     return None
 
 
-def position_basis(conn, order_id):
-    if not _installed(conn):
-        return None
+def _basis_row(row):
     fields = ('order_id', 'seq', 'at', 'strategy', 'material_supporting_claims', 'bull_at', 'thesis_seq', 'reason')
-    row = conn.execute('SELECT * FROM invest_position_basis WHERE order_id=? ORDER BY seq DESC LIMIT 1',
-                       (order_id,)).fetchone()
-    if row is None:
-        return None
     result = dict(zip(fields, row))
     for key in ('material_supporting_claims', 'bull_at'):
         result[key] = json.loads(result[key])
     return result
+
+
+def position_basis(conn, order_id, *, seq=None):
+    if not _installed(conn):
+        return None
+    if seq is None:
+        row = conn.execute('SELECT * FROM invest_position_basis WHERE order_id=? ORDER BY seq DESC LIMIT 1',
+                           (order_id,)).fetchone()
+    else:
+        row = conn.execute('SELECT * FROM invest_position_basis WHERE order_id=? AND seq=?', (order_id, seq)).fetchone()
+    return _basis_row(row) if row is not None else None
+
+
+def position_basis_history(conn, order_id):
+    if not _installed(conn):
+        return []
+    return [_basis_row(row) for row in conn.execute(
+        'SELECT * FROM invest_position_basis WHERE order_id=? ORDER BY seq', (order_id,))]
 
 
 @contextmanager

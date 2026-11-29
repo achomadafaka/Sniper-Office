@@ -596,12 +596,85 @@ def _repeated_observation(citation, earlier):
     return False
 
 
-def _exit(revision, doc, prior_claims, *, citation_history, positions, previous_at, evidence, now):
+def _exit_anchors(conn, key, position):
+    """Resolve the entry thesis and the first revision of each current supporting premise."""
+    entry, basis = position['entry_basis'], position['basis']
+    rows = position['basis_history']
+    fill = position['filled_at']
+    if (not rows or rows[0] != entry or rows[-1] != basis or entry['at'] != fill
+            or entry['thesis_seq'] <= 0):
+        return None
+    first = _revision(conn, *key, entry['thesis_seq'])
+    if (first is None or first['at'] > fill or first['doc']['strategy'] != entry['strategy']
+            or (entry['reason'] == 'entry_filled' and (
+                first['doc']['action'] != 'buy' or first['doc']['readiness']['material_supporting_claims']
+                != entry['material_supporting_claims']
+                or any(first['doc']['valuation']['cases']['bull'].get(field) != entry['bull_at'].get(field)
+                       for field in ('implied_token_price', 'mcap_usd'))))
+            or (entry['reason'] == 'frozen_replay_entry' and first['at'] != fill)
+            or entry['reason'] not in ('entry_filled', 'frozen_replay_entry')):
+        return None
+    first_claims = {claim['id']: claim for claim in first['doc']['claims']}
+    anchors = {cid: (fill, claim) for cid, claim in first_claims.items()}
+    active = set()
+    previous = None
+    for seq, row in enumerate(rows, 1):
+        if row['seq'] != seq or row['order_id'] != position['order_id']:
+            return None
+        current = set(row['material_supporting_claims'])
+        if previous is not None:
+            if (row['at'] < previous['at'] or row['thesis_seq'] <= previous['thesis_seq']
+                    or row['strategy'] == previous['strategy'] or row['bull_at'] != entry['bull_at']):
+                return None
+            converted = _revision(conn, *key, row['thesis_seq'])
+            if (converted is None or converted['at'] != row['at'] or converted['doc']['strategy'] != row['strategy']
+                    or converted['doc']['action'] == 'exit' or converted['doc'].get('strategy_reason') != row['reason']):
+                return None
+            adopted = converted['doc']['readiness']['material_supporting_claims'] if row['strategy'] == 'investment' else active
+            if current != set(adopted):
+                return None
+            claims = {claim['id']: claim for claim in converted['doc']['claims']}
+            if any(cid not in claims for cid in current - active):
+                return None
+            for cid in current - active:
+                anchors[cid] = (row['at'], claims[cid])
+        elif not current <= first_claims.keys():
+            return None
+        previous, active = row, current
+    return anchors
+
+
+def _exit_observation(item, history, anchor, now):
+    observed, retrieved = item['observed_at'], item['retrieved_at']
+    if not (_time(observed) and anchor < observed <= retrieved <= now):
+        return None
+    for at, _, prior in history:
+        if not _repeated_observation(item, (prior,)):
+            continue
+        if at <= anchor or prior['retrieved_at'] <= anchor or prior['stance'] != item['stance']:
+            return None
+        # A refetch or a new date line cannot renew an already recorded observation.
+        known = prior['observed_at']
+        observed = min(observed, known if _time(known) and known <= prior['retrieved_at'] else prior['retrieved_at'])
+    return observed if observed > anchor else None
+
+
+def _restoration_at(claim_id, history, anchor, now):
+    dates = (_exit_observation(item, (row for row in history if row[0] < at), anchor, now)
+             for at, prior, item in history
+             if prior['id'] == claim_id and prior['status'] in _FIRM and item['about'] == 'coin' and _qualifies(item, now))
+    return _latest_time(dates)
+
+
+def _exit(revision, doc, prior_claims, *, citation_history, positions, evidence, now):
     proposed = revision.get('exit')
     _require(isinstance(proposed, dict) and proposed.get('kind') in CONVICTION_LOSS, 'exit_reason_not_conviction_loss')
     order_id, kind = proposed.get('order_id'), proposed['kind']
-    basis = next((row.get('basis') for row in positions if row.get('order_id') == order_id), None) if _text(order_id) else None
-    _require(isinstance(basis, dict), 'exit_position_unknown')
+    position = next((row for row in positions if row.get('order_id') == order_id), None) if _text(order_id) else None
+    _require(position and isinstance(position.get('basis'), dict), 'exit_position_unknown')
+    anchors = position.get('exit_anchors')
+    _require(anchors is not None, 'exit_entry_unavailable')
+    basis, fill = position['basis'], position['filled_at']
     keys = _list(proposed, 'claims')
     _require(keys and all(map(_text, keys)) and len(set(keys)) == len(keys)
              and (kind != 'cumulative_thesis_deterioration' or len(keys) >= 2), 'exit_needs_deteriorated_claims')
@@ -612,36 +685,53 @@ def _exit(revision, doc, prior_claims, *, citation_history, positions, previous_
                  and item['claim'] not in novel and _text(item.get('why_material')), 'revision_invalid:exit.new_material')
         novel[item['claim']] = item['why_material']
     current = {row['id']: row for row in doc['claims']}
-    deteriorations = []
-    earlier = citation_history if citation_history is not None else tuple(
-        citation for claim in prior_claims.values() for citation in claim['citations'])
+    deadlines, nontrader = [], []
+    earlier = citation_history or ()
     for key in keys:
         claim = current.get(key)
         old = prior_claims.get(key)
         _require(claim and claim['scope'] == 'subject' and claim['importance'] in _MATERIAL, 'exit_claim_not_material')
         if old:
             _require(IMPORTANCE.index(claim['importance']) <= IMPORTANCE.index(old['importance']), 'exit_claim_promoted')
-        at_fill = key in basis.get('material_supporting_claims', ())
-        _require(at_fill or key in novel and (old is None or old['importance'] in _MATERIAL), 'exit_claim_not_material')
-        worse = STATUSES.index(claim['status']) > STATUSES.index(old['status']) if old else claim['status'] == 'invalidated' and key in novel
-        receipts = [item for item in claim['citations'] if item['about'] == 'coin' and previous_at is not None
-                    and item['retrieved_at'] > previous_at and item['retrieved_at'] <= now
-                    and (old is not None or item['stance'] == 'contradicts')
-                    and evidence[item['receipt']]['kind'] not in ('search', 'fast_omo')
-                    and not _repeated_observation(item, earlier)]
-        _require(worse and receipts, 'exit_needs_new_observation')
-        deteriorations.extend(evidence[item['receipt']] for item in receipts)
+        supporting = key in basis['material_supporting_claims']
+        _require(supporting or key in novel and (old is None or old['importance'] in _MATERIAL), 'exit_claim_not_material')
+        anchor, baseline = anchors.get(key, (fill, None))
+        if baseline:
+            worse = STATUSES.index(claim['status']) > STATUSES.index(baseline['status'])
+        else:
+            # A newly discovered material invalidator needs the explicit new_material explanation.
+            worse = claim['status'] == 'invalidated'
+        _require(worse, 'exit_needs_new_observation')
+        restored = _restoration_at(key, earlier, anchor, now)
+        valid = []
+        for item in claim['citations']:
+            kind_of_receipt = evidence[item['receipt']]['kind']
+            if item['about'] != 'coin' or item['stance'] != 'contradicts' or kind_of_receipt in ('search', 'fast_omo'):
+                continue
+            observed = _exit_observation(item, earlier, anchor, now)
+            if observed is None or (restored is not None and observed <= restored):
+                continue
+            until = observed + LIFETIME_S[claim['topic']]
+            if now < until:
+                valid.append(until)
+                if kind_of_receipt != 'trader_signal':
+                    nontrader.append(until)
+        _require(valid, 'exit_needs_new_observation')
+        deadlines.append(max(valid))
     if kind == 'catalyst_gone':
         _require(basis.get('strategy') == 'trade' and any(current[key]['topic'] == 'catalyst' for key in keys),
                  'catalyst_exit_needs_trade_strategy')
     if kind == 'milestone_missed':
         _require(any(row['status'] == 'missed' and row['importance'] in _MATERIAL for row in doc['milestones']), 'exit_milestone_missing')
-    _require(any(row['kind'] != 'trader_signal' for row in deteriorations), 'trader_exit_needs_thesis_evidence')
+    _require(nontrader, 'trader_exit_needs_thesis_evidence')
     if kind == 'valuation_beyond_bull':
         price = doc['valuation']['price_usd']
         bull = (basis.get('bull_at') or {}).get('implied_token_price')
         _require(_positive(price) and _positive(bull) and price > bull, 'exit_valuation_below_frozen_bull')
-    return dict(order_id=order_id, kind=kind, claims=keys,
+    return dict(order_id=order_id, kind=kind, claims=keys, entry_thesis_seq=position['entry_basis']['thesis_seq'],
+                basis_seq=basis['seq'],
+                position={field: position[field] for field in ('network', 'mint', 'pool', 'filled_at')},
+                evidence_valid_until=min(*deadlines, max(nontrader)),
                 new_material=[dict(claim=key, why_material=why) for key, why in novel.items()],
                 impact_on_expected_outcome=proposed['impact_on_expected_outcome'])
 
@@ -709,7 +799,7 @@ def _research(revision, doc, prior, *, prior_claims, citation_history, previous_
         _readiness(doc, now, strategy)
         _require(_text(doc.get('why_in')), 'revision_invalid:why_in')
     if action == 'exit':
-        doc['exit'] = _exit(revision, doc, prior_claims, citation_history=citation_history, positions=positions, previous_at=previous_at,
+        doc['exit'] = _exit(revision, doc, prior_claims, citation_history=citation_history, positions=positions,
                             evidence=evidence, now=now)
         return
     if _converts_strategy(revision, positions):
@@ -952,7 +1042,8 @@ _REPAIRS = {
     'exit_missing_expected_impact': ('exit.impact_on_expected_outcome', 'Explain how the deterioration changes the expected outcome.'),
     'exit_claim_not_material': ('exit.claims', 'Use material or critical subject claims from the frozen basis, or explain new material claims.'),
     'exit_claim_promoted': ('claims.importance', 'Keep the prior importance when using this claim to support an exit.'),
-    'exit_needs_new_observation': ('claims.citations', 'Cite a fresh exact-coin observation showing deterioration after the previous revision.'),
+    'exit_entry_unavailable': ('exit.order_id', 'The exact position entry thesis could not be verified.'),
+    'exit_needs_new_observation': ('claims.citations', 'Cite a fresh exact-coin contradiction first observed after the fill or premise adoption.'),
     'exit_valuation_below_frozen_bull': ('valuation.price_usd', 'Supply evidenced price above the frozen bull value.'),
     'exit_milestone_missing': ('milestones', 'Record a missed material or critical milestone and its dated evidence.'),
     'catalyst_exit_needs_trade_strategy': ('exit.kind', 'Use catalyst_gone only for a trade position with a material catalyst claim.'),
@@ -1127,18 +1218,20 @@ def _archived_claims(conn, key, versions):
 
 
 def _exit_citation_history(conn, key):
-    rows = conn.execute('''SELECT DISTINCT citation.value, receipt.sha256
+    rows = conn.execute('''SELECT MIN(thesis.at), json_extract(claim.value,'$.id'),
+        json_extract(claim.value,'$.status'), citation.value, receipt.sha256
         FROM invest_theses AS thesis
         JOIN json_each(thesis.doc,'$.claims') AS claim
         JOIN json_each(claim.value,'$.citations') AS citation
         LEFT JOIN invest_receipts AS receipt ON receipt.id=json_extract(citation.value,'$.receipt')
-        WHERE thesis.network=? AND thesis.mint=?''', key)
+        WHERE thesis.network=? AND thesis.mint=?
+        GROUP BY 2,3,4,5''', key)
     history = []
-    for raw, digest in rows:
+    for at, cid, status, raw, digest in rows:
         citation = json.loads(raw)
         if digest:
             citation['source_sha256'] = digest
-        history.append(citation)
+        history.append((at, dict(id=cid, status=status), citation))
     return history
 
 
@@ -1175,6 +1268,11 @@ def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positi
         receipts = R.get(conn, _refs(revision))
         citation_history = (_exit_citation_history(conn, key)
                             if before and receipts and revision.get('action') == 'exit' else None)
+        proposed = revision.get('exit')
+        if revision.get('action') == 'exit' and isinstance(proposed, dict):
+            positions = [dict(row, exit_anchors=_exit_anchors(conn, key, row))
+                         if row.get('entry_basis') and row['order_id'] == proposed.get('order_id') else row
+                         for row in positions]
         doc, refusal = validate(revision, identity=dict(identity, network=key[0], mint=key[1]), previous=before,
                                 receipts=receipts, now=now, positions=positions, default_branches=branches,
                                 archived_claims=archived, citation_history=citation_history)

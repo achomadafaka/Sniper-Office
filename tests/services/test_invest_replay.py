@@ -21,6 +21,7 @@ from sniper_office.seat_tools import SeatTools, TOOLS
 FIXTURES = Path(__file__).parent / 'fixtures' / 'invest_replay'
 REFUSED = json.loads(FIXTURES.with_name('invest_thesis_refusals.json').read_text())
 STX_RETRIES = json.loads(gzip.decompress(FIXTURES.with_name('invest_stx_watch_retries.json.gz').read_bytes()))
+EXIT_AFTER_HOLD = json.loads(gzip.decompress(FIXTURES.with_name('invest_exit_after_hold.json.gz').read_bytes()))
 
 
 def fixture(name='stx_633'):
@@ -61,6 +62,21 @@ def replay_captured(tmp_path, monkeypatch, captured):
                 patch.setattr(R, 'uuid', SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=key)))
                 E._store_receipt(conn, sources[digest], tools.actor, cfg['invest_replay_run_id'])
     return cfg, host, tools
+
+
+@pytest.mark.parametrize('captured', EXIT_AFTER_HOLD, ids=lambda row: row['run_id'])
+def test_exact_captured_exit_after_interim_hold_can_simulate_sell(tmp_path, monkeypatch, captured):
+    cfg, host, tools = replay_captured(tmp_path, monkeypatch, captured)
+    assert call(host, tools, 'invest_thesis_write', **captured['hold_args'])['seq'] == 2
+    reply = call(host, tools, 'invest_thesis_write', **captured['args'])
+    assert reply['state'] == 'appended', reply
+    audit = reply['doc']['exit']
+    assert audit['entry_thesis_seq'] == 1
+    assert audit['evidence_valid_until'] > reply['doc']['exit']['position']['filled_at']
+    sale = call(host, tools, 'invest_sell', order_id=audit['order_id'], thesis_seq=3, idempotency_key='captured-exit')
+    assert sale['state'] == 'simulated_order', sale
+    with connect(cfg, 'ledger_db') as ledger:
+        assert ledger.execute('SELECT state FROM orders').fetchone() == ('open',)
 
 
 @pytest.mark.parametrize('captured', REFUSED, ids=lambda row: f"{row['run_id']}-{row['office_result_seq']}")

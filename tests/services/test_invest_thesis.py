@@ -421,8 +421,10 @@ def with_search(doc, key):
 
 
 def position(*claims, strategy='trade'):
-    return dict(order_id='open-order', basis=dict(strategy=strategy, material_supporting_claims=list(claims),
-                                                 bull_at=dict(implied_token_price=2, mcap_usd=200), thesis_seq=1))
+    first = dict(order_id='open-order', seq=1, at=NOW, strategy=strategy, material_supporting_claims=list(claims),
+                 bull_at=dict(implied_token_price=2, mcap_usd=200), thesis_seq=1, reason='frozen_replay_entry')
+    return dict(order_id='open-order', network='bsc', mint=MINT.lower(), pool='0x'+'ed'*20, filled_at=NOW,
+                basis=first, entry_basis=first, basis_history=[first])
 
 
 def exit_revision(*claims, kind='core_claim_false', details=None, **kwargs):
@@ -432,11 +434,15 @@ def exit_revision(*claims, kind='core_claim_false', details=None, **kwargs):
     return thesis(*claims, action='exit', exit=row, **kwargs)
 
 
-def exit_evidence(db, *, topic='deployed', kind='web', count=1):
+def exit_evidence(db, *, topic='deployed', kind='web', count=1, strategy='trade', entry_action='watch'):
     source = make_receipt(db)
     start = [claim(i, topic=topic, label='verified_fact', status='intact', citations=[cite(source)])
              for i in range(1, count + 1)]
-    assert append(db, thesis(*start))['state'] == 'appended'
+    entry = thesis(*start, strategy=strategy, demand_driver='utility', action=entry_action)
+    if entry_action == 'buy':
+        entry['readiness'] = readiness(claims=tuple(claim['id'] for claim in start))
+        with_search(entry, make_receipt(db, kind='search', observed=None))
+    assert append(db, entry)['state'] == 'appended'
     update = 'The public settlement program has stopped issuing interval receipts.'
     observation = make_receipt(db, kind=kind, observed=NOW + 1, retrieved=NOW + 1,
                                text=ABOUT + ' ' + update, scope=dict(network='bsc', mint=MINT))
@@ -473,7 +479,7 @@ def test_position_strategy_conversion_requires_full_assessment_even_on_watch(db,
 
 @pytest.mark.parametrize('action', ['hold', 'exit'])
 def test_investment_hold_and_exit_require_full_assessment(db, action):
-    _, [changed] = exit_evidence(db)
+    _, [changed] = exit_evidence(db, strategy='investment')
     held = [position('C1', strategy='investment')]
     overrides = dict(strategy='investment', demand_driver='revenue')
     doc = exit_revision(changed, **overrides) if action == 'exit' else thesis(changed, action=action, **overrides)
@@ -732,12 +738,38 @@ def test_exit_is_bound_to_an_open_position(db):
     assert append(db, doc, 1, now=NOW + 2, positions=[position('C1')]).get('reason') == 'exit_position_unknown'
 
 
-def test_strategy_at_fill_governs_catalyst_exit(db):
-    _, [new] = exit_evidence(db, topic='catalyst')
+def test_current_strategy_governs_catalyst_exit_without_moving_the_entry_anchor(db):
+    [kept], [new] = exit_evidence(db, topic='catalyst')
     doc = exit_revision(new, kind='catalyst_gone')
-    assert append(db, doc, 1, now=NOW + 2,
-                  positions=[position('C1', strategy='investment')]).get('reason') == 'catalyst_exit_needs_trade_strategy'
-    assert append(db, doc, 1, now=NOW + 2, positions=[position('C1')])['state'] == 'appended'
+    held = position('C1')
+    assert append(db, doc, 1, now=NOW + 2, positions=[held])['state'] == 'appended'
+    reason = 'Adoption supports a longer holding horizon.'
+    conversion = thesis(kept, strategy='investment', action='hold', strategy_reason=reason,
+                        demand_driver='utility', readiness=readiness('ready_invest'))
+    assert append(db, conversion, 2, now=NOW + 3, positions=[held])['state'] == 'appended'
+    basis = dict(held['basis'], seq=2, at=NOW + 3, strategy='investment', thesis_seq=3, reason=reason)
+    held = dict(held, basis=basis, basis_history=[held['entry_basis'], basis])
+    assert append(db, doc, 3, now=NOW + 4, positions=[held])['reason'] == 'catalyst_exit_needs_trade_strategy'
+
+
+def test_new_supporting_claim_after_conversion_is_anchored_at_adoption(db):
+    [first, second], [first_drop, second_drop] = exit_evidence(db, count=2)
+    held = position('C1')
+    reason = 'New durable demand supports an investment.'
+    conversion = thesis(first, second, action='hold', strategy='investment', strategy_reason=reason,
+                        demand_driver='utility', readiness=readiness('ready_invest', ('C1', 'C2')))
+    assert append(db, conversion, 1, now=NOW + 2, positions=[held])['state'] == 'appended'
+    basis = dict(held['basis'], seq=2, at=NOW + 2, strategy='investment', thesis_seq=2,
+                 reason=reason, material_supporting_claims=['C1', 'C2'])
+    held = dict(held, basis=basis, basis_history=[held['entry_basis'], basis])
+    assert append(db, exit_revision(second_drop), 2, now=NOW + 4,
+                  positions=[held])['reason'] == 'exit_needs_new_observation'
+    # A later conversion preserves the original fill anchor for premises it retained.
+    assert append(db, exit_revision(first_drop), 2, now=NOW + 4, positions=[held])['state'] == 'appended'
+    excerpt = 'The integration has revoked the ability to settle interval receipts.'
+    receipt = make_receipt(db, text=ABOUT + ' ' + excerpt, observed=NOW + 3, retrieved=NOW + 3)
+    second_drop['citations'] = [cite(receipt, passage=excerpt, stance='contradicts')]
+    assert append(db, exit_revision(second_drop), 3, now=NOW + 4, positions=[held])['state'] == 'appended'
 
 
 def test_new_minor_claim_cannot_be_promoted_into_an_exit_basis(db):
@@ -770,6 +802,87 @@ def test_retrieving_the_same_observation_again_does_not_allow_exit(db):
     assert append(db, exit_revision(repeated), 1, now=NOW + 2,
                   positions=[position('C1')]).get('reason') == 'exit_needs_new_observation'
     assert append(db, exit_revision(new), 1, now=NOW + 2, positions=[position('C1')])['state'] == 'appended'
+
+
+def test_hold_can_record_deterioration_without_consuming_the_exit_evidence(db):
+    _, [new] = exit_evidence(db)
+    held = [position('C1')]
+    assert append(db, thesis(new, action='hold'), 1, now=NOW + 2, positions=held)['state'] == 'appended'
+    reply = append(db, exit_revision(new), 2, now=NOW + 3, positions=held)
+    assert reply['state'] == 'appended', reply
+    assert reply['doc']['exit']['entry_thesis_seq'] == 1
+    assert reply['doc']['exit']['evidence_valid_until'] == NOW + 1 + T.LIFETIME_S['deployed']
+
+
+@pytest.mark.parametrize('observed', [None, NOW - 1, NOW, NOW + 4])
+def test_postfill_retrieval_requires_its_own_valid_postfill_observation(db, observed):
+    _, [new] = exit_evidence(db)
+    excerpt = 'The production system has stopped processing settlement requests.'
+    receipt = make_receipt(db, text=ABOUT + ' ' + excerpt, observed=observed, retrieved=NOW + 2)
+    new['citations'] = [cite(receipt, passage=excerpt, stance='contradicts')]
+    reply = append(db, exit_revision(new), 1, now=NOW + 3, positions=[position('C1')])
+    assert reply['reason'] == 'exit_needs_new_observation'
+
+
+def test_entry_thesis_time_cannot_stand_in_for_the_actual_delayed_fill(db):
+    _, [new] = exit_evidence(db, entry_action='buy')
+    held = position('C1')
+    held['filled_at'] = NOW + 2
+    held['entry_basis'].update(at=held['filled_at'], reason='entry_filled',
+                               bull_at=dict(implied_token_price='unknown', mcap_usd='unknown'))
+    excerpt = 'The production system has stopped processing settlement requests.'
+    receipt = make_receipt(db, text=ABOUT + ' ' + excerpt, observed=NOW + 1, retrieved=NOW + 3)
+    new['citations'] = [cite(receipt, passage=excerpt, stance='contradicts')]
+    # The observation is new relative to authorization, but already true at the actual fill.
+    assert append(db, exit_revision(new), 1, now=NOW + 4, positions=[held])['reason'] == 'exit_needs_new_observation'
+    after_fill = 'Production settlement has been disabled across all networks.'
+    receipt = make_receipt(db, text=ABOUT + ' ' + after_fill, observed=NOW + 3, retrieved=NOW + 3)
+    new['citations'] = [cite(receipt, passage=after_fill, stance='contradicts')]
+    assert append(db, exit_revision(new), 1, now=NOW + 4, positions=[held])['state'] == 'appended'
+
+
+def test_redating_adverse_evidence_known_between_authorization_and_fill_is_refused(db):
+    _, [new] = exit_evidence(db, entry_action='buy')
+    held = position('C1')
+    held['filled_at'] = NOW + 3
+    held['entry_basis'].update(at=held['filled_at'], reason='entry_filled',
+                               bull_at=dict(implied_token_price='unknown', mcap_usd='unknown'))
+    assert append(db, thesis(new, action='watch'), 1, now=NOW + 2)['state'] == 'appended'
+    key = new['citations'][0]['receipt']
+    original = R.get(db, [key])[key]
+    redated = make_receipt(db, text=original['extract'], url='https://mirror.example/notice',
+                           observed=NOW + 4, retrieved=NOW + 4)
+    new['citations'][0]['receipt'] = redated
+    assert append(db, exit_revision(new), 2, now=NOW + 5, positions=[held])['reason'] == 'exit_needs_new_observation'
+
+
+def test_refetched_postfill_evidence_expires_from_its_original_observation(db):
+    _, [new] = exit_evidence(db, topic='catalyst')
+    held = [position('C1')]
+    assert append(db, thesis(new, action='hold'), 1, now=NOW + 2, positions=held)['state'] == 'appended'
+    initial = R.get(db, new['citations'][0]['receipt'])[new['citations'][0]['receipt']]
+    cutoff = NOW + 1 + T.LIFETIME_S['catalyst']
+    later = make_receipt(db, text=initial['extract'], observed=cutoff - 1, retrieved=cutoff)
+    replacement = dict(new, citations=[dict(new['citations'][0], receipt=later)])
+    reply = append(db, exit_revision(replacement), 2, now=cutoff, positions=held)
+    assert reply['reason'] == 'exit_needs_new_observation'
+
+
+def test_later_exact_coin_support_supersedes_old_adverse_evidence(db):
+    _, [new] = exit_evidence(db, topic='catalyst')
+    held = [position('C1')]
+    assert append(db, thesis(new, action='hold'), 1, now=NOW + 2, positions=held)['state'] == 'appended'
+    excerpt = 'Settlement resumed and the production rollout is now active.'
+    fresh = make_receipt(db, text=ABOUT + ' ' + excerpt, observed=NOW + 3, retrieved=NOW + 3)
+    restored = dict(new, status='intact', label='verified_fact', citations=[cite(fresh, passage=excerpt)])
+    assert append(db, thesis(restored, action='hold'), 2, now=NOW + 4, positions=held)['state'] == 'appended'
+    renamed = dict(new, text='The settlement product exposes public proofs of receipt.')
+    assert append(db, exit_revision(renamed), 3, now=NOW + 5,
+                  positions=held)['reason'] == 'exit_needs_new_observation'
+    failure = 'The relaunched system has halted production and removed all public receipts.'
+    fresh = make_receipt(db, text=ABOUT + ' ' + failure, observed=NOW + 5, retrieved=NOW + 5)
+    renamed['citations'] = [cite(fresh, passage=failure, stance='contradicts')]
+    assert append(db, exit_revision(renamed), 3, now=NOW + 6, positions=held)['state'] == 'appended'
 
 
 @pytest.mark.parametrize('interim_action', ['watch', 'hold'])
@@ -823,7 +936,7 @@ def test_exit_compares_normalized_passages_across_claims_and_hosts(db, variation
     if variation == 'changed-sentence':
         excerpt = 'The settlement product no longer accepts interval receipts.'
         text = ABOUT.replace(PASSAGE, excerpt)
-    receipt = make_receipt(db, url=url, text=text, observed=NOW - 30, retrieved=NOW + 1)
+    receipt = make_receipt(db, url=url, text=text, observed=NOW + 1, retrieved=NOW + 1)
     cited = dict(new, citations=[cite(receipt, passage=excerpt, stance='contradicts')])
     details = None
     if variation == 'new-id':
@@ -838,7 +951,7 @@ def test_exit_compares_normalized_passages_across_claims_and_hosts(db, variation
 
 def test_identical_page_bytes_with_a_different_passage_are_not_new_exit_evidence(db):
     _, [new] = exit_evidence(db)
-    again = make_receipt(db, retrieved=NOW + 1)
+    again = make_receipt(db, observed=NOW + 1, retrieved=NOW + 1)
     other = f'Harbor Tech is deployed on BSC at {MINT}.'
     cited = dict(new, citations=[cite(again, passage=other, stance='contradicts')])
     result = append(db, exit_revision(cited), 1, now=NOW + 2, positions=[position('C1')])
@@ -847,22 +960,22 @@ def test_identical_page_bytes_with_a_different_passage_are_not_new_exit_evidence
 
 def test_moving_a_pages_date_line_does_not_create_new_exit_evidence(db):
     old_date = 'Updated November 28, 2026.'
-    new_date = 'Updated November 29, 2026.'
+    new_date = 'Updated November 30, 2026.'
     old = make_receipt(db, text=ABOUT + '\n' + old_date, observed=None)
     start = claim(topic='deployed', label='verified_fact', status='intact',
                   citations=[cite(old, date_passage=old_date)])
     assert append(db, thesis(start))['state'] == 'appended'
 
     held = [position('C1')]
-    republished = make_receipt(db, text=new_date + '\n' + ABOUT, observed=None, retrieved=NOW + 1)
+    republished = make_receipt(db, text=new_date + '\n' + ABOUT, observed=None, retrieved=NOW + DAY + 1)
     changed = dict(start, label='contradicted', status='invalidated',
                    citations=[cite(republished, stance='contradicts', date_passage=new_date)])
-    assert append(db, exit_revision(changed), 1, now=NOW + 2, positions=held)['reason'] == 'exit_needs_new_observation'
+    assert append(db, exit_revision(changed), 1, now=NOW + DAY + 2, positions=held)['reason'] == 'exit_needs_new_observation'
 
     excerpt = 'The settlement program no longer processes any interval receipts.'
-    new = make_receipt(db, text=new_date + '\n' + ABOUT.replace(PASSAGE, excerpt), observed=None, retrieved=NOW + 1)
+    new = make_receipt(db, text=new_date + '\n' + ABOUT.replace(PASSAGE, excerpt), observed=None, retrieved=NOW + DAY + 1)
     changed['citations'] = [cite(new, passage=excerpt, stance='contradicts', date_passage=new_date)]
-    assert append(db, exit_revision(changed), 1, now=NOW + 2, positions=held)['state'] == 'appended'
+    assert append(db, exit_revision(changed), 1, now=NOW + DAY + 2, positions=held)['state'] == 'appended'
 
 
 def test_trader_signal_alone_cannot_authorize_an_exit_under_another_kind(db):

@@ -303,16 +303,26 @@ def _frozen_position(row):
 
 def _exit_thesis(conn, position, order_id, seq, now):
     doc = _known_thesis(conn, position['network'], position['mint'], seq, now, age_s=SELL_AGE_S, action='exit')
-    return doc if doc and doc.get('exit', {}).get('order_id') == order_id else None
+    return doc if _exit_evidence_current(doc, position, order_id, now) else None
 
 
-def _exit_basis(conn, tools, order_id, position, now):
-    basis = IA.position_basis(conn, order_id)
-    if basis is not None:
-        return basis
+def _exit_evidence_current(doc, position, order_id, now):
+    proof = (doc or {}).get('exit', {})
+    expected = IA._position(position)
+    until = proof.get('evidence_valid_until')
+    return (expected is not None and proof.get('order_id') == order_id
+            and IA._position(proof.get('position')) == expected
+            and _seq(proof.get('entry_thesis_seq')) and _seq(proof.get('basis_seq'))
+            and finite(until) and now < until)
+
+
+def _exit_basis(conn, tools, order_id, position, now, proof):
     with closing(_ledger(tools)) as ledger:
-        return IA.proven_open_entry_basis(conn, ledger, actor_id=tools.actor, order_id=order_id,
-                                          expected_position=position, now=now)
+        entry = _entry_basis(conn, ledger, tools, dict(position, order_id=order_id), now)
+    if entry is None or entry['thesis_seq'] != proof['entry_thesis_seq']:
+        return None
+    basis = IA.position_basis(conn, order_id) or entry
+    return basis if basis['seq'] == proof['basis_seq'] else None
 
 
 def queue_thesis_refusal(conn, decision, now, tools):
@@ -322,9 +332,10 @@ def queue_thesis_refusal(conn, decision, now, tools):
                             age_s=BUY_AGE_S, action='buy')
         return _buy_thesis_refusal(doc, decision['strategy'], now)
     order_id = decision['order_id']
-    if _exit_thesis(conn, decision['position'], order_id, decision['thesis_seq'], now) is None:
+    doc = _exit_thesis(conn, decision['position'], order_id, decision['thesis_seq'], now)
+    if doc is None:
         return 'exit_revision_required'
-    basis = _exit_basis(conn, tools, order_id, decision['position'], now)
+    basis = _exit_basis(conn, tools, order_id, decision['position'], now, doc['exit'])
     if basis is None or basis['strategy'] != decision['strategy']:
         return 'position_basis_changed'
     return None
@@ -354,14 +365,15 @@ def _sell(tools, conn, now, *, order_id, thesis_seq, idempotency_key):
     doc = _exit_thesis(conn, position, order_id, thesis_seq, now)
     if doc is None:
         return _refusal('exit_revision_required')
-    basis = _exit_basis(conn, tools, order_id, position, now)
+    basis = _exit_basis(conn, tools, order_id, position, now, doc['exit'])
     if basis is None:
         return dict(state='unknown', reason='position_basis_unavailable')
 
     def recheck(journal, at):
-        if _exit_thesis(journal, position, order_id, thesis_seq, at) is None:
+        current_doc = _exit_thesis(journal, position, order_id, thesis_seq, at)
+        if current_doc is None:
             return 'exit_revision_required'
-        if _exit_basis(journal, tools, order_id, position, at) != basis:
+        if _exit_basis(journal, tools, order_id, position, at, current_doc['exit']) != basis:
             return 'position_basis_changed'
         with closing(_ledger(tools)) as live:
             current = _open_positions(live, order_id=order_id)
@@ -378,7 +390,23 @@ def invest_sell(tools, order_id, thesis_seq, idempotency_key):
                                                 idempotency_key=idempotency_key), write=True)
 
 
-def _thesis_write(tools, conn, now, network, mint, expected_seq, revision):
+def _entry_basis(conn, ledger, tools, row, now, replay_entry=None):
+    order_id = row['order_id']
+    position = IA._position(_frozen_position(row))
+    if position is None:
+        return None
+    stored = IA.position_basis(conn, order_id, seq=1)
+    if replay_entry is None:
+        proof = IA.proven_open_entry_basis(conn, ledger, actor_id=tools.actor, order_id=order_id,
+                                          expected_position=position, now=now)
+        return proof if stored is None or stored == proof else None
+    if replay_entry['order_id'] != order_id or IA._position(_frozen_position(replay_entry)) != position:
+        return None
+    proof = dict(replay_entry['basis'], order_id=order_id, seq=1, at=position['filled_at'], reason='frozen_replay_entry')
+    return proof if stored == proof else None
+
+
+def _thesis_write(tools, conn, now, network, mint, expected_seq, revision, *, replay_entry=None):
     if not _token(network, mint):
         return T.revision_refusal('revision_invalid:identity', revision)
     exit_request = revision.get('exit') if isinstance(revision, dict) and revision.get('action') == 'exit' else None
@@ -387,9 +415,13 @@ def _thesis_write(tools, conn, now, network, mint, expected_seq, revision):
         positions = _open_positions(ledger, network=network, mint=mint)
         for row in positions:
             row['basis'] = IA.position_basis(conn, row['order_id'])
-            if row['order_id'] == exit_order and row['basis'] is None:
-                row['basis'] = IA.proven_open_entry_basis(conn, ledger, actor_id=tools.actor, order_id=exit_order,
-                                                         expected_position=_frozen_position(row), now=now)
+            if row['order_id'] == exit_order:
+                entry = _entry_basis(conn, ledger, tools, row, now, replay_entry)
+                if entry is None:
+                    return dict(state='unknown', reason='position_basis_unavailable')
+                row['entry_basis'] = entry
+                row['basis_history'] = IA.position_basis_history(conn, exit_order) or [entry]
+                row['basis'] = row['basis'] or entry
         if any(row['basis'] is None for row in positions if exit_order is None or row['order_id'] == exit_order):
             return dict(state='unknown', reason='position_basis_unavailable')
         response = T.append(conn, network=network, mint=mint, actor_id=tools.actor, expected_seq=expected_seq,

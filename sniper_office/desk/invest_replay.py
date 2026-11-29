@@ -498,7 +498,7 @@ def _simulate(conn, ledger, case, tool, args, now, run_id):
             return dict(state='refused', reason='coin_already_open')
     else:
         doc = investor._exit_thesis(conn, position, order_id, seq, now)
-        if doc is None or strategy is None:
+        if doc is None or basis is None or basis['seq'] != doc['exit']['basis_seq']:
             return dict(state='refused', reason='exit_revision_required')
         if conn.execute("SELECT 1 FROM invest_replay_orders WHERE op='sell' AND order_id=?", (order_id,)).fetchone():
             return dict(state='refused', reason='position_not_open')
@@ -531,7 +531,11 @@ def _local(conn, tools, case, tool, args, now, run_id):
             return _absent()
         network,mint = ident['network'],ident['mint']
         if tool == 'invest_thesis_write':
-            return investor._thesis_write(tools,conn,now,network,mint,args.get('expected_seq'),args.get('revision'))
+            revision = args.get('revision')
+            proposed = revision.get('exit') if isinstance(revision, dict) else None
+            order_id = proposed.get('order_id') if isinstance(proposed, dict) else None
+            entry = next((row for row in case['held'] if row['order_id'] == order_id), None)
+            return investor._thesis_write(tools,conn,now,network,mint,args.get('expected_seq'),revision,replay_entry=entry)
         if tool == 'invest_thesis_read':
             seq = args.get('seq')
             row = T.latest(conn,network,mint) if seq is None else T.revision(conn,network,mint,seq)
@@ -718,8 +722,9 @@ def _qualified_orders(case, journal, actor, run_id, tools):
             exit_doc = doc.get('exit') or {}
             allowed = (ticket_id is None and doc['action']=='exit' and at-thesis[1]<=investor.SELL_AGE_S
                        and exit_doc.get('kind')==exit_kind and exit_kind in T.CONVICTION_LOSS
-                       and exit_doc.get('order_id')==order_id
-                       and any(p['order_id']==order_id and _matches(p,network,mint,pool) for p in case['held']))
+                       and any(p['order_id']==order_id and _matches(p,network,mint,pool)
+                               and investor._exit_evidence_current(doc,investor._frozen_position(p),order_id,at)
+                               for p in case['held']))
         if allowed:
             qualified.append((op,exit_kind))
         else:

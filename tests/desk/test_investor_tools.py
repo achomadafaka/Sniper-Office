@@ -65,10 +65,11 @@ def ticket_requests(office, monkeypatch):
     return calls
 
 
-def receipt(journal, *, now, source, kind='web', passage=SUPPORT):
+def receipt(journal, *, now, source, kind='web', passage=SUPPORT, observed=None):
     text = f'Harbor Tech network BSC contract {MINT}. {passage} Source {source}'
     return R.record(journal, actor_id='fixture', kind=kind, source_url=source, now=now, text=text,
-                    query={}, scope={'entities': [MINT]}, observed_at=None if kind == 'search' else now - 1,
+                    query={}, scope={'entities': [MINT]},
+                    observed_at=None if kind == 'search' else (now - 1 if observed is None else observed),
                     observed_basis='unknown' if kind == 'search' else 'published')
 
 
@@ -77,7 +78,8 @@ def cite(receipt_id, passage=SUPPORT, stance='supports'):
                 does_not_prove='No proof of valuation or adoption.')
 
 
-def thesis(rig, tools, *, action='buy', strategy='investment', contradicted=False, exit=None, market_age_s=0):
+def thesis(rig, tools, *, action='buy', strategy='investment', contradicted=False, exit=None, market_age_s=0,
+           topic='deployed', observed=None):
     with connect(tools) as journal:
         site = receipt(journal, now=rig.now, source=IDENTITY['site'] + '/docs')
         repo = receipt(journal, now=rig.now, source=IDENTITY['repo'], kind='repo')
@@ -89,10 +91,12 @@ def thesis(rig, tools, *, action='buy', strategy='investment', contradicted=Fals
                           scope=dict(network=NETWORK, mint=MINT), structured=market,
                           observed_at=rig.now - market_age_s, observed_basis='measured')
         search = receipt(journal, now=rig.now, source=None, kind='search') if action == 'buy' else None
-        failed = receipt(journal, now=rig.now, source=IDENTITY['site'] + '/incident', passage=FAILURE) if contradicted else None
-    fact = dict(id='C1', text='Settlement receipts are public.', topic='deployed', scope='subject', importance='material',
+        failed = receipt(journal, now=rig.now, source=IDENTITY['site'] + '/incident', passage=FAILURE,
+                         observed=observed) if contradicted else None
+    fact = dict(id='C1', text='Settlement receipts are public.', topic=topic, scope='subject', importance='material',
                 label='contradicted' if contradicted else 'verified_fact', status='invalidated' if contradicted else 'intact',
-                review_by=rig.now + 86400, citations=[cite(failed, FAILURE, 'contradicts')] if contradicted else [cite(site), cite(repo)])
+                review_by=rig.now + min(86400, T.LIFETIME_S[topic] - 1),
+                citations=[cite(failed, FAILURE, 'contradicts')] if contradicted else [cite(site), cite(repo)])
     assessment = {dim: dict(score='unknown', receipts=[]) for dim in T.DIMENSIONS}
     assessment['token_value_capture']['state'] = 'unknown'
     modules = {name: dict(status='unavailable', reason='Evidence unavailable.', receipts=[]) for name in T.MODULES}
@@ -159,12 +163,13 @@ def write_thesis(tools, expected_seq, doc):
     return call(tools, 'invest_thesis_write', network=NETWORK, mint=MINT, expected_seq=expected_seq, revision=doc)
 
 
-def fill_buy(rig, tools, *, strategy='investment'):
-    seed_thesis(rig, tools, strategy=strategy)
+def fill_buy(rig, tools, *, strategy='investment', topic='deployed'):
+    seed_thesis(rig, tools, strategy=strategy, topic=topic)
     error, queued = buy(tools, strategy=strategy)
     assert not error and queued['state'] == 'queued', queued
     assert 'filled' in rig.tick(1.)['results']
     assert buy(tools, strategy=strategy)[1]['state'] == 'filled'
+    rig.now += 2.
     return queued['request_id']
 
 
@@ -455,6 +460,7 @@ def owned_fill_with_mismatched_entry(rig, tools):
                        (queued['request_id'],))
     with connect(tools) as journal:
         assert IA.position_basis(journal, queued['request_id']) is None
+    rig.now += 2.
     return queued['request_id']
 
 
@@ -798,6 +804,60 @@ def test_sell_refuses_a_position_bound_exit_revision_after_900_seconds(office, t
     assert [row[1] for row in request_rows(tools)] == ['order']
 
 
+@pytest.mark.parametrize('expires_at', ['authorize', 'queue'])
+def test_sell_rejects_expired_observation_even_with_a_new_exit_revision(office, ticket_requests, monkeypatch, expires_at):
+    rig, tools, _ = office
+    order_id = fill_buy(rig, tools, topic='liquidity')
+    observed = rig.now
+    deadline = observed + T.LIFETIME_S['liquidity']
+    rig.now = deadline - 1
+    Path(rig.cfg['clock_file']).write_text(json.dumps(dict(offset_s=0., at=rig.now)))
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id, topic='liquidity', observed=observed)
+    saved = write_thesis(tools, 1, reviewed)[1]
+    assert saved['state'] == 'appended', saved
+    if expires_at == 'authorize':
+        rig.now = deadline
+    else:
+        submit = P._paper_exit
+
+        def expire_before_insert(*args, **kwargs):
+            with connect(tools) as journal:
+                assert IA.by_key(journal, 'sell-one')['state'] == 'reserved'
+            rig.now = deadline
+            return submit(*args, **kwargs)
+
+        monkeypatch.setattr(P, '_paper_exit', expire_before_insert)
+    error, result = sell(tools, order_id)
+    assert error and result['reason'] == 'exit_revision_required', result
+    assert saved['doc']['exit']['evidence_valid_until'] == deadline
+    assert [row[1] for row in request_rows(tools)] == ['order']
+
+
+@pytest.mark.parametrize('field', ['thesis_seq', 'filled_at', 'network_id', 'mint', 'pool'])
+def test_exit_requires_consistent_entry_proof_even_when_a_basis_row_exists(office, ticket_requests, field):
+    rig, tools, _ = office
+    order_id = fill_buy(rig, tools)
+    if field == 'thesis_seq':
+        with connect(tools) as journal, journal:
+            journal.execute('DROP TRIGGER invest_position_basis_no_update')
+            journal.execute('UPDATE invest_position_basis SET thesis_seq=42 WHERE order_id=? AND seq=1', (order_id,))
+    else:
+        with rig.f.ledger:
+            updates = {
+                'filled_at': ('UPDATE orders SET filled_at=filled_at+1 WHERE order_id=?', (order_id,)),
+                'network_id': ("UPDATE orders SET network_id='base' WHERE order_id=?", (order_id,)),
+                'mint': ('UPDATE orders SET mint=? WHERE order_id=?', (OTHER_MINT, order_id)),
+                'pool': ('UPDATE orders SET pool=? WHERE order_id=?', (CONTROL_POOL, order_id)),
+            }
+            sql, args = updates[field]
+            rig.f.ledger.execute(sql, args)
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    error, result = write_thesis(tools, 1, reviewed)
+    assert error and result['reason'] == ('exit_position_unknown' if field in ('network_id', 'mint')
+                                         else 'position_basis_unavailable'), result
+    assert [row[1] for row in request_rows(tools)] == ['order']
+
+
 def test_sell_rechecks_a_superseding_thesis_at_the_queue_boundary(office, ticket_requests, monkeypatch):
     rig, tools, _ = office
     order_id = fill_buy(rig, tools)
@@ -865,6 +925,24 @@ def test_thesis_conversion_and_position_basis_commit_together(office, ticket_req
     with connect(tools) as journal:
         rows = journal.execute('SELECT seq,strategy,thesis_seq FROM invest_position_basis WHERE order_id=? ORDER BY seq', (order_id,)).fetchall()
     assert rows == [(1, 'trade', 1), (2, 'investment', 2)]
+
+
+def test_exit_keeps_the_entry_basis_after_strategy_conversion(office, ticket_requests):
+    rig, tools, _ = office
+    order_id = fill_buy(rig, tools, strategy='trade')
+    conversion = thesis(rig, tools, action='hold', strategy='investment')
+    conversion['strategy_reason'] = 'Adoption supports a longer holding horizon.'
+    assert write_thesis(tools, 1, conversion)[1]['state'] == 'appended'
+    rig.now += 2
+    reviewed = thesis(rig, tools, action='exit', contradicted=True, exit=order_id)
+    saved = write_thesis(tools, 2, reviewed)[1]
+    assert saved['state'] == 'appended', saved
+    assert saved['doc']['exit']['entry_thesis_seq'] == 1
+    assert saved['doc']['exit']['basis_seq'] == 2
+    with connect(tools) as journal:
+        assert IA.position_basis(journal, order_id, seq=1)['strategy'] == 'trade'
+        assert IA.position_basis(journal, order_id)['strategy'] == 'investment'
+    assert sell(tools, order_id, thesis_seq=3)[1]['state'] == 'queued'
 
 
 def test_thesis_read_diff_and_claim_history_use_saved_revisions(office):
