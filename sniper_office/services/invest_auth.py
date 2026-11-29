@@ -14,8 +14,8 @@ from ..store import canonical_json, write_transaction
 INVEST_BOOK = 'omo-invest'
 EXPIRY_GRACE_S = 30
 TRANSITIONS = {
-    'buy': {'reserved': {'queued', 'expired'}, 'queued': {'filled', 'censored', 'refused'}},
-    'sell': {'reserved': {'queued', 'expired'}, 'queued': {'accepted', 'refused'}, 'accepted': {'closed'}},
+    'buy': {'reserved': {'queued', 'expired', 'refused'}, 'queued': {'filled', 'censored', 'refused'}},
+    'sell': {'reserved': {'queued', 'expired', 'refused'}, 'queued': {'accepted', 'refused'}, 'accepted': {'closed'}},
 }
 _ORDER_KINDS = {'buy': 'order', 'sell': 'exit'}
 _ACTIVE = ('reserved', 'queued', 'accepted')
@@ -207,14 +207,21 @@ def reserve(conn, *, idempotency_key, op, now, ttl_s=60., recheck, **fields):
         if veto is not None:
             return _refused(veto if _text(veto) else 'decision_recheck_invalid')
         if op == 'buy':
-            if conn.execute(_LATEST + " WHERE d.op='buy' AND d.network=? AND d.mint=? AND s.state IN ('reserved','queued')",
-                            (network, mint)).fetchone():
-                return _refused('buy_pending')
+            row = conn.execute(_LATEST + " WHERE d.op='buy' AND d.network=? AND d.mint=? AND s.state IN ('reserved','queued')",
+                               (network, mint)).fetchone()
+            if row:
+                pending = _decoded(row)
+                overdue = pending['state'] == 'reserved' and now > pending['decision']['expires_at'] + EXPIRY_GRACE_S
+                return _refused('buy_reconcile_required' if overdue else 'buy_pending')
         else:
             prior = conn.execute(_LATEST + " WHERE d.op='sell' AND d.order_id=? AND s.state NOT IN ('expired','refused')",
                                  (order_id,)).fetchone()
             if prior:
-                return _refused('position_not_open' if _decoded(prior)['state'] == 'closed' else 'sell_pending')
+                pending = _decoded(prior)
+                if pending['state'] == 'closed':
+                    return _refused('position_not_open')
+                overdue = pending['state'] == 'reserved' and now > pending['decision']['expires_at'] + EXPIRY_GRACE_S
+                return _refused('sell_reconcile_required' if overdue else 'sell_pending')
             # A sell after documented refusal or expiry still needs a new revision.
             if conn.execute("SELECT 1 FROM invest_decisions WHERE op='sell' AND order_id=? AND thesis_seq>=?",
                             (order_id, thesis_seq)).fetchone():
@@ -250,6 +257,8 @@ def _advance(conn, entry, from_state, to_state, *, request_id, now, note):
 
 def advance(conn, decision_id, from_state, to_state, *, request_id=None, now, note=None):
     """Append the next legal state if the caller still holds the expected state."""
+    if (from_state, to_state) == ('reserved', 'refused'):
+        raise ValueError('decision_office_proof_required')
     with write_transaction(conn):
         entry = get(conn, decision_id)
         return bool(entry and _advance(conn, entry, from_state, to_state, request_id=request_id, now=now, note=note))
@@ -322,6 +331,30 @@ def _office_match(row, decision):
             decision['network'], decision['mint'], decision['pool'])
     frozen = _position(detail.get('expected_position'))
     return frozen is not None and frozen == _position(decision['position'])
+
+
+def refuse_unqueued(journal, office_ro, decision_id, *, now, reason):
+    """Record a definite refusal once Office confirms it did not queue the request."""
+    if not _number(now) or not _text(reason) or journal.in_transaction:
+        return None
+    try:
+        with write_transaction(journal):
+            entry = get(journal, decision_id)
+            if entry is None or now < entry['at']:
+                return None
+            if entry['state'] != 'reserved':
+                return entry
+            with _snapshot(office_ro):
+                rows = _office_rows(office_ro, decision_id)
+                if len(rows) == 1 and _office_match(rows[0], entry['decision']):
+                    _advance(journal, entry, 'reserved', 'queued', request_id=rows[0]['request_id'], now=now, note=None)
+                elif not rows:
+                    _advance(journal, entry, 'reserved', 'refused', request_id=None, now=now, note=reason)
+                else:
+                    return None
+            return get(journal, decision_id)
+    except (OSError, sqlite3.Error, TypeError, ValueError, KeyError, RecursionError):
+        return None
 
 
 def _ledger_order(conn, order_id):
@@ -417,11 +450,11 @@ def _reconcile_entry(journal, office, ledger, entry, now, report):
             _mismatch(report, entry, 'ledger')
 
 
-def reconcile(journal, office_ro, ledger_ro, now):
+def reconcile(journal, office_ro, ledger_ro, now, *, actor_id=None):
     """Recover exact committed states using the same journal-first lock order as the queue."""
     report = dict(state='known', advanced=0, mismatches=[], exit_accepted_unpriced=[])
     try:
-        if not _number(now) or journal.in_transaction:
+        if not _number(now) or journal.in_transaction or (actor_id is not None and not _text(actor_id)):
             return dict(state='unknown', reason='reconcile_unavailable')
         now = float(now)
         with write_transaction(journal):
@@ -432,7 +465,12 @@ def reconcile(journal, office_ro, ledger_ro, now):
                 ledger_ro.execute('SELECT order_id FROM orders LIMIT 1').fetchone()
                 ledger_ro.execute('SELECT request_id FROM request_outcomes LIMIT 1').fetchone()
                 ledger_ro.execute('SELECT id FROM marks LIMIT 1').fetchone()
-                rows = journal.execute(_LATEST + ' WHERE s.state IN (?,?,?) ORDER BY d.created_at,d.decision_id', _ACTIVE).fetchall()
+                match = ' WHERE s.state IN (?,?,?)'
+                values = _ACTIVE
+                if actor_id is not None:
+                    match += ' AND d.actor_id=? AND d.book_id=?'
+                    values = (*values, actor_id, INVEST_BOOK)
+                rows = journal.execute(_LATEST + match + ' ORDER BY d.created_at,d.decision_id', values).fetchall()
                 for row in rows:
                     _reconcile_entry(journal, office_ro, ledger_ro, _decoded(row), now, report)
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):

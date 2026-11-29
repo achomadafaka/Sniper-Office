@@ -114,9 +114,22 @@ def _reply(entry):
     return reply
 
 
-def _recover(tools, conn, now, entry):
+def _reconcile_actor(tools, conn, now):
     with closing(P.ro(tools.db_path)) as office, closing(_ledger(tools)) as ledger:
-        report = IA.reconcile(conn, office, ledger, now)
+        return IA.reconcile(conn, office, ledger, now, actor_id=tools.actor)
+
+
+def _reconcile_failure(tools, conn, now):
+    report = _reconcile_actor(tools, conn, now)
+    if report['state'] != 'known':
+        return dict(state='unknown', reason='decision_reconcile_unavailable')
+    if report['mismatches']:
+        return dict(state='unknown', reason='decision_reconcile_mismatch')
+    return None
+
+
+def _recover(tools, conn, now, entry):
+    report = _reconcile_actor(tools, conn, now)
     if report['state'] != 'known':
         return None
     if any(row['decision_id'] == entry['decision_id'] for row in report['mismatches']):
@@ -207,6 +220,13 @@ def _deliver(tools, conn, entry, now, doc, *, retry):
         recovered = _recover(tools, conn, measured_now, entry)
         if recovered and recovered['state'] != 'reserved':
             return _reply(recovered)
+        if body['state'] in ('refused', 'duplicate'):
+            reason = body.get('reason') or 'paper_request_refused'
+            with closing(P.ro(tools.db_path)) as office:
+                settled = IA.refuse_unqueued(conn, office, decision_id, now=measured_now, reason=reason)
+            if settled is not None:
+                return _reply(settled)
+            return dict(_reply(entry), state='unknown', reason='decision_reconcile_unavailable')
     return dict(_reply(entry), state=body['state'], reason=body.get('reason', 'paper_request_unavailable'))
 
 
@@ -217,6 +237,8 @@ def _buy(tools, conn, now, *, network, mint, pool, thesis_seq, strategy, idempot
         mint = mint.lower()
     if CH.EVM_ADDRESS.fullmatch(pool):
         pool = pool.lower()
+    if failure := _reconcile_failure(tools, conn, now):
+        return failure
     fields = dict(_owner(tools), network=network, mint=mint, pool=pool, thesis_seq=thesis_seq, strategy=strategy)
     prior = IA.by_key(conn, idempotency_key)
     if prior:
@@ -281,6 +303,8 @@ def queue_thesis_refusal(conn, decision, now):
 def _sell(tools, conn, now, *, order_id, thesis_seq, idempotency_key):
     if not (_key(order_id) and _seq(thesis_seq) and _key(idempotency_key)):
         return _refusal('sell_arguments_invalid')
+    if failure := _reconcile_failure(tools, conn, now):
+        return failure
     owner = _owner(tools)
     prior = IA.by_key(conn, idempotency_key)
     if prior:
@@ -377,6 +401,8 @@ def invest_claim_history(tools, network, mint, claim_id):
 
 def invest_portfolio(tools):
     def observe(conn, now):
+        if failure := _reconcile_failure(tools, conn, now):
+            return failure
         with closing(_ledger(tools)) as ledger:
             positions = _open_positions(ledger)
             for row in positions:
@@ -392,7 +418,7 @@ def invest_portfolio(tools):
             reply['nonterminal_decisions_limited'] = True
         return reply
 
-    return _call(tools, observe)
+    return _call(tools, observe, write=True)
 
 
 def register(host):

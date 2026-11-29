@@ -692,13 +692,15 @@ def _decision_lock(tools, *, active):
         return
     path = path_of(tools, 'omo_pipeline_db')
     try:
-        if path is None or path.resolve() == Path(tools.db_path).resolve():
+        if path is None or path.samefile(tools.db_path):
             raise InvestAuthorizationUnavailable('invest_authorization_unavailable')
         with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=rw', uri=True, timeout=2.)) as journal:
             # Office commits inside this lock. Reconcile acquires the same lock before reading Office.
             with write_transaction(journal):
                 yield journal
-    except (OSError, sqlite3.OperationalError) as exc:
+    except sqlite3.IntegrityError:
+        raise  # the Office queue's uniqueness violations retain their duplicate semantics
+    except (OSError, sqlite3.DatabaseError) as exc:
         raise InvestAuthorizationUnavailable('invest_authorization_unavailable') from exc
 
 

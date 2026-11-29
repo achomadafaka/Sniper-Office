@@ -216,6 +216,103 @@ def test_buy_refuses_sell_probe_failure_even_with_matching_latest_thesis(office,
         assert IA.by_key(journal, 'buy-one') is None
 
 
+def test_definite_prequeue_refusal_releases_the_reservation(office, monkeypatch):
+    rig, tools, _ = office
+    seed_thesis(rig, tools)
+
+    def issue_low_liquidity(writer, network, mint, pool, source, now):
+        add_ticket(tools, 'omo:omo_invest:thin', now, mint=mint, pool=pool, liquidity=100)
+        return 'omo:omo_invest:thin', 'PASS', 'fixture_still_passed'
+
+    monkeypatch.setattr(tickets.TicketWriter, 'ticket_for_pair', issue_low_liquidity)
+    error, doc = buy(tools)
+    assert error and doc['state'] == 'refused' and 'liquidity' in doc['reason']
+    assert request_rows(tools) == []
+    with connect(tools) as journal:
+        entry = IA.by_key(journal, 'buy-one')
+    assert entry['state'] == 'refused' and entry['request_id'] is None and entry['note'] == doc['reason']
+
+    def issue_eligible(writer, network, mint, pool, source, now):
+        add_ticket(tools, 'omo:omo_invest:eligible', now, mint=mint, pool=pool)
+        return 'omo:omo_invest:eligible', 'PASS', 'fixture_passed'
+
+    monkeypatch.setattr(tickets.TicketWriter, 'ticket_for_pair', issue_eligible)
+    rig.now += 1.
+    seed_thesis(rig, tools, seq=1)
+    error, retried = buy(tools, key='buy-two', thesis_seq=2)
+    assert not error and retried['state'] == 'queued'
+
+
+def test_prequeue_refusal_cannot_erase_a_request_committed_by_another_call(office, ticket_requests, monkeypatch):
+    rig, tools, _ = office
+    seed_thesis(rig, tools)
+    submit, recover = P._paper_order, I._recover
+    observed = []
+
+    def commit_after_recover(current_tools, journal, now, entry):
+        before = recover(current_tools, journal, now, entry)
+        if not observed and before['state'] == 'reserved':
+            result = j(submit(tools, entry['decision']['ticket_id'], **PLAN, invest_auth=entry['decision_id']))
+            assert result['state'] == 'queued'
+            observed.append(result['request_id'])
+        return before
+
+    monkeypatch.setattr(P, '_paper_order', lambda *a, **kw: P.refused('fixture_losing_attempt'))
+    monkeypatch.setattr(I, '_recover', commit_after_recover)
+    error, doc = buy(tools)
+    assert not error and doc['state'] == 'queued' and doc['request_id'] == observed[0]
+    assert [row[0] for row in request_rows(tools)] == observed
+    with connect(tools) as journal:
+        assert IA.by_key(journal, 'buy-one')['request_id'] == observed[0]
+
+
+def test_corrupt_authorization_journal_fails_closed(office):
+    _, tools, _ = office
+    Path(tools.cfg['omo_pipeline_db']).write_bytes(b'not an sqlite database')
+    with pytest.raises(P.InvestAuthorizationUnavailable, match='invest_authorization_unavailable'):
+        P._queued(tools, 'order', invest_auth='test-decision', ticket_id='test-ticket', network_id=NETWORK,
+                  mint=MINT, pool=POOL, reason='no queue on corruption')
+    assert request_rows(tools) == []
+
+
+def test_ambiguous_prequeue_failure_preserves_reservation(office, ticket_requests, monkeypatch):
+    rig, tools, _ = office
+    seed_thesis(rig, tools)
+    monkeypatch.setattr(P, '_paper_order', lambda *a, **kw: P.unknown('ledger_unreadable'))
+    error, doc = buy(tools)
+    assert error and doc['state'] == 'unknown'
+    with connect(tools) as journal:
+        assert IA.by_key(journal, 'buy-one')['state'] == 'reserved'
+
+
+def test_a_new_key_can_recover_a_lost_expired_decision(office, ticket_requests, monkeypatch):
+    rig, tools, _ = office
+    seed_thesis(rig, tools)
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(P, '_paper_order', lambda *a, **kw: P.unknown('ledger_unreadable'))
+        assert buy(tools)[1]['state'] == 'unknown'
+    rig.now += 91.
+    seed_thesis(rig, tools, seq=1)
+    error, fresh = buy(tools, key='fresh-key', thesis_seq=2)
+    assert not error and fresh['state'] == 'queued', fresh
+    with connect(tools) as journal:
+        assert IA.by_key(journal, 'buy-one')['state'] == 'expired'
+    assert len(ticket_requests) == 2 and len(request_rows(tools)) == 1
+
+
+def test_portfolio_reconciles_a_fill_without_an_order_retry(office, ticket_requests):
+    rig, tools, _ = office
+    seed_thesis(rig, tools)
+    error, queued = buy(tools)
+    assert not error and queued['state'] == 'queued'
+    assert 'filled' in rig.tick(1.)['results']
+    error, portfolio = call(tools, 'invest_portfolio')
+    assert not error and portfolio['nonterminal_decisions'] == []
+    assert portfolio['positions'][0]['basis_strategy'] == 'investment'
+    with connect(tools) as journal:
+        assert IA.by_key(journal, 'buy-one')['state'] == 'filled'
+
+
 def test_buy_requires_an_explicit_decision(office, ticket_requests):
     rig, tools, _ = office
     missing_error, missing = buy(tools)

@@ -13,7 +13,7 @@ import pytest
 
 from sniper_office.desk import paper as P, seals as SL, wakes as WK
 from test_desk_plugin import NOW, call, seat
-from test_invest_book import BOOK, CONTROL_POOL, MINT, POOL, ROLE, add_ticket, books, place, reconcile, reserve
+from test_invest_book import BOOK, CONTROL, CONTROL_POOL, MINT, POOL, ROLE, add_ticket, books, place, reconcile, reserve
 from test_rug_rails import PLAN, j
 from test_wakes import FakeSeat
 
@@ -94,6 +94,31 @@ def test_invest_book_refuses_requests_without_host_authorization(tmp_path, monke
     assert request_rows(tools) == []
 
 
+@pytest.mark.parametrize('auth', [None, ''])
+def test_invest_book_requires_nonempty_private_authorization(tmp_path, monkeypatch, auth):
+    _, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
+    with pytest.raises(P.InvestAuthorizationRefusal, match='^invest_authorization_required$'):
+        P._queued(tools, 'order', invest_auth=auth, **order_fields())
+    assert request_rows(tools) == []
+
+
+def test_ordinary_book_refuses_private_invest_authorization(tmp_path, monkeypatch):
+    _, _, control = books(tmp_path, monkeypatch, two=True, binding_only=True)
+    with pytest.raises(P.InvestAuthorizationRefusal, match='^invest_authorization_required$'):
+        P._queued(control, 'order', invest_auth='unrelated-invest-decision', **order_fields(pool=CONTROL_POOL))
+    assert request_rows(control) == []
+
+
+def test_ordinary_queue_strips_untrusted_auth_id_from_detail(tmp_path, monkeypatch):
+    _, _, control = books(tmp_path, monkeypatch, two=True, binding_only=True)
+    fields = order_fields(pool=CONTROL_POOL)
+    fields['detail'] = {'invest_auth_id': 'unrelated-invest-decision', 'book_id': BOOK, 'memo': 'ordinary request'}
+    request = P._queued(control, 'order', **fields)
+    [row] = request_rows(control)
+    assert row[0] == request
+    assert json.loads(row[-1]) == {'book_id': CONTROL, 'memo': 'ordinary request'}
+
+
 def test_every_request_insert_goes_through_queued():
     source_root = Path(P.__file__).resolve().parent.parent
     insert = re.compile(r'\bINSERT\s+(?:OR\s+\w+\s+)?INTO\s+desk_paper_requests\b', re.IGNORECASE)
@@ -130,6 +155,36 @@ def test_decision_bound_to_exact_request(tmp_path, monkeypatch):
     [(rid, kind, mint, pool, oid, detail)] = request_rows(tools)
     assert (rid, kind, mint, pool, oid) == (request, 'order', MINT, POOL, None)
     assert json.loads(detail)['invest_auth_id'] == decision_id
+
+
+def test_buy_rejects_an_exit_position_before_journal_authorization(tmp_path, monkeypatch):
+    from sniper_office.services import invest_auth as IA
+
+    _, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
+    decision_id = queue_buy(tools, 'ticket')
+    fields = order_fields()
+    fields['detail'] = {'expected_position': dict(network='bsc', mint=MINT, pool=POOL, filled_at=NOW)}
+    monkeypatch.setattr(IA, 'check', lambda *a, **kw: pytest.fail('buy position reached journal authorization'))
+    with pytest.raises(P.InvestAuthorizationRefusal, match='^invest_authorization_mismatch$'):
+        P._queued(tools, 'order', invest_auth=decision_id, **fields)
+    assert request_rows(tools) == []
+
+
+@pytest.mark.parametrize('change', [
+    {'detail': {}}, {'detail': {'expected_position': []}},
+    {'network_id': 'base'}, {'mint': OTHER_MINT}, {'pool': CONTROL_POOL},
+], ids=['missing-position', 'invalid-position', 'network-field', 'mint-field', 'pool-field'])
+def test_exit_rejects_ambiguous_scope_before_journal_authorization(tmp_path, monkeypatch, change):
+    from sniper_office.services import invest_auth as IA
+
+    _, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
+    position = dict(network='bsc', mint=MINT, pool=POOL, filled_at=NOW)
+    decision = reserve(tools, now=NOW, order_id='position', position=position)
+    assert decision['state'] == 'reserved', decision
+    monkeypatch.setattr(IA, 'check', lambda *a, **kw: pytest.fail('ambiguous exit reached journal authorization'))
+    with pytest.raises(P.InvestAuthorizationRefusal, match='^invest_authorization_mismatch$'):
+        P._queued(tools, 'exit', invest_auth=decision['decision_id'], **(exit_fields('position', position) | change))
+    assert request_rows(tools) == []
 
 
 def test_roster_incarnation_and_epoch_are_rechecked_at_queue_time(tmp_path, monkeypatch):
@@ -248,6 +303,46 @@ def test_journal_contention_fails_closed_and_preserves_reserved_decision(tmp_pat
     assert [row[0] for row in auth_states(tools, decision_id)] == ['reserved']
 
 
+@pytest.mark.parametrize('link', ['symlink_to', 'hardlink_to'])
+def test_decision_lock_refuses_office_database_even_through_alias(tmp_path, monkeypatch, link):
+    tools = seat(tmp_path, monkeypatch, role=ROLE, cfg={'ledger_epoch': BOOK})
+    alias = tmp_path / 'office-alias.db'
+    getattr(alias, link)(tools.db_path)
+    tools.cfg['omo_pipeline_db'] = str(alias)
+    monkeypatch.setattr(P.sqlite3, 'connect', lambda *a, **kw: pytest.fail('tried locking Office as the journal'))
+    with pytest.raises(P.InvestAuthorizationUnavailable, match='^invest_authorization_unavailable$'):
+        with P._decision_lock(tools, active=True):
+            pytest.fail('office database passed the journal lock guard')
+
+
+def test_decision_lock_uses_a_bounded_journal_busy_timeout(tmp_path, monkeypatch):
+    _, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
+    queue_buy(tools, 'ticket')
+    with P._decision_lock(tools, active=True) as journal:
+        [milliseconds] = journal.execute('PRAGMA busy_timeout').fetchone()
+        assert 0 < milliseconds <= 2000
+
+
+def test_investor_index_migration_keeps_ordinary_exit_uniqueness(tmp_path, monkeypatch):
+    _, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
+
+    def put(conn, request_id, order_id, detail):
+        conn.execute("""INSERT INTO desk_paper_requests
+            (request_id,kind,epoch_id,actor_id,incarnation,at,order_id,reason,detail_json)
+            VALUES (?,'exit',?,?,?,?,?,'test exit',?)""",
+                     (request_id, tools.epoch, tools.actor, tools.incarnation, NOW, order_id, detail))
+
+    with closing(P.own(tools)) as conn, conn:
+        put(conn, 'legacy', 'legacy-position', '{')
+        P._invest_auth_schema(conn)
+        P._invest_auth_schema(conn)
+        with pytest.raises(sqlite3.IntegrityError, match='desk_paper_requests.epoch_id, desk_paper_requests.order_id'):
+            put(conn, 'duplicate-ordinary', 'legacy-position', json.dumps(dict(book_id=CONTROL, invest_auth_id='fake')))
+        put(conn, 'invest-attempt', 'invest-position', json.dumps(dict(book_id=BOOK, invest_auth_id='first')))
+        put(conn, 'invest-retry', 'invest-position', json.dumps(dict(book_id=BOOK, invest_auth_id='second')))
+    assert [row[0] for row in request_rows(tools)] == ['legacy', 'invest-attempt', 'invest-retry']
+
+
 def test_investor_private_order_skips_omo_entry_rules_but_keeps_rug_rails(tmp_path, monkeypatch):
     rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
     monkeypatch.setattr(P.OMO, 'entry_rules', lambda *a: pytest.fail('Investor ran Omo entry rules'))
@@ -298,6 +393,18 @@ def open_position(rig, tools):
     return position_id, dict(network=chain, mint=mint, pool=pool, filled_at=at)
 
 
+@pytest.mark.parametrize('invalid_position', [None, []])
+def test_private_investor_exit_requires_frozen_position(tmp_path, monkeypatch, invalid_position):
+    rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
+    order_id, position = open_position(rig, tools)
+    decision = reserve(tools, now=rig.now, thesis_seq=2, order_id=order_id, position=position)
+    assert decision['state'] == 'reserved', decision
+    result = j(P._paper_exit(tools, order_id, 'Reviewed conviction loss', invest_auth=decision['decision_id'],
+                             expected_position=invalid_position))
+    assert result == {'state': 'refused', 'reason': 'invest_position_required'}
+    assert [row[1] for row in request_rows(tools)] == ['order']
+
+
 @pytest.mark.parametrize('pricing_now', [False, True])
 def test_sell_acceptance_and_close_use_the_exact_position(tmp_path, monkeypatch, pricing_now):
     rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
@@ -338,6 +445,28 @@ def test_filler_rejects_a_stale_frozen_position_even_after_queue_auth(tmp_path, 
     rig.tick(1.)
     assert rig.q('SELECT outcome,reason FROM request_outcomes WHERE request_id=?', request_id) == [('refused', 'position_changed')]
     assert rig.q('SELECT state,exit_requested_at FROM orders WHERE order_id=?', order_id) == [('open', None)]
+
+
+def test_filler_refuses_second_bound_acceptance_for_already_requested_exit(tmp_path, monkeypatch):
+    rig, tools, _ = books(tmp_path, monkeypatch, binding_only=True)
+    order_id, position = open_position(rig, tools)
+    decision = reserve(tools, now=rig.now, thesis_seq=2, order_id=order_id, position=position)
+    assert decision['state'] == 'reserved', decision
+    queued = j(P._paper_exit(tools, order_id, 'First review', invest_auth=decision['decision_id'], expected_position=position))
+    assert queued['state'] == 'queued', queued
+    requests, _ = rig.f.requests()
+    [first] = [row for row in requests if row['request_id'] == queued['request_id']]
+    accepted_at = rig.now + 1.
+    rig.f.take_exit_request(first, accepted_at)
+    # Feed the filler a distinct, otherwise identical request while the first exit is still open.
+    second = first | {'request_id': 'later-exit', 'reason': 'Second review'}
+    rig.f.take_exit_request(second, accepted_at + 1.)
+    assert rig.q("SELECT request_id,outcome,reason FROM request_outcomes WHERE kind='exit' ORDER BY at") == [
+        (first['request_id'], 'accepted', None), ('later-exit', 'refused', 'position_not_open'),
+    ]
+    assert rig.q('SELECT state,exit_requested_at,exit_reason FROM orders WHERE order_id=?', order_id) == [
+        ('open', accepted_at, 'requested:First review'),
+    ]
 
 
 def test_investor_gets_no_legacy_alert_or_close_wake(tmp_path, monkeypatch):

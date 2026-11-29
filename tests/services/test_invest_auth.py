@@ -72,12 +72,13 @@ def queued(dbs, entry, request_id='request-1', **overrides):
     return request_id
 
 
-def ledger_order(dbs, *, order_id, epoch_id='office-epoch', pool=POOL, state='open',
-                 filled_at=NOW + 2, exit_requested_at=None):
+def ledger_order(dbs, *, order_id, book_id='omo-invest', epoch_id='office-epoch', pool=POOL,
+                 state='open', filled_at=NOW + 2, exit_requested_at=None, voided_at=None):
     with closing(sqlite3.connect(dbs['ledger'])) as conn, conn:
-        conn.execute('''INSERT INTO orders(order_id,book_id,epoch_id,network_id,mint,pool,state,requested_at,filled_at,exit_requested_at)
-                        VALUES(?,'omo-invest',?,'base',?,?,?, ?,?,?)''',
-                     (order_id, epoch_id, MINT, pool, state, filled_at - 1, filled_at, exit_requested_at))
+        conn.execute('''INSERT INTO orders(order_id,book_id,epoch_id,network_id,mint,pool,state,requested_at,
+                                           filled_at,exit_requested_at,voided_at)
+                        VALUES(?,?,?,'base',?,?,?,?,?,?,?)''',
+                     (order_id, book_id, epoch_id, MINT, pool, state, filled_at - 1, filled_at, exit_requested_at, voided_at))
 
 
 def outcome(dbs, request_id, kind, state, at, reason=None):
@@ -127,6 +128,15 @@ def test_transition_cas_and_request_cannot_be_changed(dbs):
         with pytest.raises(ValueError):
             A.advance(journal, decision_id, 'queued', 'filled', request_id='new', now=NOW + 2)
         assert A.get(journal, decision_id)['request_id'] == 'req'
+
+
+def test_advance_refuses_a_regressed_clock(dbs):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        decision_id = reserve(journal)['decision_id']
+        assert A.advance(journal, decision_id, 'reserved', 'queued', request_id='req', now=NOW + 2)
+        with pytest.raises(ValueError, match='decision_clock_regressed'):
+            A.advance(journal, decision_id, 'queued', 'filled', now=NOW + 1)
+        assert A.get(journal, decision_id)['state'] == 'queued'
 
 
 def test_claim_expiring_before_buy_refuses_inside_reserve(dbs):
@@ -183,7 +193,9 @@ def test_authorization_history_rejects_replace_delete_and_update(dbs):
                     journal.execute(sql)
 
 
-@pytest.mark.parametrize('missing_db,table', [('office', 'desk_paper_requests'), ('ledger', 'orders')])
+@pytest.mark.parametrize('missing_db,table', [
+    ('office', 'desk_paper_requests'), ('ledger', 'orders'), ('ledger', 'request_outcomes'), ('ledger', 'marks'),
+])
 def test_unreadable_db_is_not_absence(dbs, missing_db, table):
     with closing(sqlite3.connect(dbs[missing_db])) as conn:
         conn.execute(f'DROP TABLE {table}')
@@ -191,6 +203,16 @@ def test_unreadable_db_is_not_absence(dbs, missing_db, table):
         identifier = reserve(journal)['decision_id']
         assert observe(dbs, journal, NOW + 100)['state'] == 'unknown'
         assert A.get(journal, identifier)['state'] == 'reserved'
+
+
+def test_snapshot_preserves_a_callers_preexisting_transaction(dbs):
+    with closing(sqlite3.connect(dbs['office'])) as office:
+        office.execute('BEGIN')
+        with pytest.raises(sqlite3.OperationalError, match='upstream_snapshot_already_open'):
+            with A._snapshot(office):
+                pytest.fail('reconciliation must open its own fresh upstream snapshot')
+        assert office.in_transaction
+        office.rollback()
 
 
 def test_upstream_error_rolls_back_journal_changes_made_during_reconcile(dbs):
@@ -235,6 +257,90 @@ def test_mismatched_office_incarnation_neither_advances_nor_expires(dbs):
         assert report['state'] == 'known' and report['advanced'] == 0
         assert report['mismatches'][0]['reason'] == 'reconcile_mismatch'
         assert A.get(journal, entry['decision_id'])['state'] == 'reserved'
+
+
+@pytest.mark.parametrize('field,wrong', [('network_id', 'bsc'), ('mint', OTHER), ('pool', OTHER)])
+def test_reconcile_refuses_an_office_buy_with_the_wrong_scope(dbs, field, wrong):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        entry = reserve(journal)
+        queued(dbs, entry, **{field: wrong})
+        report = observe(dbs, journal, NOW + 91)
+        assert report['advanced'] == 0
+        assert report['mismatches'] == [
+            dict(decision_id=entry['decision_id'], source='office', reason='reconcile_mismatch'),
+        ]
+        assert A.get(journal, entry['decision_id'])['state'] == 'reserved'
+
+
+def test_reconcile_refuses_an_office_sell_with_a_different_frozen_position(dbs):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        entry = reserve(journal, 'sell')
+        queued(dbs, entry, detail_json=json.dumps(dict(
+            invest_auth_id=entry['decision_id'], book_id='omo-invest',
+            expected_position=dict(POSITION, filled_at=POSITION['filled_at'] + 1),
+        )))
+        report = observe(dbs, journal, NOW + 91)
+        assert report['advanced'] == 0
+        assert report['mismatches'][0]['source'] == 'office'
+        assert A.get(journal, entry['decision_id'])['state'] == 'reserved'
+
+
+@pytest.mark.parametrize('field,wrong', [('book_id', 'other-book'), ('voided_at', NOW + 2), ('epoch_id', 'previous-epoch')])
+def test_reconcile_refuses_a_ledger_fill_outside_the_authorized_order(dbs, field, wrong):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        entry = reserve(journal)
+        request_id = queued(dbs, entry)
+        ledger_order(dbs, order_id=request_id, **{field: wrong})
+        outcome(dbs, request_id, 'order', 'filled', NOW + 2)
+        report = observe(dbs, journal, NOW + 3)
+        assert report['advanced'] == 1
+        assert report['mismatches'] == [
+            dict(decision_id=entry['decision_id'], source='ledger', reason='reconcile_mismatch'),
+        ]
+        assert A.get(journal, entry['decision_id'])['state'] == 'queued'
+        assert A.position_basis(journal, request_id) is None
+
+
+def test_reconcile_refuses_a_different_office_request_after_queue_link(dbs):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        entry = reserve(journal)
+        identifier = entry['decision_id']
+        assert A.advance(journal, identifier, 'reserved', 'queued', now=NOW + 1, request_id='bound-request')
+        request_id = queued(dbs, entry, request_id='other-request')
+        ledger_order(dbs, order_id=request_id)
+        outcome(dbs, request_id, 'order', 'filled', NOW + 2)
+        report = observe(dbs, journal, NOW + 3)
+        assert report['advanced'] == 0
+        assert report['mismatches'][0]['source'] == 'office'
+        assert A.get(journal, identifier)['request_id'] == 'bound-request'
+        assert A.position_basis(journal, request_id) is None
+
+
+def test_reconcile_refuses_a_journal_entry_from_the_future(dbs):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        entry = reserve(journal, now=NOW + 10)
+        request_id = queued(dbs, entry)
+        report = observe(dbs, journal, NOW + 1)
+        assert report['state'] == 'known' and report['advanced'] == 0
+        assert report['mismatches'][0]['source'] == 'office'
+        assert A.get(journal, entry['decision_id'])['request_id'] is None
+        assert observe(dbs, journal, NOW + 10)['advanced'] == 1
+        assert A.get(journal, entry['decision_id'])['request_id'] == request_id
+
+
+def test_reconcile_refuses_a_ledger_outcome_from_the_future(dbs):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        entry = reserve(journal)
+        request_id = queued(dbs, entry)
+        ledger_order(dbs, order_id=request_id, filled_at=NOW + 4)
+        outcome(dbs, request_id, 'order', 'filled', NOW + 4)
+        report = observe(dbs, journal, NOW + 3)
+        assert report['advanced'] == 1
+        assert report['mismatches'][0]['source'] == 'ledger'
+        assert A.get(journal, entry['decision_id'])['state'] == 'queued'
+        assert A.position_basis(journal, request_id) is None
+        assert observe(dbs, journal, NOW + 4)['advanced'] == 1
+        assert A.get(journal, entry['decision_id'])['state'] == 'filled'
 
 
 def test_json_authorization_and_ledger_fill_must_agree_with_their_exact_receipts(dbs):
@@ -297,3 +403,13 @@ def test_sell_retries_require_terminal_evidence_and_a_new_thesis(dbs, previous):
         assert A.get(journal, first['decision_id'])['state'] == previous
         assert reserve(journal, 'sell', key='retry-key', now=NOW + 92)['reason'] == 'decision_exists'
         assert reserve(journal, 'sell', key='retry-key', thesis_seq=2, now=NOW + 92)['state'] == 'reserved'
+
+
+def test_sell_retry_cannot_go_back_to_a_preceding_thesis_after_expiry(dbs):
+    with closing(sqlite3.connect(dbs['journal'])) as journal:
+        initial = reserve(journal, 'sell', thesis_seq=3)
+        assert observe(dbs, journal, NOW + 91)['advanced'] == 1
+        assert A.get(journal, initial['decision_id'])['state'] == 'expired'
+        older = reserve(journal, 'sell', key='retry', thesis_seq=2, now=NOW + 92)
+        assert older == {'state': 'refused', 'reason': 'decision_exists'}
+        assert reserve(journal, 'sell', key='retry', thesis_seq=4, now=NOW + 92)['state'] == 'reserved'
