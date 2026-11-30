@@ -14,7 +14,7 @@ from threading import Lock
 from sniper_office.backtest import Bar
 from sniper_office.markets import books as B, tools as T
 from . import replay_history as H, replay_reports as R, replay_sources as A
-from . import bybit_history as BH, bybit_replay as BR
+from . import bybit_history as BH, bybit_replay as BR, inside_hour as IH
 from .replay_jail import ReplayFailed
 from .replay_workspace import SandboxWorkspace
 
@@ -386,6 +386,10 @@ def rising_close_prefilter(tools, previous, latest, previous_end, latest_end):
     return T.out(BR.rising_close_prefilter(previous, latest, previous_end, latest_end, T.now_of(tools)))
 
 
+def inside_hour_prefilter(tools, experiment_id, candles, coverage):
+    return T.out(IH.prefilter(experiment_id, candles, coverage, T.now_of(tools)))
+
+
 N = {"type": "number"}
 TOOLS = (
     ("bybit_rule_replay", "Read-only BTCUSDT perpetual Video Lab replay for vr_99c48e36feea. "
@@ -396,6 +400,16 @@ TOOLS = (
      "completed fresh closes make the next strictly rising three-close window impossible.",
      dict(previous=N, latest=N, previous_end=I, latest_end=I),
      ["previous", "latest", "previous_end", "latest_end"], rising_close_prefilter),
+    ("inside_hour_prefilter", "Read-only BTC inside-hour prefilter for the base and buffered experiments. "
+     "Supply five completed BTC 1h candles oldest first, with coverage for those hours. Times are UTC epoch "
+     "seconds. pending_live_checks still requires live quote, open interest, funding and book checks.",
+     dict(experiment_id=dict(S, enum=list(IH.ENTRY_MULTIPLIERS)),
+          candles=dict(type="array", minItems=5, maxItems=5, items=dict(O,
+              properties=dict(start_ts=I, end_ts=I, high=N, low=N, status=S, coin=S, interval=S),
+              required=["start_ts", "high", "low"])),
+          coverage=dict(O, properties=dict(latest_close=I, missing_hours=I, stale={"type": "boolean"}),
+                        required=["latest_close", "missing_hours", "stale"])),
+     ["experiment_id", "candles", "coverage"], inside_hour_prefilter),
     ("history_read", "Read completed candles from the history archive. UTC epoch seconds, page of up to 60.",
      dict(PROPERTIES, venue=S, after={"type": "array"},
           dataset=dict(S, enum=["outcome_prices", "sports_lines", "bybit_polls", *A.SOURCES])), REQUIRED, history_read),
