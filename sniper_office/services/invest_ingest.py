@@ -30,6 +30,8 @@ WATCH_S = 86400
 REVIEW_S = 14400
 BACKFILL_S = 21600
 BACKFILL_LIMIT = 20
+URGENT_BUY_USD = 200
+URGENT_BUY_MAX_LAG_S = 30 * 60
 MOVE_PCT = 30
 _HEALTH = 'health_check'
 _TARGETED = 'targeted_investigation'
@@ -38,7 +40,7 @@ _READ_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError, LookupError, Attr
 _ORDER_FIELDS = ('order_id', 'network', 'mint', 'pool', 'filled_at', 'entry_price_usd', 'state')
 _OUTCOME_FIELDS = ('n_ticks', 'first_lag_s', 'window_s', 'first_price', 'last_price',
                    'ret_pct', 'max_up_pct', 'max_dn_pct')
-_J7_SIGNALS = '''SELECT rowid,trader_id,recv_at,signal_id,chain,token,side,trade_at,j7_at,watch_until
+_J7_SIGNALS = '''SELECT rowid,trader_id,recv_at,signal_id,chain,token,side,trade_at,j7_at,watch_until,usd
                  FROM j7_signals'''
 _PENDING = '''CREATE TABLE IF NOT EXISTS invest_j7_outcomes_pending(
     signal_id TEXT PRIMARY KEY, observation_id NOT NULL, trader_id TEXT NOT NULL,
@@ -135,8 +137,8 @@ def _latest_theses(conn, now):
             for network, mint, seq, at, action, raw in rows if (doc := _json_value(raw, dict)) is not None}
 
 
-def _j7_event(conn, row, held, now):
-    _, trader_id, received, signal_id, network, mint, side, trade, relayed, window = row
+def _j7_event(conn, row, held, now, *, urgent_buy_usd=None):
+    _, trader_id, received, signal_id, network, mint, side, trade, relayed, window, usd = row
     scope = _scope(network, mint)
     if scope is None or not _id(signal_id) or not _time(received) or side not in ('buy', 'sell', 'thesis'):
         return 0
@@ -158,11 +160,15 @@ def _j7_event(conn, row, held, now):
         'thesis': ('trader_thesis', 3, _FULL),
         'buy': ('trader_buy', 5 if known else 3, _HEALTH if known else _FULL),
     }[side]
-    return _enq(conn, kind, _source_key('j7', signal_id), priority, tier, scope,
-                dict(signal_id=signal_id, trader_id=trader_id, at=at), now, received)
+    evidence = dict(signal_id=signal_id, trader_id=trader_id, at=at)
+    if (side == 'buy' and urgent_buy_usd is not None and _number(usd) and usd >= urgent_buy_usd
+            and _time(trade) and 0 <= received-trade <= URGENT_BUY_MAX_LAG_S):
+        priority = 1
+        evidence['usd'] = usd
+    return _enq(conn, kind, _source_key('j7', signal_id), priority, tier, scope, evidence, now, received)
 
 
-def _j7_events(conn, j7, ledger, now, cursor):
+def _j7_events(conn, j7, ledger, now, cursor, urgent_buy_usd):
     listed = {row['trader_id'] for row in TR.traders(conn)}
     held = {_scope(row['network'], row['mint']) for row in _recent_orders(ledger)}
     conn.execute(_PENDING)
@@ -174,7 +180,7 @@ def _j7_events(conn, j7, ledger, now, cursor):
             break
         cursor = rowid
         if trader_id in listed:
-            count += _j7_event(conn, row, held, now)
+            count += _j7_event(conn, row, held, now, urgent_buy_usd=urgent_buy_usd)
     return count, cursor
 
 
@@ -500,6 +506,9 @@ def ingest(conn, sources, now):
     backfill_s = sources.get('invest_backfill_s', BACKFILL_S)
     if not _number(backfill_s) or backfill_s <= 0:
         raise ValueError('invest_backfill_s_invalid')
+    urgent_buy_usd = sources.get('invest_urgent_buy_usd', URGENT_BUY_USD)
+    if not _number(urgent_buy_usd) or urgent_buy_usd <= 0:
+        raise ValueError('invest_urgent_buy_usd_invalid')
     report = sources.get('reconcile', {})
     if report.get('state') == 'known':
         count += _ingest_source(conn, 'reconcile', now, lambda cur: (_mismatch_events(conn, report, now), cur))
@@ -507,7 +516,7 @@ def ingest(conn, sources, now):
     count += _ingest_source(conn, 'theses', now, lambda cur: (_thesis_events(conn, ledger, now), cur))
     if 'cluster' in sources:
         count += _ingest_source(conn, 'cluster', now, lambda cur: (_cluster_events(conn, cluster, ledger, now), cur), cluster, ledger)
-    count += _ingest_source(conn, 'j7', now, lambda cur: _j7_events(conn, j7, ledger, now, cur), j7, ledger)
+    count += _ingest_source(conn, 'j7', now, lambda cur: _j7_events(conn, j7, ledger, now, cur, urgent_buy_usd), j7, ledger)
     count += _ingest_source(conn, 'j7_trader_adds', now,
                             lambda cur: _j7_trader_adds(conn, j7, ledger, now, cur, backfill_s), j7, ledger)
     count += _ingest_source(conn, 'j7_outcomes', now, lambda cur: (_j7_outcomes(conn, j7, now), cur), j7)
@@ -572,6 +581,7 @@ def tick(cfg, *, host_now=None):
                 report = (invest_auth.reconcile(journal, upstream['office'], upstream['ledger'], now, actor_id=cfg['actor'])
                           if upstream['office'] is not None and upstream['ledger'] is not None else {'state': 'unknown'})
                 ingest(journal, dict(upstream, reconcile=report, invest_backfill_s=cfg.get('invest_backfill_s', BACKFILL_S),
+                                     invest_urgent_buy_usd=cfg.get('invest_urgent_buy_usd', URGENT_BUY_USD),
                                      invest_review_s=cfg.get('invest_review_s', REVIEW_S),
                                      invest_move_pct=cfg.get('invest_move_pct', MOVE_PCT)), now)
                 result = admission(cfg, upstream['quota'], upstream['office'], host_now)

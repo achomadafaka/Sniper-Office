@@ -38,11 +38,11 @@ def databases(tmp_path):
 
 
 def _signal(conn, ident='sell-1', *, side='sell', mint=MINT, trader='listed', at=NOW-35,
-            window=None, outcome=None):
-    conn.execute("""INSERT INTO j7_signals(signal_id,kind,trader_id,chain,token,side,text,trade_at,recv_at,watch_until,outcome_json)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+            window=None, outcome=None, usd=None):
+    conn.execute("""INSERT INTO j7_signals(signal_id,kind,trader_id,chain,token,side,text,trade_at,recv_at,watch_until,outcome_json,usd)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                  (ident, 'thesis' if side == 'thesis' else 'trade', trader, 'solana', mint, side,
-                  'raw text must stay upstream', at, at+5, window, json.dumps(outcome) if outcome else None))
+                  'raw text must stay upstream', at, at+5, window, json.dumps(outcome) if outcome else None, usd))
 
 
 def _trader_action(conn, action, at=NOW, trader='incoming'):
@@ -166,6 +166,60 @@ def test_trader_sell_queues_p1_investigation_not_an_exit(databases):
     assert sources['ledger'].execute('SELECT count(*) FROM request_outcomes').fetchone()[0] == 0
 
 
+@pytest.mark.parametrize(('usd','listed','urgent'), [(199,True,False), (200,True,True), (200,False,False),
+                                                   (None,True,False), ('invalid',True,False)])
+def test_urgent_buy_requires_the_listed_trader_and_threshold(databases, usd, listed, urgent):
+    journal, sources = databases
+    _signal(sources['j7'], 'threshold', side='buy', trader='listed' if listed else 'unlisted', usd=usd)
+    I.ingest(journal, sources, NOW)
+    assert bool(Q.claimable(journal, now=NOW, urgent=True)) is urgent
+    if listed:
+        assert _sources(journal)['j7:threshold'] == (1 if urgent else 3)
+    else:
+        assert 'j7:threshold' not in _sources(journal)
+
+
+def test_urgent_buys_merge_in_one_queue_item_and_hourly_admission_still_caps(databases, tmp_path):
+    journal, sources = databases
+    _signal(sources['j7'], 'small', side='buy', usd=249)
+    I.ingest(journal, dict(sources, invest_urgent_buy_usd=250), NOW)
+    assert not Q.claimable(journal, now=NOW, urgent=True)
+    _signal(sources['j7'], 'equal', side='buy', usd=250)
+    _signal(sources['j7'], 'large', side='buy', usd=350)
+    I.ingest(journal, dict(sources, invest_urgent_buy_usd=250), NOW)
+    I.ingest(journal, dict(sources, invest_urgent_buy_usd=250), NOW)
+    [item] = Q.select_candidates(journal, now=NOW, urgent=True, limit=10)
+    assert journal.execute('SELECT count(DISTINCT item_id),count(*) FROM invest_queue_sources').fetchone() == (1,3)
+    assert item['priority'] == 1
+    cfg = _config(tmp_path)
+    _guard(cfg)
+    with closing(sqlite3.connect(':memory:', isolation_level=None)) as quota:
+        _quota(quota)
+        for number in range(6):
+            quota.execute('INSERT INTO quota_wakes VALUES(?,?,?,?,?,?,?,?,?)',
+                          (f'w{number}', ACTOR, 'codex-main', 'session', None, NOW-number, 1, 'known', '{}'))
+        assert I.admission(cfg, quota, None, NOW)['reason'] == 'invest_hourly_cap'
+
+
+def test_add_backfill_keeps_old_large_buys_routine(databases):
+    journal, sources = databases
+    _signal(sources['j7'], 'old-buy', side='buy', trader='incoming', usd=500, at=NOW-1800)
+    I.ingest(journal, sources, NOW-600)
+    _trader_action(journal, 'add', at=NOW-30)
+    I.ingest(journal, sources, NOW)
+    assert _sources(journal)['j7:old-buy'] == 3
+
+
+@pytest.mark.parametrize(('age', 'expected'), [(1800,1), (1800.1,3), (-1,3), (None,3)])
+def test_urgent_buy_uses_original_trade_time_and_j7_receive_time(databases, age, expected):
+    journal, sources = databases
+    _signal(sources['j7'], 'timed', side='buy', usd=1000)
+    trade = None if age is None else NOW-30-age
+    sources['j7'].execute("UPDATE j7_signals SET trade_at=?, j7_at=? WHERE signal_id='timed'", (trade,NOW-31))
+    I.ingest(journal, sources, NOW)
+    assert _sources(journal)['j7:timed'] == expected
+
+
 def test_trader_add_backfills_skipped_j7_signals_with_live_rules(databases):
     journal, sources = databases
     _thesis(journal, mint=OTHER_MINT, at=NOW-3600)
@@ -202,6 +256,15 @@ def test_trader_backfill_respects_the_configured_window_in_tick(databases, tmp_p
     monkeypatch.setattr(I.common, 'clock_now', lambda path, host_now: host_now)
     I.tick(cfg, host_now=NOW)
     assert _sources(journal) == {'j7:inside': 3}
+
+
+def test_tick_applies_configured_urgent_buy_usd(databases, tmp_path, monkeypatch):
+    journal, sources = databases
+    _signal(sources['j7'], 'lower', side='buy', usd=200)
+    _signal(sources['j7'], 'configured', side='buy', usd=300, mint=OTHER_MINT)
+    monkeypatch.setattr(I.common, 'clock_now', lambda path, host_now: host_now)
+    I.tick(dict(_config(tmp_path), invest_urgent_buy_usd=300), host_now=NOW)
+    assert _sources(journal) == {'j7:lower': 3, 'j7:configured': 1}
 
 
 def test_trader_backfill_and_live_signal_share_one_queue_source(databases, monkeypatch):
