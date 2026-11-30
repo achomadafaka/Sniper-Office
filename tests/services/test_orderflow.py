@@ -2,6 +2,9 @@ from contextlib import closing
 from datetime import date, datetime, timezone
 import io
 import sqlite3
+import time
+import json
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from zipfile import ZipFile
 
@@ -9,6 +12,9 @@ import pytest
 
 from sniper_office.services import orderflow as O
 from sniper_office.services import orderflow_read as Q
+from sniper_office.services import replay_reports as R, replay_tools as T
+from sniper_office.services.replay_workspace import LocalWorkspace
+from sniper_office.markets import common as C
 
 
 DAY = date(2026,11,26)
@@ -165,3 +171,71 @@ def test_replay_uses_same_trade_bars_and_cuts_funding_and_profiles_at_completion
         assert lookup('BTCUSDT',first+300)==(None,None) and missing=={'BTCUSDT'}
         assert lookup('BTCUSDT',first+301)==(.0001,None)
         assert lookup('BTCUSDT',first+600)==(.0001,None)
+
+
+def test_replay_engine_sends_only_completed_orderflow_to_worker_and_keeps_unknown_funding(tmp_path,monkeypatch):
+    path=tmp_path/'flow.db'
+    sequence=list(lines())[:4]
+    with closing(O.open_writer(path)) as db:
+        O.store(db,'BTCUSDT',DAY,O.aggregate(archive('BTCUSDT',DAY,sequence),'BTCUSDT',DAY),'a'*64)
+    cuts=[]
+
+    class Worker:
+        def __init__(self,code,params,**opts): pass
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def on_bar(self,at,bars,positions,*,orderflow):
+            assert all(bar.end==at for bar in bars)
+            assert orderflow['BTCUSDT']['bar']['ends_at']==at
+            cuts.append((at,orderflow['BTCUSDT']['bar']['cvd_day']))
+            return {}
+
+    monkeypatch.setattr(R,'Jail',Worker)
+    with Q.reader(path) as db:
+        bars=list(Q.replay_bars(db,['BTCUSDT'],'1m',START,START+120))
+        out=R.one(db,bars,['BTCUSDT'],b'..',{},(START,START+120),{},time.monotonic()+5,venue=Q.VENUE)
+    assert cuts==[(START+60,1),(START+120,4)]
+    assert out['missing_terms']==['BTCUSDT'] and not out['coverage_complete']
+
+
+def test_researcher_binance_replay_through_real_worker_and_missing_bar_refusal(tmp_path,monkeypatch):
+    path,ledger=tmp_path/'flow.db',tmp_path/'ledger.db'
+    with closing(C.connect(ledger,C.LEDGER_SCHEMA)):
+        pass
+    rows=[f'{i},100,2,{i},{i},{(START+i*60+1)*1000},false' for i in range(6)]
+    with closing(O.open_writer(path)) as db:
+        O.store(db,'BTCUSDT',DAY,O.aggregate(archive('BTCUSDT',DAY,rows),'BTCUSDT',DAY),'a'*64)
+    workspace=LocalWorkspace(tmp_path)
+    code=b'''class Strategy:
+    def __init__(self, params): pass
+    def on_bar(self, ctx):
+        [bar] = ctx.bars
+        [symbol] = ctx.orderflow
+        assert symbol == bar.symbol
+        assert bar.end == ctx.at == ctx.orderflow[symbol]['bar']['ends_at']
+        assert ctx.orderflow[symbol]['bar']['delta'] == 2
+        assert not ctx.orderflow[symbol]['profiles']
+        return {}
+'''
+    role='researcher'
+    monkeypatch.setattr(T.T,'role_of',lambda tools:role)
+    tools=SimpleNamespace(actor='a',epoch='e',clock=lambda:START+1000,workspace=tmp_path,
+                          cfg={'orderflow_db':path,'markets_ledger_db':ledger})
+    def run():
+        result=T._backtest_run(tools,'strategy.py',['BTCUSDT'],'1m',START,START+360,venue=Q.VENUE,snapshot=(workspace,code))
+        return json.loads(result['content'][0]['text'])
+    read=json.loads(T.orderflow_read(tools,'BTCUSDT','1m',START,START+360)['content'][0]['text'])
+    assert read['state']=='known' and read['observed_bars']==6
+    role='head'
+    assert run()['reason']=='orderflow_researcher_required'
+    role='researcher'
+    first=run()
+    assert first['state']=='known'
+    assert run()['reason']==f'duplicate_of={first["backtest_id"]}'
+    with closing(sqlite3.connect(ledger)) as db:
+        stored=json.loads(db.execute('SELECT report FROM bk_backtests').fetchone()[0])
+        assert stored['flow_source']==stored['price_source']=='binance_vision_usdm_aggTrades'
+        assert stored['funding_coverage']=='unknown_or_incomplete' and not stored['passed']
+    with closing(sqlite3.connect(path)) as db,db:
+        db.execute('DELETE FROM flow_bars WHERE starts_at=? AND span_s=60',(START+60,))
+    assert run()['reason']=='orderflow_bar_coverage_incomplete'

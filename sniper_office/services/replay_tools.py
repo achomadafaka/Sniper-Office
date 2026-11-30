@@ -16,6 +16,7 @@ from sniper_office.markets import books as B, tools as T
 from sniper_office.markets import video_provenance
 from . import replay_history as H, replay_reports as R, replay_sources as A
 from . import bybit_history as BH, bybit_replay as BR, hourly_setup as HS, inside_hour as IH
+from . import orderflow_read as F
 from .replay_jail import ReplayFailed
 from .replay_workspace import SandboxWorkspace
 
@@ -37,6 +38,10 @@ _RUN_SLOT = Lock()
 
 def bybit_archive(tools):
     return H.reader(tools.cfg.get("bybit_history_db") or Path(tools.cfg["markets_db"]).with_name("bybit_history.db"))
+
+
+def _orderflow_path(tools):
+    return tools.cfg.get('orderflow_db') or Path(tools.cfg['markets_db']).with_name('binance-vision-usdm.db')
 
 
 def archive(tools):
@@ -166,7 +171,8 @@ def _engine_digest():
     """Source hash of the replay engine: any change to scoring, fills or the jail misses the dedupe cache."""
     here = Path(__file__).resolve().parent
     digest = hashlib.sha256()
-    for name in ("replay_reports.py", "bar_book.py", "replay_jail.py", "replay_worker.py", "replay_tools.py"):
+    for name in ("replay_reports.py", "bar_book.py", "replay_jail.py", "replay_worker.py", "replay_tools.py",
+                 "orderflow.py", "orderflow_read.py"):
         path = here / name
         digest.update(name.encode() + b"\0" + (path.read_bytes() if path.exists() else b"missing") + b"\0")
     return digest.digest()
@@ -184,6 +190,8 @@ def _replay_fingerprint(db, code, bars, *, symbols, venue, start, end, **argumen
         digest.update(repr(bar).encode() + b"\n")
     for symbol in symbols:
         digest.update(repr(R.term_rows(db, venue, symbol, (start, end))).encode() + b"\n")
+        if venue==F.VENUE:
+            digest.update(repr(F.archive_hashes(db,symbol,end)).encode()+b"\n")
     return digest.hexdigest()
 
 
@@ -196,7 +204,7 @@ def _replay_reply(doc, identifier, files, *, reused=False, automatic=False):
     reply.update(files=files, out_of_sample=doc["out_of_sample"], last_fold_stats=doc["last_fold_stats"],
                  equity_curve=R.curve_points(doc)[::4], verdict=doc["verdict"], warning=doc["warning"],
                  per_symbol=doc.get("per_symbol", {}), passed=doc["passed"], coverage_complete=doc["coverage_complete"])
-    reply.update({key: doc[key] for key in R.FIDELITY_FIELDS if key in doc})
+    reply.update({key: doc[key] for key in (*R.FIDELITY_FIELDS,*R.FLOW_FIELDS) if key in doc})
     if reused:
         # The sampled curve is already in the reply. Keep the full plot in the saved artifact.
         saved = {key: value for key, value in doc.items() if key not in ("replay_key", "equity_curve")}
@@ -256,9 +264,12 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
         return T.unknown("seat_identity_unavailable", stage="identity")
     if role is None:
         return T.refused("seat_not_in_epoch")
+    flow = venue==F.VENUE
+    if flow and role!='researcher':
+        return T.refused('orderflow_researcher_required')
     try:
         checked(symbols, start, end, now)
-        intervals = BYBIT_INTERVALS if venue == BH.VENUE else H.INTERVALS
+        intervals = F.PERIODS if flow else BYBIT_INTERVALS if venue==BH.VENUE else H.INTERVALS
         if timeframe not in intervals:
             raise ValueError("unsupported timeframe" + (" (15m and 8h need venue bybit)" if timeframe in BYBIT_INTERVALS else ""))
         if tested_timeframe is not None and tested_timeframe != timeframe:
@@ -276,8 +287,10 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
         if (not isinstance(deviations, list) or len(deviations) > 12
                 or any(not isinstance(item, str) or not item.strip() or len(item) > 300 for item in deviations)):
             raise ValueError('deviations must contain up to 12 non-empty changes, at most 300 characters each')
-        if venue not in ("hyperliquid", BH.VENUE) or (venue == BH.VENUE and (not symbols or not set(symbols) <= set(BYBIT_SYMBOLS))):
-            raise ValueError(f"venue is hyperliquid, or bybit with symbols from {list(BYBIT_SYMBOLS)}")
+        if venue not in ("hyperliquid", BH.VENUE, F.VENUE) or (venue==BH.VENUE and not set(symbols)<=set(BYBIT_SYMBOLS)):
+            raise ValueError(f"venue is hyperliquid, bybit with symbols from {list(BYBIT_SYMBOLS)}, or binance_vision")
+        if flow and (not set(symbols)<=set(F.SYMBOLS) or start%intervals[timeframe] or end%intervals[timeframe]):
+            raise ValueError('choose exact Binance symbols and align the window to the requested interval')
         if max_hold_s is not None and (type(max_hold_s) is not int or not 60 <= max_hold_s <= MAX_HOLD_CAP_S):
             raise ValueError(f"max_hold_s is whole seconds from 60 to {MAX_HOLD_CAP_S}")
         calendar = None
@@ -316,10 +329,15 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
 
     coverage = None
     try:
-        with closing(bybit_archive(tools) if venue == BH.VENUE else archive(tools)) as db:
-            db.execute("BEGIN")
-            bars = (_bybit_bars(db, symbols, timeframe, start, end) if venue == BH.VENUE else
-                    _archived_bars(db, venue, symbols, timeframe, start, end))
+        source = F.reader(_orderflow_path(tools),deadline=R.RUN_LIMIT_S+30) if flow else closing(
+            bybit_archive(tools) if venue==BH.VENUE else archive(tools))
+        with source as db:
+            if flow:
+                bars = list(F.replay_bars(db,symbols,timeframe,start,end))
+            else:
+                db.execute("BEGIN")
+                bars = (_bybit_bars(db, symbols, timeframe, start, end) if venue == BH.VENUE else
+                        _archived_bars(db, venue, symbols, timeframe, start, end))
             counts = dict.fromkeys(symbols, 0)
             observed = {}
             for bar in bars:
@@ -330,6 +348,12 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
             coverage = dict(start=start, end=end, timeframe=timeframe, bars_by_symbol=counts,
                             observed_by_symbol=observed,
                             missing_symbols=[symbol for symbol, n in counts.items() if not n])
+            if flow:
+                span = intervals[timeframe]
+                expected = (end-start)//span
+                coverage.update(expected_per_symbol=expected,source='binance_vision_usdm_aggTrades')
+                if any(n!=expected for n in counts.values()) or any(bar.start%span for bar in bars):
+                    return T.unknown('orderflow_bar_coverage_incomplete',stage='bar_coverage',coverage=coverage)
             if coverage["missing_symbols"] or sum(counts.values()) != len(bars):
                 return T.unknown("bar_coverage_unavailable", stage="bar_coverage", coverage=coverage)
             pol = B.policy(tools.cfg)
@@ -415,6 +439,18 @@ def hourly_setup_prefilter(tools, experiment_id, coin, candles, coverage, breakd
     return T.out(HS.prefilter(experiment_id, coin, candles, coverage, T.now_of(tools), breakdown))
 
 
+def orderflow_read(tools,symbol,timeframe,start,end,limit=12):
+    try:
+        if T.role_of(tools)!='researcher':
+            return T.refused('orderflow_researcher_required')
+        with F.reader(_orderflow_path(tools)) as db:
+            return T.out(F.window(db,symbol,timeframe,start,end,now=T.now_of(tools),limit=limit))
+    except (OSError,KeyError,TypeError,sqlite3.Error):
+        return T.unknown('orderflow_unavailable')
+    except ValueError as exc:
+        return T.refused('orderflow_window_invalid',detail=str(exc)[:160])
+
+
 N = {"type": "number"}
 TOOLS = (
     ("bybit_rule_replay", "Read-only BTCUSDT perpetual Video Lab replay for vr_99c48e36feea. "
@@ -448,16 +484,20 @@ TOOLS = (
     ("history_read", "Read completed candles from the history archive. UTC epoch seconds, page of up to 60.",
      dict(PROPERTIES, venue=S, after={"type": "array"},
           dataset=dict(S, enum=["outcome_prices", "sports_lines", "bybit_polls", *A.SOURCES])), REQUIRED, history_read),
+    ('orderflow_read','Researcher: read completed same-venue Binance USD-M OHLCV, taker delta, observed CVD, bounded footprint and finished profiles. Use aligned UTC epoch bounds; continue with next_start.',
+     dict(symbol=dict(S,enum=list(F.SYMBOLS)),timeframe=dict(S,enum=list(F.PERIODS)),start=I,end=I,limit=I),
+     ['symbol','timeframe','start','end'],orderflow_read),
     ("backtest_run", "Replay a workspace Python Strategy(params). on_bar(ctx) receives only completed bars. "
      "Execution is perps only, using native perpetual candles. Files and verdict are host-scored. "
      "Use Bybit for BTCUSDT, ETHUSDT, SOLUSDT, DOGEUSDT and HYPEUSDT. One run supports a year at 5m for those five, "
      "or 90 days at 1m for one symbol. Supply train_days and test_days together for UTC-day windows; train and test "
      "are legacy bar counts. Up to eight chronological folds and 24 train/holdout replays fit a parameter sweep. "
      "max_hold_s (60 to 2592000) replaces the live 4 h perps hold limit for this run when the source rule holds longer. "
+     "Researcher can opt into venue binance_vision for same-venue bars and ctx.orderflow. Full bar coverage is required. "
      "Supply source_timeframe and list any deviations from the original rule. Changed rules are labeled adaptations.",
      dict(PROPERTIES, path_to_strategy_file=S, params=O, sweep={"type": "array", "items": O},
           train=I, test=I, train_days=I, test_days=I, min_n=I, rule_id=S,
-          venue=dict(S, enum=["hyperliquid", "bybit"]), max_hold_s=I, source_timeframe=S, tested_timeframe=S,
+          venue=dict(S, enum=["hyperliquid", "bybit", F.VENUE]), max_hold_s=I, source_timeframe=S, tested_timeframe=S,
           deviations={'type':'array','items':S,'maxItems':12}),
      ["path_to_strategy_file", *REQUIRED], backtest_run),
 )

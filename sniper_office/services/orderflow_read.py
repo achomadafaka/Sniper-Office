@@ -16,6 +16,7 @@ from . import orderflow as O
 
 PERIODS = {'1m':60,'5m':300,'15m':900,'1h':3600}
 VENUE = 'binance_vision'
+SYMBOLS = tuple(O.BUCKETS)
 
 
 @contextmanager

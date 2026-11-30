@@ -94,11 +94,14 @@ class Jail:
                         raise ReplayFailed("strategy exited") from exc
         raise ReplayFailed("strategy time limit")
 
-    def on_bar(self, at, bars, positions=None):
-        result = self._exchange({"at": at, "bars": [
+    def on_bar(self, at, bars, positions=None, *, orderflow=None):
+        message = {"at": at, "bars": [
             dict(symbol=bar.symbol, start=bar.start, end=bar.end, open=bar.open, high=bar.high,
                  low=bar.low, close=bar.close, volume=bar.volume) for bar in bars
-        ], "positions": positions or {}})
+        ], "positions": positions or {}}
+        if orderflow is not None:
+            message['orderflow'] = orderflow
+        result = self._exchange(message)
         if not isinstance(result, dict) or len(result) > 32:
             raise ReplayFailed("expected a symbol-to-order mapping")
         return result

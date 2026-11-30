@@ -13,7 +13,7 @@ import uuid
 
 from sniper_office.backtest.metrics import eligible, metrics, windows
 from sniper_office.markets import books as B, common as C, video_provenance
-from . import bar_book, replay_history as H
+from . import bar_book, orderflow_read as F, replay_history as H
 from .replay_jail import Jail, ReplayFailed
 from .replay_workspace import REPORT_LIMIT, source
 
@@ -32,9 +32,12 @@ FUNDING_WINDOW_S = {"hyperliquid": 7200, "bybit": 9 * 3600}   # hourly settlemen
 DAY_S = 86400
 _TRADE_METRICS = ("n", "win_rate", "mean_return", "median_return", "mean_cost_return", "profit_factor", "cost_share_of_gross")
 FIDELITY_FIELDS = ('source_timeframe', 'tested_timeframe', 'deviations', 'source_match', 'maker_sensitivity', 'ambiguous_bars')
+FLOW_FIELDS = ('price_source','flow_source','funding_coverage','leverage_terms')
 
 
 def term_rows(db, venue, symbol, span=None):
+    if venue==F.VENUE:
+        return F.funding_rows(db,symbol,span),[]
     funding_sql = "SELECT at_ms,rate FROM funding WHERE venue=? AND symbol=?"
     leverage_sql = "SELECT at,max_leverage FROM market_terms WHERE symbol=?"
     if span is None:
@@ -152,6 +155,12 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyp
                "Pooled holdout passed, but a majority of symbols need positive mean net return." if pooled_passed else
                "Holdout needs the minimum trade count and positive mean net return.")
     policy = B.policy(pol)
+    source = {}
+    if venue==F.VENUE:
+        source = dict(price_source='binance_vision_usdm_aggTrades',flow_source='binance_vision_usdm_aggTrades',
+                      funding_coverage='unknown_or_incomplete' if any(run['missing_terms'] for run in sampled) else 'observed',
+                      leverage_terms='paper_policy_with_unknown_venue_limits')
+    venue_costs = (dict(venue=venue,funding_freshness='archived interval plus 60 seconds') if venue==F.VENUE else {})
     return {
         "symbols": symbols, "code_sha256": hashlib.sha256(code).hexdigest(),
         "folds": folds, "out_of_sample": cost_stats, "equity_curve": combined, "coverage_complete": complete,
@@ -159,18 +168,21 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyp
         "positive_symbols": positive, "majority_positive": majority_positive,
         "cost_model": dict(fee_bps_per_side=policy["perp_fee_bps"], slippage_bps_per_side=policy["perp_slip_bps"],
                            funding="archived venue rate accrued by the paper book",
-                           funding_rate_interval_hours=1, funding_max_age_s=FUNDING_WINDOW_S[venue],
-                           execution="bar-open fills, with adverse intrabar rail first"),
+                           funding_rate_interval_hours=1, funding_max_age_s=FUNDING_WINDOW_S.get(venue),
+                           execution="bar-open fills, with adverse intrabar rail first", **venue_costs),
         "warning": "Parameter selection across multiple tests raises overfitting risk." if len(configs) > 1 else None,
+        **source,
     }
 
 
 def one(db, bars, symbols, code, params, span, pol, deadline, venue="hyperliquid"):
     subset = [b for b in bars if span[0] <= b.start and b.end <= span[1]]
-    lookup, missing = terms(db, venue, span=span)
+    flow = F.features(db) if venue==F.VENUE else None
+    lookup, missing = F.funding_terms(db,span) if flow is not None else terms(db, venue, span=span)
 
     def on_bar(at, completed, positions):
-        orders = worker.on_bar(at, completed, positions)
+        frame = {'orderflow':flow(at,completed)} if flow is not None else {}
+        orders = worker.on_bar(at, completed, positions, **frame)
         if not orders.keys() <= symbol_set:
             raise ReplayFailed("order names a symbol outside the run")
         return orders
@@ -258,7 +270,7 @@ def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io, includ
     )}
     for key in ("timeframe", "start", "end", "coverage", "venue", "min_n", "passed", "cost_model", "warning", "configs",
                 "max_hold_s", "per_symbol", "positive_symbols", "majority_positive", "replay_key", "last_fold_stats",
-                *FIDELITY_FIELDS):
+                *FIDELITY_FIELDS, *FLOW_FIELDS):
         if key in doc:
             digest[key] = doc[key]
     digest["folds"] = [{key: fold[key] for key in ("train", "holdout", "params", "train_scores") if key in fold}
