@@ -283,7 +283,9 @@ def test_successful_jupiter_reads_settle_and_release_on_normal_pace(tmp_path, mo
                                     'https://example.com/s/private','https://archive.ph/example',
                                     'https://webcache.googleusercontent.com/example',
                                     'https://example.com/public/1f233b5d77ab331905f8c131576ae116',
-                                    'https://example.com/f/Ab1C3dE6f7G8H9iJ0klmNOPqRsTuVWxYz012_3-a'])
+                                    'https://example.com/f/Ab1C3dE6f7G8H9iJ0klmNOPqRsTuVWxYz012_3-a',
+                                    'https://example.com/address/0x'+'a'*64,
+                                    'https://example.com/address/0X'+'A'*64])
 def test_reader_proxy_rejects_unsafe_embedded_urls(tmp_path, target):
     bound = N.gates(tmp_path)[N.JINA_HOST]
     assert not bound.allow(('/' + target).encode())
@@ -291,6 +293,12 @@ def test_reader_proxy_rejects_unsafe_embedded_urls(tmp_path, target):
 
 def test_reader_allows_a_public_document_slug_with_year():
     url='https://docs.example/annual-project-delivery-documentation-2026'
+    assert N.reader_url(url)==url
+
+
+@pytest.mark.parametrize('path', ['/token/'+MINT, '/address/0x'+'ab'*20, '/tx/0x'+'a'*64])
+def test_reader_keeps_strict_public_address_and_explicit_tx_path(path):
+    url='https://explorer.example'+path
     assert N.reader_url(url)==url
 
 

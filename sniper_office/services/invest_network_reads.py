@@ -29,8 +29,9 @@ _SOCIAL = ('x.com', 'twitter.com', 't.co', 'twimg.com', 'fxtwitter.com', 'vxtwit
            'youtu.be', 'linkedin.com', 'bsky.app', 'warpcast.com', 'truthsocial.com', 'pump.fun', 'nitter.net', 'xcancel.com',
            'jina.ai', 'web.archive.org', 'archive.ph', 'webcache.googleusercontent.com')
 _CAPABILITY_PATH = {'share', 'invite', 's'}
-_CAPABILITY_HEX = re.compile(r'(?:0x)?[A-Fa-f0-9]{24,}')
+_CAPABILITY_HEX = re.compile(r'(?:0[xX])?[A-Fa-f0-9]{24,}')
 _CAPABILITY_URL_SAFE = re.compile(r'[A-Za-z0-9_-]{32,}')
+_TX_HASH = re.compile(r'0x[0-9a-fA-F]{64}')
 
 
 def jina_host(host):
@@ -43,9 +44,17 @@ def _openocean_path(path):
     return bool(match and match[2] != match[3] == _STABLES[match[1]] and match[4].strip(b'0.'))
 
 
-def _capability_segment(part):
-    return bool(_CAPABILITY_HEX.fullmatch(part) or (_CAPABILITY_URL_SAFE.fullmatch(part) and (
-        '_' in part or all(any(check(ch) for ch in part) for check in (str.isupper,str.islower,str.isdigit)))))
+def _capability_segment(part, parent):
+    hex_segment = _CAPABILITY_HEX.fullmatch(part)
+    if hex_segment and not part.startswith('0x'):
+        return True
+    token_shaped = _CAPABILITY_URL_SAFE.fullmatch(part) and (
+        '_' in part or all(any(check(ch) for ch in part) for check in (str.isupper,str.islower,str.isdigit)))
+    if not (hex_segment or token_shaped):
+        return False
+    from ..desk.invest_runs import is_public_address
+
+    return not is_public_address(part) and not (parent=='tx' and _TX_HASH.fullmatch(part))
 
 
 def reader_url(url):
@@ -57,11 +66,12 @@ def reader_url(url):
         host, path = parsed.hostname, parsed.path or '/'
     except ValueError:
         return None
+    segments = path.split('/')
     if (parsed.scheme != 'https' or host is None or parsed.netloc.lower() != host or not _READER_HOST.fullmatch(host)
             or any(host == domain or host.endswith('.'+domain) for domain in _SOCIAL)
             or not _READER_PATH.fullmatch(path) or '//' in path
-            or any(part in ('.','..') or part.casefold() in _CAPABILITY_PATH or _capability_segment(part)
-                   for part in path.split('/'))):
+            or any(part in ('.','..') or part.casefold() in _CAPABILITY_PATH or _capability_segment(part,parent)
+                   for parent,part in zip(segments,segments[1:]))):
         return None
     return 'https://' + host + path
 

@@ -103,7 +103,7 @@ def funding_rows(db,symbol,span):
                                             (symbol,(span[0]-O.DAY_S-60)*1000,span[1]*1000))]
 
 
-def funding_terms(db,span):
+def funding_terms(db,span,*,paper_leverage=None):
     """Match previous settled rate only; convert the provider interval to the engine's hourly input."""
     missing=set()
 
@@ -117,9 +117,9 @@ def funding_terms(db,span):
         if index>=0:
             stamp,hours,rate=rows[index]
             if at*1000-stamp<=(hours*3600+60)*1000:
-                return rate/hours,None
+                return rate/hours,paper_leverage
         missing.add(symbol)
-        return None,None
+        return None,paper_leverage
 
     lookup.assumed=set()
     return lookup,missing

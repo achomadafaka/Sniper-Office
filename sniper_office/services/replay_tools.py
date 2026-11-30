@@ -133,6 +133,15 @@ MAX_REPLAY_BARS = 5 * 366 * R.DAY_S // 300
 MAX_BYBIT_MINUTES = 5 * 366 * R.DAY_S // 60
 
 
+def _bar_budget(symbols,start,end,step,timeframe,*,bybit=False):
+    limit = MAX_MINUTE_BARS if step==60 else MAX_REPLAY_BARS
+    if ((end-start)//step*len(symbols)>limit
+            or bybit and (end-start)//60*len(symbols)>MAX_BYBIT_MINUTES):
+        raise ValueError(f"range exceeds the replay bar budget ({limit} completed {timeframe} bars); "
+                         "shorten the range, use fewer symbols, or use a coarser timeframe")
+    return limit
+
+
 def _symbol_bars(db, venue, symbol, timeframe, start, end, step):
     native = "1m" if venue == BH.VENUE else timeframe
     rows = db.execute("""SELECT start,end,open,high,low,close,volume FROM bars
@@ -151,11 +160,7 @@ def _symbol_bars(db, venue, symbol, timeframe, start, end, step):
 
 def _archived_bars(db, venue, symbols, timeframe, start, end):
     step = (BYBIT_INTERVALS if venue == BH.VENUE else H.INTERVALS)[timeframe]
-    limit = MAX_MINUTE_BARS if step == 60 else MAX_REPLAY_BARS
-    if ((end - start) // step * len(symbols) > limit
-            or (venue == BH.VENUE and (end - start) // 60 * len(symbols) > MAX_BYBIT_MINUTES)):
-        raise ValueError(f"range exceeds the replay bar budget ({limit} completed {timeframe} bars); "
-                         "shorten the range, use fewer symbols, or use a coarser timeframe")
+    limit = _bar_budget(symbols,start,end,step,timeframe,bybit=venue==BH.VENUE)
     streams = (_symbol_bars(db, venue, symbol, timeframe, start, end, step) for symbol in symbols)
     bars = list(islice(merge(*streams, key=lambda bar: (bar.start, bar.symbol)), limit+1))
     if len(bars) > limit:
@@ -289,8 +294,11 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
             raise ValueError('deviations must contain up to 12 non-empty changes, at most 300 characters each')
         if venue not in ("hyperliquid", BH.VENUE, F.VENUE) or (venue==BH.VENUE and not set(symbols)<=set(BYBIT_SYMBOLS)):
             raise ValueError(f"venue is hyperliquid, bybit with symbols from {list(BYBIT_SYMBOLS)}, or binance_vision")
-        if flow and (not set(symbols)<=set(F.SYMBOLS) or start%intervals[timeframe] or end%intervals[timeframe]):
-            raise ValueError('choose exact Binance symbols and align the window to the requested interval')
+        if flow:
+            step = intervals[timeframe]
+            if not set(symbols)<=set(F.SYMBOLS) or start%step or end%step:
+                raise ValueError('choose exact Binance symbols and align the window to the requested interval')
+            flow_limit = _bar_budget(symbols,start,end,step,timeframe)
         if max_hold_s is not None and (type(max_hold_s) is not int or not 60 <= max_hold_s <= MAX_HOLD_CAP_S):
             raise ValueError(f"max_hold_s is whole seconds from 60 to {MAX_HOLD_CAP_S}")
         calendar = None
@@ -333,7 +341,9 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
             bybit_archive(tools) if venue==BH.VENUE else archive(tools))
         with source as db:
             if flow:
-                bars = list(F.replay_bars(db,symbols,timeframe,start,end))
+                bars = list(islice(F.replay_bars(db,symbols,timeframe,start,end),flow_limit+1))
+                if len(bars)>flow_limit:
+                    raise ValueError(f'over {flow_limit} archived bars; shorten the range')
             else:
                 db.execute("BEGIN")
                 bars = (_bybit_bars(db, symbols, timeframe, start, end) if venue == BH.VENUE else

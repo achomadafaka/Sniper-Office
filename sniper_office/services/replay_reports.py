@@ -155,11 +155,11 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyp
                "Pooled holdout passed, but a majority of symbols need positive mean net return." if pooled_passed else
                "Holdout needs the minimum trade count and positive mean net return.")
     policy = B.policy(pol)
-    source = {}
+    flow_provenance = {}
     if venue==F.VENUE:
-        source = dict(price_source='binance_vision_usdm_aggTrades',flow_source='binance_vision_usdm_aggTrades',
-                      funding_coverage='unknown_or_incomplete' if any(run['missing_terms'] for run in sampled) else 'observed',
-                      leverage_terms='paper_policy_with_unknown_venue_limits')
+        flow_provenance = dict(price_source='binance_vision_usdm_aggTrades',flow_source='binance_vision_usdm_aggTrades',
+                               funding_coverage='unknown_or_incomplete' if any(run['missing_terms'] for run in sampled) else 'observed',
+                               leverage_terms='paper_policy_cap_venue_limits_unknown')
     venue_costs = (dict(venue=venue,funding_freshness='archived interval plus 60 seconds') if venue==F.VENUE else {})
     return {
         "symbols": symbols, "code_sha256": hashlib.sha256(code).hexdigest(),
@@ -171,14 +171,15 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyp
                            funding_rate_interval_hours=1, funding_max_age_s=FUNDING_WINDOW_S.get(venue),
                            execution="bar-open fills, with adverse intrabar rail first", **venue_costs),
         "warning": "Parameter selection across multiple tests raises overfitting risk." if len(configs) > 1 else None,
-        **source,
+        **flow_provenance,
     }
 
 
 def one(db, bars, symbols, code, params, span, pol, deadline, venue="hyperliquid"):
     subset = [b for b in bars if span[0] <= b.start and b.end <= span[1]]
     flow = F.features(db) if venue==F.VENUE else None
-    lookup, missing = F.funding_terms(db,span) if flow is not None else terms(db, venue, span=span)
+    lookup, missing = (F.funding_terms(db,span,paper_leverage=B.policy(pol)['perp_max_leverage'])
+                       if flow is not None else terms(db,venue,span=span))
 
     def on_bar(at, completed, positions):
         frame = {'orderflow':flow(at,completed)} if flow is not None else {}

@@ -1,11 +1,14 @@
 from contextlib import closing
 from datetime import date, datetime, timezone
 import io
-import sqlite3
-import time
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import sqlite3
+from threading import Thread
+import time
 from types import SimpleNamespace
 from urllib.error import HTTPError
+from urllib.request import Request
 from zipfile import ZipFile
 
 import pytest
@@ -81,6 +84,65 @@ def test_archive_accepts_bounded_scientific_quantity_as_in_doge_archive():
         O.aggregate(archive('DOGEUSDT',DAY,[row.replace('E7','E99')]),'DOGEUSDT',DAY)
 
 
+def test_archive_member_and_physical_line_limits(monkeypatch):
+    with pytest.raises(O.ArchiveError,match='trade_row_too_long'):
+        O.aggregate(archive('BTCUSDT',DAY,['9'*300]),'BTCUSDT',DAY)
+    monkeypatch.setattr(O,'MAX_CSV',32)
+    with pytest.raises(O.ArchiveError,match='unexpected_archive_member'):
+        O.aggregate(archive('BTCUSDT',DAY,list(lines())),'BTCUSDT',DAY)
+
+
+@pytest.mark.parametrize('length,body,reason,reads', [
+    (None,b'0123456789','archive_size_refused',1),
+    ('100',b'ab','archive_size_refused',0),
+    ('4',b'ab','archive_length_mismatch',2),
+])
+def test_download_bounds_both_advertised_and_received_bytes(monkeypatch,length,body,reason,reads):
+    monkeypatch.setattr(O,'MAX_COMPRESSED',8)
+    seen=[]
+
+    class Body(io.BytesIO):
+        status=200
+        headers={} if length is None else {'Content-Length':length}
+        def geturl(self): return self.url
+        def read(self,*args):
+            seen.append(1)
+            return super().read(*args)
+
+    def fetch(req):
+        response=Body(body)
+        response.url=req.full_url
+        return response
+
+    with pytest.raises(O.ArchiveError,match=reason):
+        O._download(io.BytesIO(),'BTCUSDT',DAY,fetch)
+    assert len(seen)==reads
+
+
+def test_archive_opener_never_follows_redirects():
+    paths=[]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self,*args): pass
+        def do_GET(self):
+            paths.append(self.path)
+            self.send_response(302 if self.path=='/original' else 200)
+            if self.path=='/original':
+                self.send_header('Location','/redirected')
+            self.end_headers()
+
+    with ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+        worker=Thread(target=server.serve_forever,daemon=True)
+        worker.start()
+        try:
+            with pytest.raises(HTTPError,match='302'):
+                O._fetch(Request(f'http://127.0.0.1:{server.server_port}/original'))
+        finally:
+            server.shutdown()
+            worker.join(timeout=2)
+    assert paths==['/original']
+
+
 @pytest.mark.parametrize('status',[403,429])
 def test_provider_stop_halts_the_remaining_batch(tmp_path,status):
     calls=[]
@@ -145,6 +207,10 @@ def test_read_snapshot_tracks_missing_days_and_never_exposes_future_bar_or_profi
         assert Q.completed_at(db,'BTCUSDT',60,start+60)['ends_at']==start+60
         with pytest.raises(ValueError,match='window'):
             Q.window(db,'BTCUSDT','1m',start,start+120,now=start+60)
+        with pytest.raises(ValueError,match='window'):
+            Q.window(db,'BTCUSDT','1m',start,start+120,now=start+120,limit=13)
+        with pytest.raises(ValueError,match='window'):
+            Q.window(db,'BTCUSDT','1m',start,start+31*86400+60,now=start+32*86400)
 
 
 def test_replay_uses_same_trade_bars_and_cuts_funding_and_profiles_at_completion(tmp_path):
@@ -171,6 +237,10 @@ def test_replay_uses_same_trade_bars_and_cuts_funding_and_profiles_at_completion
         assert lookup('BTCUSDT',first+300)==(None,None) and missing=={'BTCUSDT'}
         assert lookup('BTCUSDT',first+301)==(.0001,None)
         assert lookup('BTCUSDT',first+600)==(.0001,None)
+        expires=first+300+8*3600+60
+        lookup,missing=Q.funding_terms(db,(first,first+600))
+        assert lookup('BTCUSDT',expires)==(.0001,None)
+        assert lookup('BTCUSDT',expires+1)==(None,None) and missing=={'BTCUSDT'}
 
 
 def test_replay_engine_sends_only_completed_orderflow_to_worker_and_keeps_unknown_funding(tmp_path,monkeypatch):
@@ -191,9 +261,14 @@ def test_replay_engine_sends_only_completed_orderflow_to_worker_and_keeps_unknow
             return {}
 
     monkeypatch.setattr(R,'Jail',Worker)
+    real_run=R.bar_book.run
+    def check_terms(bars,on_bar,*,terms,policy):
+        assert terms('BTCUSDT',START)==(None,3)
+        return real_run(bars,on_bar,terms=terms,policy=policy)
+    monkeypatch.setattr(R.bar_book,'run',check_terms)
     with Q.reader(path) as db:
         bars=list(Q.replay_bars(db,['BTCUSDT'],'1m',START,START+120))
-        out=R.one(db,bars,['BTCUSDT'],b'..',{},(START,START+120),{},time.monotonic()+5,venue=Q.VENUE)
+        out=R.one(db,bars,['BTCUSDT'],b'..',{},(START,START+120),{'perp_max_leverage':3},time.monotonic()+5,venue=Q.VENUE)
     assert cuts==[(START+60,1),(START+120,4)]
     assert out['missing_terms']==['BTCUSDT'] and not out['coverage_complete']
 
@@ -237,5 +312,19 @@ def test_researcher_binance_replay_through_real_worker_and_missing_bar_refusal(t
         assert stored['flow_source']==stored['price_source']=='binance_vision_usdm_aggTrades'
         assert stored['funding_coverage']=='unknown_or_incomplete' and not stored['passed']
     with closing(sqlite3.connect(path)) as db,db:
+        db.execute('UPDATE flow_days SET archive_sha256=?',('b'*64,))
+    revised=run()
+    assert revised['state']=='known' and revised['backtest_id']!=first['backtest_id'] and 'reason' not in revised
+    with closing(sqlite3.connect(path)) as db,db:
         db.execute('DELETE FROM flow_bars WHERE starts_at=? AND span_s=60',(START+60,))
     assert run()['reason']=='orderflow_bar_coverage_incomplete'
+
+
+def test_binance_one_minute_budget_refuses_before_opening_workspace(monkeypatch):
+    monkeypatch.setattr(T.T,'role_of',lambda _:'researcher')
+    monkeypatch.setattr(T,'SandboxWorkspace',lambda *_:pytest.fail('budget must run before opening the workspace'))
+    start,end=START,START+30*86400
+    tools=SimpleNamespace(clock=lambda:end+1)
+    reply=T._backtest_run(tools,'strategy.py',list(Q.SYMBOLS),'1m',start,end,venue=Q.VENUE)
+    body=json.loads(reply['content'][0]['text'])
+    assert body['reason']=='backtest_input' and '129600 completed 1m bars' in body['detail']
