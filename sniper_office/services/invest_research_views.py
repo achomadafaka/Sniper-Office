@@ -329,6 +329,8 @@ def _files_html(snapshot,file,folder,offset):
         if file not in files:
             return 404,'<h1>File unavailable</h1><p>The file is absent from the latest workspace snapshot.</p>'
         text=files[file]
+        if file in snapshot.get('truncated_files',()):
+            notice+='<p class="muted">Preview ends at the file size limit.</p>'
         parent=file.rpartition('/')[0]
         return 200,'<h1>'+_value(file)+'</h1>'+notice+_link('Back to files',view='files',folder=parent)+(
             markdown(text) if Path(file).suffix.lower()=='.md' else '<pre>'+escape(text)+'</pre>')

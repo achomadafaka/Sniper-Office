@@ -113,6 +113,21 @@ def test_snapshot_cannot_exceed_total_budget_or_read_a_link(tmp_path):
         W.publish(office,ACTOR,101,json.dumps(snapshot).encode())
 
 
+def test_large_handover_gets_a_line_bounded_preview(tmp_path):
+    root=tmp_path/'workspace'
+    root.mkdir()
+    (root/'HANDOVER.md').write_text('# Current notes\n'+'a working note across a complete line.\n'*4000+'end after cap')
+    data=W.capture(root)
+    assert data['truncated'] and data['truncated_files']==['HANDOVER.md']
+    text=data['files']['HANDOVER.md']
+    assert text.startswith('# Current notes\n') and text.endswith('\n') and len(text.encode())<=W.FILE_BYTES
+    assert 'end after cap' not in text
+    office=tmp_path/'office.db'
+    W.publish(office,ACTOR,110,json.dumps(data).encode())
+    status,html=V._files_html(W.load(office,ACTOR),'HANDOVER.md','',0)
+    assert status==200 and 'Preview ends at the file size limit.' in html and 'Current notes' in html
+
+
 def test_investor_wake_publishes_snapshot_the_pages_use(tmp_path,journal,monkeypatch):
     office=tmp_path/'office.db'
     monkeypatch.setattr(V,'active_actor',lambda _:ACTOR)

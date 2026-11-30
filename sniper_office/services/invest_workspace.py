@@ -63,13 +63,21 @@ def _directory(root):
 def _file(folder, name):
     with os.fdopen(os.open(name, READ_FLAGS, dir_fd=folder), 'rb') as stream:
         info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > FILE_BYTES:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError('workspace file refused')
-        return _clean(stream.read(FILE_BYTES + 1))
+        raw = stream.read(FILE_BYTES + 1)
+    cut = len(raw) > FILE_BYTES
+    if cut:
+        end = raw.rfind(b'\n', 0, FILE_BYTES)
+        if end < 0:
+            raise ValueError('workspace file has no complete line within the limit')
+        raw = raw[:end+1]
+    return _clean(raw), cut
 
 
 def capture(root):
     files, remaining, visited, truncated = {}, TOTAL_BYTES, 0, False
+    truncated_files = []
 
     def visit(folder, prefix, depth):
         nonlocal remaining, visited, truncated
@@ -95,14 +103,18 @@ def capture(root):
                     finally:
                         os.close(child)
                 elif stat.S_ISREG(info.st_mode) and Path(name).suffix.lower() in TEXT_TYPES:
-                    if len(files) == MAX_FILES or not remaining or info.st_size > FILE_BYTES:
+                    if len(files) == MAX_FILES or not remaining:
                         truncated = True
                         continue
-                    value = _file(folder, name)
+                    truncated |= info.st_size > FILE_BYTES
+                    value, cut = _file(folder, name)
                     size = len(value.encode())
                     if size <= min(FILE_BYTES, remaining):
                         files[path] = value
                         remaining -= size
+                        if cut:
+                            truncated = True
+                            truncated_files.append(path)
                     else:
                         truncated = True
             except (OSError, ValueError):
@@ -110,7 +122,7 @@ def capture(root):
 
     with _directory(root) as folder:
         visit(folder, '', 1)
-    return dict(files=files, truncated=truncated)
+    return dict(files=files, truncated=truncated, truncated_files=truncated_files)
 
 
 def snapshot_root(office):
@@ -130,6 +142,10 @@ def _payload(raw):
     files = doc['files']
     if len(files) > MAX_FILES:
         raise ValueError('too many workspace files')
+    clipped = doc.get('truncated_files', [])
+    if (not isinstance(clipped,list) or len(clipped)>len(files)
+            or any(not isinstance(path,str) or path not in files for path in clipped)):
+        raise ValueError('invalid workspace preview list')
     checked, total = {}, 0
     for path, content in files.items():
         if not parts(path) or Path(path).suffix.lower() not in TEXT_TYPES or not isinstance(content, str):
@@ -139,7 +155,7 @@ def _payload(raw):
         if total > TOTAL_BYTES:
             raise ValueError('workspace snapshot too large')
         checked[path] = value
-    return dict(files=checked, truncated=doc['truncated'])
+    return dict(files=checked, truncated=doc['truncated'] or bool(clipped), truncated_files=clipped)
 
 
 def publish(office, actor, at, raw):
