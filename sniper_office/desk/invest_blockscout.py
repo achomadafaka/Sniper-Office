@@ -136,12 +136,13 @@ class Budget:
         try:
             with closing(self.store._connect()) as db, db:
                 db.execute('BEGIN IMMEDIATE')
-                # A success or an explicit provider stop resets the outage streak.
+                # Our own deadline leaves the streak alone. A completed successful
+                # response or an explicit provider stop resets it.
                 row = db.execute('SELECT consecutive FROM health WHERE id=1').fetchone()
                 previous = row[0] if row is not None else 0
                 if type(previous) is not int or not 0 <= previous < FAILURES_BEFORE_STOP:
                     return False
-                count = previous + 1 if failed and reason is None else 0
+                count = (previous + int(bool(failed))) if failed is not False and reason is None else 0
                 if count >= FAILURES_BEFORE_STOP:
                     stop, reason, count = now + FAILURE_STOP_S, 'provider_backoff', 0
                 updated = db.execute('''UPDATE account SET pending_until=0,stop_until=?,reason=?
@@ -190,12 +191,14 @@ def _read_body(response, deadline, monotonic):
 def _rpc_stop(doc):
     if doc.get('jsonrpc') != '2.0' or type(doc.get('id')) is not int or doc['id'] != 1:
         return None
-    error = C._dict(doc.get('error'))
-    code, message = error.get('code'), error.get('message')
-    message = message[:512].lower() if isinstance(message, str) else ''
-    if code in (402, -32429) or 'credits exhausted' in message or 'credit limit' in message:
+    # A called contract can control revert text. Only provider-owned codes
+    # may originate a shared account stop.
+    code = C._dict(doc.get('error')).get('code')
+    if type(code) is not int:
+        return None
+    if code in (402, -32429):
         return 402
-    if code in (429, -32005) or any(phrase in message for phrase in ('rate limit', 'too many requests', 'rate exceeded')):
+    if code in (429, -32005):
         return 429
     return None
 
@@ -230,6 +233,8 @@ class Client:
                 'Accept-Encoding': 'identity',
                 **({'Content-Type': 'application/json'} if payload is not None else {}),
             })
+            # ponytail: keep urllib's socket timeout for TLS and headers from
+            # this fixed trusted host. The body gets a total deadline.
             with _OPENER.open(request, timeout=min(8, max(.1, self.deadline - self.monotonic()))) as response:
                 if response.geturl() == url:
                     status, headers = response.status, response.headers
@@ -238,10 +243,11 @@ class Client:
         except HTTPError as exc:
             status, headers = exc.code, exc.headers or {}
             exc.close()
-        except TimeoutError:
-            reason = 'provider_local_deadline'
         except (OSError, ValueError, HTTPException):
             pass
+        local_deadline = raw is None and status in (None, 200) and self.monotonic() >= self.deadline
+        if local_deadline:
+            reason = 'provider_local_deadline'
         value = None
         if raw is not None:
             if len(raw) > BODY_LIMIT:
@@ -258,7 +264,7 @@ class Client:
         if rpc_error:
             status = _rpc_stop(value) or status
         failed = rpc_error or (value is None and (status is None or status == 200 or 500 <= status <= 599))
-        if not self.budget.settle(lane, slot, status, headers, failed=failed):
+        if not self.budget.settle(lane, slot, status, headers, failed=None if local_deadline else failed):
             return None, 'provider_pace_unavailable'
         if status in _STOP_STATUS:
             return None, _STOP_STATUS[status]

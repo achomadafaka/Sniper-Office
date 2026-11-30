@@ -268,6 +268,61 @@ def test_blockscout_rpc_errors_count_toward_the_rest_backoff(tmp_path, monkeypat
     assert calls == ['POST', 'POST', 'POST']
 
 
+@pytest.mark.parametrize('message', ['execution reverted: credits exhausted', 'execution reverted: rate limit'])
+def test_blockscout_contract_revert_text_cannot_set_the_account_stop(tmp_path, monkeypatch, message):
+    client, _ = timed_client(tmp_path)
+
+    def revert(request, **_):
+        doc = dict(jsonrpc='2.0', id=1, error=dict(code=3, message=message))
+        return Response(request.full_url, doc if request.data else TOKEN)
+
+    monkeypatch.setattr(B._OPENER, 'open', revert)
+    assert client.quote(MINT_A, 12, 50) == (None, 'quote_route_unavailable')
+    assert client.token(MINT_A) == (TOKEN, None)
+    with closing(sqlite3.connect(client.budget.store.path)) as db:
+        assert db.execute('SELECT stop_until,reason FROM account').fetchone() == (0., None)
+
+
+@pytest.mark.parametrize('code,expected', [(429, 'provider_rate_limited'), (-32005, 'provider_rate_limited'),
+                                           (402, 'provider_credits_exhausted'), (-32429, 'provider_credits_exhausted')])
+def test_blockscout_numeric_rpc_stop_works_without_message(tmp_path, monkeypatch, code, expected):
+    client, _ = timed_client(tmp_path)
+    seen = []
+
+    def refuse(request, **_):
+        seen.append(request.get_method())
+        return Response(request.full_url, dict(jsonrpc='2.0', id=1, error=dict(code=code)))
+
+    monkeypatch.setattr(B._OPENER, 'open', refuse)
+    assert client.quote(MINT_A, 12, 50) == (None, expected)
+    assert client.token(MINT_A) == (None, expected)
+    assert seen == ['POST']
+
+
+def test_blockscout_own_deadline_neither_advances_nor_clears_outage_streak(tmp_path, monkeypatch):
+    client, clock = timed_client(tmp_path)
+    attempts = []
+
+    def fail(request, **_):
+        attempts.append(request.full_url)
+        if len(attempts) == 2:
+            clock.now = client.deadline
+            raise TimeoutError()
+        raise HTTPError(request.full_url, 503, '', Message(), BytesIO())
+
+    monkeypatch.setattr(B._OPENER, 'open', fail)
+    client.token(MINT_A)
+    assert client.token(MINT_A) == (None, 'provider_local_deadline')
+    client.deadline = clock.now + 20
+    client.token(MINT_A)
+    with closing(sqlite3.connect(client.budget.store.path)) as db:
+        assert db.execute('SELECT consecutive FROM health').fetchone() == (2,)
+        assert db.execute('SELECT stop_until FROM account').fetchone() == (0.,)
+    client.token(MINT_A)
+    assert client.holders(MINT_A) == (None, 'provider_backoff')
+    assert len(attempts) == 4
+
+
 def test_robinhood_quote_missing_key_refuses_before_reference_read(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     monkeypatch.setattr(B._OPENER, 'open', lambda *_a, **_k: pytest.fail('missing key sent a request'))
