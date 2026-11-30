@@ -375,7 +375,8 @@ def test_invalid_read_only_domains_refuse_to_load(tmp_path, bad):
 @pytest.mark.parametrize('host, method', [('jup.ag', b'GET'), ('www.jup.ag', b'GET'), ('api.jup.ag', b'HEAD')])
 def test_read_only_domain_get_and_head_reach_origin_with_plain_headers(tmp_path, monkeypatch, host, method):
     seen = _fake_upstream(monkeypatch, b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n')
-    with _proxy(tmp_path, ca=_ca(tmp_path), deny=frozenset({'jup.ag'}), read_only_domains=frozenset({'jup.ag'})) as p:
+    with _proxy(tmp_path, ca=_ca(tmp_path), deny=frozenset({'jup.ag'}), read_only_domains=frozenset({'jup.ag'}),
+                quote_gate=E.Q.Gate(tmp_path/'pace.db')) as p:
         t = _tls(p, tmp_path, host, host)
         t.sendall(method + b' /guide HTTP/1.1\r\nHost: ' + host.encode() +
                   b'\r\nAccept: text/html\r\nX-Api-Key: discarded\r\n\r\n')

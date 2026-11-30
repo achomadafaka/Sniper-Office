@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 
-from sniper_office import netguard,search_broker as S
+from sniper_office import netguard,public_quote_pace as Q,search_broker as S
 
 MAX_HEADER=8192
 IDLE_S=120
@@ -193,11 +193,12 @@ class Proxy:
 
     def __init__(self,path,*,peer_uid,deny,allow=None,ca=None,rate_per_min=120,log=None,clock=time.monotonic,
                  search_broker=None,read_only_hosts=frozenset(),read_only_domains=frozenset(),live_deny=frozenset(),
-                 tunnel_idle_s=IDLE_S):
+                 tunnel_idle_s=IDLE_S,quote_gate=None):
         if (ca is None)==(allow is None):raise ValueError('egress_mode')
         self.path,self.peer_uid,self.allow,self.rate=path,peer_uid,allow,rate_per_min
         self.log,self.clock,self.ca=log,clock,ca
         self.search_broker=search_broker
+        self.quote_gate=quote_gate
         self.tunnel_idle_s=tunnel_idle_s
         self.read_only_hosts=read_only_hosts if ca is not None else frozenset()   # a tunnel cannot see the method
         self.read_only_domains=read_only_domains if ca is not None else frozenset()
@@ -214,6 +215,7 @@ class Proxy:
         """None means allowed, else the typed refusal."""
         if on_list(host,self.deny) and not self._read_only(host):return 'denied_funded_lane'
         if self.allow is not None and not on_list(host,self.allow):return 'denied_not_allowed'
+        if Q.applies(host) and (self.ca is None or self.quote_gate is None):return 'quote_pace_unavailable'
         if not count:return None
         if S.provider(host):
             refusal=self.search_broker.admit(host) if self.search_broker else 'search_config_unknown'
@@ -310,6 +312,12 @@ class Proxy:
             headers=[(n,v) for n,v in headers if n in READ_ONLY_HEADERS]
         refusal=self.decide(host)
         if refusal:raise netguard.Denied(refusal)
+        on_final=None
+        if Q.applies(host):
+            slot=self.quote_gate.reserve()
+            if isinstance(slot,str):raise netguard.Denied(slot)
+            def on_final(status,headers):
+                if not self.quote_gate.settle(slot,status,headers):raise netguard.Denied('quote_pace_unavailable')
         upstream=netguard.connect(replace(target,tls=True),time.monotonic()+10)
         try:
             upstream.settimeout(IDLE_S)
@@ -321,7 +329,8 @@ class Proxy:
                 if not part:raise netguard.Denied('request_framing')
                 upstream.sendall(part);sent+=len(part)
             received=0
-            for part in _response_parts(upstream):
+            header_deadline=time.monotonic()+30 if on_final is not None else None
+            for part in _response_parts(upstream,on_final=on_final,header_deadline=header_deadline):
                 if received+len(part)>MAX_BODY:raise netguard.Denied('response_too_large')
                 tls.sendall(part);received+=len(part)
             self._record(host,'read_only_ok' if domain_read_only else 'ok',sent,received)
@@ -366,11 +375,15 @@ class Proxy:
         if self.sock is not None:self.sock.close()
 
 
-def _response_parts(upstream):
+def _response_parts(upstream,*,on_final=None,header_deadline=None):
     """Reserve the proxy's response header namespace across informational and final responses."""
     pending = b''
     for _ in range(8):
         while b'\r\n\r\n' not in pending:
+            if header_deadline is not None:
+                remaining=header_deadline-time.monotonic()
+                if remaining<=0:raise netguard.Denied('response_timeout')
+                upstream.settimeout(remaining)
             part = upstream.recv(4096)
             if not part or len(pending) >= 4*MAX_HEADER:
                 raise netguard.Denied('response_framing')
@@ -394,6 +407,8 @@ def _response_parts(upstream):
                 drop = field.strip().lower().startswith(b'x-office-')
             if not drop:
                 kept.append(header)
+        if on_final is not None and not match[1].startswith(b'1'):
+            on_final(int(match[1]),kept[1:])
         yield b'\r\n'.join(kept) + b'\r\n\r\n'
         if match[1][0] != ord('1'):
             if pending:

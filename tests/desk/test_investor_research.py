@@ -552,12 +552,12 @@ def test_repository_community_page_cannot_be_a_product_test(tmp_path, monkeypatc
     assert refused['receipt_id'] is None and refused['result']['reason'] == 'product_page_required'
 
 
-@pytest.mark.parametrize('host', ['x.com', 'x.com.', 'twitter.com.', 'pump.fun'])
+@pytest.mark.parametrize('host', ['x.com', 'x.com.', 'twitter.com.', 'x.com:444', 'pump.fun'])
 def test_listing_or_social_refused_even_if_declared_as_project_site(tmp_path, monkeypatch, host):
     tools, _ = configured(tmp_path, monkeypatch)
     root = 'https://' + host.rstrip('.')
     url = 'https://' + host + '/user/status/1'
-    assert research._listing_or_social(url, research._https_url(url))
+    assert research._listing_or_social(research._https_url(url))
     assert not research._product_url(url, research._https_url(root))
     monkeypatch.setattr(tools, '_browse', lambda *args, **kw: pytest.fail('non-product reached the browser'))
     _, refused = call(tools, 'invest_product_test', network='bsc', mint=MINT_B, url=url,

@@ -31,7 +31,7 @@ def responses(method, params, *, mint=MINT):
     return dict(value=[dict(owner=RC.SYSTEM_PROGRAM)])
 
 
-def timed_clients(tmp_path, primary_status, *, bad_mint=False):
+def timed_clients(tmp_path, primary_status, *, bad_mint=False, edit=None):
     clock = SimpleNamespace(now=100., calls=[])
 
     def sleep(seconds):
@@ -41,7 +41,8 @@ def timed_clients(tmp_path, primary_status, *, bad_mint=False):
         clock.calls.append((origin, method, clock.now))
         if origin == 'primary' and primary_status != 200:
             return primary_status, None
-        return 200, dict(result=responses(method, params, mint=WALLET if bad_mint else MINT))
+        result = responses(method, params, mint=WALLET if bad_mint else MINT)
+        return 200, (edit(method, params, result) if edit else dict(result=result))
 
     def client(name):
         return C.ChainData(tmp_path/(name+'.db'), lambda: name, rpc=rpc,
@@ -79,6 +80,45 @@ def test_cross_mint_account_never_produces_concentration(tmp_path):
     doc = H.read(primary, lambda: pytest.fail('unexpected fallback'), MINT, deadline=clock.now+9)
     assert doc['state'] == 'partial' and doc['concentration'] is None
     assert doc['coverage_reason'] == 'holder_owner_snapshot_unverified'
+
+
+@pytest.mark.parametrize('status,expected', [(400, 'provider_error'), (401, 'provider_auth_refused'),
+                                             (403, 'provider_auth_refused'), (200, 'provider_error')])
+def test_client_errors_and_malformed_200_are_not_outages(tmp_path, status, expected):
+    clock, primary, public = timed_clients(tmp_path, status, edit=lambda *a: None)
+    fail = lambda: pytest.fail('bad request or auth refusal used fallback')
+    doc = H.read(primary, fail, MINT, deadline=clock.now+9)
+    assert doc['reason'] == expected
+    assert len(clock.calls) == 1
+
+
+@pytest.mark.parametrize('fault', ['stale_slot', 'oversupply', 'zero_supply'])
+def test_invalid_mint_amount_or_snapshot_has_no_concentration(tmp_path, fault):
+    def edit(method, params, result):
+        if method == 'getMultipleAccounts' and params[0] == [*ACCOUNTS, MINT]:
+            if fault == 'stale_slot':
+                result['context']['slot'] = 9
+            elif fault == 'oversupply':
+                result['value'][-1]['data']['parsed']['info']['supply'] = '939'
+            else:
+                result['value'][-1]['data']['parsed']['info']['supply'] = '0'
+        return dict(result=result)
+
+    clock, primary, _ = timed_clients(tmp_path, 200, edit=edit)
+    doc = H.read(primary, lambda: pytest.fail('bad snapshot used fallback'), MINT, deadline=clock.now+9)
+    assert doc['concentration'] is None and doc['coverage_reason'] == 'holder_owner_snapshot_unverified'
+
+
+def test_outage_past_deadline_does_not_construct_public_client(tmp_path):
+    clock, primary, _ = timed_clients(tmp_path, 503)
+
+    def rpc(*args):
+        clock.now = 120
+        return 503, None
+
+    primary.rpc = rpc
+    data = H.read(primary, lambda: pytest.fail('fallback ran past deadline'), MINT, deadline=109)
+    assert data['reason'] == 'provider_unavailable' and data['provider'] == 'helius_research_rpc'
 
 
 def test_total_count_uses_only_fresh_exact_mint_and_program(tmp_path):

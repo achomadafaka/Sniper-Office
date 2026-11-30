@@ -48,7 +48,9 @@ def _rpc(url,method,params,*,timeout=TIMEOUT):
     body=json.dumps(dict(jsonrpc='2.0',id=1,method=method,params=params)).encode()
     req=urllib.request.Request(url,data=body,headers={'Content-Type':'application/json','User-Agent':'sniper-office/1'})
     try:
-        with _OPENER.open(req,timeout=timeout) as r:return r.status,json.loads(r.read(READ_BOUND))
+        with _OPENER.open(req,timeout=timeout) as r:
+            try:return r.status,json.loads(r.read(READ_BOUND))
+            except (ValueError,RecursionError):return r.status,None
     except urllib.error.HTTPError as exc:
         try:text=exc.read(2000).decode('utf-8','replace')
         except OSError:text=''
@@ -165,7 +167,7 @@ class ChainData:
         conn.execute('UPDATE gate SET stop_until=?,stop_reason=? WHERE id=1',(until,why))
         conn.execute('UPDATE calls SET outcome=?,stop_until=? WHERE rowid=?',(outcome,until,reservation))
 
-    def call(self,method,params,*,ttl=TTL):
+    def call(self,method,params,*,ttl=TTL,strict_transport=False):
         """Returns (result, cached, at), or raises _Refused with a typed reason."""
         if method not in self.methods:raise _Refused('method_refused')
         reference=method in ('getSlot','getBlockTime')
@@ -211,8 +213,11 @@ class ChainData:
                 self._stop(conn,_next_utc_day(now),'provider_quota_exhausted',reservation,'provider_quota_exhausted')
                 raise _Refused('provider_quota_exhausted',dialed=True)
             if status!=200 or not isinstance(doc,dict) or 'result' not in doc and error is None:
-                conn.execute("UPDATE calls SET outcome='provider_unavailable' WHERE rowid=?",(reservation,))
-                raise _Refused('provider_unavailable',dialed=True)
+                reason='provider_unavailable'
+                if strict_transport and status is not None and not 500<=status<=599:
+                    reason='provider_auth_refused' if status in (401,402,403) else 'provider_error'
+                conn.execute('UPDATE calls SET outcome=? WHERE rowid=?',(reason,reservation))
+                raise _Refused(reason,dialed=True)
             if error is not None:
                 # Our own vocabulary only: provider text is hostile. A big mint's refusal must not read as an outage.
                 code=_dict(error).get('code')
@@ -337,12 +342,13 @@ class ChainData:
                         items=items,item_count=len(items),malformed_fields=bad,owners=owners_state,owners_note='two reads, not one snapshot: accounts then owners, asof is the later read; top accounts only; pool, exchange and program owners appear as plain owners; a failed owner read leaves token accounts only')
         return self._answer('chain_token_holders',asked,fn)
 
-    def _paced_call(self,method,params,deadline,dials,*,ttl=TTL):
+    def _paced_call(self,method,params,deadline,dials,*,ttl=TTL,strict_transport=False):
         """A trace needs several calls, so it waits its turn; any other refusal ends it."""
         while True:
             if self.monotonic()>=deadline:raise _Refused('trace_deadline')
             try:
-                out=self.call(method,params,ttl=ttl)
+                options = {'strict_transport': True} if strict_transport else {}
+                out=self.call(method,params,ttl=ttl,**options)
                 if not out[1]:dials.append(1)
                 return out
             except _Refused as exc:

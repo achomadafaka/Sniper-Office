@@ -81,10 +81,13 @@ def _concentration(items, supply, decimals, rpc):
 
 def _observe(client, mint, deadline):
     def observe():
-        def rpc(method, params):
-            return client._paced_call(method, params, deadline, [])[0], None
+        def paced(method, params):
+            return client._paced_call(method, params, deadline, [], strict_transport=True)
 
-        result, cached, at = client._paced_call('getTokenLargestAccounts', [mint, {'commitment': 'finalized'}], deadline, [])
+        def rpc(method, params):
+            return paced(method, params)[0], None
+
+        result, cached, at = paced('getTokenLargestAccounts', [mint, {'commitment': 'finalized'}])
         rows, slot = C._dict(result).get('value'), RC._rpc_slot(result)
         if not isinstance(rows, list) or not 0 < len(rows) <= SAMPLE_SIZE or slot is None:
             raise C._Refused('holder_sample_unverified')
@@ -98,7 +101,7 @@ def _observe(client, mint, deadline):
                         'Excluded accounts are limited to verified pool authorities, listed exchanges and the incinerator.')
         try:
             params = [[*addresses, mint], dict(encoding='jsonParsed', commitment='finalized')]
-            owner_rows, owner_cached, owner_at = client._paced_call('getMultipleAccounts', params, deadline, [])
+            owner_rows, owner_cached, owner_at = paced('getMultipleAccounts', params)
             owner_slot = RC._rpc_slot(owner_rows)
             snapshot = (_snapshot(C._dict(owner_rows).get('value'), mint, items)
                         if owner_slot is not None and owner_slot >= slot else None)
@@ -107,7 +110,7 @@ def _observe(client, mint, deadline):
                 return doc
             program, supply, decimals, owners = snapshot
             doc.update(items=owners, owners='known', token_program=program, cached=cached and owner_cached,
-                       asof=dict(kind='now', at=max(at, owner_at)))
+                       decimals=decimals, asof=dict(kind='now', at=max(at, owner_at)))
             doc['concentration'], doc['coverage_reason'] = _concentration(owners, supply, decimals, rpc)
         except C._Refused as exc:
             doc['coverage_reason'] = exc.reason

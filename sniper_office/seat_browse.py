@@ -15,6 +15,7 @@ PROXY_REFUSALS=frozenset((
     'denied_not_allowed','denied_rate','denied_ip_literal','denied_sni_mismatch','denied_read_only_host',
     'response_too_large','url_denied','address_denied','dns_denied','search_config_unknown',
     'search_store_unknown','search_clock_unknown','budget_exhausted','search_stopped','search_paced',
+    'quote_pace_unavailable','quote_provider_stop','quote_paced',
 ))
 
 
@@ -68,7 +69,11 @@ def capture_json(url):
             raw=response.body() if 200<=response.status<=299 else b''
             if len(raw)>MAX_WIRE:
                 return dict(state='unknown',reason='response_too_large')
-            return dict(state='known',url=response.url,response_url=response.url,status=response.status,text=raw.decode('utf-8'))
+            doc=dict(state='known',url=response.url,response_url=response.url,status=response.status,text=raw.decode('utf-8'))
+            if response.status==403:
+                refusal=getattr(response,'headers',{}).get('x-office-refusal','')
+                if len(refusal)<=64 and refusal in PROXY_REFUSALS:doc['proxy_refusal']=refusal
+            return doc
         finally:request.dispose()
 
 

@@ -14,7 +14,7 @@ from ..seat_tools import MAX_OUTPUT, RELEASE, SANDBOX_PYTHON, result
 from ..services import invest_receipts as R, invest_thesis as T, omo_dossiers
 from ..store import canonical_json, write_transaction
 from . import chain_data as C, chains as CH, cluster_watch as CW, copydesk as CD, fomo_reader as FR, invest_holders as IH
-from . import j7_roster_audit, paper as P, pump_page, seals
+from . import invest_sell_quotes as SQ, j7_roster_audit, paper as P, pump_page, seals
 from .feed import finite
 
 
@@ -164,11 +164,13 @@ def _read_page(tools, url, offset):
 
 def _x_parts(url):
     parts = _https_url(url)
-    if parts and parts.port in (None, 443):
-        host = parts.hostname.rstrip('.').removeprefix('www.').removeprefix('mobile.')
-        if host in _X_HOSTS:
-            return parts
+    if parts and parts.port in (None, 443) and _x_host(parts.hostname):
+        return parts
     return None
+
+
+def _x_host(host):
+    return host.rstrip('.').removeprefix('www.').removeprefix('mobile.') in _X_HOSTS
 
 
 def _fields(value):
@@ -399,12 +401,86 @@ def chain_token_holders(tools, mint, subject=None, network='solana'):
     at = asof.get('at') if isinstance(asof, dict) else None
     if doc.get('state') != 'partial' or not isinstance(doc.get('items'), list) or not finite(at):
         return _answer(doc, error=True)
-    count = IH.cached_count(cluster_db, mint, doc.get('token_program'), P._now(tools))
+    count_at = P._now(tools)
+    count = IH.cached_count(cluster_db, mint, doc.get('token_program'), count_at) if count_at is not None else None
     if count is not None:
         doc.update(total_holder_count=count['count'], total_holder_count_observation=count)
     return _record(tools, doc, kind='chain', query=dict(mint=mint), scope=dict(network='solana', mint=mint),
                    structured=doc,
                    observed_at=at, observed_basis='measured', caller_subject=subject)
+
+
+def _quote_decimals(tools, mint, now, deadline):
+    if mint == CW.RC.WSOL:
+        return 9
+    try:
+        with closing(P.ro(P.path_of(tools, 'omo_pipeline_db'))) as db:
+            rows = db.execute('''SELECT structured FROM invest_receipts WHERE actor_id=? AND network='solana' AND mint=?
+                                 AND kind='chain' AND observed_at BETWEEN ? AND ? AND retrieved_at<=?
+                                 ORDER BY observed_at DESC LIMIT 12''', (tools.actor, mint, now-600, now, now))
+            for (raw,) in rows:
+                if raw is None:
+                    continue
+                doc = json.loads(raw)
+                if (isinstance(doc, dict) and doc.get('tool') == 'chain_token_holders'
+                        and doc.get('token_program') in (CW.TOKEN, CW.TOKEN_2022)
+                        and type(value := doc.get('decimals')) is int and 0 <= value <= 255):
+                    return value
+    except (OSError, sqlite3.Error, ValueError, RecursionError):
+        pass
+    desk = P.path_of(tools, 'desk_db')
+    if desk is None or time.monotonic() >= deadline:
+        return None
+    path = CW.config_path(tools.cfg, desk).with_name('cluster_public_rpc.db')
+    try:
+        client = CW.PublicChain(path, deadline)
+        params = [[mint], dict(encoding='jsonParsed', commitment='finalized')]
+        result, _, _ = client._paced_call('getMultipleAccounts', params, deadline, [])
+        rows = C._dict(result).get('value')
+        if isinstance(rows, list) and len(rows) == 1:
+            value = IH._snapshot(rows, mint, [])
+            return value[2] if value is not None else None
+    except (OSError, sqlite3.Error, C._Refused):
+        pass
+    return None
+
+
+@_research_tool
+def invest_sell_quote(tools, network, mint, usd_sizes):
+    if network != 'solana':
+        return _failure('unknown', 'unsupported_network', supported_networks=['solana'])
+    values = SQ.sizes(usd_sizes)
+    if CW.RC._decode(mint) is None or mint == SQ.USDC or values is None:
+        return _failure('refused', 'sell_quote_arguments_invalid',
+                        hint='Use a Solana token and one to four distinct USD sizes from 50 to 5000.')
+    deadline = time.monotonic() + SQ.WAIT_S
+    wake_deadline = getattr(tools, 'pace_deadline', None)
+    if finite(wake_deadline):
+        deadline = min(deadline, wake_deadline)
+    reference_at = P._now(tools)
+    if reference_at is None:
+        return _failure('unknown', 'clock_unavailable')
+    decimals = _quote_decimals(tools, mint, reference_at, deadline)
+    if decimals is None:
+        return _failure('unknown', 'sell_quote_decimals_unavailable')
+    snap, fetched_at, _ = market.M.read_pair(mint=mint, chain='solana')
+    reserves = C._dict(C._dict(snap).get('reserves'))
+    price = C._dict(snap).get('price_usd')
+    now = P._now(tools)
+    if (reserves.get('base_token') != mint or not finite(price) or price <= 0 or now is None
+            or not finite(fetched_at) or not -1 <= now-fetched_at <= 60):
+        return _failure('unknown', 'sell_quote_reference_unavailable')
+    doc = SQ.read(lambda url: _response(tools._browse_json(url)), mint, values, price=price, decimals=decimals,
+                  deadline=deadline, observed_clock=lambda: P._now(tools))
+    if not doc['quotes']:
+        return _answer(doc, error=True)
+    doc.update(reference_source='dexscreener', reference_at=fetched_at, token_decimals=decimals)
+    stamps = [row['fetched_at'] for row in doc['quotes'] if finite(row['fetched_at'])]
+    if len(stamps) != len(doc['quotes']):
+        return _failure('unknown', 'clock_unavailable')
+    return _record(tools, doc, kind='market', source_url=SQ.ENDPOINT, scope=dict(network='solana', mint=mint),
+                   query=dict(network='solana', mint=mint, usd_sizes=[float(value) for value in values]),
+                   observed_at=max(stamps), observed_basis='measured', evidence_cutoff=max(stamps))
 
 
 @_research_tool
@@ -444,15 +520,15 @@ def signal_read(tools, signal_id=None, ticket_id=None, subject=None):
 def _product_url(url, site):
     parts = _https_url(url)
     canonical = R._official_path(R._url(url))
-    if parts is None or canonical is None or _listing_or_social(url, parts):
+    if parts is None or canonical is None or _listing_or_social(parts):
         return False
     host, expected = parts.hostname.rstrip('.'), site.hostname.rstrip('.')
     return ((host == expected or host.endswith('.' + expected)) and (parts.port or 443) == (site.port or 443)
             and canonical[1].lower() not in ('/', '/index.html'))
 
 
-def _listing_or_social(url, parts):
-    return parts.hostname.rstrip('.') in R.PUMP_PAGE_HOSTS or _x_parts(url) is not None
+def _listing_or_social(parts):
+    return parts.hostname.rstrip('.') in R.PUMP_PAGE_HOSTS or _x_host(parts.hostname)
 
 
 def _product_refusal(reason, hint):
@@ -478,7 +554,7 @@ def invest_product_test(tools, network, mint, url, objective, steps, observed, r
     if (not all(words(notes[key]) for key in ('objective', 'observed', 'result', 'limitations'))
             or not (words(steps) or isinstance(steps, list) and 0 < len(steps) <= 20 and all(map(words, steps)))):
         return _failure('refused', 'product_test_notes_invalid')
-    if (requested := _https_url(url)) is not None and _listing_or_social(url, requested):
+    if (requested := _https_url(url)) is not None and _listing_or_social(requested):
         return _product_refusal('product_page_required',
                                 'Use browse for this listing or social page. Test a specific feature on the project site.')
     path = P.path_of(tools, 'omo_pipeline_db')
@@ -695,6 +771,11 @@ def register(host):
         ('chain_token_holders', 'Record an exact-mint Solana top-account sample, verified owner concentration '
                                'and an available recent total holder count. Sample shares are not full owner rankings.',
          dict(mint=string, subject=string, network=string), ['mint'], chain_token_holders),
+        ('invest_sell_quote', 'Read exact-input Jupiter route quotes into USDC for up to four Solana sizes, $50 to $5,000. '
+                              'Returns expected output, impact, route and a receipt. No transaction is built.',
+         dict(network=string, mint=string, usd_sizes={'type': 'array', 'minItems': 1, 'maxItems': 4,
+                                                     'items': {'type': 'number', 'minimum': 50, 'maximum': 5000}}),
+         ['network', 'mint', 'usd_sizes'], invest_sell_quote),
         ('chain_transaction', 'Record a finalized Solana transaction and the mints in its returned balance changes.',
          dict(signature=string, subject=string), ['signature'], chain_transaction),
         ('signal_read', 'Read the stored J7 signal and record the relay-supplied coin and timestamp.',

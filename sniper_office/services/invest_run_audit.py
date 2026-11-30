@@ -252,7 +252,7 @@ def _args(tool, args, *, receipt_lookup=None):
         return _omitted('invalid_arguments')
     if tool == 'invest_thesis_write':
         return _value(args, receipt_lookup=receipt_lookup)
-    if tool.startswith(_STRUCTURED_ARGS) or tool == 'invest_product_test':
+    if tool.startswith(_STRUCTURED_ARGS) or tool in ('invest_product_test', 'invest_sell_quote'):
         return _value(args)
     allowed = {'browse': {'url', 'offset'}, 'web_search': {'query'}, 'shell': {'command', 'timeout_s'}}.get(tool, set())
     projected = {key: item if key in allowed else _omitted('tool_field_policy') for key, item in args.items()}

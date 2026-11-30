@@ -107,6 +107,8 @@ def start_proxies(cfg,seat,host,*,model_tunnel_idle_s=P.IDLE_S):
         deny=deny, ca=ca, search_broker=P.S.from_config(cfg), read_only_hosts=read_only_hosts)
     if read_only_domains:
         tool_options.update(deny=static_deny,read_only_domains=read_only_domains,live_deny=live)
+    if not replay and cfg.get('office_db'):
+        tool_options['quote_gate'] = P.Q.Gate(Path(cfg['office_db']).resolve().with_name('public_quote_pace.db'))
     tool=P.Proxy(str(seat/'tool-proxy.sock'),peer_uid=uid,log=str(log/'tool-%Y%m%d.jsonl'),**tool_options);tool.start()
     deny=deny|read_only_domains   # model proxies never get the tool's read-only exception
     if cfg.get('family')=='codex':
