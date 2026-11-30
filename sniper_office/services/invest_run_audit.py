@@ -33,10 +33,8 @@ _INLINE_URL = re.compile(r'''https?://[^\s<>"']+''', re.I)
 _OPAQUE = re.compile(r'[A-Za-z0-9_+/-]{32,}')
 _LONG_ASSIGNMENT = re.compile(r'''(?<![A-Za-z0-9_+/-])[A-Za-z0-9_+/-]{128,}[ \t]*[:=][ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s;&]+)''')
 _FIELD = re.compile(r'[A-Za-z0-9_.:-]{1,80}', re.ASCII)
-_PUBLIC_CHAIN_ID = re.compile(r'0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44}', re.ASCII)
 _PUBLIC_CHAIN_QUERY = {'token', 'address', 'mint', 'pool', 'tx'}
 _PUBLIC_TRANSACTION_QUERY = {'tx', 'hash'}
-_JWT_TEXT = re.compile(r'\beyJ[A-Za-z0-9_.-]{8,}', re.ASCII)
 _ADDRESS_FIELDS = {'mint', 'pool', 'address', 'contract', 'token_address', 'wallet'}
 _STRUCTURED_ARGS = ('chain_', 'market_', 'signal_', 'invest_thesis_', 'invest_queue_', 'invest_candidate_')
 _FOMO_REASONS = {'rate_limited', 'bad_arguments', 'clock_unavailable', 'fomo_config_unknown',
@@ -71,7 +69,7 @@ def _fomo(tool):
 
 
 def _redact(value):
-    value = _JWT_TEXT.sub('[REDACTED]', value)
+    value = R._JWT_TEXT.sub('[REDACTED]', value)
     value = _LONG_ASSIGNMENT.sub('[REDACTED]', value)
     def mask(match):
         if value[match.end():].lstrip().startswith((':', '=')):
@@ -81,17 +79,13 @@ def _redact(value):
     return redact_text(_OPAQUE.sub(mask, value))
 
 
-def _public_chain_id(value):
-    return not _JWT_TEXT.fullmatch(value) and _PUBLIC_CHAIN_ID.fullmatch(value) is not None
-
-
 def _redact_path(path):
     parts = path.split('/')
     clean, pending = [], []
     for index, raw_segment in enumerate(parts):
         segment = unquote(raw_segment)
         transaction = index > 0 and parts[index - 1] == 'tx' and R._EVM_TX_HASH.fullmatch(segment)
-        if transaction or _public_chain_id(segment):
+        if transaction or R.is_public_address(segment):
             if pending:
                 clean.append(_redact('/'.join(pending)))
                 pending.clear()
@@ -125,7 +119,7 @@ def _url(value):
         for key, item in parse_qsl(parts.query, keep_blank_values=True, max_num_fields=32):
             if not _FIELD.fullmatch(key) or redact_text(key) != key:
                 query.append(_omitted('unsafe_query_key'))
-            elif ((key in _PUBLIC_CHAIN_QUERY and _public_chain_id(item))
+            elif ((key in _PUBLIC_CHAIN_QUERY and R.is_public_address(item))
                   or (key in _PUBLIC_TRANSACTION_QUERY and R._EVM_TX_HASH.fullmatch(item))):
                 query.append(dict(key=key, value=item))
             else:
@@ -179,6 +173,8 @@ def _text(value, limit=4096, *, inline_urls=True):
 def _value(value, key='', *, depth=0):
     if depth > 20:
         return _omitted('depth_limit')
+    if key in _ADDRESS_FIELDS:
+        return value if value is None or R.is_public_address(value) else _omitted('invalid_public_address')
     if isinstance(value, dict):
         out = {}
         omitted = 0
@@ -196,8 +192,6 @@ def _value(value, key='', *, depth=0):
     if isinstance(value, str):
         if key in ('url', 'final_url', 'source_url', 'original_url'):
             return _url(value)
-        if key in _ADDRESS_FIELDS and any(R.scope(dict(network=network, mint=value)) for network in ('solana', 'bsc')):
-            return value
         return _text(value, 1024 if key in ('query', 'command') else 4096)
     if value is None or type(value) in (bool, int, float):
         return value

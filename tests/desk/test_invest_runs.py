@@ -123,3 +123,19 @@ def test_event_recovery_rejects_legacy_reasons_that_disagree_with_known_labels()
     A._recover_event_reasons(run, legacy)
     assert run['refusals']['db_read'] == captured
     assert 'reasons_recovered_from_events' not in run
+
+
+@pytest.mark.parametrize('missing_table_count', [1, 2, 3])
+def test_event_recovery_requires_an_exact_mixed_reason_count(missing_table_count):
+    totals = {'db_read': Counter(calls=4, unknown=4)}
+    captured = Counter(db_read_unavailable=1, db_read_syntax_error=1, unclassified_error=2)
+    events = Counter(db_read_unavailable=1, db_read_syntax_error=1, db_read_no_such_table=missing_table_count)
+    run = dict(tools=totals, refusals={'db_read': captured.copy()})
+    legacy = dict(ended_at=103, tools=totals, refusals={'db_read': events})
+    A._recover_event_reasons(run, legacy)
+    if missing_table_count == 2:
+        assert run['refusals']['db_read'] == events
+        assert run['reasons_recovered_from_events'] == {'db_read': 2}
+    else:
+        assert run['refusals']['db_read'] == captured
+        assert 'reasons_recovered_from_events' not in run

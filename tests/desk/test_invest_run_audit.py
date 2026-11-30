@@ -124,6 +124,26 @@ def test_audit_never_treats_64_hex_as_a_structured_address():
     assert 'scope' not in summary
 
 
+@pytest.mark.parametrize('value', ['9a'*32, 'Q'*70, 'b'*24, 'O'*32, 'eyJ'+'a'*33, 12345])
+def test_structured_address_fields_omit_values_outside_public_formats(value):
+    fields = ('mint', 'wallet', 'contract', 'pool', 'address', 'token_address')
+    projected = A._value(dict.fromkeys(fields, value))
+    assert projected == dict.fromkeys(fields, {'omitted': 'invalid_public_address'})
+    identity = {'network': 'bsc', 'mint': value}
+    summary, _ = A._outcome('market_data', result(json.dumps(dict(state='known', scope=identity))))
+    assert 'scope' not in summary
+
+
+@pytest.mark.parametrize('network,value', [('bsc', '0x'+'aB'*20), ('solana', 'B'*32), ('solana', '7'*44)])
+def test_structured_fields_and_scope_keep_public_addresses(network, value):
+    assert A._value(dict(mint=value, wallet=value, contract=value, pool=value)) == dict.fromkeys(
+        ('mint', 'wallet', 'contract', 'pool'), value)
+    assert A._value({'mint': None}) == {'mint': None}
+    identity = {'network': network, 'mint': value}
+    summary, _ = A._outcome('market_data', result(json.dumps(dict(state='known', scope=identity))))
+    assert summary['scope'] == {'network': network, 'mint': value.lower() if network == 'bsc' else value}
+
+
 def test_jwt_prefix_takes_precedence_over_the_public_base58_shape():
     jwt_header = 'eyJ' + 'a'*33
     clean = A._url(f'https://explorer.example/address/{jwt_header}?token={jwt_header}')

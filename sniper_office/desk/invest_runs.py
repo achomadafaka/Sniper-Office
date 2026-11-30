@@ -21,6 +21,8 @@ SINCE = '2026-11-29T21:00:00Z'
 _CODE = re.compile(r'[a-z][a-z0-9_.:-]{0,99}', re.ASCII)
 _WAKE = re.compile(r'[0-9a-f]{32}')
 _EVM_TX_HASH = re.compile(r'0x[0-9a-fA-F]{64}', re.ASCII)
+_PUBLIC_ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44}', re.ASCII)
+_JWT_TEXT = re.compile(r'\beyJ[A-Za-z0-9_.-]{8,}', re.ASCII)
 _JSON = json.JSONDecoder()
 _PUBLIC_HOSTS = {'x.com', 'twitter.com', 'pump.fun', 'api.fxtwitter.com', 'www.pump.fun', 'www.x.com', 'mobile.x.com'}
 _BROWSE_FAILURE = 'ERR_TUNNEL_CONNECTION_FAILED'
@@ -157,14 +159,15 @@ def result_summary(tool, text, is_error, *, truncated=False):
     return outcome, reason or ('unclassified_error' if outcome != 'ok' else None), doc
 
 
+def is_public_address(value):
+    return (isinstance(value, str) and _PUBLIC_ADDRESS.fullmatch(value) is not None
+            and _JWT_TEXT.fullmatch(value) is None)
+
+
 def scope(value):
-    if not isinstance(value, dict):
-        return None
-    mint = value.get('mint')
-    # The general identity parser also accepts opaque alphanumeric strings.
-    if isinstance(mint, str) and _EVM_TX_HASH.fullmatch(mint):
-        return None
-    return _identity(value)
+    if isinstance(value, dict) and is_public_address(value.get('mint')):
+        return _identity(value)
+    return None
 
 
 def _run(wake_id, at, trigger):
