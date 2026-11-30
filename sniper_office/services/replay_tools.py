@@ -160,11 +160,24 @@ def _bybit_bars(db, symbols, timeframe, start, end):
     return _archived_bars(db, BH.VENUE, symbols, timeframe, start, end)
 
 
+def _engine_digest():
+    """Source hash of the replay engine: any change to scoring, fills or the jail misses the dedupe cache."""
+    here = Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for name in ("replay_reports.py", "bar_book.py", "replay_jail.py", "replay_worker.py", "replay_tools.py"):
+        path = here / name
+        digest.update(name.encode() + b"\0" + (path.read_bytes() if path.exists() else b"missing") + b"\0")
+    return digest.digest()
+
+
+ENGINE_DIGEST = _engine_digest()
+
+
 def _replay_fingerprint(db, code, bars, *, symbols, venue, start, end, **arguments):
     """Bind the receipt to effective inputs and the archive snapshot used to replay."""
     encoded = json.dumps(dict(symbols=symbols, venue=venue, start=start, end=end, **arguments),
                          separators=(",", ":"), allow_nan=False).encode("utf-8")
-    digest = hashlib.sha256(b"workspace-replay-v1\0" + hashlib.sha256(code).digest() + encoded)
+    digest = hashlib.sha256(b"workspace-replay-v1\0" + ENGINE_DIGEST + hashlib.sha256(code).digest() + encoded)
     for bar in bars:
         digest.update(repr(bar).encode() + b"\n")
     for symbol in symbols:

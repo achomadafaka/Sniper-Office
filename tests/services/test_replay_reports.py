@@ -37,6 +37,28 @@ def test_multi_symbol_receipt_failing_breadth_does_not_mark_strategy_tested():
     assert result["backtest_status"] == "untested"
 
 
+@pytest.mark.parametrize("doc_extra", [{}, {"majority_positive": False}, {"majority_positive": "true"}])
+def test_multi_symbol_receipt_without_breadth_proof_is_not_tested(doc_extra):
+    cfg = {"hypothesis": "Example", "entry_rule": "When A", "exit_rule": "When B",
+           "kill_criterion": "When C", "backtest_id": "bt_test", "min_n": 10}
+    doc = dict({"coverage_complete": True, "out_of_sample": {"n": 10, "mean_return": 0.1},
+                "symbols": ["A", "B", "C"]}, **doc_extra)
+    with closing(C.connect(":memory:", C.LEDGER_SCHEMA)) as led:
+        led.execute(R.REPORT_SCHEMA)
+        led.execute("INSERT INTO bk_backtests VALUES ('bt_test','pilot','a1','e1','perps',1,?)", (json.dumps(doc),))
+        result = S.register(led, "pilot", "perps", cfg, 100, scope=("a1", "e1"))
+    assert result["backtest_status"] == "untested"
+
+
+def test_replay_cache_key_changes_with_the_engine(monkeypatch):
+    from sniper_office.services import replay_tools as RT
+    monkeypatch.setattr(RT.R, "term_rows", lambda *a, **k: [])
+    args = dict(symbols=["A"], venue="v", start=0, end=60)
+    first = RT._replay_fingerprint(None, b"code", [], **args)
+    monkeypatch.setattr(RT, "ENGINE_DIGEST", b"other-engine")
+    assert RT._replay_fingerprint(None, b"code", [], **args) != first
+
+
 def test_report_executes_separate_training_and_holdout(tmp_path):
     code = b"""
 class Strategy:
