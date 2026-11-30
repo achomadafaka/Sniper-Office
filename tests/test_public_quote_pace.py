@@ -88,6 +88,7 @@ def test_unreadable_store_refuses_before_connect_and_retry_after_has_minimum(tmp
     assert Q.retry_delay([], 0.) == 60
     assert Q.retry_delay([b'retry-after: 2'], 0.) == 60
     assert Q.retry_delay([b'RETRY-AFTER: Thu, 01 Jan 1970 00:03:00 GMT'], 10.) == 170
+    assert Q.retry_delay([b'RETRY-AFTER: Thu, 01 Jan 2099 00:00:00 -0000'], 10.) == 60
 
 
 @pytest.mark.parametrize('header', [b'9999999999', b'9'*5000, b'Thu, 01 Jan 2099 00:00:00 GMT'],
@@ -174,13 +175,17 @@ def test_keeps_uncertain_sent_request_reserved_for_200_seconds(tmp_path, monkeyp
             super().sendall(data)
 
     body = b'HTTP/1.1 429 Too Many Requests\r\n\r\n' if failure == 'settle' else b''
-    monkeypatch.setattr(netguard, 'connect', lambda *_: Broken(body))
+    upstream = Broken(body)
+    upstream.closed = False
+    monkeypatch.setattr(upstream, 'close', lambda: setattr(upstream, 'closed', True))
+    monkeypatch.setattr(netguard, 'connect', lambda *_: upstream)
     if failure == 'settle':
         monkeypatch.setattr(gate, 'settle', lambda *_: False)
     expected = {'response_framing': 'response_framing', 'after_first_byte': 'request interrupted',
                 'settle': 'quote_pace_unavailable'}[failure]
     with pytest.raises((netguard.Denied, OSError), match=expected):
         quote_request(gate)
+    assert upstream.closed
     clock.now = 299.9
     assert gate.reserve() == 'quote_paced'
     clock.now = 300.

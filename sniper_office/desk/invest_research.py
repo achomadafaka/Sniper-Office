@@ -410,11 +410,14 @@ def chain_token_holders(tools, mint, subject=None, network='solana'):
                    observed_at=at, observed_basis='measured', caller_subject=subject)
 
 
-def _quote_decimals(tools, mint, now, deadline):
+def _quote_decimals(tools, mint, now, deadline, fetch):
     if mint == CW.RC.WSOL:
-        return 9
+        return 9, 'wrapped_sol'
+    journal = P.path_of(tools, 'omo_pipeline_db')
+    if (value := SQ.cached_decimals(journal, mint)) is not None:
+        return value, 'jupiter_token_info'
     try:
-        with closing(P.ro(P.path_of(tools, 'omo_pipeline_db'))) as db:
+        with closing(P.ro(journal)) as db:
             rows = db.execute('''SELECT structured FROM invest_receipts WHERE actor_id=? AND network='solana' AND mint=?
                                  AND kind='chain' AND observed_at BETWEEN ? AND ? AND retrieved_at<=?
                                  ORDER BY observed_at DESC LIMIT 12''', (tools.actor, mint, now-600, now, now))
@@ -425,12 +428,19 @@ def _quote_decimals(tools, mint, now, deadline):
                 if (isinstance(doc, dict) and doc.get('tool') == 'chain_token_holders'
                         and doc.get('token_program') in (CW.TOKEN, CW.TOKEN_2022)
                         and type(value := doc.get('decimals')) is int and 0 <= value <= 255):
-                    return value
+                    return value, 'holder_receipt'
     except (OSError, sqlite3.Error, ValueError, RecursionError):
         pass
+    value, reason = SQ.token_decimals(fetch, mint, deadline=deadline)
+    if value is not None:
+        saved = SQ.remember_decimals(journal, mint, value)
+        return ((saved, 'jupiter_token_info') if saved is not None else
+                (None, 'sell_quote_decimals_unavailable'))
+    if reason in ('quote_provider_stop', 'quote_local_deadline'):
+        return None, reason
     desk = P.path_of(tools, 'desk_db')
     if desk is None or time.monotonic() >= deadline:
-        return None
+        return None, 'sell_quote_decimals_unavailable'
     path = CW.config_path(tools.cfg, desk).with_name('cluster_public_rpc.db')
     try:
         client = CW.PublicChain(path, deadline)
@@ -439,10 +449,11 @@ def _quote_decimals(tools, mint, now, deadline):
         rows = C._dict(result).get('value')
         if isinstance(rows, list) and len(rows) == 1:
             value = IH._snapshot(rows, mint, [])
-            return value[2] if value is not None else None
+            if value is not None:
+                return value[2], 'solana_public_rpc'
     except (OSError, sqlite3.Error, C._Refused):
         pass
-    return None
+    return None, 'sell_quote_decimals_unavailable'
 
 
 @_research_tool
@@ -460,9 +471,12 @@ def invest_sell_quote(tools, network, mint, usd_sizes):
     reference_at = P._now(tools)
     if reference_at is None:
         return _failure('unknown', 'clock_unavailable')
-    decimals = _quote_decimals(tools, mint, reference_at, deadline)
+    def fetch(url):
+        return _response(tools._browse_json(url))
+
+    decimals, decimals_source = _quote_decimals(tools, mint, reference_at, deadline, fetch)
     if decimals is None:
-        return _failure('unknown', 'sell_quote_decimals_unavailable')
+        return _failure('unknown', decimals_source)
     snap, fetched_at, _ = market.M.read_pair(mint=mint, chain='solana')
     reserves = C._dict(C._dict(snap).get('reserves'))
     price = C._dict(snap).get('price_usd')
@@ -470,11 +484,12 @@ def invest_sell_quote(tools, network, mint, usd_sizes):
     if (reserves.get('base_token') != mint or not finite(price) or price <= 0 or now is None
             or not finite(fetched_at) or not -1 <= now-fetched_at <= 60):
         return _failure('unknown', 'sell_quote_reference_unavailable')
-    doc = SQ.read(lambda url: _response(tools._browse_json(url)), mint, values, price=price, decimals=decimals,
+    doc = SQ.read(fetch, mint, values, price=price, decimals=decimals,
                   deadline=deadline, observed_clock=lambda: P._now(tools))
     if not doc['quotes']:
         return _answer(doc, error=True)
-    doc.update(reference_source='dexscreener', reference_at=fetched_at, token_decimals=decimals)
+    doc.update(reference_source='dexscreener', reference_at=fetched_at, token_decimals=decimals,
+               token_decimals_source=decimals_source)
     stamps = [row['fetched_at'] for row in doc['quotes'] if finite(row['fetched_at'])]
     if len(stamps) != len(doc['quotes']):
         return _failure('unknown', 'clock_unavailable')

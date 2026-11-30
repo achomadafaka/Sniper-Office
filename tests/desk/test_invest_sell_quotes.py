@@ -1,4 +1,6 @@
 import json
+import sqlite3
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -16,7 +18,7 @@ POOL = '5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9'
 def payload(query, **updates):
     return dict(dict(inputMint=query['inputMint'][0], outputMint=Q.USDC, inAmount=query['amount'][0],
                      outAmount='49800000', swapMode='ExactIn', priceImpactPct='0.002',
-                     routePlan=[dict(bps=10000, swapInfo=dict(ammKey=POOL, inputMint=SOL,
+                     routePlan=[dict(bps=10000, swapInfo=dict(ammKey=POOL, inputMint=query['inputMint'][0],
                          outputMint=Q.USDC, label='Raydium'))]), **updates)
 
 
@@ -102,3 +104,104 @@ def test_invalid_quote_cannot_satisfy_exact_input(change):
 
     doc = Q.read(capture, SOL, Q.sizes([50]), price=100, decimals=9, deadline=30, clock=lambda: 10)
     assert doc['state'] == 'unknown' and doc['quotes'] == []
+
+
+def test_quote_uses_keyless_exact_token_info_and_persists_decimals(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tools.cfg['desk_db'] = str(tmp_path/'desk.sqlite')
+    monkeypatch.setattr(research.CW, 'PublicChain', lambda *_: pytest.fail('public RPC was used'))
+    monkeypatch.setattr(research.market, '_chain', lambda *_: pytest.fail('keyed RPC was used'))
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **_: (
+        {'reserves': {'base_token': SOL_B}, 'price_usd': 2}, NOW, None))
+    seen = []
+
+    def capture(url):
+        parsed = urlsplit(url)
+        assert (parsed.scheme, parsed.netloc) == ('https', 'api.jup.ag')
+        query = parse_qs(parsed.query)
+        seen.append(parsed.path)
+        if parsed.path == '/tokens/v2/search':
+            assert query == {'query': [SOL_B]}
+            return browser_page(url, text=json.dumps([{'id': SOL_B, 'decimals': 6}]))
+        assert parsed.path == '/swap/v1/quote' and query['amount'] == ['25000000']
+        return browser_page(url, text=json.dumps(payload(query)))
+
+    monkeypatch.setattr(tools, '_browse_json', capture)
+    args = dict(network='solana', mint=SOL_B, usd_sizes=[50])
+    for _ in range(2):
+        error, response = call(tools, 'invest_sell_quote', **args)
+        assert not error
+        receipt = load_receipt(tools, response)
+        assert receipt['structured']['token_decimals'] == 6
+        assert receipt['structured']['token_decimals_source'] == 'jupiter_token_info'
+    assert seen == ['/tokens/v2/search', '/swap/v1/quote', '/swap/v1/quote']
+    with sqlite3.connect(tools.cfg['omo_pipeline_db']) as db:
+        assert db.execute('SELECT mint,decimals FROM invest_jupiter_decimals').fetchall() == [(SOL_B, 6)]
+
+
+@pytest.mark.parametrize('rows,redirect', [([{'id': SOL, 'decimals': 6}], False),
+                                          ([{'id': SOL_B, 'decimals': True}], False),
+                                          ([{'id': SOL_B, 'decimals': '6'}], False),
+                                          ([{'id': SOL_B, 'decimals': -1}], False),
+                                          ([{'id': SOL_B, 'decimals': 256}], False),
+                                          ([{'id': SOL_B, 'decimals': 6}, {'id': SOL_B, 'decimals': 9}], False),
+                                          ([{'id': SOL_B, 'decimals': 6}], True)])
+def test_token_info_refuses_unverified_metadata(rows, redirect):
+    def capture(url):
+        return {'status': 200, 'url': url,
+                'response_url': url if not redirect else 'https://api.jup.ag/elsewhere',
+                'text': json.dumps(rows)}, False
+
+    value, _ = Q.token_decimals(capture, SOL_B, deadline=30, clock=lambda: 10)
+    assert value is None
+
+
+def test_zero_decimals_are_valid():
+    def capture(url):
+        return {'status': 200, 'url': url, 'response_url': url,
+                'text': json.dumps([{'id': SOL_B, 'decimals': 0}])}, False
+
+    assert Q.token_decimals(capture, SOL_B, deadline=30, clock=lambda: 10) == (0, None)
+
+
+@pytest.mark.parametrize('status,refusal', [(429, None), (403, 'quote_provider_stop')])
+def test_token_info_provider_stop_ends_quote_before_other_reads(tmp_path, monkeypatch, status, refusal):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tools.cfg['desk_db'] = str(tmp_path/'desk.sqlite')
+    monkeypatch.setattr(research.CW, 'PublicChain', lambda *_: pytest.fail('public RPC ran after provider stop'))
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **_: pytest.fail('price read ran after provider stop'))
+    seen = []
+
+    def capture(url):
+        seen.append(urlsplit(url).path)
+        return research.P.out(dict(status=status, url=url, response_url=url, proxy_refusal=refusal))
+
+    monkeypatch.setattr(tools, '_browse_json', capture)
+    error, response = call(tools, 'invest_sell_quote', network='solana', mint=SOL_B, usd_sizes=[50])
+    assert error and response['result']['reason'] == 'quote_provider_stop' and not response['receipt_id']
+    assert seen == ['/tokens/v2/search']
+
+
+def test_unlisted_mint_can_still_use_a_public_snapshot_without_caching_it_as_jupiter(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tools.cfg['desk_db'] = str(tmp_path/'desk.sqlite')
+
+    def snapshot(method, params, *_):
+        assert method == 'getMultipleAccounts' and params[0] == [SOL_B]
+        return {'value': [{'owner': research.CW.TOKEN, 'data': {'parsed': {
+            'type': 'mint', 'info': {'supply': '100', 'decimals': 4}}}}]}, False, NOW
+
+    def capture(url):
+        return ({'status': 200, 'url': url, 'response_url': url, 'text': '[]'}, False)
+
+    monkeypatch.setattr(research.CW, 'PublicChain', lambda *_: SimpleNamespace(_paced_call=snapshot))
+    assert research._quote_decimals(tools, SOL_B, NOW, research.time.monotonic() + 5, capture) == (4, 'solana_public_rpc')
+    assert Q.cached_decimals(tools.cfg['omo_pipeline_db'], SOL_B) is None
+
+
+def test_mint_cache_does_not_reuse_another_mint_or_overwrite_a_verified_value(tmp_path):
+    path = tmp_path/'journal.db'
+    assert Q.remember_decimals(path, SOL_B, 0) == 0
+    assert Q.remember_decimals(path, SOL_B, 6) is None
+    assert Q.cached_decimals(path, SOL_B) == 0
+    assert Q.cached_decimals(path, SOL) is None

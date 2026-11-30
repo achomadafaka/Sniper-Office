@@ -1,8 +1,11 @@
 """Read-only exact-input Jupiter route quotes for Investor Omo."""
 
+from contextlib import closing
 from decimal import Decimal, InvalidOperation
 import json
+from pathlib import Path
 import re
+import sqlite3
 import time
 from urllib.parse import urlencode
 
@@ -13,6 +16,7 @@ from .invest_holders import _atomic
 
 
 ENDPOINT = 'https://api.jup.ag/swap/v1/quote'
+TOKEN_INFO = 'https://api.jup.ag/tokens/v2/search'
 USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 WAIT_S = 15
 MAX_ROUTE_LEGS = 12  # Four quotes must fit the bounded receipt and tool response.
@@ -49,15 +53,19 @@ def _leg(raw):
                 bps=bps if type(bps) is int and 0 < bps <= 10000 else None)
 
 
-def _response(page, url, mint, amount):
+def _json_response(page, url):
     raw = page.get('text')
     if (page.get('status') != 200 or page.get('url') != url or page.get('response_url') != url
             or not isinstance(raw, str) or len(raw.encode('utf-8')) > MAX_OUTPUT):
         return None
     try:
-        data = json.loads(raw)
+        return json.loads(raw)
     except (ValueError, RecursionError):
         return None
+
+
+def _response(page, url, mint, amount):
+    data = _json_response(page, url)
     if (not isinstance(data, dict) or (data.get('inputMint'), data.get('outputMint'), data.get('swapMode')) != (mint, USDC, 'ExactIn')
             or _atomic(data.get('inAmount')) != amount or not (out := _atomic(data.get('outAmount')))
             or (impact := _impact(data.get('priceImpactPct'))) is None):
@@ -88,6 +96,46 @@ def _fetch(fetch, url, deadline, clock, sleep):
             return None, 'quote_endpoint_unavailable'
         return page, None
     return None, 'quote_local_deadline'
+
+
+def token_decimals(fetch, mint, *, deadline, clock=time.monotonic, sleep=time.sleep):
+    """Read one exact mint through the same paced, no-redirect GET as quotes."""
+    if RC._decode(mint) is None:
+        return None, 'sell_quote_decimals_unavailable'
+    url = TOKEN_INFO + '?' + urlencode({'query': mint})
+    page, reason = _fetch(fetch, url, deadline, clock, sleep)
+    if reason:
+        return None, reason
+    rows = _json_response(page, url)
+    if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) and rows[0].get('id') == mint:
+        decimals = rows[0].get('decimals')
+        if type(decimals) is int and 0 <= decimals <= 255:
+            return decimals, None
+    return None, 'sell_quote_decimals_unavailable'
+
+
+def cached_decimals(path, mint):
+    try:
+        with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=.2)) as db:
+            row = db.execute('SELECT decimals FROM invest_jupiter_decimals WHERE mint=?', (mint,)).fetchone()
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+    if row is not None and type(row[0]) is int and 0 <= row[0] <= 255:
+        return row[0]
+    return None
+
+
+def remember_decimals(path, mint, decimals):
+    """Persist the first verified value. An outage of the cache leaves the live proof usable."""
+    try:
+        with closing(sqlite3.connect(path, timeout=.2)) as db, db:
+            db.execute('''CREATE TABLE IF NOT EXISTS invest_jupiter_decimals(
+                mint TEXT PRIMARY KEY NOT NULL, decimals INTEGER NOT NULL CHECK(decimals BETWEEN 0 AND 255))''')
+            db.execute('INSERT INTO invest_jupiter_decimals VALUES(?,?) ON CONFLICT(mint) DO NOTHING', (mint, decimals))
+            row = db.execute('SELECT decimals FROM invest_jupiter_decimals WHERE mint=?', (mint,)).fetchone()
+    except (OSError, sqlite3.Error):
+        return decimals
+    return decimals if row == (decimals,) else None
 
 
 def read(fetch, mint, values, *, price, decimals, deadline, clock=time.monotonic, sleep=time.sleep, observed_clock=time.time):
