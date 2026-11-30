@@ -376,7 +376,7 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
         uri = Path(ledger_path).resolve().as_uri() + "?mode=rw"
         with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5)) as ledger:
             identifier, files, saved_doc = R.store(ledger, role, tools.actor, tools.epoch, now, doc, tools.workspace,
-                                                    artifact_io=workspace)
+                                                    artifact_io=workspace, include_cached_report=True)
     except sqlite3.Error:
         return T.unknown("backtest_ledger_unavailable", stage="ledger_write", coverage=coverage)
     except OSError:

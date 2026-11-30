@@ -193,7 +193,8 @@ def test_store_rechecks_duplicate_key_under_write_lock(duplicate_replay):
     doc = json.loads((tools.workspace/(first + '.json')).read_bytes())
     with closing(sqlite3.connect(tools.cfg['markets_ledger_db'], isolation_level=None)) as ledger:
         identifier, files, reused = R.R.store(ledger, 'researcher', tools.actor, tools.epoch, 901, doc,
-                                               tools.workspace, artifact_io=LocalWorkspace(tools.workspace))
+                                               tools.workspace, artifact_io=LocalWorkspace(tools.workspace),
+                                               include_cached_report=True)
     assert reused and identifier == first
     assert replay_ids(tools) == [first]
     assert files == sorted(path.name for path in tools.workspace.glob('bt_*'))

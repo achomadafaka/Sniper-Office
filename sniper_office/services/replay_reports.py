@@ -248,7 +248,7 @@ def cached(ledger, role, actor, epoch, key):
     return (row[0], json.loads(row[1])) if row else None
 
 
-def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io):
+def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io, include_cached_report=False):
     identifier = "bt_" + uuid.uuid4().hex
     report_text = json.dumps(doc, allow_nan=False)
     if len(report_text) > REPORT_LIMIT:
@@ -285,8 +285,9 @@ def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io):
     if prior is not None:
         io.remove(created)
         identifier = prior[0]
-        return identifier, [identifier + '.json', identifier + '.svg'], prior[1]
-    return identifier, created, None
+        created = [identifier + '.json', identifier + '.svg']
+    result = (identifier, created)
+    return (*result, prior[1] if prior is not None else None) if include_cached_report else result
 
 
 def _link_video_replay(ledger, rule_id, role, identifier, doc):
