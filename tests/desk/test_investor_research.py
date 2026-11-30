@@ -126,6 +126,15 @@ def test_direct_jina_browse_never_reaches_chromium(tmp_path, monkeypatch, host):
     assert error and reply['result']['reason'] == 'direct_reader_refused'
 
 
+def test_final_jina_redirect_never_becomes_a_web_receipt(tmp_path,monkeypatch):
+    tools,_=configured(tmp_path,monkeypatch)
+    final='https://r.jina.ai/https://other.example/'
+    monkeypatch.setattr(tools,'_browse',lambda *_args,**_kwargs:browser_page(final))
+    error,reply=call(tools,'browse',url=SITE+'/redirect')
+    assert error and reply['receipt_id'] is None and reply['result']['reason']=='direct_reader_refused'
+    assert not tmp_path.joinpath('journal.sqlite').exists()
+
+
 @pytest.mark.parametrize('status,redirect', [(404, False), (410, False), (403, True)])
 def test_reader_does_not_follow_redirected_or_missing_origin(tmp_path, monkeypatch, status, redirect):
     tools, _ = configured(tmp_path, monkeypatch)

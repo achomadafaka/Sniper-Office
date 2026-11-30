@@ -27,8 +27,10 @@ _SOCIAL = ('x.com', 'twitter.com', 't.co', 'twimg.com', 'fxtwitter.com', 'vxtwit
            't.me', 'telegram.org', 'telegram.me', 'telegram.dog', 'discord.com', 'discord.gg', 'reddit.com',
            'redd.it', 'facebook.com', 'fb.com', 'instagram.com', 'threads.net', 'tiktok.com', 'youtube.com',
            'youtu.be', 'linkedin.com', 'bsky.app', 'warpcast.com', 'truthsocial.com', 'pump.fun', 'nitter.net', 'xcancel.com',
-           'jina.ai', 'web.archive.org')
+           'jina.ai', 'web.archive.org', 'archive.ph', 'webcache.googleusercontent.com')
 _CAPABILITY_PATH = {'share', 'invite', 's'}
+_CAPABILITY_HEX = re.compile(r'(?:0x)?[A-Fa-f0-9]{24,}')
+_CAPABILITY_URL_SAFE = re.compile(r'[A-Za-z0-9_-]{32,}')
 
 
 def jina_host(host):
@@ -39,6 +41,11 @@ def jina_host(host):
 def _openocean_path(path):
     match = _OPENOCEAN_QUOTE.fullmatch(path)
     return bool(match and match[2] != match[3] == _STABLES[match[1]] and match[4].strip(b'0.'))
+
+
+def _capability_segment(part):
+    return bool(_CAPABILITY_HEX.fullmatch(part) or (_CAPABILITY_URL_SAFE.fullmatch(part) and (
+        '_' in part or all(any(check(ch) for ch in part) for check in (str.isupper,str.islower,str.isdigit)))))
 
 
 def reader_url(url):
@@ -53,7 +60,8 @@ def reader_url(url):
     if (parsed.scheme != 'https' or host is None or parsed.netloc.lower() != host or not _READER_HOST.fullmatch(host)
             or any(host == domain or host.endswith('.'+domain) for domain in _SOCIAL)
             or not _READER_PATH.fullmatch(path) or '//' in path
-            or any(part in ('.','..') or part.casefold() in _CAPABILITY_PATH for part in path.split('/'))):
+            or any(part in ('.','..') or part.casefold() in _CAPABILITY_PATH or _capability_segment(part)
+                   for part in path.split('/'))):
         return None
     return 'https://' + host + path
 

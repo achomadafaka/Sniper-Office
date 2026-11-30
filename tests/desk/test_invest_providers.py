@@ -280,10 +280,18 @@ def test_successful_jupiter_reads_settle_and_release_on_normal_pace(tmp_path, mo
                                     'https://user@example.com/', 'https://example.com/%2fsecret', 'https://example.com/../other',
                                     'https://example.com:444/', 'https://reader.jina.ai/', 'https://nitter.net/', 'https://xcancel.com/',
                                     'https://example.com/share/private', 'https://example.com/invite/private',
-                                    'https://example.com/s/private'])
+                                    'https://example.com/s/private','https://archive.ph/example',
+                                    'https://webcache.googleusercontent.com/example',
+                                    'https://example.com/public/1f233b5d77ab331905f8c131576ae116',
+                                    'https://example.com/f/Ab1C3dE6f7G8H9iJ0klmNOPqRsTuVWxYz012_3-a'])
 def test_reader_proxy_rejects_unsafe_embedded_urls(tmp_path, target):
     bound = N.gates(tmp_path)[N.JINA_HOST]
     assert not bound.allow(('/' + target).encode())
+
+
+def test_reader_allows_a_public_document_slug_with_year():
+    url='https://docs.example/annual-project-delivery-documentation-2026'
+    assert N.reader_url(url)==url
 
 
 def test_reader_permit_is_path_bound_expiring_and_consumed_once(tmp_path):
