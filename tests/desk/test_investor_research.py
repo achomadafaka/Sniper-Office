@@ -268,6 +268,7 @@ def test_fx_failure_reports_actual_status_without_loading_x(tmp_path, monkeypatc
 @pytest.mark.parametrize('url', [
     'https://x.com/@evil.com/status/1', 'https://x.com/%2F%2Fevil.com/status/1', 'https://x.com.evil.example/Harbor/status/1',
     'https://x.com:444/Harbor/status/1', 'https://x.com/home', 'https://example.com/Harbor/status/1',
+    'https://x.com/i/web/status/123/extra',
 ])
 def test_non_x_post_or_profile_url_is_never_rewritten(tmp_path, monkeypatch, url):
     tools, _ = configured(tmp_path, monkeypatch)
@@ -442,12 +443,14 @@ def test_browse_preserves_tail_for_prefill_receipt_matching(tmp_path, monkeypatc
 
 def test_research_reads_return_receipts_for_partial_holder_and_exact_tx_entities(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
-    monkeypatch.setattr(research.market, 'chain_token_holders', lambda *_, **__: P.out(dict(
-        state='partial', reason='top_20_only', asof=dict(at=NOW - 12), items=[dict(address=SOL_B, amount='100')])))
+    monkeypatch.setattr(research.market, '_chain', lambda *_: object())
+    monkeypatch.setattr(research.IH, 'read', lambda *_, **__: dict(
+        state='partial', reason='top_20_only', asof=dict(at=NOW - 12), provider='solana_public_rpc',
+        items=[dict(address=SOL_B, amount='100')]))
     _, holders = call(tools, 'chain_token_holders', mint=SOL)
     receipt = load_receipt(tools, holders)
     assert (receipt['network'], receipt['mint'], receipt['observed_at']) == ('solana', SOL, NOW - 12)
-    assert receipt['structured']['note'] == 'top_20_sample_two_reads'
+    assert receipt['structured']['provider'] == 'solana_public_rpc'
     assert receipt['structured']['items'] == [dict(address=SOL_B, amount='100')]
 
     monkeypatch.setattr(research.market, 'chain_transaction', lambda *_, **__: P.out(dict(
@@ -462,6 +465,13 @@ def test_research_reads_return_receipts_for_partial_holder_and_exact_tx_entities
     monkeypatch.setattr(research.market, 'chain_transaction', lambda *_, **__: P.out(dict(state='unknown', reason='paced')))
     _, failed = call(tools, 'chain_transaction', signature='signature')
     assert failed['receipt_id'] is None and failed['result']['reason'] == 'paced'
+
+
+def test_holder_research_declines_uncovered_network_before_rpc(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(research.market, '_chain', lambda *args: pytest.fail('unsupported network reached RPC'))
+    error, response = call(tools, 'chain_token_holders', mint=MINT_B, network='bsc')
+    assert error and response['result']['reason'] == 'unsupported_network' and response['receipt_id'] is None
 
 
 def test_search_keeps_unknown_observation_time(tmp_path, monkeypatch):
@@ -539,6 +549,20 @@ def test_repository_community_page_cannot_be_a_product_test(tmp_path, monkeypatc
     _, refused = call(tools, 'invest_product_test', network='bsc', mint=MINT_B, url=repo + '/issues/1',
                       objective='Inspect settlement', steps=['Open the page'], observed='No product.',
                       result='Unavailable', limitations='Read-only browser.')
+    assert refused['receipt_id'] is None and refused['result']['reason'] == 'product_page_required'
+
+
+@pytest.mark.parametrize('host', ['x.com', 'x.com.', 'twitter.com.', 'pump.fun'])
+def test_listing_or_social_refused_even_if_declared_as_project_site(tmp_path, monkeypatch, host):
+    tools, _ = configured(tmp_path, monkeypatch)
+    root = 'https://' + host.rstrip('.')
+    url = 'https://' + host + '/user/status/1'
+    assert research._listing_or_social(url, research._https_url(url))
+    assert not research._product_url(url, research._https_url(root))
+    monkeypatch.setattr(tools, '_browse', lambda *args, **kw: pytest.fail('non-product reached the browser'))
+    _, refused = call(tools, 'invest_product_test', network='bsc', mint=MINT_B, url=url,
+                      objective='Inspect demo', steps=['Open the link'], observed='No product.',
+                      result='Unavailable', limitations='Read only.')
     assert refused['receipt_id'] is None and refused['result']['reason'] == 'product_page_required'
 
 

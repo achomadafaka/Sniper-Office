@@ -6,13 +6,15 @@ from functools import wraps
 import json
 import re
 import sqlite3
+import time
 from urllib.parse import urldefrag, urlsplit
 
 from .. import desk as market
 from ..seat_tools import MAX_OUTPUT, RELEASE, SANDBOX_PYTHON, result
 from ..services import invest_receipts as R, invest_thesis as T, omo_dossiers
 from ..store import canonical_json, write_transaction
-from . import chain_data as C, chains as CH, copydesk as CD, fomo_reader as FR, j7_roster_audit, paper as P, pump_page, seals
+from . import chain_data as C, chains as CH, cluster_watch as CW, copydesk as CD, fomo_reader as FR, invest_holders as IH
+from . import j7_roster_audit, paper as P, pump_page, seals
 from .feed import finite
 
 
@@ -163,7 +165,7 @@ def _read_page(tools, url, offset):
 def _x_parts(url):
     parts = _https_url(url)
     if parts and parts.port in (None, 443):
-        host = parts.hostname.removeprefix('www.').removeprefix('mobile.')
+        host = parts.hostname.rstrip('.').removeprefix('www.').removeprefix('mobile.')
         if host in _X_HOSTS:
             return parts
     return None
@@ -374,15 +376,34 @@ def market_data(tools, mint=None, pool=None, chain='solana', subject=None):
 
 
 @_research_tool
-def chain_token_holders(tools, mint, subject=None):
-    doc, error = _response(market.chain_token_holders(tools, mint=mint))
+def chain_token_holders(tools, mint, subject=None, network='solana'):
+    if network != 'solana':
+        return _failure('unknown', 'unsupported_network', supported_networks=['solana'])
+    if CW.RC._decode(mint) is None:
+        return _failure('refused', 'bad_arguments')
+    primary = market._chain(tools)
+    if primary is None:
+        return _failure('unknown', 'chain_config_unknown')
+    desk = P.path_of(tools, 'desk_db')
+    cluster_db = CW.config_path(tools.cfg, desk) if desk is not None else None
+    deadline = time.monotonic() + IH.WAIT_S
+    wake_deadline = getattr(tools, 'pace_deadline', None)
+    if finite(wake_deadline):
+        deadline = min(deadline, wake_deadline)
+
+    def public():
+        return CW.PublicChain(cluster_db.with_name('cluster_public_rpc.db'), deadline) if cluster_db is not None else None
+
+    doc = IH.read(primary, public, mint, deadline=deadline, on_primary_fetch=market._fetch_ids(tools).append)
     asof = doc.get('asof')
     at = asof.get('at') if isinstance(asof, dict) else None
-    if (error or doc.get('state') not in ('known', 'partial') or not isinstance(doc.get('items'), list)
-            or not isinstance(mint, str) or not C.ADDRESS.fullmatch(mint) or not finite(at)):
+    if doc.get('state') != 'partial' or not isinstance(doc.get('items'), list) or not finite(at):
         return _answer(doc, error=True)
+    count = IH.cached_count(cluster_db, mint, doc.get('token_program'), P._now(tools))
+    if count is not None:
+        doc.update(total_holder_count=count['count'], total_holder_count_observation=count)
     return _record(tools, doc, kind='chain', query=dict(mint=mint), scope=dict(network='solana', mint=mint),
-                   structured=dict(doc, provider='solana_rpc', note='top_20_sample_two_reads'),
+                   structured=doc,
                    observed_at=at, observed_basis='measured', caller_subject=subject)
 
 
@@ -671,8 +692,9 @@ def register(host):
          dict(query=string, subject=string), ['query'], web_search),
         ('market_data', 'Record public provider claims for the returned pair. Give an exact pool or a token mint.',
          dict(chain=string, mint=string, pool=string, subject=string), [], market_data),
-        ('chain_token_holders', 'Record the top-20 Solana account sample for this exact mint.',
-         dict(mint=string, subject=string), ['mint'], chain_token_holders),
+        ('chain_token_holders', 'Record an exact-mint Solana top-account sample, verified owner concentration '
+                               'and an available recent total holder count. Sample shares are not full owner rankings.',
+         dict(mint=string, subject=string, network=string), ['mint'], chain_token_holders),
         ('chain_transaction', 'Record a finalized Solana transaction and the mints in its returned balance changes.',
          dict(signature=string, subject=string), ['signature'], chain_transaction),
         ('signal_read', 'Read the stored J7 signal and record the relay-supplied coin and timestamp.',
