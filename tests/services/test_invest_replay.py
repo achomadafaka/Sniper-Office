@@ -473,6 +473,18 @@ def test_thesis_tool_and_prompt_expose_the_same_writable_watch(tmp_path):
                 network=ident['network'], mint=ident['mint'])['state'] == 'appended'
 
 
+def test_prompt_scored_watch_example_is_writable(tmp_path):
+    cfg, host, tools = build(tmp_path)
+    prompt = (Path(investor.__file__).parent / 'prompts' / 'omo_investor.md').read_text()
+    scored = json.loads(prompt.split('```json\n')[2].split('```', 1)[0])
+    assert type(scored['conviction']) is int
+    ident = E.load_case(fixture())['identity']
+    out = call(host, tools, 'invest_thesis_write', revision=scored, expected_seq=0,
+               network=ident['network'], mint=ident['mint'])
+    assert out['state'] == 'appended', out
+    assert out['doc']['conviction'] == scored['conviction']
+
+
 def test_fixture_evidence_goes_through_production_validators(tmp_path):
     cfg, host, tools = build(tmp_path, 'clone_mint')
     doc = E.load_case(fixture('clone_mint'))

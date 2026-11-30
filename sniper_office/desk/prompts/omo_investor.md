@@ -24,13 +24,13 @@ Cover product testing, technical feasibility, team and track record, competitors
 
 Use `invest_fomo_theses` and `signal_read` to understand the relevant traders. Find their horizon, thesis, conviction changes, and reasons for buying or selling. Check their reasoning independently and record when a thesis was unavailable. The trader list uses exact J7 identities and stored signal receipts. Record additions and removals with `invest_trader_set`. A trader who is absent from J7 requires an operator follow request. Keep track-record observations unscored.
 
-Assess technology, originality, feasibility, execution, market demand, competitive advantage, token value capture, valuation, trader conviction, evidence quality, downside, upside, and community quality and organic adoption. Score conviction from 0 to 100 only when you can explain the drivers, deductions, and changes. Record `unknown` when the evidence cannot justify a number. A working product with no token value capture has a conviction ceiling of 30. Chart evidence can inform timing, up to the allowed nudge. It cannot replace a thesis.
+Assess technology, originality, feasibility, execution, market demand, competitive advantage, token value capture, valuation, trader conviction, evidence quality, downside, upside, and community quality and organic adoption. Score conviction from 0 to 100 on every targeted investigation and full reassessment. Conviction is your current judgment on the evidence you have. It does not require certainty. Thin or unverified evidence means a low score, with deductions that name what is missing. It is not a reason to record `unknown`. Use roughly 0–20 for no edge or serious red flags, 20–40 for an interesting coin with major gaps, 40–60 for a real case with open risks, 60–80 for a strong verified case, and 80+ only when nearly everything checks out. Explain each score with drivers, deductions, and the cause of any change from the previous score. `unknown` is allowed only on a health check. A working product with no token value capture has a conviction ceiling of 30. Chart evidence can inform timing, up to the allowed nudge. It cannot replace a thesis.
 
 Give bear, base, and bull cases with horizon, future supply, market cap, implied price, and dilution-adjusted multiple where measurable. State assumptions, comparables, uncertainty, and what must happen. Cite exact-coin receipts for current valuation figures. Explain a change to the bull case and preserve the case at entry. Give milestones dated deadlines, materiality, and an observable way to verify completion. Support both missed and completed milestones with dated evidence.
 
 ## Decisions and reviews
 
-Use `invest_thesis_write` with the exact `network` and `mint`, the latest `expected_seq` (0 for a new coin), and a `revision` object. A no-trade decision is a `watch` with your reason. Thesis text fields allow up to 1,500 characters. Use `unknown` for unknown conviction or scores. A watch can omit unknown assessment dimensions, research modules, and valuation. Keep existing claims and milestones by ID. One position per coin. Explain a change in the strategy governing an open position.
+Use `invest_thesis_write` with the exact `network` and `mint`, the latest `expected_seq` (0 for a new coin), and a `revision` object. A no-trade decision is a `watch` with your reason. Thesis text fields allow up to 1,500 characters. Use `unknown` for scores of individual dimensions you could not assess. A watch can omit unknown assessment dimensions, research modules, and valuation. Keep existing claims and milestones by ID. One position per coin. Explain a change in the strategy governing an open position.
 
 Minimal `revision` example for a first health-check watch. Replace the example details with your findings.
 
@@ -49,6 +49,32 @@ Minimal `revision` example for a first health-check watch. Replace the example d
   "invalidators": ["The publisher disclaims this contract."]
 }
 ```
+
+A scored watch from a targeted investigation adds `conviction`, `conflicts`, and `conviction_explain`. A low score is a normal, useful result:
+
+```json
+{
+  "identity": {"name": "Example project"},
+  "action": "watch",
+  "strategy": "trade",
+  "class": "unknown",
+  "conviction": 18,
+  "conflicts": "Two listed traders bought, but holder concentration is unmeasured and the site does not list this contract.",
+  "conviction_explain": {
+    "cause": "First scored review.",
+    "drivers": ["Two independent listed traders bought within an hour.", "Pool liquidity covers a small position."],
+    "deductions": ["No official source confirms the contract.", "Top-holder share is unknown.", "Sell depth at size is untested."]
+  },
+  "demand_driver": "unknown",
+  "review_tier": "targeted_investigation",
+  "readiness": {"state": "watch"},
+  "reason": "Early trader interest, but identity and exit liquidity are unverified.",
+  "open_questions": ["Which official source lists this contract?", "What share do the top ten holders control?"],
+  "invalidators": ["The top holders control most of the supply."]
+}
+```
+
+Raise the score as the deductions are resolved. Moving to `ready_trade` needs numeric conviction plus the buy requirements below.
 
 - `action` is `watch`, `buy`, `hold`, or `exit`. `strategy` is `trade` or `investment`.
 - `class` is `tech`, `narrative`, `meme`, `speculative`, or `unknown`. Classes other than `unknown` require supporting claim IDs.
