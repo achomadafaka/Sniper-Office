@@ -849,7 +849,7 @@ def _robinhood_sell_quote(tools, mint, values):
     now = P._now(tools)
     if now is None or not 0 <= now - block_at <= 60 or not -1 <= now - reference_at <= 60:
         return _failure('unknown', 'quote_block_stale')
-    doc = dict(state='partial' if failures else 'known', **({'reason': failures[-1]['reason']} if failures else {}),
+    doc = dict(state='partial', reason=failures[-1]['reason'] if failures else 'quote_indicative',
                provider='blockscout', network=BS.NETWORK, chain_id=BS.CHAIN_ID, mint=address, router=BS.ROUTER,
                route=[address, output], quote_kind='v2_reserve_quote', sellability='unknown',
                output_token=output, output_symbol='USDC', output_basis='canonical_bridge_echo',

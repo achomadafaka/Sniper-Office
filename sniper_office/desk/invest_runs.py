@@ -47,7 +47,7 @@ _THESIS_REASONS = (set(T._REPAIRS) | (T._SHAPE_REFUSALS - {'revision_invalid', '
 _HOLDER_TOOLS = {'chain_token_holders', 'invest_token_security'}
 _BLOCKSCOUT_REASONS = {'provider_key_missing', 'provider_access_refused', 'provider_credits_exhausted',
                       'provider_daily_budget_exhausted', 'provider_local_deadline', 'provider_paced',
-                      'provider_pace_unavailable', 'provider_data_unavailable', 'provider_data_unverified',
+                      'provider_pace_unavailable', 'provider_data_unavailable', 'provider_data_unverified', 'provider_backoff',
                       'indexed_holder_sample', 'token_behavior_unverified'}
 _HOLDER_REASONS = {'bad_arguments', 'chain_config_unknown', 'chain_store_unknown', 'holder_sample_unverified',
                    'unsupported_network', 'trace_deadline', 'provider_unavailable', 'provider_backoff',
@@ -69,7 +69,7 @@ _TOOL_REASONS = {
     'invest_sell_quote': {'unsupported_network', 'sell_quote_arguments_invalid', 'sell_quote_decimals_unavailable',
                           'sell_quote_decimals_conflict', 'sell_quote_reference_unavailable', 'quote_provider_stop', 'quote_endpoint_unavailable',
                           'quote_local_deadline', 'quote_unavailable', 'quote_block_stale', 'quote_output_unverified',
-                          'provider_contract_call_refused', 'quote_route_unavailable', 'quote_amount_unavailable',
+                          'provider_contract_call_refused', 'quote_route_unavailable', 'quote_amount_unavailable', 'quote_indicative',
                           'provider_rate_limited', 'provider_read_unavailable', 'response_too_large'} | _BLOCKSCOUT_REASONS,
     'invest_product_test': _BROWSE_REASONS | {'invest_identity_invalid', 'product_test_notes_invalid', 'invest_thesis_unavailable',
                             'product_test_identity_site_required', 'product_page_required', 'product_final_page_required',

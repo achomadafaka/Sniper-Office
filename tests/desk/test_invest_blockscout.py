@@ -7,6 +7,8 @@ import json
 import sqlite3
 from types import SimpleNamespace
 from urllib.error import HTTPError
+from urllib.request import HTTPHandler, HTTPSHandler, build_opener
+from urllib.response import addinfourl
 
 import pytest
 
@@ -175,6 +177,97 @@ def test_blockscout_never_reads_redirect_target_and_rejects_oversize(tmp_path, m
     assert clock.now == 102.
 
 
+def test_blockscout_ignores_the_environment_https_proxy(monkeypatch):
+    monkeypatch.setenv('https_proxy', 'http://proxy.example:9000')
+    monkeypatch.setenv('no_proxy', '')
+    requests = []
+
+    class Capture(HTTPSHandler):
+        def https_open(self, request):
+            requests.append((request.host, request.has_proxy(), request._tunnel_host))
+            response = addinfourl(BytesIO(), Message(), request.full_url, 200)
+            response.msg = 'OK'
+            return response
+
+    monkeypatch.setattr(B, 'build_opener', lambda *handlers: build_opener(*handlers, Capture()))
+    with B._make_opener().open('https://api.blockscout.com/4663/sealed-fixture') as reply:
+        assert reply.status == 200
+    assert requests == [('api.blockscout.com', False, None)]
+
+
+def test_blockscout_opener_never_follows_a_302(monkeypatch):
+    visited = []
+
+    class RedirectFixture(HTTPHandler):
+        def http_open(self, request):
+            visited.append(request.full_url)
+            headers = Message()
+            status = 302 if len(visited) == 1 else 200
+            headers['Location'] = 'http://different.example/redirected'
+            response = addinfourl(BytesIO(), headers, request.full_url, status)
+            response.msg = 'Found'
+            return response
+
+    monkeypatch.setattr(B, 'build_opener', lambda *handlers: build_opener(*handlers, RedirectFixture()))
+    with pytest.raises(HTTPError, match='302'):
+        B._make_opener().open('http://origin.example/start')
+    assert visited == ['http://origin.example/start']
+
+
+def test_blockscout_slow_drip_body_exceeds_total_deadline_before_it_finishes(tmp_path, monkeypatch):
+    client, clock = timed_client(tmp_path)
+    client.deadline = 105.
+    reads = []
+
+    class Slow(Response):
+        def read(self, _size):
+            pytest.fail('one unbounded body read used')
+
+        def read1(self, _size):
+            clock.now += 2
+            reads.append(clock.now)
+            return super().read(10)
+
+    monkeypatch.setattr(B._OPENER, 'open', lambda req, **_: Slow(req.full_url, TOKEN))
+    assert client.token(MINT_A) == (None, 'provider_local_deadline')
+    assert reads == [102., 104., 106.]
+
+
+def test_blockscout_three_transport_failures_start_one_shared_backoff(tmp_path, monkeypatch):
+    client, clock = timed_client(tmp_path)
+    seen = []
+
+    def fail(request, **_):
+        seen.append(request.full_url)
+        if len(seen) == 2:
+            raise TimeoutError()
+        raise HTTPError(request.full_url, 503, '', Message(), BytesIO())
+
+    monkeypatch.setattr(B._OPENER, 'open', fail)
+    for _ in range(3):
+        assert client.token(MINT_A)[0] is None
+    assert client.holders(MINT_A) == (None, 'provider_backoff')
+    assert B.Budget(client.budget.store.path, clock=lambda: clock.now).reserve('rpc')[1] == 'provider_backoff'
+    assert len(seen) == 3
+    with closing(sqlite3.connect(client.budget.store.path)) as db:
+        assert db.execute('SELECT stop_until FROM account').fetchone() == (clock.now + 300,)
+
+
+def test_blockscout_rpc_errors_count_toward_the_rest_backoff(tmp_path, monkeypatch):
+    client, _ = timed_client(tmp_path)
+    calls = []
+
+    def revert(request, **_):
+        calls.append(request.get_method())
+        return Response(request.full_url, dict(jsonrpc='2.0', id=1, error={'code': 3, 'message': 'reverted'}))
+
+    monkeypatch.setattr(B._OPENER, 'open', revert)
+    for _ in range(3):
+        assert client.quote(MINT_A, 12, 50) == (None, 'quote_route_unavailable')
+    assert client.holders(MINT_A) == (None, 'provider_backoff')
+    assert calls == ['POST', 'POST', 'POST']
+
+
 def test_robinhood_quote_missing_key_refuses_before_reference_read(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     monkeypatch.setattr(B._OPENER, 'open', lambda *_a, **_k: pytest.fail('missing key sent a request'))
@@ -206,7 +299,7 @@ def quote_fixture(tmp_path, monkeypatch, *, block_age=12, mode=None):
     monkeypatch.setattr(B, 'Client', client)
     monkeypatch.setattr(research.market.M, 'read_pair', lambda **kw: (
         dict(reserves=dict(base_token=MINT_A if mode != 'wrong_reference' else MINT_B), price_usd=3),
-        clock.now, None))
+        clock.now - 61 if mode == 'stale_reference' else clock.now, None))
     chain_id = '0x1234'
     timestamp = datetime.fromtimestamp(NOW-block_age, timezone.utc).isoformat()
     seen = []
@@ -241,6 +334,9 @@ def quote_fixture(tmp_path, monkeypatch, *, block_age=12, mode=None):
                 3333, 64, 2, MINT_A, '0x80e0e24718dbfcad49ecaa6f1e6c89a190586ca8')))
             if mode == 'rate_limited':
                 raise HTTPError(request.full_url, 429, '', Message(), BytesIO())
+            if mode == 'rpc_rate_limited':
+                return Response(request.full_url, dict(jsonrpc='2.0', id=1,
+                    error=dict(code=-32005, message='request rate exceeded')), **{'Retry-After': '125'})
             returned = ''.join(map(evm_word, (32, 2, 3334 if mode == 'wrong_amount' else 3333, 92000000)))
         return Response(request.full_url, dict(jsonrpc='2.0', id=1, result='0x' + returned))
 
@@ -253,6 +349,7 @@ def test_robinhood_quote_binds_canonical_usdc_route_sizes_and_block(tmp_path, mo
     error, reply = call(tools, 'invest_sell_quote', network='robinhood', mint=MINT_A, usd_sizes=[100])
     assert not error, reply
     result = reply['result']
+    assert (result['state'], result['reason']) == ('partial', 'quote_indicative')
     assert result['quote_kind'] == 'v2_reserve_quote' and result['sellability'] == 'unknown'
     assert result['quotes'][0]['expected_usdc'] == 92
     assert result['quotes'][0]['input_amount_atomic'] == '3333'
@@ -273,10 +370,12 @@ def test_robinhood_quote_tool_cannot_accept_a_method_or_destination(tmp_path, mo
 
 @pytest.mark.parametrize('mode,block_age,reason,total', [
     ('wrong_reference', 12, 'sell_quote_reference_unavailable', 0),
+    ('stale_reference', 12, 'sell_quote_reference_unavailable', 0),
     ('wrong_gateway', 12, 'quote_output_unverified', 2),
     ('wrong_output_decimals', 12, 'quote_output_unverified', 3),
     ('wrong_amount', 12, 'quote_route_unavailable', 5),
     ('rate_limited', 12, 'provider_rate_limited', 5),
+    ('rpc_rate_limited', 12, 'provider_rate_limited', 5),
     (None, 61, 'quote_block_stale', 1),
 ])
 def test_robinhood_quote_fails_closed_without_route_proof_or_current_data(

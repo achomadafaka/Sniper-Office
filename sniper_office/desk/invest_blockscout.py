@@ -34,6 +34,8 @@ DAILY_REQUESTS = 2000
 PACE_S = 2
 PENDING_S = pace.PENDING_S
 AUTH_STOP_S = 900
+FAILURES_BEFORE_STOP = 3
+FAILURE_STOP_S = 300
 BODY_LIMIT = 256 * 1024
 HOLDERS_LIMIT = 20
 KEY = re.compile(r'proapi_[A-Za-z0-9_-]{1,128}', re.ASCII)
@@ -51,7 +53,11 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-_OPENER = build_opener(ProxyHandler({}), _NoRedirect())
+def _make_opener():
+    return build_opener(ProxyHandler({}), _NoRedirect())
+
+
+_OPENER = _make_opener()
 
 
 def _time_valid(value):
@@ -91,13 +97,16 @@ class Budget:
                     last_at REAL NOT NULL, pending_until REAL NOT NULL, stop_until REAL NOT NULL, reason TEXT)''')
                 db.execute('''CREATE TABLE IF NOT EXISTS schedules(
                     lane TEXT PRIMARY KEY CHECK(lane IN ('rest','rpc')), next_at REAL NOT NULL)''')
+                db.execute('''CREATE TABLE IF NOT EXISTS health(
+                    id INTEGER PRIMARY KEY CHECK(id=1), consecutive INTEGER NOT NULL)''')
                 row = db.execute('SELECT day,used,last_at,pending_until,stop_until,reason FROM account WHERE id=1').fetchone()
                 used = 0
                 if row is not None:
                     prior_day, prior_used, last, pending, stop, reason = row
                     if (type(prior_day) is not int or type(prior_used) is not int or prior_day < 0 or prior_used < 0
                             or not all(map(_time_valid, (last, pending, stop))) or now < last or day < prior_day
-                            or reason not in {*_STOP_STATUS.values(), None} or bool(stop) != (reason is not None)):
+                            or reason not in {*_STOP_STATUS.values(), 'provider_backoff', None}
+                            or bool(stop) != (reason is not None)):
                         return None, 'provider_pace_unavailable', 0
                     if now < stop:
                         return None, reason, 0
@@ -118,7 +127,7 @@ class Budget:
         except (OSError, sqlite3.Error, ValueError):
             return None, 'provider_pace_unavailable', 0
 
-    def settle(self, lane, slot, status, headers):
+    def settle(self, lane, slot, status, headers, *, failed=False):
         clock = self.clock()
         if not _time_valid(clock):
             return False
@@ -127,10 +136,19 @@ class Budget:
         try:
             with closing(self.store._connect()) as db, db:
                 db.execute('BEGIN IMMEDIATE')
+                # A success or an explicit provider stop resets the outage streak.
+                row = db.execute('SELECT consecutive FROM health WHERE id=1').fetchone()
+                previous = row[0] if row is not None else 0
+                if type(previous) is not int or not 0 <= previous < FAILURES_BEFORE_STOP:
+                    return False
+                count = previous + 1 if failed and reason is None else 0
+                if count >= FAILURES_BEFORE_STOP:
+                    stop, reason, count = now + FAILURE_STOP_S, 'provider_backoff', 0
                 updated = db.execute('''UPDATE account SET pending_until=0,stop_until=?,reason=?
                                       WHERE id=1 AND last_at=? AND pending_until>0''', (stop, reason, slot))
                 if updated.rowcount != 1:
                     return False
+                db.execute('REPLACE INTO health VALUES(1,?)', (count,))
                 db.execute('UPDATE schedules SET next_at=? WHERE lane=?', (now + PACE_S, lane))
                 return True
         except (OSError, sqlite3.Error, ValueError):
@@ -147,6 +165,39 @@ def _unique(pairs):
     if len(fields) != len(pairs):
         raise ValueError('duplicate_json_key')
     return fields
+
+
+def _read_body(response, deadline, monotonic):
+    body = bytearray()
+    while len(body) <= BODY_LIMIT:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
+        # urllib uses a buffered HTTPResponse over a socket. Read one chunk at a
+        # time and shorten each socket timeout to the remaining body deadline.
+        raw = getattr(getattr(response, 'fp', None), 'raw', None)
+        if (sock := getattr(raw, '_sock', None)) is not None:
+            sock.settimeout(min(8., remaining))
+        chunk = response.read1(min(16384, BODY_LIMIT + 1 - len(body)))
+        if monotonic() >= deadline:
+            raise TimeoutError()
+        if not chunk:
+            break
+        body.extend(chunk)
+    return body
+
+
+def _rpc_stop(doc):
+    if doc.get('jsonrpc') != '2.0' or type(doc.get('id')) is not int or doc['id'] != 1:
+        return None
+    error = C._dict(doc.get('error'))
+    code, message = error.get('code'), error.get('message')
+    message = message[:512].lower() if isinstance(message, str) else ''
+    if code in (402, -32429) or 'credits exhausted' in message or 'credit limit' in message:
+        return 402
+    if code in (429, -32005) or any(phrase in message for phrase in ('rate limit', 'too many requests', 'rate exceeded')):
+        return 429
+    return None
 
 
 class Client:
@@ -170,6 +221,7 @@ class Client:
             return None, 'provider_local_deadline'
 
         status, headers, raw = None, {}, None
+        reason = 'provider_read_unavailable'
         try:
             request = Request(url, data=payload, headers={
                 'Authorization': 'Bearer ' + self._key,
@@ -182,31 +234,37 @@ class Client:
                 if response.geturl() == url:
                     status, headers = response.status, response.headers
                     if status == 200:
-                        raw = response.read(BODY_LIMIT + 1)
+                        raw = _read_body(response, self.deadline, self.monotonic)
         except HTTPError as exc:
             status, headers = exc.code, exc.headers or {}
             exc.close()
+        except TimeoutError:
+            reason = 'provider_local_deadline'
         except (OSError, ValueError, HTTPException):
             pass
-        finally:
-            settled = self.budget.settle(lane, slot, status, headers)
-        if not settled:
+        value = None
+        if raw is not None:
+            if len(raw) > BODY_LIMIT:
+                reason = 'response_too_large'
+            else:
+                reason = 'provider_data_unverified'
+                try:
+                    parsed = json.loads(raw, object_pairs_hook=_unique)
+                    if isinstance(parsed, response_type) and self._key not in json.dumps(parsed, ensure_ascii=False):
+                        value = parsed
+                except (ValueError, RecursionError):
+                    pass
+        rpc_error = lane == _RPC and isinstance(value, dict) and 'error' in value
+        if rpc_error:
+            status = _rpc_stop(value) or status
+        failed = rpc_error or (value is None and (status is None or status == 200 or 500 <= status <= 599))
+        if not self.budget.settle(lane, slot, status, headers, failed=failed):
             return None, 'provider_pace_unavailable'
         if status in _STOP_STATUS:
             return None, _STOP_STATUS[status]
         if status == 404:
             return None, 'provider_data_unavailable'
-        if raw is None:
-            return None, 'provider_read_unavailable'
-        if len(raw) > BODY_LIMIT:
-            return None, 'response_too_large'
-        try:
-            value = json.loads(raw, object_pairs_hook=_unique)
-            if not isinstance(value, response_type) or self._key in json.dumps(value, ensure_ascii=False):
-                return None, 'provider_data_unverified'
-        except (ValueError, RecursionError):
-            return None, 'provider_data_unverified'
-        return value, None
+        return (value, None) if value is not None else (None, reason)
 
     def token(self, address):
         address = providers._evm(address)
