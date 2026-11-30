@@ -9,6 +9,7 @@ from sniper_office.desk import invest_sell_quotes as Q, invest_research as resea
 from test_desk_plugin import NOW, call
 from test_investor_research import MINT_B, SOL, SOL_B, browser_page, configured, load_receipt
 from sniper_office.services import invest_receipts as R
+from sniper_office.services import invest_run_audit as audit
 from sniper_office.services import invest_thesis as T
 
 
@@ -48,6 +49,7 @@ def test_exact_mint_sell_quote_calls_only_the_fixed_get_path_and_records_receipt
     assert receipt['source_url'] == Q.ENDPOINT and receipt['kind'] == 'market'
     assert R.about(receipt, dict(network='solana', mint=SOL)) == 'coin'
     assert R.about(receipt, dict(network='solana', mint=SOL_B)) == 'other'
+    assert Q.cached_decimals(tools.cfg['omo_pipeline_db'], SOL) is None
     ident = dict(network='solana', mint=SOL)
     cited = [receipt['id']]
     evidence = {receipt['id']: receipt}
@@ -106,10 +108,13 @@ def test_invalid_quote_cannot_satisfy_exact_input(change):
     assert doc['state'] == 'unknown' and doc['quotes'] == []
 
 
-def test_quote_uses_keyless_exact_token_info_and_persists_decimals(tmp_path, monkeypatch):
+def test_quote_uses_keyless_exact_token_info_for_one_call_without_chain_confirmation(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     tools.cfg['desk_db'] = str(tmp_path/'desk.sqlite')
-    monkeypatch.setattr(research.CW, 'PublicChain', lambda *_: pytest.fail('public RPC was used'))
+    def paused(*_):
+        raise research.C._Refused('quota_suspected')
+
+    monkeypatch.setattr(research.CW, 'PublicChain', lambda *_: SimpleNamespace(_paced_call=paused))
     monkeypatch.setattr(research.market, '_chain', lambda *_: pytest.fail('keyed RPC was used'))
     monkeypatch.setattr(research.market.M, 'read_pair', lambda **_: (
         {'reserves': {'base_token': SOL_B}, 'price_usd': 2}, NOW, None))
@@ -133,10 +138,76 @@ def test_quote_uses_keyless_exact_token_info_and_persists_decimals(tmp_path, mon
         assert not error
         receipt = load_receipt(tools, response)
         assert receipt['structured']['token_decimals'] == 6
-        assert receipt['structured']['token_decimals_source'] == 'jupiter_token_info'
-    assert seen == ['/tokens/v2/search', '/swap/v1/quote', '/swap/v1/quote']
+        assert receipt['structured']['token_decimals_source'] == 'jupiter_token_info_unconfirmed'
+    assert seen == ['/tokens/v2/search', '/swap/v1/quote'] * 2
+    assert Q.cached_decimals(tools.cfg['omo_pipeline_db'], SOL_B) is None
+
+
+def _legacy_cache(path, decimals):
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE invest_jupiter_decimals(mint TEXT PRIMARY KEY, decimals INTEGER)')
+        db.execute('INSERT INTO invest_jupiter_decimals VALUES(?,?)', (SOL_B, decimals))
+
+
+def _holder_proof(tools, decimals=6):
+    at = NOW - 1200
     with sqlite3.connect(tools.cfg['omo_pipeline_db']) as db:
-        assert db.execute('SELECT mint,decimals FROM invest_jupiter_decimals').fetchall() == [(SOL_B, 6)]
+        R.record(db, actor_id=tools.actor, kind='chain', source_url=None, text='Mint decimals', now=at, query={},
+                 scope=dict(network='solana', mint=SOL_B), observed_at=at, observed_basis='measured',
+                 structured=dict(tool='chain_token_holders', token_program=research.CW.TOKEN, decimals=decimals))
+
+
+def test_matching_chain_receipt_confirms_old_cache_and_drives_the_quote(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    journal = tools.cfg['omo_pipeline_db']
+    _legacy_cache(journal, 6)
+    _holder_proof(tools)
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **_: (
+        {'reserves': {'base_token': SOL_B}, 'price_usd': 2}, NOW, None))
+
+    def capture(url):
+        parts = urlsplit(url)
+        assert parts.path == '/swap/v1/quote'
+        query = parse_qs(parts.query)
+        assert query['amount'] == ['25000000']
+        return browser_page(url, text=json.dumps(payload(query)))
+
+    monkeypatch.setattr(tools, '_browse_json', capture)
+    error, response = call(tools, 'invest_sell_quote', network='solana', mint=SOL_B, usd_sizes=[50])
+    assert not error and load_receipt(tools, response)['structured']['token_decimals_source'] == 'holder_receipt'
+    assert Q.cached_decimals(journal, SOL_B) == 6
+
+
+@pytest.mark.parametrize('old_cache', [True, False])
+def test_onchain_conflict_refuses_quote_and_records_both_values(tmp_path, monkeypatch, old_cache):
+    tools, _ = configured(tmp_path, monkeypatch)
+    journal = tools.cfg['omo_pipeline_db']
+    if old_cache:
+        _legacy_cache(journal, 9)
+    else:
+        Q.remember_decimals(journal, SOL_B, 9)
+    _holder_proof(tools)
+    monkeypatch.setattr(tools, '_browse_json', lambda _: pytest.fail('conflicting decimals reached Jupiter'))
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **_: pytest.fail('conflicting decimals reached the price read'))
+    out = tools.call('invest_sell_quote', dict(network='solana', mint=SOL_B, usd_sizes=[50]))
+    response = json.loads(out['content'][0]['text'])
+    assert out['isError'] and response['receipt_id'] is None
+    assert response['result']['reason'] == 'sell_quote_decimals_conflict'
+    fields, _ = audit._outcome('invest_sell_quote', out)
+    assert (fields['outcome'], fields['reason'], fields['cached_decimals'], fields['observed_decimals']) == (
+        'refused', 'sell_quote_decimals_conflict', 9, 6)
+    with sqlite3.connect(tools.db_path) as db:
+        text, = db.execute("SELECT text FROM office_v2_events WHERE kind='tool_result'").fetchone()
+    assert json.loads(text) == response
+
+
+def test_old_unconfirmed_value_cannot_replace_an_unavailable_live_lookup(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    _legacy_cache(tools.cfg['omo_pipeline_db'], 6)
+    monkeypatch.setattr(tools, '_browse_json', lambda url: browser_page(url, text='[]'))
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **_: pytest.fail('old cache reached the price read'))
+    error, response = call(tools, 'invest_sell_quote', network='solana', mint=SOL_B, usd_sizes=[50])
+    assert error and response['result']['reason'] == 'sell_quote_decimals_unavailable'
 
 
 @pytest.mark.parametrize('rows,redirect', [([{'id': SOL, 'decimals': 6}], False),
@@ -165,10 +236,9 @@ def test_zero_decimals_are_valid():
 
 
 @pytest.mark.parametrize('status,refusal', [(429, None), (403, 'quote_provider_stop')])
-def test_token_info_provider_stop_ends_quote_before_other_reads(tmp_path, monkeypatch, status, refusal):
+def test_token_info_provider_stop_ends_quote_before_price_read(tmp_path, monkeypatch, status, refusal):
     tools, _ = configured(tmp_path, monkeypatch)
-    tools.cfg['desk_db'] = str(tmp_path/'desk.sqlite')
-    monkeypatch.setattr(research.CW, 'PublicChain', lambda *_: pytest.fail('public RPC ran after provider stop'))
+    tools.cfg.pop('desk_db', None)
     monkeypatch.setattr(research.market.M, 'read_pair', lambda **_: pytest.fail('price read ran after provider stop'))
     seen = []
 
@@ -182,7 +252,7 @@ def test_token_info_provider_stop_ends_quote_before_other_reads(tmp_path, monkey
     assert seen == ['/tokens/v2/search']
 
 
-def test_unlisted_mint_can_still_use_a_public_snapshot_without_caching_it_as_jupiter(tmp_path, monkeypatch):
+def test_public_snapshot_is_preferred_and_can_populate_verified_cache(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     tools.cfg['desk_db'] = str(tmp_path/'desk.sqlite')
 
@@ -191,17 +261,82 @@ def test_unlisted_mint_can_still_use_a_public_snapshot_without_caching_it_as_jup
         return {'value': [{'owner': research.CW.TOKEN, 'data': {'parsed': {
             'type': 'mint', 'info': {'supply': '100', 'decimals': 4}}}}]}, False, NOW
 
-    def capture(url):
-        return ({'status': 200, 'url': url, 'response_url': url, 'text': '[]'}, False)
+    def capture(_):
+        pytest.fail('verified public snapshot reached Jupiter token info')
 
     monkeypatch.setattr(research.CW, 'PublicChain', lambda *_: SimpleNamespace(_paced_call=snapshot))
-    assert research._quote_decimals(tools, SOL_B, NOW, research.time.monotonic() + 5, capture) == (4, 'solana_public_rpc')
-    assert Q.cached_decimals(tools.cfg['omo_pipeline_db'], SOL_B) is None
+    result = research._quote_decimals(tools, SOL_B, NOW, research.time.monotonic() + 5, capture)
+    assert result == dict(state='known', token_decimals=4, token_decimals_source='solana_public_rpc')
+    assert Q.cached_decimals(tools.cfg['omo_pipeline_db'], SOL_B) == 4
 
 
 def test_mint_cache_does_not_reuse_another_mint_or_overwrite_a_verified_value(tmp_path):
     path = tmp_path/'journal.db'
     assert Q.remember_decimals(path, SOL_B, 0) == 0
-    assert Q.remember_decimals(path, SOL_B, 6) is None
+    assert Q.remember_decimals(path, SOL_B, 6) == 0
     assert Q.cached_decimals(path, SOL_B) == 0
     assert Q.cached_decimals(path, SOL) is None
+
+
+def test_cache_reads_use_mode_ro_and_do_not_create_missing_journal(tmp_path, monkeypatch):
+    path = tmp_path/'missing.db'
+    connect = sqlite3.connect
+    seen = []
+
+    def spy(database, **options):
+        seen.append((database, options['uri']))
+        return connect(database, **options)
+
+    monkeypatch.setattr(Q.sqlite3, 'connect', spy)
+    assert Q.cached_decimals(path, SOL_B) is None
+    assert seen == [(path.resolve().as_uri() + '?mode=ro', True)] and not path.exists()
+
+
+def test_verified_cache_rejects_out_of_range_rows_and_enforces_table_check(tmp_path):
+    path = tmp_path/'journal.db'
+    assert Q.remember_decimals(path, SOL_B, 6) == 6
+    with sqlite3.connect(path) as db:
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute('INSERT INTO invest_verified_token_decimals VALUES(?,?)', (SOL, -1))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute('INSERT INTO invest_verified_token_decimals VALUES(?,?)', (SOL, 6.5))
+        db.execute('PRAGMA ignore_check_constraints=ON')
+        db.execute('UPDATE invest_verified_token_decimals SET decimals=256 WHERE mint=?', (SOL_B,))
+    assert Q.cached_decimals(path, SOL_B) is None
+
+
+def test_cache_write_failure_still_returns_the_verified_live_chain_value(tmp_path, monkeypatch):
+    path = tmp_path/'journal.db'
+
+    def unavailable(*_, **__):
+        raise sqlite3.OperationalError('cache is unavailable')
+
+    monkeypatch.setattr(Q.sqlite3, 'connect', unavailable)
+    assert Q.remember_decimals(path, SOL_B, 6) == 6
+
+
+def test_verified_cache_usable_without_rpc_or_live_token_info(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tools.cfg.pop('desk_db', None)
+    path = tools.cfg['omo_pipeline_db']
+    assert Q.remember_decimals(path, SOL_B, 6) == 6
+    result = research._quote_decimals(tools, SOL_B, NOW, research.time.monotonic() + 5,
+                                      lambda _: pytest.fail('verified cache triggered a lookup'))
+    assert result == dict(state='known', token_decimals=6, token_decimals_source='verified_cache')
+
+
+@pytest.mark.parametrize('metadata_decimals', [6, 9])
+def test_chain_confirmation_arriving_during_lookup_is_checked(tmp_path, monkeypatch, metadata_decimals):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tools.cfg.pop('desk_db', None)
+
+    def capture(url):
+        Q.remember_decimals(tools.cfg['omo_pipeline_db'], SOL_B, 6)
+        return {'status': 200, 'url': url, 'response_url': url,
+                'text': json.dumps([{'id': SOL_B, 'decimals': metadata_decimals}])}, False
+
+    result = research._quote_decimals(tools, SOL_B, NOW, research.time.monotonic() + 5, capture)
+    if metadata_decimals == 6:
+        assert result == dict(state='known', token_decimals=6, token_decimals_source='verified_cache')
+    else:
+        assert result['reason'] == 'sell_quote_decimals_conflict' and result['cached_decimals'] == 6

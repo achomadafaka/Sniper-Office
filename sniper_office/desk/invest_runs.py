@@ -48,7 +48,7 @@ _TOOL_REASONS = {
                             'provider_rate_limited', 'provider_quota_exhausted', 'provider_auth_refused',
                             'provider_error', 'quota_suspected'},
     'invest_sell_quote': {'unsupported_network', 'sell_quote_arguments_invalid', 'sell_quote_decimals_unavailable',
-                          'sell_quote_reference_unavailable', 'quote_provider_stop', 'quote_endpoint_unavailable',
+                          'sell_quote_decimals_conflict', 'sell_quote_reference_unavailable', 'quote_provider_stop', 'quote_endpoint_unavailable',
                           'quote_local_deadline', 'quote_unavailable'},
     'invest_product_test': {'invest_identity_invalid', 'product_test_notes_invalid', 'invest_thesis_unavailable',
                             'product_test_identity_site_required', 'product_page_required', 'product_final_page_required',

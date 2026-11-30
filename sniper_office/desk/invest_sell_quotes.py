@@ -19,8 +19,11 @@ ENDPOINT = 'https://api.jup.ag/swap/v1/quote'
 TOKEN_INFO = 'https://api.jup.ag/tokens/v2/search'
 USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 WAIT_S = 15
+CHAIN_LOOKUP_S = 4  # Leave most of a cold quote's budget for Jupiter when the public RPC is slow.
 MAX_ROUTE_LEGS = 12  # Four quotes must fit the bounded receipt and tool response.
 _LABEL = re.compile(r'[A-Za-z0-9 &+_.-]{1,48}')
+_VERIFIED_CACHE = 'invest_verified_token_decimals'
+_LEGACY_CACHE = 'invest_jupiter_decimals'
 
 
 def sizes(raw):
@@ -114,28 +117,41 @@ def token_decimals(fetch, mint, *, deadline, clock=time.monotonic, sleep=time.sl
     return None, 'sell_quote_decimals_unavailable'
 
 
-def cached_decimals(path, mint):
-    try:
-        with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=.2)) as db:
-            row = db.execute('SELECT decimals FROM invest_jupiter_decimals WHERE mint=?', (mint,)).fetchone()
-    except (OSError, sqlite3.Error, ValueError):
+def _cached_value(db, mint, table):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
         return None
+    row = db.execute(f'SELECT decimals FROM {table} WHERE mint=?', (mint,)).fetchone()
     if row is not None and type(row[0]) is int and 0 <= row[0] <= 255:
         return row[0]
     return None
 
 
+def cached_decimals(path, mint, *, legacy=False):
+    """Legacy rows are readable for conflict checks only."""
+    try:
+        with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=.2)) as db:
+            return _cached_value(db, mint, _LEGACY_CACHE if legacy else _VERIFIED_CACHE)
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+
+
 def remember_decimals(path, mint, decimals):
-    """Persist the first verified value. An outage of the cache leaves the live proof usable."""
+    """Store on-chain decimals. Return a conflicting cached value, or the observed value on success or I/O failure."""
     try:
         with closing(sqlite3.connect(path, timeout=.2)) as db, db:
-            db.execute('''CREATE TABLE IF NOT EXISTS invest_jupiter_decimals(
-                mint TEXT PRIMARY KEY NOT NULL, decimals INTEGER NOT NULL CHECK(decimals BETWEEN 0 AND 255))''')
-            db.execute('INSERT INTO invest_jupiter_decimals VALUES(?,?) ON CONFLICT(mint) DO NOTHING', (mint, decimals))
-            row = db.execute('SELECT decimals FROM invest_jupiter_decimals WHERE mint=?', (mint,)).fetchone()
+            db.execute('BEGIN IMMEDIATE')
+            for table in (_VERIFIED_CACHE, _LEGACY_CACHE):
+                cached = _cached_value(db, mint, table)
+                if cached is not None and cached != decimals:
+                    return cached
+            db.execute('''CREATE TABLE IF NOT EXISTS invest_verified_token_decimals(
+                mint TEXT PRIMARY KEY NOT NULL,
+                decimals INTEGER NOT NULL CHECK(typeof(decimals)='integer' AND decimals BETWEEN 0 AND 255))''')
+            db.execute('INSERT INTO invest_verified_token_decimals VALUES(?,?) ON CONFLICT(mint) DO NOTHING',
+                       (mint, decimals))
     except (OSError, sqlite3.Error):
-        return decimals
-    return decimals if row == (decimals,) else None
+        pass
+    return decimals
 
 
 def read(fetch, mint, values, *, price, decimals, deadline, clock=time.monotonic, sleep=time.sleep, observed_clock=time.time):

@@ -282,6 +282,11 @@ def _outcome(tool, out, *, receipt_lookup=None):
             summary[key] = value
     if tool == 'invest_candidate_add' and doc.get('field') in ('network', 'mint', 'pool', 'why', 'scope'):
         summary['field'] = doc['field']
+    if tool == 'invest_sell_quote' and reason == 'sell_quote_decimals_conflict':
+        for key in ('observed_decimals', 'cached_decimals'):
+            value = doc.get(key)
+            if type(value) is int and 0 <= value <= 255:
+                summary[key] = value
     for key in ('items', 'rows', 'results'):
         if isinstance(doc.get(key), list):
             summary[key + '_count'] = len(doc[key])
