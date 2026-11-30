@@ -91,3 +91,30 @@ def test_exit_receipt_uses_frozen_levels_and_exact_close_tick(head,tmp_path,side
     partial=_read(H.perp_exit_receipt(head,'pos_1234'))
     assert partial['state']=='partial' and partial['tick']=={'state':'unavailable','at':106,'source':'test'}
     assert partial['comparison']==receipt['comparison'] and partial['slippage_applied'] is None
+
+
+def test_video_lab_status_links_only_the_saved_exact_rule_report(head):
+    ledger=head.cfg['markets_ledger_db']
+    def rule(rule_id,role,status,at,metadata):
+        return rule_id,role,None,'test title','rule','BTC 4h',status,json.dumps(metadata),at
+
+    with closing(sqlite3.connect(ledger)) as db,db:
+        db.execute('CREATE TABLE bk_backtests (id TEXT,role TEXT,at REAL,report TEXT)')
+        db.executemany('INSERT INTO bk_video_rules VALUES (?,?,?,?,?,?,?,?,?)',[
+            rule('vr_pass','researcher','passed',101,{'source_timeframe':'4h','backtest_id':'bt_good'}),
+            rule('vr_bad','researcher','tested',102,{'backtest_id':'bt_wrong'}),
+            rule('vr_block','researcher','blocked',103,{'reason':'missing source bars'}),
+            rule('vr_other','head','testing',104,{}), rule('vr_old','researcher','testing',99,{})])
+        doc=dict(rule_id='vr_pass',symbols=['BTCUSDT'],venue='bybit',timeframe='4h',out_of_sample={'n':77,'mean_return':.002},
+                 coverage_complete=True,coverage={'start':50,'end':100,'bars_by_symbol':{'BTCUSDT':1000}})
+        db.executemany('INSERT INTO bk_backtests VALUES (?,?,?,?)',[
+            ('bt_good','researcher',107,json.dumps(doc)),('bt_wrong','researcher',109,json.dumps(doc))])
+    first=_read(H.video_lab_status(head,'researcher',100,105,limit=1))
+    [blocked]=first['rows']
+    assert blocked['rule_id']=='vr_block' and blocked['status']=='blocked' and blocked['holdout_trades'] is None
+    second=_read(H.video_lab_status(head,'researcher',100,105,before_id=first['next_before_id']))
+    bad, passed=second['rows']
+    assert bad['backtest_state']=='unavailable' and bad['mean_net_return'] is None
+    assert passed['backtest_id']=='bt_good' and passed['tested_timeframe']=='4h' and passed['symbols']==['BTCUSDT']
+    assert passed['holdout_trades']==77 and passed['mean_net_return']==.002 and passed['coverage']['complete'] is True
+    assert _read(H.video_lab_status(head,'researcher',100,105,rule_id='vr_other'))['rows']==[]

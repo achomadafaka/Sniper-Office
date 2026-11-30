@@ -8,7 +8,7 @@ import re
 import sqlite3
 import time
 
-from . import common as C, tools as T
+from . import common as C, tools as T, video_provenance
 
 
 DAY = 86400
@@ -56,6 +56,11 @@ def _window(left,right,now):
     return _number(left) and _number(right) and _number(now) and 0 <= left < right <= now and right-left <= 31*DAY
 
 
+def _page(limit,before_id,maximum):
+    return (type(limit) is int and 1 <= limit <= maximum and
+            (before_id is None or type(before_id) is int and 0 < before_id < 2**63))
+
+
 def _decode(text):
     try:
         doc = json.loads(text)
@@ -72,8 +77,7 @@ def _small(text):
 def book_orders(tools,ledger,now,book_id,start,end,limit=PAGE,before_id=None):
     if not _valid_name(book_id) or not _window(start,end,now):
         return T.refused('book_order_window_invalid',hint='Use an exact book ID and a past [start,end) UTC epoch range of at most 31 days.')
-    if type(limit) is not int or not 1 <= limit <= PAGE or (before_id is not None and
-            (type(before_id) is not int or not 0 < before_id < 2**63)):
+    if not _page(limit,before_id,PAGE):
         return T.refused('book_order_page_invalid')
     where = "FROM bk_events WHERE book_id=? AND at>=? AND at<? AND kind IN ('open','refused')"
     args = (book_id,start,end)
@@ -167,10 +171,64 @@ def perp_exit_receipt(tools,ledger,now,pos_id):
                       null_fields_mean='unavailable_or_not_applicable'))
 
 
+def _video_backtest(ledger,rule,identifier,now):
+    if not _valid_name(identifier):
+        return None,{}
+    try:
+        row = ledger.execute('SELECT at,report FROM bk_backtests WHERE id=? AND role=? AND at<=? LIMIT 2',
+                             (identifier,rule['role'],now)).fetchall()
+    except sqlite3.Error:
+        return None,{}
+    if len(row) != 1 or (doc := _decode(row[0]['report'])).get('rule_id') != rule['rule_id']:
+        return None,{}
+    return row[0]['at'],doc
+
+
+@_head_read
+def video_lab_status(tools,ledger,now,role,start,end,rule_id=None,limit=12,before_id=None):
+    if not _valid_name(role) or not _window(start,end,now) or rule_id is not None and not _valid_name(rule_id):
+        return T.refused('video_lab_window_invalid',hint='Use an exact role and a past [start,end) UTC epoch range of at most 31 days.')
+    if not _page(limit,before_id,12):
+        return T.refused('video_lab_page_invalid')
+    where = 'role=? AND at>=? AND at<?'
+    args = (role,start,end)
+    if rule_id is not None:
+        where += ' AND rule_id=?'
+        args += (rule_id,)
+    if before_id is not None:
+        where += ' AND rowid<?'
+        args += (before_id,)
+    candidates = ledger.execute('SELECT rowid AS cursor,* FROM bk_video_rules WHERE '+where+' ORDER BY rowid DESC LIMIT ?',
+                                (*args,limit+1)).fetchall()
+    rows = []
+    for rule in candidates[:limit]:
+        metadata = video_provenance.metadata(rule['backtest_json'])
+        linked = metadata.get('backtest_id')
+        at, doc = _video_backtest(ledger,rule,linked,now)
+        stats = doc.get('out_of_sample')
+        stats = stats if isinstance(stats,dict) else {}
+        coverage = doc.get('coverage')
+        coverage = coverage if isinstance(coverage,dict) else {}
+        rows.append(dict(rule_id=rule['rule_id'],created_at=rule['at'],status=rule['status'],reason=_small(metadata.get('reason')),
+                         market=_small(rule['instrument']),source_timeframe=video_provenance.rule_timeframe(rule['backtest_json'],rule['rule_text']),
+                         backtest_id=linked if _valid_name(linked) else None,backtest_at=at,
+                         backtest_state='linked' if doc else 'unavailable',venue=doc.get('venue'),
+                         tested_timeframe=doc.get('tested_timeframe') or doc.get('timeframe'),symbols=doc.get('symbols'),
+                         holdout_trades=stats.get('n'),mean_net_return=stats.get('mean_return'),
+                         coverage=dict(complete=doc.get('coverage_complete'), **{k:coverage.get(k) for k in
+                                       ('start','end','bars_by_symbol','missing_symbols')}) if doc else None))
+    return T.out(dict(state='known',role=role,start=start,end=end,rows=rows,
+                      status_basis='current_status_for_rules_created_in_window',return_units='fraction_per_trade',
+                      next_before_id=candidates[limit-1]['cursor'] if len(candidates)>limit else None))
+
+
 TOOLS = (
     ('book_orders','Head: read persisted paper order attempts for an exact book, over [start,end) UTC epoch seconds. Filled/refused counts and receipt rows; checks before the ledger are unavailable.',
      dict(book_id=T.S,start=T.N,end=T.N,limit={'type':'integer'},before_id={'type':'integer'}),
      ['book_id','start','end'],book_orders),
     ('perp_exit_receipt','Head: read one closed paper perp position, its frozen levels, saved entry signal and exact close tick where preserved. Null fields are unavailable or inapplicable.',
      dict(pos_id=T.S),['pos_id'],perp_exit_receipt),
+    ('video_lab_status','Head: page through Video Lab rules created in [start,end) UTC epoch seconds by role and optional exact rule_id. Returns current status, the linked backtest, net holdout performance and coverage.',
+     dict(role=T.S,start=T.N,end=T.N,rule_id=T.S,limit={'type':'integer'},before_id={'type':'integer'}),
+     ['role','start','end'],video_lab_status),
 )
