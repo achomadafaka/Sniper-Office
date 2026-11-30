@@ -508,7 +508,7 @@ def test_browse_preserves_tail_for_prefill_receipt_matching(tmp_path, monkeypatc
     assert history == [(receipt['id'], receipt['retrieved_at'], receipt['sha256'], body)]
 
 
-def test_research_reads_return_receipts_for_partial_holder_and_exact_tx_entities(tmp_path, monkeypatch):
+def test_research_reads_return_a_receipt_for_a_measured_holder_sample(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     monkeypatch.setattr(tools, '_browse_json', lambda url: browser_page(url, status=404))
     monkeypatch.setattr(research, '_read_invest_provider', lambda *args: (None, 'provider_read_unavailable'))
@@ -522,18 +522,14 @@ def test_research_reads_return_receipts_for_partial_holder_and_exact_tx_entities
     assert receipt['structured']['provider'] == 'solana_public_rpc'
     assert receipt['structured']['items'] == [dict(address=SOL_B, amount='100')]
 
-    monkeypatch.setattr(research.market, 'chain_transaction', lambda *_, **__: P.out(dict(
-        state='known', block_time_s=NOW - 30, token_deltas_atomic=[dict(mint=SOL, delta=2),
-        dict(mint=SOL_B, delta=-3), dict(mint=SOL, delta=-2), dict(mint='not a mint', delta=1)])))
-    _, tx = call(tools, 'chain_transaction', signature='signature')
-    receipt = load_receipt(tools, tx)
-    assert (receipt['network'], receipt['mint'], receipt['observed_at']) == (None, None, NOW - 30)
-    assert receipt['entities'] == [dict(network='solana', mint=SOL), dict(network='solana', mint=SOL_B)]
-    assert R.about(receipt, dict(network='solana', mint=SOL)) == 'mentions'
 
-    monkeypatch.setattr(research.market, 'chain_transaction', lambda *_, **__: P.out(dict(state='unknown', reason='paced')))
-    _, failed = call(tools, 'chain_transaction', signature='signature')
-    assert failed['receipt_id'] is None and failed['result']['reason'] == 'paced'
+def test_investor_reports_transaction_provider_off_without_initializing_it(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(research.market, '_chain', lambda *_: pytest.fail('disabled Helius path reached'))
+    error, reply = call(tools, 'chain_transaction', signature='7' * 88)
+    assert error and reply['receipt_id'] is None and reply['result']['reason'] == 'provider_off'
+    summary, _ = audit._outcome('chain_transaction', P.out(reply, error))
+    assert summary['reason'] == 'provider_off'
 
 
 @pytest.mark.parametrize('tool, query', [

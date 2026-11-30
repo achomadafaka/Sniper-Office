@@ -751,16 +751,8 @@ def invest_sell_quote(tools, network, mint, usd_sizes):
 
 @_research_tool
 def chain_transaction(tools, signature, subject=None):
-    doc, error = _response(market.chain_transaction(tools, signature=signature))
-    deltas = doc.get('token_deltas_atomic')
-    if error or doc.get('state') != 'known' or not isinstance(deltas, list):
-        return _answer(doc, error=True)
-    mints = dict.fromkeys(item['mint'] for item in deltas if isinstance(item, dict) and isinstance(item.get('mint'), str)
-                         and C.ADDRESS.fullmatch(item['mint']))
-    return _record(tools, doc, kind='chain', query=dict(signature=signature),
-                   scope=dict(entities=[dict(network='solana', mint=mint) for mint in mints]),
-                   structured=dict(doc, provider='solana_rpc'), observed_at=doc.get('block_time_s'),
-                   observed_basis='measured', caller_subject=subject)
+    return _answer(dict(state='unknown', reason='provider_off', provider='helius',
+                        hint='The operator disabled the live Solana transaction provider. Skip this lookup.'), error=True)
 
 
 @_research_tool
@@ -1044,7 +1036,7 @@ def register(host):
          dict(network=string, mint=string, usd_sizes={'type': 'array', 'minItems': 1, 'maxItems': 4,
                                                      'items': {'type': 'number', 'minimum': 50, 'maximum': 5000}}),
          ['network', 'mint', 'usd_sizes'], invest_sell_quote),
-        ('chain_transaction', 'Record a finalized Solana transaction and the mints in its returned balance changes.',
+        ('chain_transaction', 'Live Solana transaction lookups return provider_off. Offline replay can read a case receipt.',
          dict(signature=string, subject=string), ['signature'], chain_transaction),
         ('signal_read', 'Read the stored J7 signal and record the relay-supplied coin and timestamp.',
          dict(signal_id=string, ticket_id=string, subject=string), [], signal_read),
