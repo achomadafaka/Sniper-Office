@@ -32,6 +32,7 @@ def test_exact_mint_sell_quote_calls_only_the_fixed_get_path_and_records_receipt
         assert (target.scheme, target.netloc, target.path) == ('https', 'api.jup.ag', '/swap/v1/quote')
         assert set(keys) == {'inputMint', 'outputMint', 'amount', 'swapMode', 'slippageBps'}
         assert keys['outputMint'] == [Q.USDC] and keys['swapMode'] == ['ExactIn']
+        assert keys['slippageBps'] == ['50']
         requests.append(keys['amount'][0])
         return browser_page(url, text=json.dumps(payload(keys, swapTransaction='unexpected_opaque_data')))
 
@@ -74,14 +75,21 @@ def test_waits_only_for_local_pace_then_stops_sizing_on_429():
     assert requests == [20, 22] and doc['quotes'] == [] and doc['reason'] == 'quote_provider_stop'
 
 
-@pytest.mark.parametrize('network,mint,usd', [('bsc', MINT_B, [50]), ('solana', SOL+'?op=write', [50]),
-                                         ('solana', SOL, [50, 100, 150, 200, 250]), ('solana', SOL, [1])])
+@pytest.mark.parametrize('network,mint,usd', [('bsc', SOL, [50]), ('bsc', MINT_B, [50]),
+                                             ('solana', SOL+'?op=write', [50]), ('solana', Q.USDC, [50]),
+                                             ('solana', SOL, [50, 100, 150, 200, 250]), ('solana', SOL, [1]),
+                                             ('solana', SOL, [5000.01]), ('solana', SOL, [50, 50.0])])
 def test_invalid_requests_refuse_before_reference_or_network(tmp_path, monkeypatch, network, mint, usd):
     tools, _ = configured(tmp_path, monkeypatch)
     monkeypatch.setattr(research.market.M, 'read_pair', lambda **kw: pytest.fail('invalid request reached price source'))
     monkeypatch.setattr(tools, '_browse_json', lambda url: pytest.fail('invalid request reached quote endpoint'))
     error, response = call(tools, 'invest_sell_quote', network=network, mint=mint, usd_sizes=usd)
     assert error and response['receipt_id'] is None
+    assert response['result']['reason'] == ('unsupported_network' if network == 'bsc' else 'sell_quote_arguments_invalid')
+
+
+def test_largest_quote_is_included_at_exactly_5000():
+    assert Q.sizes([50, 5000]) == [50, 5000]
 
 
 @pytest.mark.parametrize('change', ['redirect', 'inputMint', 'outputMint', 'inAmount', 'swapMode'])

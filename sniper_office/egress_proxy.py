@@ -312,17 +312,24 @@ class Proxy:
             headers=[(n,v) for n,v in headers if n in READ_ONLY_HEADERS]
         refusal=self.decide(host)
         if refusal:raise netguard.Denied(refusal)
-        on_final=None
+        slot=on_final=upstream=None
+        wire_started=False
         if Q.applies(host):
             slot=self.quote_gate.reserve()
             if isinstance(slot,str):raise netguard.Denied(slot)
             def on_final(status,headers):
                 if not self.quote_gate.settle(slot,status,headers):raise netguard.Denied('quote_pace_unavailable')
-        upstream=netguard.connect(replace(target,tls=True),time.monotonic()+10)
         try:
+            upstream=netguard.connect(replace(target,tls=True),time.monotonic()+10)
             upstream.settimeout(IDLE_S)
             lines=[method+b' '+path+b' HTTP/1.1']+[n+b': '+v for n,v in headers]+[b'Connection: close',b'',b'']
-            upstream.sendall(b'\r\n'.join(lines))
+            request=b'\r\n'.join(lines)
+            if slot is not None:
+                # A TLS write that raises may have written bytes. The first byte alone cannot complete a request.
+                if upstream.send(request[:1])!=1:raise OSError('request_write_unavailable')
+                wire_started=True
+                request=request[1:]
+            upstream.sendall(request)
             upstream.sendall(body);sent=len(body)
             while sent<length:
                 part=tls.recv(min(65536,length-sent))
@@ -334,7 +341,12 @@ class Proxy:
                 if received+len(part)>MAX_BODY:raise netguard.Denied('response_too_large')
                 tls.sendall(part);received+=len(part)
             self._record(host,'read_only_ok' if domain_read_only else 'ok',sent,received)
-        finally:upstream.close()
+        finally:
+            try:
+                if slot is not None and not wire_started and not self.quote_gate.release_unsent(slot):
+                    raise netguard.Denied('quote_pace_unavailable')
+            finally:
+                if upstream is not None:upstream.close()
 
     def _refuse(self,client,host,reason):
         self._record(host,reason)
@@ -407,10 +419,12 @@ def _response_parts(upstream,*,on_final=None,header_deadline=None):
                 drop = field.strip().lower().startswith(b'x-office-')
             if not drop:
                 kept.append(header)
-        if on_final is not None and not match[1].startswith(b'1'):
-            on_final(int(match[1]),kept[1:])
+        final=not match[1].startswith(b'1')
+        if final:
+            if on_final is not None:on_final(int(match[1]),kept[1:])
+            if header_deadline is not None:upstream.settimeout(IDLE_S)
         yield b'\r\n'.join(kept) + b'\r\n\r\n'
-        if match[1][0] != ord('1'):
+        if final:
             if pending:
                 yield pending
             while part := upstream.recv(65536):

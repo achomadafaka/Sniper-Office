@@ -2,10 +2,10 @@
 
 from contextlib import closing
 from email.utils import parsedate_to_datetime
+import logging
 import math
 import os
 from pathlib import Path
-import re
 import sqlite3
 import stat
 import time
@@ -14,7 +14,9 @@ import time
 HOSTS = frozenset({'api.jup.ag', 'lite-api.jup.ag'})
 PACE_S = 2
 STOP_S = 60
+MAX_STOP_S = 86400
 PENDING_S = 200  # A failed relay leaves its reservation in place through the network timeout and minimum stop.
+LOG = logging.getLogger(__name__)
 
 
 def applies(host):
@@ -22,18 +24,30 @@ def applies(host):
 
 
 def retry_delay(headers, now):
-    delay = STOP_S
+    delay = None
     for header in headers:
         name, _, value = header.partition(b':')
         if name.strip().lower() != b'retry-after':
             continue
         try:
             value = value.strip().decode('ascii')
-            seconds = int(value) if re.fullmatch(r'[0-9]{1,10}', value) else parsedate_to_datetime(value).timestamp() - now
-            delay = max(delay, seconds)
+            if value.isdecimal():
+                digits = value.lstrip('0') or '0'
+                seconds = int(digits) if len(digits) <= len(str(MAX_STOP_S)) else MAX_STOP_S + 1
+            else:
+                date = parsedate_to_datetime(value)
+                if date.tzinfo is None:
+                    continue
+                seconds = date.timestamp() - now
+            delay = seconds if delay is None else max(delay, seconds)
         except (ValueError, TypeError, OverflowError, OSError):
             continue
-    return delay
+    if delay is None:
+        return STOP_S
+    bounded = min(MAX_STOP_S, max(STOP_S, delay))
+    if bounded != delay:
+        LOG.warning('quote_retry_after_clamped stop_s=%d', bounded)
+    return bounded
 
 
 class Gate:
@@ -82,5 +96,14 @@ class Gate:
             with closing(self._connect()) as db, db:
                 return db.execute('UPDATE gate SET next_at=?,pending_until=0,stop_until=? WHERE id=1 AND last_at=?',
                                   (now + PACE_S, stop, slot)).rowcount == 1
+        except (OSError, sqlite3.Error, ValueError):
+            return False
+
+    def release_unsent(self, slot):
+        """Release only the matching pending reservation, with no provider pace consumed."""
+        try:
+            with closing(self._connect()) as db, db:
+                return db.execute('UPDATE gate SET next_at=last_at,pending_until=0 '
+                                  'WHERE id=1 AND last_at=? AND pending_until>0', (slot,)).rowcount == 1
         except (OSError, sqlite3.Error, ValueError):
             return False
