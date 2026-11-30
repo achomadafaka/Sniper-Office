@@ -1,6 +1,7 @@
 """Bounded, host-private Investor audit capture. Never store a raw RPC envelope."""
 
 from contextlib import closing
+import fcntl
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ import re
 import sqlite3
 import stat
 from threading import Lock
+import time
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 from ..launcher_diagnostics import _SECRET, redact_text
@@ -18,6 +20,8 @@ LOG = logging.getLogger(__name__)
 RUN_BYTES = 8 * 1024 * 1024
 END_RESERVE = 1024 * 1024
 RECORD_BYTES = 256 * 1024
+TOTAL_BYTES = 500 * 1024 * 1024
+RETENTION_S = 30 * 86400
 _SECRET_KEY = re.compile(r'auth|cookie|header|(?:^|[_-])env(?:$|[_-])|environment|secret|password|privy|^lease$|'
                          r'(?:api|access|private)[_-]?key(?:_id)?$|^(?:' + _SECRET + r')$', re.I)
 _QUERY_SECRET = re.compile(r'token|key|auth|sig|secret|session|code|password', re.I)
@@ -195,6 +199,73 @@ def audit_root(office_path):
     return Path(office_path).resolve().with_name('invest_runs')
 
 
+def _private_file(info):
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == 0o600)
+
+
+def _checked_directory(root):
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    info = os.fstat(directory)
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        os.close(directory)
+        raise OSError('unsafe audit directory')
+    return directory
+
+
+def _remove_inactive(directory, name, expected):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        info = os.fstat(fd)
+        if _private_file(info) and (info.st_dev, info.st_ino) == (expected.st_dev, expected.st_ino):
+            os.unlink(name, dir_fd=directory)
+            return info.st_size
+    finally:
+        os.close(fd)
+    return 0
+
+
+def _prune(directory):
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    try:
+        cutoff = time.time() - RETENTION_S
+        entries = []
+        for name in os.listdir(directory):
+            if not name.endswith('.jsonl') or not R._WAKE.fullmatch(name[:-6]):
+                continue
+            try:
+                info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if _private_file(info):
+                entries.append((info.st_mtime, name, info))
+        total = sum(info.st_size for _, _, info in entries)
+        for mtime, name, info in sorted(entries):
+            if mtime >= cutoff and total <= TOTAL_BYTES:
+                break
+            try:
+                total -= _remove_inactive(directory, name, info)
+            except (FileNotFoundError, BlockingIOError):
+                continue
+    finally:
+        fcntl.flock(directory, fcntl.LOCK_UN)
+
+
+def _prune_root(root):
+    try:
+        directory = _checked_directory(root)
+        try:
+            _prune(directory)
+        finally:
+            os.close(directory)
+    except OSError:
+        LOG.warning('invest_run_audit_retention_unavailable')
+
+
 def start(office_path, *, actor, wake_id, at, trigger, leases=(), journal_path=None, seat_paths=()):
     if not isinstance(wake_id, str) or not R._WAKE.fullmatch(wake_id):
         return None
@@ -203,19 +274,22 @@ def start(office_path, *, actor, wake_id, at, trigger, leases=(), journal_path=N
         if any(root.is_relative_to(Path(path).resolve()) for path in seat_paths if path is not None):
             raise OSError('audit directory is in a seat mount')
         root.mkdir(mode=0o700, exist_ok=True)
-        directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        directory = _checked_directory(root)
         try:
-            info = os.fstat(directory)
-            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-                raise OSError('unsafe audit directory')
             fd = os.open(wake_id + '.jsonl', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600, dir_fd=directory)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                raise
         finally:
             os.close(directory)
     except (OSError, TypeError, ValueError):
         LOG.warning('invest_run_audit_unavailable')
         return None
-    runs = Run(os.fdopen(fd, 'wb', buffering=0), actor, journal_path, at, _claim_rows(leases))
+    _prune_root(root)
+    runs = Run(os.fdopen(fd, 'wb', buffering=0), actor, journal_path, at, _claim_rows(leases), root)
     runs._emit(dict(kind='start', version=1, actor=actor, run_id=wake_id, at=at,
                     trigger=R.trigger_type(trigger), claimed=runs.claimed))
     return runs
@@ -225,13 +299,10 @@ def read_runs(office_path, *, actor, since, run_id=None):
     """Read only private regular artifacts, with bounded sizes and no symlink traversal."""
     root = audit_root(office_path)
     try:
-        directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        directory = _checked_directory(root)
     except OSError:
         return
     try:
-        info = os.fstat(directory)
-        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            return
         for name in os.listdir(directory) if run_id is None else [run_id + '.jsonl']:
             if not name.endswith('.jsonl') or not R._WAKE.fullmatch(name[:-6]):
                 continue
@@ -239,8 +310,7 @@ def read_runs(office_path, *, actor, since, run_id=None):
                 fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
                 with os.fdopen(fd, 'rb') as stream:
                     info = os.fstat(stream.fileno())
-                    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
-                            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > RUN_BYTES):
+                    if not _private_file(info) or info.st_size > RUN_BYTES:
                         continue
                     first = json.loads(stream.readline(RECORD_BYTES+1))
                     if (not isinstance(first, dict) or first.get('version') != 1 or first.get('kind') != 'start'
@@ -262,8 +332,9 @@ def read_runs(office_path, *, actor, since, run_id=None):
 
 
 class Run:
-    def __init__(self, stream, actor, journal_path, at, claimed):
+    def __init__(self, stream, actor, journal_path, at, claimed, root):
         self.stream, self.actor, self.journal_path, self.at = stream, actor, journal_path, at
+        self.root = root
         self.claimed = claimed
         self.touched = {(row['network'], row['mint']) for row in claimed}
         self.done = set()
@@ -350,3 +421,4 @@ class Run:
                     self.stream.close()
                 except OSError:
                     LOG.warning('invest_run_audit_close_unavailable')
+        _prune_root(self.root)
