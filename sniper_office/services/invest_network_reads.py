@@ -3,6 +3,7 @@
 import re
 from urllib.parse import urlsplit
 
+from ..desk.invest_runs import is_public_address
 from ..public_quote_pace import Gate, ReadGate
 
 
@@ -29,9 +30,11 @@ _SOCIAL = ('x.com', 'twitter.com', 't.co', 'twimg.com', 'fxtwitter.com', 'vxtwit
            'youtu.be', 'linkedin.com', 'bsky.app', 'warpcast.com', 'truthsocial.com', 'pump.fun', 'nitter.net', 'xcancel.com',
            'jina.ai', 'web.archive.org', 'archive.ph', 'webcache.googleusercontent.com')
 _CAPABILITY_PATH = {'share', 'invite', 's'}
-_CAPABILITY_HEX = re.compile(r'(?:0[xX])?[A-Fa-f0-9]{24,}')
-_CAPABILITY_URL_SAFE = re.compile(r'[A-Za-z0-9_-]{32,}')
-_TX_HASH = re.compile(r'0x[0-9a-fA-F]{64}')
+_CAPABILITY_HEX = re.compile(r'(?:0[xX])?[A-Fa-f0-9]{20,}')
+_CAPABILITY_URL_SAFE = re.compile(r'[A-Za-z0-9_-]{12,}')
+_CAPABILITY_JWT = re.compile(r'(?:^|\.)eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{10,}(?:$|\.)')
+_DOCUMENT_SLUG = re.compile(r'[A-Za-z]{3,}(?:-[A-Za-z]{3,})+(?:-(?:19|20)[0-9]{2})?')
+_TX_HASH = re.compile(r'(?:0x)?[0-9a-fA-F]{64}')
 
 
 def jina_host(host):
@@ -44,17 +47,26 @@ def _openocean_path(path):
     return bool(match and match[2] != match[3] == _STABLES[match[1]] and match[4].strip(b'0.'))
 
 
-def _capability_segment(part, parent):
+def _capability_fragment(part, *, exact_segment):
     hex_segment = _CAPABILITY_HEX.fullmatch(part)
     if hex_segment and not part.startswith('0x'):
         return True
-    token_shaped = _CAPABILITY_URL_SAFE.fullmatch(part) and (
-        '_' in part or all(any(check(ch) for ch in part) for check in (str.isupper,str.islower,str.isdigit)))
-    if not (hex_segment or token_shaped):
+    if exact_segment and is_public_address(part):
         return False
-    from ..desk.invest_runs import is_public_address
+    if hex_segment:
+        return True
+    if not _CAPABILITY_URL_SAFE.fullmatch(part) or _DOCUMENT_SLUG.fullmatch(part):
+        return False
+    return ('_' in part or len(part)>=43 and part==part.lower() and part.count('-')<=1
+            or all(any(check(ch) for ch in part) for check in (str.isupper,str.islower,str.isdigit)))
 
-    return not is_public_address(part) and not (parent=='tx' and _TX_HASH.fullmatch(part))
+
+def _capability_segment(part, parent):
+    if parent=='tx' and _TX_HASH.fullmatch(part):
+        return False
+    fragments=part.split('.')
+    return bool(_CAPABILITY_JWT.search(part) or any(_capability_fragment(fragment,exact_segment=len(fragments)==1)
+                                                   for fragment in fragments))
 
 
 def reader_url(url):

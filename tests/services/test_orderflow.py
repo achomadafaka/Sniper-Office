@@ -143,6 +143,15 @@ def test_archive_opener_never_follows_redirects():
     assert paths==['/original']
 
 
+def test_download_checks_final_url_even_if_transport_returns_200():
+    class Redirected(io.BytesIO):
+        status=200
+        headers={}
+        def geturl(self): return 'https://different.example/file.zip'
+    with pytest.raises(O.ArchiveError,match='archive_response_unavailable'):
+        O._download(io.BytesIO(),'BTCUSDT',DAY,lambda req:Redirected(b'body'))
+
+
 @pytest.mark.parametrize('status',[403,429])
 def test_provider_stop_halts_the_remaining_batch(tmp_path,status):
     calls=[]
@@ -166,6 +175,17 @@ def test_unrelated_database_is_refused(tmp_path):
         O.open_writer(path)
 
 
+def test_sqlite_page_cap_and_read_deadline(tmp_path,monkeypatch):
+    path=tmp_path/'flow.db'
+    monkeypatch.setattr(O,'MAX_DB_BYTES',512*1024)
+    with closing(O.open_writer(path)) as db:
+        size=db.execute('PRAGMA page_size').fetchone()[0]
+        assert db.execute('PRAGMA max_page_count').fetchone()[0]==(512*1024)//size
+    with Q.reader(path,deadline=-1) as db,pytest.raises(sqlite3.OperationalError,match='interrupted'):
+        db.execute('WITH RECURSIVE series(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM series WHERE x<10000) '
+                   'SELECT count(*) FROM series').fetchone()
+
+
 def test_funding_archive_is_month_and_symbol_bound_and_preserves_milliseconds():
     path='BTCUSDT-fundingRate-2026-11.csv'
     stamp=START*1000+1
@@ -177,6 +197,18 @@ def test_funding_archive_is_month_and_symbol_bound_and_preserves_milliseconds():
     assert O.funding_rows(raw,'BTCUSDT',date(2026,11,1))==[(stamp,8,.00007981),(stamp+8*3600*1000,8,-.0001)]
     with pytest.raises(O.ArchiveError):
         O.funding_rows(raw,'HYPEUSDT',date(2026,11,1))
+
+
+@pytest.mark.parametrize('stamp,rate',[(START*1000,'-1.0001'),((START+5*86400)*1000,'.01')])
+def test_funding_archive_refuses_unphysical_rate_or_future_month(stamp,rate):
+    if rate.startswith('.'):
+        rate='0'+rate
+    raw=io.BytesIO()
+    with ZipFile(raw,'w') as out:
+        out.writestr('BTCUSDT-fundingRate-2026-11.csv',','.join(O.FUNDING_HEADER)+f'\n{stamp},8,{rate}\n')
+    raw.seek(0)
+    with pytest.raises(O.ArchiveError,match='funding_sample_invalid'):
+        O.funding_rows(raw,'BTCUSDT',date(2026,11,1))
 
 
 def test_read_snapshot_tracks_missing_days_and_never_exposes_future_bar_or_profile(tmp_path):
@@ -211,6 +243,8 @@ def test_read_snapshot_tracks_missing_days_and_never_exposes_future_bar_or_profi
             Q.window(db,'BTCUSDT','1m',start,start+120,now=start+120,limit=13)
         with pytest.raises(ValueError,match='window'):
             Q.window(db,'BTCUSDT','1m',start,start+31*86400+60,now=start+32*86400)
+        with pytest.raises(ValueError,match='window'):
+            Q.window(db,'XRPUSDT','1m',start,start+120,now=start+120)
 
 
 def test_replay_uses_same_trade_bars_and_cuts_funding_and_profiles_at_completion(tmp_path):
