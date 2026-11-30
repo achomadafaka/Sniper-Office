@@ -443,6 +443,8 @@ def test_browse_preserves_tail_for_prefill_receipt_matching(tmp_path, monkeypatc
 
 def test_research_reads_return_receipts_for_partial_holder_and_exact_tx_entities(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(tools, '_browse_json', lambda url: browser_page(url, status=404))
+    monkeypatch.setattr(research, '_read_invest_provider', lambda *args: (None, 'provider_read_unavailable'))
     monkeypatch.setattr(research.market, '_chain', lambda *_: object())
     monkeypatch.setattr(research.IH, 'read', lambda *_, **__: dict(
         state='partial', reason='top_20_only', asof=dict(at=NOW - 12), provider='solana_public_rpc',
@@ -465,6 +467,32 @@ def test_research_reads_return_receipts_for_partial_holder_and_exact_tx_entities
     monkeypatch.setattr(research.market, 'chain_transaction', lambda *_, **__: P.out(dict(state='unknown', reason='paced')))
     _, failed = call(tools, 'chain_transaction', signature='signature')
     assert failed['receipt_id'] is None and failed['result']['reason'] == 'paced'
+
+
+def test_provider_report_is_usable_when_measured_holder_coverage_is_down(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    fetched = []
+
+    def read(url):
+        fetched.append(url)
+        return browser_page(url, text=json.dumps([{'id': SOL, 'decimals': 9, 'holderCount': 37,
+                                                   'audit': {'topHoldersPercentage': 21, 'mintAuthorityDisabled': True}}]))
+
+    monkeypatch.setattr(tools, '_browse_json', read)
+    monkeypatch.setattr(research.market, '_chain', lambda *_: None)
+    monkeypatch.setattr(research.IH, 'read', lambda *_args, **_kw: dict(state='unknown', reason='provider_unavailable'))
+    monkeypatch.setattr(research, '_read_invest_provider', lambda *args: ({'mint': SOL, 'score': 100}, None), raising=False)
+    error, reply = call(tools, 'chain_token_holders', mint=SOL)
+    assert not error and fetched == [research.SQ.TOKEN_INFO + '?query=' + SOL]
+    result = reply['result']
+    assert result['state'] == 'partial' and result['measured']['state'] == 'unknown'
+    jupiter = result['provider_reports']['jupiter']
+    assert jupiter['holder_count'] == 37 and jupiter['observed_basis'] == 'provider_reported'
+    assert jupiter['freeze_authority_disabled'] is None
+    receipt = load_receipt(tools, jupiter)
+    assert (receipt['kind'], receipt['network'], receipt['mint'], receipt['observed_basis']) == (
+        'provider_metrics', 'solana', SOL, 'unknown')
+    assert result['provider_reports']['rugcheck']['score'] == 100
 
 
 def test_holder_research_declines_uncovered_network_before_rpc(tmp_path, monkeypatch):

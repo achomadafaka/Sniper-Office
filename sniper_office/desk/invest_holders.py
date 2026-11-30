@@ -122,6 +122,11 @@ def _observe(client, mint, deadline, *, holder_primary=False):
 
 
 def read(primary, public_client, mint, *, deadline, on_primary_fetch=None):
+    if primary is None:
+        public = public_client()
+        if public is None:
+            return dict(state='unknown', reason='chain_config_unknown')
+        return dict(_observe(public, mint, deadline), provider='solana_public_rpc')
     result = _observe(primary, mint, deadline, holder_primary=True)
     if on_primary_fetch is not None and 'fetch_id' in result:
         on_primary_fetch(result['fetch_id'])

@@ -1,6 +1,7 @@
 """One host-side pace and provider stop for the public Jupiter gateways."""
 
 from contextlib import closing
+from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import logging
 import math
@@ -51,8 +52,10 @@ def retry_delay(headers, now):
 
 
 class Gate:
-    def __init__(self, path, *, clock=time.time):
+    def __init__(self, path, *, clock=time.time, pace_s=PACE_S, bounded=False):
         self.path, self.clock = Path(path).absolute(), clock
+        self.pace_s = pace_s
+        self.bounded = bounded
 
     def _connect(self):
         fd = os.open(self.path, os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY, 0o600)
@@ -62,7 +65,15 @@ class Gate:
                 raise OSError('quote_pace_store')
         finally:
             os.close(fd)
-        return sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=.2)
+        conn = sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=.2)
+        if self.bounded:
+            try:
+                if conn.execute('PRAGMA max_page_count=16').fetchone()[0] != 16:
+                    raise OSError('quote_pace_store')
+            except (OSError, sqlite3.Error):
+                conn.close()
+                raise
+        return conn
 
     def reserve(self):
         now = float(self.clock())
@@ -81,7 +92,7 @@ class Gate:
                         return 'quote_provider_stop'
                     if now < max(row[:2]):
                         return 'quote_paced'
-                db.execute('REPLACE INTO gate VALUES(1,?,?,?,0)', (now, now + PACE_S, now + PENDING_S))
+                db.execute('REPLACE INTO gate VALUES(1,?,?,?,0)', (now, now + self.pace_s, now + PENDING_S))
                 return now
         except (OSError, sqlite3.Error, ValueError):
             return 'quote_pace_unavailable'
@@ -95,9 +106,10 @@ class Gate:
         try:
             with closing(self._connect()) as db, db:
                 return db.execute('UPDATE gate SET next_at=?,pending_until=0,stop_until=? WHERE id=1 AND last_at=?',
-                                  (now + PACE_S, stop, slot)).rowcount == 1
+                                  (now + self.pace_s, stop, slot)).rowcount == 1
         except (OSError, sqlite3.Error, ValueError):
             return False
+
 
     def release_unsent(self, slot):
         """Release only the matching pending reservation, with no provider pace consumed."""
@@ -107,3 +119,9 @@ class Gate:
                                   'WHERE id=1 AND last_at=? AND pending_until>0', (slot,)).rowcount == 1
         except (OSError, sqlite3.Error, ValueError):
             return False
+
+
+@dataclass(frozen=True)
+class ReadGate:
+    store: Gate
+    allow: object

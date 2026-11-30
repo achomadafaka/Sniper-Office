@@ -6,6 +6,8 @@ Harness (`allow` given, no `ca`): opaque tunnel to model hosts only, ClientHello
 from collections import defaultdict,deque
 from dataclasses import replace
 import hashlib
+from http.client import HTTPException, HTTPResponse
+from io import BytesIO
 import ipaddress
 import json
 import os
@@ -22,6 +24,7 @@ MAX_HEADER=8192
 IDLE_S=120
 MAX_CONNECTIONS=64
 MAX_BODY=16*1024**2
+MAX_READ_RESPONSE=128*1024
 HOP=(b'connection',b'proxy-connection',b'keep-alive',b'te',b'upgrade',b'proxy-authorization')
 _DNS_LABEL=re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 
@@ -193,12 +196,13 @@ class Proxy:
 
     def __init__(self,path,*,peer_uid,deny,allow=None,ca=None,rate_per_min=120,log=None,clock=time.monotonic,
                  search_broker=None,read_only_hosts=frozenset(),read_only_domains=frozenset(),live_deny=frozenset(),
-                 tunnel_idle_s=IDLE_S,quote_gate=None):
+                 tunnel_idle_s=IDLE_S,quote_gate=None,read_gates=None):
         if (ca is None)==(allow is None):raise ValueError('egress_mode')
         self.path,self.peer_uid,self.allow,self.rate=path,peer_uid,allow,rate_per_min
         self.log,self.clock,self.ca=log,clock,ca
         self.search_broker=search_broker
         self.quote_gate=quote_gate
+        self.read_gates=(read_gates or {}) if ca is not None else {}
         self.tunnel_idle_s=tunnel_idle_s
         self.read_only_hosts=read_only_hosts if ca is not None else frozenset()   # a tunnel cannot see the method
         self.read_only_domains=read_only_domains if ca is not None else frozenset()
@@ -302,23 +306,33 @@ class Proxy:
             raw+=part
         head,_,body=raw.partition(b'\r\n\r\n')
         method,path,headers,length=parse_request(head,host)
-        read_only=self._read_only(host)
-        domain_read_only=read_only and on_list(host,self.read_only_domains)
+        bound=self.read_gates.get(host)
+        read_only=bound is not None or self._read_only(host)
+        domain_read_only=bound is not None or read_only and on_list(host,self.read_only_domains)
         if len(body)>length and not domain_read_only:raise netguard.Denied('request_framing')
         if read_only and (method not in (b'GET',b'HEAD') or length or body or any(n in (b'authorization',b'cookie') for n,_ in headers)):
+            raise netguard.Denied('denied_read_only_host')
+        if bound is not None and (method!=b'GET' or not bound.allow(path)):
             raise netguard.Denied('denied_read_only_host')
         if read_only:
             # Naming two credential headers is not enough: a key can ride in any header. Only plain read headers go upstream; the rest are dropped.
             headers=[(n,v) for n,v in headers if n in READ_ONLY_HEADERS]
+        if bound is not None:
+            headers=[(n,v) for n,v in headers if n!=b'accept-encoding']+[(b'accept-encoding',b'identity')]
         refusal=self.decide(host)
         if refusal:raise netguard.Denied(refusal)
         slot=on_final=upstream=None
+        final=None
         wire_started=False
-        if Q.applies(host):
-            slot=self.quote_gate.reserve()
+        gate=bound.store if bound is not None else self.quote_gate if Q.applies(host) else None
+        if gate is not None:
+            slot=gate.reserve()
             if isinstance(slot,str):raise netguard.Denied(slot)
             def on_final(status,headers):
-                if not self.quote_gate.settle(slot,status,headers):raise netguard.Denied('quote_pace_unavailable')
+                nonlocal final
+                final=(status,headers)
+                if (bound is None or status==429) and not gate.settle(slot,status,headers):
+                    raise netguard.Denied('quote_pace_unavailable')
         try:
             upstream=netguard.connect(replace(target,tls=True),time.monotonic()+10)
             upstream.settimeout(IDLE_S)
@@ -337,13 +351,24 @@ class Proxy:
                 upstream.sendall(part);sent+=len(part)
             received=0
             header_deadline=time.monotonic()+30 if on_final is not None else None
+            buffered=bytearray() if bound is not None else None
             for part in _response_parts(upstream,on_final=on_final,header_deadline=header_deadline):
-                if received+len(part)>MAX_BODY:raise netguard.Denied('response_too_large')
-                tls.sendall(part);received+=len(part)
+                received+=len(part)
+                if received>(MAX_BODY if buffered is None else MAX_READ_RESPONSE):
+                    raise netguard.Denied('response_too_large')
+                if buffered is None:tls.sendall(part)
+                else:buffered.extend(part)
+            if buffered is not None:
+                status,headers=final
+                if status!=429:
+                    quota=_quota_reply(buffered)
+                    if not gate.settle(slot,429 if quota else status,headers):raise netguard.Denied('quote_pace_unavailable')
+                    if quota:raise netguard.Denied('quote_provider_stop')
+                tls.sendall(buffered)
             self._record(host,'read_only_ok' if domain_read_only else 'ok',sent,received)
         finally:
             try:
-                if slot is not None and not wire_started and not self.quote_gate.release_unsent(slot):
+                if slot is not None and not wire_started and not gate.release_unsent(slot):
                     raise netguard.Denied('quote_pace_unavailable')
             finally:
                 if upstream is not None:upstream.close()
@@ -431,3 +456,28 @@ def _response_parts(upstream,*,on_final=None,header_deadline=None):
                 yield part
             return
     raise netguard.Denied('response_framing')
+
+
+_QUOTA_MESSAGE=re.compile(r'\b(?:rate limit(?:ed| exceeded)?|quota (?:exceeded|exhausted)|too many requests)\b',re.I)
+
+
+def _quota_reply(raw):
+    class Buffered:
+        def makefile(self,_mode):
+            return BytesIO(raw)
+
+    try:
+        with HTTPResponse(Buffered()) as response:
+            response.begin()
+            data=json.loads(response.read(MAX_READ_RESPONSE))
+    except (ValueError,HTTPException,RecursionError):
+        return False
+    if not isinstance(data,dict):return False
+    error=data.get('error')
+    for row in (data,error):
+        if not isinstance(row,dict):continue
+        if row.get('code') in (429,'429',-32429,'-32429'):return True
+        if row.get('code') in (0,1,200,'0','1','200'):continue
+        for message in (row.get('message'),row.get('msg'),row.get('error')):
+            if isinstance(message,str) and _QUOTA_MESSAGE.search(message[:512]):return True
+    return False

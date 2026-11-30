@@ -14,7 +14,7 @@ from ..seat_tools import MAX_OUTPUT, RELEASE, SANDBOX_PYTHON, result
 from ..services import invest_receipts as R, invest_thesis as T, omo_dossiers
 from ..store import canonical_json, write_transaction
 from . import chain_data as C, chains as CH, cluster_watch as CW, copydesk as CD, fomo_reader as FR, invest_holders as IH
-from . import invest_sell_quotes as SQ, j7_roster_audit, paper as P, pump_page, seals
+from . import invest_providers as providers, invest_sell_quotes as SQ, j7_roster_audit, paper as P, pump_page, seals
 from .feed import finite
 
 
@@ -377,24 +377,48 @@ def market_data(tools, mint=None, pool=None, chain='solana', subject=None):
                    observed_at=doc['fetched_at'], observed_basis='measured', caller_subject=subject)
 
 
-@_research_tool
-def chain_token_holders(tools, mint, subject=None, network='solana'):
-    if network != 'solana':
-        return _failure('unknown', 'unsupported_network', supported_networks=['solana'])
-    if CW.RC._decode(mint) is None:
-        return _failure('refused', 'bad_arguments')
+def _invest_deadline(tools, seconds):
+    deadline = time.monotonic() + seconds
+    wake_deadline = getattr(tools, 'pace_deadline', None)
+    return min(deadline, wake_deadline) if finite(wake_deadline) else deadline
+
+
+def _read_invest_provider(tools, url, deadline, pace):
+    while (remaining := deadline - time.monotonic()) >= .1:
+        tools._browser_visit(url)
+        timeout = min(remaining, 30.)
+        page, error = _response(tools._run_tool([SANDBOX_PYTHON, '-I', RELEASE+'desk/invest_providers.py',
+                                                url, str(timeout)], timeout_s=max(1, int(timeout)+1),
+                                               output_limit=providers.WIRE_LIMIT))
+        refusal, status = page.get('proxy_refusal'), page.get('status')
+        if status == 429 or refusal == 'quote_provider_stop':
+            return None, 'quote_provider_stop'
+        if status == 403 and refusal == 'quote_paced' and page.get('url') == page.get('response_url') == url:
+            if time.monotonic() + pace >= deadline:
+                break
+            time.sleep(pace)
+            continue
+        if (not error and status == 200 and isinstance(raw := page.get('text'), str)
+                and page.get('url') == page.get('response_url') == url and len(raw.encode('utf-8')) <= providers.BODY_LIMIT):
+            try:
+                return json.loads(raw), None
+            except (ValueError, RecursionError):
+                pass
+        if 'response_too_large' in (refusal, page.get('reason')):
+            return None, 'response_too_large'
+        return None, 'provider_read_unavailable'
+    return None, 'quote_local_deadline'
+
+
+def _measured_holders(tools, mint, subject):
     primary = market._chain(tools)
-    if primary is None:
-        return _failure('unknown', 'chain_config_unknown')
     desk = P.path_of(tools, 'desk_db')
     cluster_db = CW.config_path(tools.cfg, desk) if desk is not None else None
-    deadline = time.monotonic() + IH.WAIT_S
-    wake_deadline = getattr(tools, 'pace_deadline', None)
-    if finite(wake_deadline):
-        deadline = min(deadline, wake_deadline)
+    deadline = _invest_deadline(tools, IH.WAIT_S)
 
     def public():
-        return CW.PublicChain(cluster_db.with_name('cluster_public_rpc.db'), deadline) if cluster_db is not None else None
+        return (CW.PublicChain(cluster_db.with_name('cluster_public_rpc.db'), deadline)
+                if cluster_db is not None and time.monotonic() < deadline else None)
 
     doc = IH.read(primary, public, mint, deadline=deadline, on_primary_fetch=market._fetch_ids(tools).append)
     asof = doc.get('asof')
@@ -406,8 +430,46 @@ def chain_token_holders(tools, mint, subject=None, network='solana'):
     if count is not None:
         doc.update(total_holder_count=count['count'], total_holder_count_observation=count)
     return _record(tools, doc, kind='chain', query=dict(mint=mint), scope=dict(network='solana', mint=mint),
-                   structured=doc,
-                   observed_at=at, observed_basis='measured', caller_subject=subject)
+                   structured=doc, observed_at=at, observed_basis='measured', caller_subject=subject)
+
+
+def _provider_report(tools, fields, reason, url, network, mint, subject=None):
+    if fields is None:
+        return dict(state='unknown', reason=reason or 'provider_identity_unverified')
+    if fields.get('provider_as_of') is not None and not 0 < fields['provider_as_of'] <= (P._now(tools) or 0):
+        fields = dict(fields, provider_as_of=None)
+    reply, error = _response(_record(tools, fields, kind='provider_metrics', source_url=url,
+                                    query=dict(network=network, mint=mint), scope=dict(network=network, mint=mint),
+                                    caller_subject=subject, http_status=200))
+    return (dict(fields, receipt_id=reply['receipt_id']) if not error else
+            dict(state='unknown', reason=reply.get('receipt_reason', 'invest_receipts_unavailable')))
+
+
+def _solana_provider_reports(tools, mint, subject):
+    jupiter, reason = SQ.token_info(lambda url: _response(tools._browse_json(url)), mint,
+                                   deadline=_invest_deadline(tools, SQ.WAIT_S))
+    metadata = _provider_report(tools, providers.jupiter_fields(jupiter) if jupiter is not None else None,
+                                reason, SQ.TOKEN_INFO + '?query=' + mint, 'solana', mint, subject)
+    url = f'{providers.RUGCHECK}/v1/tokens/{mint}/report'
+    row, reason = _read_invest_provider(tools, url, _invest_deadline(tools, 12), 2)
+    risk = _provider_report(tools, providers.rugcheck_fields(row, mint), reason, url, 'solana', mint, subject)
+    return dict(jupiter=metadata, rugcheck=risk)
+
+
+@_research_tool
+def chain_token_holders(tools, mint, subject=None, network='solana'):
+    if network != 'solana':
+        return _failure('unknown', 'unsupported_network', supported_networks=['solana'])
+    if CW.RC._decode(mint) is None:
+        return _failure('refused', 'bad_arguments')
+    reports = _solana_provider_reports(tools, mint, subject)
+    envelope, error = _response(_measured_holders(tools, mint, subject))
+    measured = C._dict(envelope.get('result'))
+    if not error:
+        return _answer(dict(measured, provider_reports=reports), receipt_id=envelope.get('receipt_id'))
+    if not any(report['state'] == 'known' for report in reports.values()):
+        return _answer(dict(measured, provider_reports=reports), error=True)
+    return _answer(dict(state='partial', measured=measured, provider_reports=reports))
 
 
 def _chain_quote_decimals(tools, journal, mint, now, deadline):

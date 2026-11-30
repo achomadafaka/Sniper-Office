@@ -17,6 +17,7 @@ import time
 import uuid
 
 from . import claude_seat_auth as A,egress_proxy as P,model_proxy as MP,plugins,quota_measurement as Q,quota_read,seat_events as E,seat_host as H,seat_retention as R,seat_sandbox as B,seat_tools as T,work as W
+from .services import invest_network_reads
 
 LOG=logging.getLogger('sniper_office.seat_main')
 MODEL_HOSTS=frozenset({'anthropic.com','claude.ai','claude.com'})   # what a Claude harness sandbox may reach; cfg['model_hosts'] replaces it
@@ -108,7 +109,9 @@ def start_proxies(cfg,seat,host,*,model_tunnel_idle_s=P.IDLE_S):
     if read_only_domains:
         tool_options.update(deny=static_deny,read_only_domains=read_only_domains,live_deny=live)
     if not replay and cfg.get('office_db'):
-        tool_options['quote_gate'] = P.Q.Gate(Path(cfg['office_db']).resolve().with_name('public_quote_pace.db'))
+        directory = Path(cfg['office_db']).resolve().parent
+        tool_options['quote_gate'] = P.Q.Gate(directory / 'public_quote_pace.db')
+        tool_options['read_gates'] = invest_network_reads.gates(directory)
     tool=P.Proxy(str(seat/'tool-proxy.sock'),peer_uid=uid,log=str(log/'tool-%Y%m%d.jsonl'),**tool_options);tool.start()
     deny=deny|read_only_domains   # model proxies never get the tool's read-only exception
     if cfg.get('family')=='codex':

@@ -1,0 +1,111 @@
+"""Fixed-endpoint public data and the bounded capture used in the tool sandbox."""
+
+from http.client import HTTPException, HTTPSConnection
+from datetime import datetime
+import json
+import math
+import re
+import ssl
+import sys
+from urllib.parse import urlsplit
+
+
+RUGCHECK = 'https://api.rugcheck.xyz'
+BODY_LIMIT = 64 * 1024
+WIRE_LIMIT = 6 * BODY_LIMIT + 4096  # JSON escaping can expand a captured UTF-8 body.
+_BASE58 = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')
+_DATE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})', re.ASCII)
+
+
+def _object(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _int(value):
+    return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
+
+
+def _percent(value):
+    return value if type(value) in (int, float) and 0 <= value <= 100 else None
+
+
+def _flag(value):
+    return value if isinstance(value, bool) else None
+
+
+def _timestamp(value):
+    if isinstance(value, str) and len(value) <= 40 and _DATE.fullmatch(value):
+        try:
+            return datetime.fromisoformat(value).timestamp()
+        except (ValueError, OverflowError, OSError):
+            pass
+    return None
+
+
+def jupiter_fields(row):
+    audit = _object(row.get('audit'))
+    return dict(state='known', provider='jupiter_tokens_v2', observed_basis='provider_reported', scope_basis='exact_echo',
+                provider_as_of=_timestamp(row.get('updatedAt')),
+                holder_count=_int(row.get('holderCount')), top_holders_pct=_percent(audit.get('topHoldersPercentage')),
+                mint_authority_disabled=_flag(audit.get('mintAuthorityDisabled')),
+                freeze_authority_disabled=_flag(audit.get('freezeAuthorityDisabled')),
+                dev_balance_pct=_percent(row.get('devBalancePercentage', audit.get('devBalancePercentage'))),
+                dev_mints=_int(audit.get('devMints', row.get('devMints'))),
+                dev_migrations=_int(audit.get('devMigrations', row.get('devMigrations'))))
+
+
+def rugcheck_fields(row, mint):
+    if not isinstance(row, dict) or row.get('mint') != mint:
+        return None
+    raw_pools, raw_risks = row.get('markets'), row.get('risks')
+    pools, risks = [], []
+    for market in (raw_pools[:8] if isinstance(raw_pools, list) else []):
+        lp = _object(_object(market).get('lp'))
+        pool = _object(market).get('pubkey')
+        if isinstance(pool, str) and _BASE58.fullmatch(pool) and (pct := _percent(lp.get('lpLockedPct'))) is not None:
+            pools.append(dict(pool=pool, lp_locked_pct=pct))
+    for risk in (raw_risks[:8] if isinstance(raw_risks, list) else []):
+        if isinstance(risk, dict):
+            risks.append({key: value[:200] for key in ('name', 'level', 'description')
+                          if isinstance(value := risk.get(key), str)})
+    return dict(state='known', provider='rugcheck', observed_basis='provider_reported', scope_basis='exact_echo',
+                cached=True, provider_as_of=_timestamp(row.get('updatedAt')),
+                lp_locked_pct_by_pool=pools or None, risks=risks if isinstance(raw_risks, list) else None,
+                risk_count=len(raw_risks) if isinstance(raw_risks, list) else None, rugged=_flag(row.get('rugged')),
+                score=_int(row.get('score')), score_normalised=_int(row.get('score_normalised')))
+
+
+def capture(url, timeout):
+    """One GET through the TLS-verifying seat proxy, without cookies or redirects."""
+    parts = urlsplit(url)
+    if (parts.scheme != 'https' or not parts.hostname or parts.username is not None or parts.password is not None
+            or parts.port not in (None, 443) or parts.fragment or not math.isfinite(timeout) or not 0 < timeout <= 30
+            or re.search(r'[\x00-\x20\x7f]', url)):
+        return dict(state='unknown', reason='provider_read_unavailable')
+    target = parts.path + ('?' + parts.query if parts.query else '')
+    # The local proxy verifies the upstream certificate. This connection only sees its fresh leaf.
+    connection = HTTPSConnection('127.0.0.1', 3128, timeout=timeout, context=ssl._create_unverified_context())
+    try:
+        connection.set_tunnel(parts.hostname, 443)
+        connection.request('GET', target, headers={'Host': parts.hostname, 'Accept': 'application/json',
+                                                    'Connection': 'close', 'User-Agent': 'Sniper-Office'})
+        response = connection.getresponse()
+        result = dict(state='known', status=response.status, url=url, response_url=url)
+        if response.status == 403:
+            refusal = response.getheader('X-Office-Refusal')
+            if refusal in ('quote_paced', 'quote_provider_stop', 'quote_pace_unavailable', 'response_too_large'):
+                result['proxy_refusal'] = refusal
+        if response.status == 200:
+            raw = response.read(BODY_LIMIT + 1)
+            if len(raw) > BODY_LIMIT:
+                return dict(result, state='unknown', reason='response_too_large')
+            result['text'] = raw.decode('utf-8')
+        return result
+    except (OSError, HTTPException, UnicodeError, ValueError):
+        return dict(state='unknown', reason='provider_read_unavailable')
+    finally:
+        connection.close()
+
+
+if __name__ == '__main__':
+    print(json.dumps(capture(sys.argv[1], float(sys.argv[2])), ensure_ascii=False))

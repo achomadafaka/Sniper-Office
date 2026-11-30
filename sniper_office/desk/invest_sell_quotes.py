@@ -101,7 +101,7 @@ def _fetch(fetch, url, deadline, clock, sleep):
     return None, 'quote_local_deadline'
 
 
-def token_decimals(fetch, mint, *, deadline, clock=time.monotonic, sleep=time.sleep):
+def token_info(fetch, mint, *, deadline, clock=time.monotonic, sleep=time.sleep):
     """Read one exact mint through the same paced, no-redirect GET as quotes."""
     if RC._decode(mint) is None:
         return None, 'sell_quote_decimals_unavailable'
@@ -111,10 +111,16 @@ def token_decimals(fetch, mint, *, deadline, clock=time.monotonic, sleep=time.sl
         return None, reason
     rows = _json_response(page, url)
     if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) and rows[0].get('id') == mint:
-        decimals = rows[0].get('decimals')
-        if type(decimals) is int and 0 <= decimals <= 255:
-            return decimals, None
+        return rows[0], None
     return None, 'sell_quote_decimals_unavailable'
+
+
+def token_decimals(fetch, mint, **options):
+    info, reason = token_info(fetch, mint, **options)
+    if info is None:
+        return None, reason
+    decimals = info.get('decimals')
+    return (decimals, None) if type(decimals) is int and 0 <= decimals <= 255 else (None, 'sell_quote_decimals_unavailable')
 
 
 def _cached_value(db, mint, table):
