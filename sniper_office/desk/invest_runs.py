@@ -50,7 +50,7 @@ _HOLDER_REASONS = {'bad_arguments', 'chain_config_unknown', 'chain_store_unknown
                    'provider_rate_limited', 'provider_quota_exhausted', 'provider_auth_refused', 'provider_error',
                    'quota_suspected', 'provider_metrics_unavailable', 'provider_read_unavailable',
                    'provider_identity_unverified', 'invest_receipts_unavailable', 'quote_provider_stop',
-                   'quote_local_deadline', 'response_too_large'}
+                   'quote_local_deadline', 'response_too_large', 'measured_sample_not_requested'}
 _BROWSE_REASONS = {'browser_origin_rate_limited', 'browser_url_refused_this_wake', 'browser_tunnel_unavailable'}
 _TOOL_REASONS = {
     'db_read': _DB_READ_CODES | set(_DB_MESSAGE_CODES.values()) | {

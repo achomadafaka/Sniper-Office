@@ -62,7 +62,9 @@ def _concentration(items, supply, decimals, rpc):
     excluded = {owner: 'exchange' for owner in _exchange_owners()}
     excluded[RC.INCINERATOR] = 'burn'
     owners = {item['owner'] for item in items} - excluded.keys()
-    programs, reason = RC.owner_exclusions(SimpleNamespace(rpc=rpc), sorted(owners))
+    # A signing key is never excluded as a pool authority, regardless of its account's program.
+    unresolved = sorted(owner for owner in owners if RC.on_curve(owner) is not True)
+    programs, reason = RC.owner_exclusions(SimpleNamespace(rpc=rpc), unresolved)
     if programs is None:
         return None, reason
     excluded.update((owner, 'pool') for owner, program in programs.items() if program)

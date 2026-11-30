@@ -63,12 +63,38 @@ def test_fallback_respects_same_paced_public_cache_and_reports_owner_concentrati
     public.call('getTokenLargestAccounts', [prior, dict(commitment='finalized')])
     doc = H.read(primary, lambda: public, MINT, deadline=clock.now+11)
     assert clock.calls == [('public', 'getTokenLargestAccounts', 100.), ('primary', 'getTokenLargestAccounts', 100.),
-                           ('public', 'getTokenLargestAccounts', 102.), ('public', 'getMultipleAccounts', 104.),
-                           ('public', 'getMultipleAccounts', 106.)]
+                           ('public', 'getTokenLargestAccounts', 102.), ('public', 'getMultipleAccounts', 104.)]
     assert doc['provider'] == 'solana_public_rpc' and doc['state'] == 'partial'
     assert doc['concentration']['top1_pct'] == doc['concentration']['top10_pct'] == doc['concentration']['top20_pct'] == 14
     assert doc['concentration']['supply_atomic'] == '1000'
     assert doc['concentration']['excluded_accounts'] == {'exchange': 1, 'burn': 1, 'pool': 0}
+
+
+def test_only_unresolved_off_curve_owners_need_a_third_rpc_batch(tmp_path):
+    clock, _, public = timed_clients(tmp_path, 200)
+    pda = 'AgmLJBMDCqWynYnQiPCuj9ewsNNsBJXyzoUhD9LJzN52'
+    assert RC.on_curve(WALLET) is True and RC.on_curve(pda) is False
+    raw = public.rpc
+    program = sorted(RC.POOL_PROGRAMS)[0]
+
+    def rpc(origin, method, params):
+        if method == 'getMultipleAccounts' and params[0] != [*ACCOUNTS, MINT]:
+            clock.calls.append((origin, method, clock.now))
+            return 200, dict(result=dict(value=[dict(owner=program if address == pda else RC.SYSTEM_PROGRAM)
+                                                for address in params[0]]))
+        status, doc = raw(origin, method, params)
+        if method == 'getMultipleAccounts':
+            doc['result']['value'][2]['data']['parsed']['info']['owner'] = pda
+        return status, doc
+
+    public.rpc = rpc
+    measured = H.read(None, lambda: public, MINT, deadline=clock.now+10)
+    assert measured['owners'] == 'known'
+    assert measured['concentration']['top1_pct'] == 4
+    assert measured['concentration']['excluded_accounts'] == {'exchange': 1, 'burn': 1, 'pool': 1}
+    with sqlite3.connect(public.path) as db:
+        cached = [json.loads(value) for value, in db.execute('SELECT doc FROM cache')]
+    assert {'value': [dict(owner=program)]} in cached
 
 
 @pytest.mark.parametrize('status,body,reason', [(429, None, 'provider_rate_limited'),

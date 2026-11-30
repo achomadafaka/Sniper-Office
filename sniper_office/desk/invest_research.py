@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from threading import Lock
 import time
 from urllib.parse import urldefrag, urlsplit
 from urllib.parse import urlencode
@@ -512,7 +513,18 @@ def _read_invest_provider(tools, url, deadline, pace):
 
 
 def _measured_holders(tools, mint, subject):
-    primary = market._chain(tools)
+    lock, sample = tools.plugin_state.setdefault('holder_samples', {}).setdefault(mint, (Lock(), {}))
+    with lock:
+        now = P._now(tools)
+        if now is not None and 'at' in sample and 0 <= now - sample['at'] < C.TTL:
+            return sample['reply']
+        reply, at = _fetch_measured_holders(tools, mint, subject)
+        if at is not None and not reply['isError']:
+            sample.update(at=at, reply=reply)
+        return reply
+
+
+def _fetch_measured_holders(tools, mint, subject):
     desk = P.path_of(tools, 'desk_db')
     cluster_db = CW.config_path(tools.cfg, desk) if desk is not None else None
     deadline = _invest_deadline(tools, IH.WAIT_S)
@@ -521,17 +533,18 @@ def _measured_holders(tools, mint, subject):
         return (CW.PublicChain(cluster_db.with_name('cluster_public_rpc.db'), deadline)
                 if cluster_db is not None and time.monotonic() < deadline else None)
 
-    doc = IH.read(primary, public, mint, deadline=deadline, on_primary_fetch=market._fetch_ids(tools).append)
+    doc = IH.read(None, public, mint, deadline=deadline)
     asof = doc.get('asof')
     at = asof.get('at') if isinstance(asof, dict) else None
     if doc.get('state') != 'partial' or not isinstance(doc.get('items'), list) or not finite(at):
-        return _answer(doc, error=True)
+        return _answer(doc, error=True), None
     count_at = P._now(tools)
     count = IH.cached_count(cluster_db, mint, doc.get('token_program'), count_at) if count_at is not None else None
     if count is not None:
         doc.update(total_holder_count=count['count'], total_holder_count_observation=count)
-    return _record(tools, doc, kind='chain', query=dict(mint=mint), scope=dict(network='solana', mint=mint),
-                   structured=doc, observed_at=at, observed_basis='measured', caller_subject=subject)
+    reply = _record(tools, doc, kind='chain', query=dict(mint=mint), scope=dict(network='solana', mint=mint),
+                    structured=doc, observed_at=at, observed_basis='measured', caller_subject=subject)
+    return reply, at if doc.get('owners') == 'known' else None
 
 
 def _provider_report(tools, fields, reason, url, network, mint, subject=None):
@@ -560,30 +573,34 @@ def _solana_provider_reports(tools, mint, subject):
 
 
 @_research_tool
-def chain_token_holders(tools, mint, subject=None, network='solana'):
+def chain_token_holders(tools, mint, subject=None, network='solana', coverage='measured'):
     if network != 'solana':
         return _failure('unknown', 'unsupported_network', supported_networks=['solana'])
-    if CW.RC._decode(mint) is None:
+    if CW.RC._decode(mint) is None or coverage not in ('measured', 'provider_only'):
         return _failure('refused', 'bad_arguments')
     reports = _solana_provider_reports(tools, mint, subject)
+    has_report = any(report['state'] == 'known' for report in reports.values())
+    if coverage == 'provider_only':
+        state, reason = ('partial', 'measured_sample_not_requested') if has_report else ('unknown', 'provider_metrics_unavailable')
+        return _answer(dict(state=state, reason=reason, measured=None, provider_reports=reports), error=not has_report)
     envelope, error = _response(_measured_holders(tools, mint, subject))
     measured = C._dict(envelope.get('result'))
     if not error:
         return _answer(dict(measured, provider_reports=reports), receipt_id=envelope.get('receipt_id'))
-    if not any(report['state'] == 'known' for report in reports.values()):
+    if not has_report:
         return _answer(dict(measured, provider_reports=reports), error=True)
     return _answer(dict(state='partial', reason=measured.get('reason'), measured=measured, provider_reports=reports))
 
 
 @_research_tool
-def invest_token_security(tools, network, address):
+def invest_token_security(tools, network, address, coverage='measured'):
     if network == 'solana':
-        return chain_token_holders(tools, mint=address)
+        return chain_token_holders(tools, mint=address, coverage=coverage)
     chain = providers.GOPLUS_CHAINS.get(network) if isinstance(network, str) else None
     if chain is None:
         return _failure('unknown', 'unsupported_network', supported_networks=['solana', *providers.GOPLUS_CHAINS])
     mint = providers._evm(address)
-    if mint is None:
+    if mint is None or coverage != 'measured':
         return _failure('refused', 'bad_arguments')
     url = f'{providers.GOPLUS}/{chain}?contract_addresses={mint}'
     row, reason = _read_invest_provider(tools, url, _invest_deadline(tools, 12), 3)
@@ -1083,6 +1100,11 @@ def register(host):
     if host.cfg.get('role') != P.INVEST_ROLE or host.cfg.get('ledger_epoch') != P.INVEST_BOOK:
         return
     string = {'type': 'string'}
+    # Frozen cases only have measured holder receipts.
+    coverage = {} if 'invest_replay_case' in host.cfg else {
+        'coverage': dict(type='string', enum=['measured', 'provider_only'],
+                         description='On Solana, use provider_only for Jupiter and RugCheck reports without measuring wallet concentration.')
+    }
     specs = (
         ('browse', 'Read an HTTPS page and record the final document receipt on a verified 2xx response. '
                    'Supported X profiles and posts go directly to the public FxTwitter reader. '
@@ -1095,9 +1117,9 @@ def register(host):
         ('market_data', 'Record public provider claims for the returned pair. Give an exact pool or a token mint.',
          dict(chain=string, mint=string, pool=string, subject=string), [], market_data),
         ('chain_token_holders', 'Read exact-mint Solana holder reports from Jupiter and RugCheck, alongside any measured RPC sample.',
-         dict(mint=string, subject=string, network=string), ['mint'], chain_token_holders),
+         dict(mint=string, subject=string, network=string, **coverage), ['mint'], chain_token_holders),
         ('invest_token_security', 'Read exact-token holder and security reports for Solana, BSC, Ethereum or Base. Missing flags stay unknown.',
-         dict(network=string, address=string), ['network', 'address'], invest_token_security),
+         dict(network=string, address=string, **coverage), ['network', 'address'], invest_token_security),
         ('invest_sell_quote', 'Read exact-input quotes into USDC for up to four sizes, $50 to $5,000. '
                               'Uses Jupiter on Solana and OpenOcean on BSC, Ethereum and Base. No transaction is built.',
          dict(network=string, mint=string, usd_sizes={'type': 'array', 'minItems': 1, 'maxItems': 4,

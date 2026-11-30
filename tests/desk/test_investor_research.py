@@ -629,6 +629,49 @@ def test_provider_report_is_usable_when_measured_holder_coverage_is_down(tmp_pat
     assert result['provider_reports']['rugcheck']['score'] == 100
 
 
+@pytest.mark.parametrize('name,args', [('chain_token_holders', dict(mint=SOL)),
+                                      ('invest_token_security', dict(network='solana', address=SOL))])
+def test_provider_only_coverage_reports_without_calling_the_chain(tmp_path, monkeypatch, name, args):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(research, '_solana_provider_reports', lambda *_: dict(jupiter=dict(state='known', holder_count=37)))
+    monkeypatch.setattr(research.IH, 'read', lambda *_args, **_kw: pytest.fail('provider-only started a holder RPC'))
+    error, reply = call(tools, name, coverage='provider_only', **args)
+    assert not error and reply['receipt_id'] is None
+    result = reply['result']
+    assert result['state'] == 'partial' and result['reason'] == 'measured_sample_not_requested'
+    assert result['measured'] is None and result['provider_reports']['jupiter']['holder_count'] == 37
+    assert audit._outcome(name, P.out(reply, error))[0]['reason'] == 'measured_sample_not_requested'
+
+
+def test_measured_holder_sample_reuses_exact_receipts_until_original_time_expires(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(research, '_solana_provider_reports', lambda *_: {})
+    now = NOW
+    tools.clock = lambda: now
+    dials = []
+    opened = []
+    monkeypatch.setattr(research.market, '_chain', lambda *_: opened.append('helius'))
+
+    def read(primary, _public, mint, **_kw):
+        assert primary is None
+        dials.append(mint)
+        return dict(state='partial', reason='top_20_only', asof=dict(at=now - 5), provider='solana_public_rpc',
+                    owners='known', items=[dict(address=SOL_B, amount='100')])
+
+    monkeypatch.setattr(research.IH, 'read', read)
+    first = call(tools, 'chain_token_holders', mint=SOL)[1]
+    now += 54
+    same = call(tools, 'invest_token_security', network='solana', address=SOL)[1]
+    assert same['receipt_id'] == first['receipt_id']
+    assert same['result']['asof']['at'] == NOW - 5
+    call(tools, 'chain_token_holders', mint=SOL_B)
+    assert dials == [SOL, SOL_B]
+    now += 2
+    fresh = call(tools, 'chain_token_holders', mint=SOL)[1]
+    assert fresh['receipt_id'] != first['receipt_id']
+    assert dials == [SOL, SOL_B, SOL] and not opened
+
+
 def test_evm_security_tool_records_an_exact_provider_receipt(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     requests = []
