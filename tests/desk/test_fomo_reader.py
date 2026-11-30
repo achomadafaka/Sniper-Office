@@ -141,6 +141,32 @@ def fomo_fixture(tmp_path, routes):
     return F.Reader(env, None, request=request, clock=lambda: now[0], timer=lambda: now[0], sleep=sleep), now, calls
 
 
+def test_only_reader_owned_local_slot_waits_within_deadline(tmp_path):
+    reader, now, calls = fomo_fixture(tmp_path, {F.ACTIVITY: (200, {'items': []})})
+    assert reader.activity_for_investor(10, AT)['state'] == 'known'
+    assert reader.activity_for_investor(10, AT, pace_deadline=AT+9)['reason'] == 'rate_limited'
+    assert now[0] == AT and len(calls) == 1
+    assert reader.activity_for_investor(10, AT, pace_deadline=AT+11)['state'] == 'known'
+    assert [at for _, at in calls] == [AT, AT+10]
+
+
+def test_provider_backoff_never_waits_even_in_its_last_five_seconds(tmp_path):
+    reader, now, calls = fomo_fixture(tmp_path, {F.ACTIVITY: (429, None)})
+    assert reader.activity_for_investor(10, AT, pace_deadline=AT+120)['reason'] == 'rate_limited'
+    now[0] = AT+55
+    assert reader.activity_for_investor(10, now[0], pace_deadline=AT+70)['reason'] == 'rate_limited'
+    assert now[0] == AT+55 and len(calls) == 1
+
+
+def test_cross_reader_deadline_is_not_proof_of_local_pace(tmp_path):
+    reader, now, calls = fomo_fixture(tmp_path, {F.ACTIVITY: (200, {'items': []})})
+    assert reader.activity_for_investor(10, AT)['state'] == 'known'
+    other = F.Reader(reader.secret_path, None, request=reader.request, clock=reader.clock,
+                     timer=reader.timer, sleep=reader.sleep)
+    assert other.activity_for_investor(10, AT, pace_deadline=AT+15)['reason'] == 'rate_limited'
+    assert now[0] == AT and len(calls) == 1
+
+
 def test_investor_profile_is_paced_and_rejects_cross_user_rows(tmp_path):
     profile = '/v2/users/userHandle/alice'
     balance = '/v2/users/'+USER+'/balances'

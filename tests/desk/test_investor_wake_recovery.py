@@ -102,6 +102,7 @@ def test_host_starts_and_finishes_private_investor_audit(invest_admission_seat, 
         return tool
 
     def run(*args, **kwargs):
+        assert type(tools[0].pace_deadline) is float and tools[0].pace_deadline > time.monotonic()
         audit = tools[0].tool_audit
         call = audit.call('web_search', {'query': 'public launch announcement'}, NOW)
         audit.result(call, 'web_search', {'content': [{'text': '{"state":"known"}'}], 'isError': False}, NOW)

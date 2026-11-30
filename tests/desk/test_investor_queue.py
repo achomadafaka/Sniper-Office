@@ -256,12 +256,13 @@ def test_concurrent_candidate_add_cannot_use_one_remaining_slot_twice(bridge):
     assert journal.execute('SELECT count(*) FROM invest_queue_sources').fetchone() == (1,)
 
 
-@pytest.mark.parametrize('network,mint,pool', [
-    ('not-a-dex-chain', MINT, POOL), ('bsc', 'bad mint', POOL), ('bsc', MINT, None),
-    ('bsc', MINT, 'So11111111111111111111111111111111111111112'), ('solana', MINT, POOL),
+@pytest.mark.parametrize('network,mint,pool,field', [
+    ('not-a-dex-chain', MINT, POOL, 'network'), ('bsc', 'bad mint', POOL, 'mint'), ('bsc', MINT, None, 'pool'),
+    ('bsc', MINT, 'So11111111111111111111111111111111111111112', 'pool'), ('solana', MINT, POOL, 'mint'),
 ])
-def test_candidate_refuses_inexact_chain_mint_or_pool(bridge, network, mint, pool):
+def test_candidate_refuses_inexact_chain_mint_or_pool(bridge, network, mint, pool, field):
     _, _, tools, journal = bridge
     error, reply = call(tools, 'invest_candidate_add', network=network, mint=mint, pool=pool, why='Evidence to examine')
     assert error and reply['reason'] == 'candidate_invalid'
+    assert reply['field'] == field and reply['message']
     assert queue.stats(journal, NOW)['pending'] == 0

@@ -26,6 +26,23 @@ MODULES = ('product_test', 'technical', 'team', 'competitors', 'historical_analo
            'tokenomics', 'valuation', 'contradicting_search')
 
 
+def test_revision_repairs_include_validator_compatible_examples():
+    reply = T.revision_refusal('revision_invalid:valuation.cases')
+    cases = reply['errors'][0]['example']
+    assert set(cases) == {'bear', 'base', 'bull'}
+    assert all(T._scenario(row, 'unknown', name) for name, row in cases.items())
+    assert 'Example:' in reply['message']
+    search = T.revision_refusal('contradicting_search_required')['errors'][0]
+    assert search['field'] == 'modules.contradicting_search.receipts' and search['example']['status'] == 'completed'
+    wrong = T.revision_refusal('research_receipt_other_subject:modules.technical.receipts')['errors'][0]
+    assert wrong['example'] == ['<same_coin_host_receipt_id>']
+
+
+def test_thesis_text_limit_is_1500_characters():
+    assert T.revision_schema()['properties']['reason']['maxLength'] == 1500
+    assert T._text('a'*1500) and not T._text('a'*1501)
+
+
 @pytest.fixture
 def db():
     with sqlite3.connect(':memory:') as conn:

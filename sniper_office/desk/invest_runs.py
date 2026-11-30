@@ -244,6 +244,7 @@ def _with_captures(runs, office_path, actor, since, run_id, details):
                 run['claimed'][claimed['item_id']] = key
                 run['touched'].add(key)
         terminal = None
+        damaged = sum(record['count'] for record in records if record.get('kind') == 'damaged')
         for record in records:
             tool = code(record.get('tool'), 'unavailable')
             if record.get('kind') == 'call':
@@ -257,7 +258,8 @@ def _with_captures(runs, office_path, actor, since, run_id, details):
             elif record.get('kind') == 'end':
                 terminal = record
                 break
-        complete = terminal is not None and terminal.get('omitted_records') == 0 and terminal.get('unresolved_calls') == 0
+        complete = (not damaged and terminal is not None and terminal.get('omitted_records') == 0
+                    and terminal.get('unresolved_calls') == 0)
         if not complete and legacy is not None:
             legacy['claimed'].update(run['claimed'])
             legacy['touched'].update(run['touched'])
@@ -271,6 +273,8 @@ def _with_captures(runs, office_path, actor, since, run_id, details):
             run['omitted_records'] = terminal['omitted_records']
             run['unresolved_calls'] = terminal['unresolved_calls']
         run['source'] = 'host_audit' if complete else 'host_audit_partial'
+        if damaged:
+            run['malformed_records'] = damaged
         run['artifact'] = str(path)
         if details:
             run['capture'] = [record for record in records if record.get('kind') in ('call', 'result')]

@@ -32,6 +32,28 @@ def _call(t,name,**args):
     return _rpc(t,[dict(jsonrpc='2.0',id=1,method='tools/call',params=dict(name=name,arguments=args))])[0]['result']
 
 
+def test_shell_cap_is_investor_only_and_browse_keeps_its_window(tools, monkeypatch):
+    caps = []
+
+    def child(argv, *, max_output_bytes, **kwargs):
+        caps.append(max_output_bytes)
+        if max_output_bytes < 24000:
+            return dict(outcome='output_limit')
+        return dict(outcome='success', stdout=b'x'*24000, stderr=b'')
+
+    monkeypatch.setattr(T.B, 'unit_args', lambda *args, **kwargs: [])
+    monkeypatch.setattr(T.B, 'tool_args', lambda *args, **kwargs: [])
+    monkeypatch.setattr(T, 'run_child', child)
+    tools.cfg = dict(role='head', shell_output_bytes=65536)
+    assert tools._shell('test')['isError'] is True
+    tools.cfg = dict(role='omo_investor')
+    assert len(tools._shell('test')['content'][0]['text']) == 24000
+    tools.cfg['shell_output_bytes'] = 32768
+    assert not tools._shell('test')['isError']
+    assert tools._browse('https://example.org/')['isError']
+    assert caps == [16384, 65536, 32768, 16384]
+
+
 def _db(t):return sqlite3.connect(t.db_path)
 
 

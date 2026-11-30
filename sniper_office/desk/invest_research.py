@@ -482,6 +482,11 @@ def _fomo_reader(tools):
     return FR._reader(secret.absolute(), seal_path)
 
 
+def _fomo_pace(tools):
+    deadline = getattr(tools, 'pace_deadline', None)
+    return {'pace_deadline': deadline} if deadline is not None else {}
+
+
 @_research_tool
 def invest_fomo_theses(tools, network, mint):
     if not CH.valid_chain(network) or not CH.valid_address(mint):
@@ -489,7 +494,7 @@ def invest_fomo_theses(tools, network, mint):
     reader = _fomo_reader(tools)
     if reader is None:
         return _failure('unknown', 'fomo_config_unknown')
-    doc = reader.theses_for_evidence(mint, P._now(tools), network=network)
+    doc = reader.theses_for_evidence(mint, P._now(tools), network=network, **_fomo_pace(tools))
     if doc.get('state') != 'known' or not isinstance(doc.get('theses'), list):
         return _answer(doc, error=True)
     chain, token = doc.get('network'), doc.get('mint')
@@ -567,7 +572,7 @@ def invest_fomo_profile(tools, handle):
     if reader is None:
         return _failure('unknown', 'fomo_config_unknown')
     tools._taint()
-    doc = reader.profile_for_investor(key, P._now(tools))
+    doc = reader.profile_for_investor(key, P._now(tools), **_fomo_pace(tools))
     return _record_fomo(tools, doc, 'fomo_profile', dict(handle=key), FR.API+'/v2/users/userHandle/'+key,
                         ('holdings', 'top_trades', 'top_theses', 'activity'))
 
@@ -581,7 +586,7 @@ def invest_fomo_following(tools):
     now = P._now(tools)
     local, cached = _j7_known_following(tools, now), _cached_fomo_handles(tools, now)
     known = {uid for uid, handle in local.items() if handle} | cached.keys()
-    doc = reader.following_for_investor(now, known=known)
+    doc = reader.following_for_investor(now, known=known, **_fomo_pace(tools))
     if doc.get('state') == 'known':
         resolved = {row['user_id']: row['handle'] for row in doc['follows'] if row['handle']}
         _cache_fomo_handles(tools, resolved, P._now(tools))
@@ -599,7 +604,7 @@ def invest_fomo_activity(tools, limit=10):
     if reader is None:
         return _failure('unknown', 'fomo_config_unknown')
     tools._taint()
-    doc = reader.activity_for_investor(limit, P._now(tools))
+    doc = reader.activity_for_investor(limit, P._now(tools), **_fomo_pace(tools))
     return _record_fomo(tools, doc, 'fomo_activity', dict(limit=limit), f'{FR.API}{FR.ACTIVITY}?limit={limit}', ('activity',))
 
 

@@ -30,7 +30,7 @@ Give bear, base, and bull cases with horizon, future supply, market cap, implied
 
 ## Decisions and reviews
 
-Use `invest_thesis_write` with the exact `network` and `mint`, the latest `expected_seq` (0 for a new coin), and a `revision` object. A no-trade decision is a `watch` with your reason. Use `unknown` for unknown conviction or scores. A watch can omit unknown assessment dimensions, research modules, and valuation. Keep existing claims and milestones by ID. One position per coin. Explain a change in the strategy governing an open position.
+Use `invest_thesis_write` with the exact `network` and `mint`, the latest `expected_seq` (0 for a new coin), and a `revision` object. A no-trade decision is a `watch` with your reason. Thesis text fields allow up to 1,500 characters. Use `unknown` for unknown conviction or scores. A watch can omit unknown assessment dimensions, research modules, and valuation. Keep existing claims and milestones by ID. One position per coin. Explain a change in the strategy governing an open position.
 
 Minimal `revision` example for a first health-check watch. Replace the example details with your findings.
 
@@ -54,7 +54,9 @@ Minimal `revision` example for a first health-check watch. Replace the example d
 - `class` is `tech`, `narrative`, `meme`, `speculative`, or `unknown`. Classes other than `unknown` require supporting claim IDs.
 - `demand_driver` is `utility`, `revenue`, `attention`, `community`, or `catalyst` for trade. Use `unknown` when the trade driver is uncertain and the action is other than `buy`. Investment requires `utility` or `revenue`.
 - `readiness.state` is `researching`, `watch`, `ready_trade`, or `ready_invest`. `review_tier` is `health_check`, `targeted_investigation`, or `full_reassessment`. Module status is `completed`, `partial`, `unavailable`, or `not_applicable`.
-- For any `full_reassessment`, including a watch, add `modules.contradicting_search` with status `completed` or `partial` and a fresh host search receipt ID in `receipts`. A partial module also needs a `reason`. Use exact-mint market link receipt IDs in `identity.receipts` when available.
+- For any buy or `full_reassessment`, including a watch, set `modules.contradicting_search` to `{"status":"completed","receipts":["<fresh_host_search_receipt_id>"]}`. Substitute a host search receipt obtained after the previous revision. If the coverage is partial, use `partial` and include `reason`.
+- `valuation.cases` is an object with exactly `bear`, `base`, and `bull`. Each case has this shape: `{"mcap_usd":"unknown","future_supply":"unknown","implied_token_price":"unknown","dilution_adjusted_multiple":"unknown","horizon_days":30,"what_must_happen":"The milestone is reached.","uncertainty":"Supply and valuations still need verification."}`. Use positive numbers where they are known and consistent with one another. Optional `key_assumptions` and `comparables` are arrays of text.
+- Module and assessment `receipts` take host IDs, for example `["<same_coin_host_receipt_id>"]`. Use evidence for this exact network and mint. Put other-coin evidence in a comparative claim with `compared_to`. Use exact-mint market link receipt IDs in `identity.receipts` when available.
 
 For a refused write, use the returned `errors` to repair the named fields. The wake ends at `revision_attempts_exhausted`. Each coin can record up to six revisions per wake. If the tool returns `revision_append_limit`, use the last saved revision. A successful watch, hold, or exit can return `dropped_claims` with hints. Those claims were saved only as unverified text. Use accepted claims as the basis for readiness or exit.
 

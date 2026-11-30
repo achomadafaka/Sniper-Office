@@ -4,7 +4,9 @@ Zero results require the engine's explicit empty marker; blocked, changed or inc
 import base64
 from html.parser import HTMLParser
 import json
+import math
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -120,25 +122,39 @@ def _fetch(prefix,query):
     return None if len(body)>MAX_BYTES else body.decode('utf-8','replace')
 
 
-def search(query):
+def search(query, *, pace_deadline=None):
     """First engine with a real answer. Keyless engines challenge bots at will (DuckDuckGo did within an hour), so each failure is recorded, and all failing reads unknown."""
     tried={}
+    wait_budget=15
     for name,prefix,parser,quality in ENGINES:
-        try:
-            body=_fetch(prefix,query)
-            out=dict(state='unknown',reason='response_too_large') if body is None else parser(body)
-        except urllib.error.HTTPError as exc:
-            refusal=exc.headers.get('X-Office-Refusal') if exc.headers else None
-            # Only our proxy's fixed refusal vocabulary may become a reason.
-            if refusal in ('budget_exhausted','search_paced','search_config_unknown','search_store_unknown','search_clock_unknown'):
-                return dict(state='unknown',reason=refusal,failed=dict(tried,**{name:refusal}),**({'retry_after_s':5} if refusal=='search_paced' else {}))
-            out=dict(state='unknown',reason='rate_limited' if exc.code==429 else 'http_%d'%exc.code)
-        except OSError as exc:   # URLError is an OSError
-            timeout=isinstance(exc,TimeoutError) or isinstance(getattr(exc,'reason',None),TimeoutError)
-            out=dict(state='unknown',reason='timeout' if timeout else 'transport_unknown')
+        for attempt in range(2):
+            try:
+                body=_fetch(prefix,query)
+                out=dict(state='unknown',reason='response_too_large') if body is None else parser(body)
+            except urllib.error.HTTPError as exc:
+                # The TLS proxy strips every upstream X-Office-* response header.
+                refusal=exc.headers.get('X-Office-Refusal') if exc.code==403 and exc.headers else None
+                if (refusal in ('budget_exhausted','search_paced','search_config_unknown','search_store_unknown','search_clock_unknown')
+                        or refusal=='search_stopped' and pace_deadline is not None):
+                    paced = refusal=='search_paced'
+                    if (paced and attempt==0 and wait_budget>=5 and type(pace_deadline) in (int,float)
+                            and math.isfinite(pace_deadline) and time.monotonic()+5<pace_deadline
+                            and not {'rate_limited','challenge'}.intersection(tried.values())):
+                        time.sleep(5)
+                        wait_budget-=5
+                        if time.monotonic()<pace_deadline:
+                            continue
+                    return dict(state='unknown',reason=refusal,failed=dict(tried,**{name:refusal}),**({'retry_after_s':5} if paced else {}))
+                out=dict(state='unknown',reason='rate_limited' if exc.code==429 else 'http_%d'%exc.code)
+            except OSError as exc:   # URLError is an OSError
+                timeout=isinstance(exc,TimeoutError) or isinstance(getattr(exc,'reason',None),TimeoutError)
+                out=dict(state='unknown',reason='timeout' if timeout else 'transport_unknown')
+            break
         if out['state']=='known':return dict(out,engine=name,engine_prior=quality,failed=tried)
         tried[name]=out['reason']
     return dict(state='unknown',reason='all_engines_failed',failed=tried)
 
 
-if __name__=='__main__':print(json.dumps(search(sys.argv[1])))
+if __name__=='__main__':
+    deadline=float(sys.argv[3]) if len(sys.argv)==4 and sys.argv[2]=='--pace-deadline' else None
+    print(json.dumps(search(sys.argv[1],pace_deadline=deadline)))

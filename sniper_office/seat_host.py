@@ -11,6 +11,7 @@ import re
 import sqlite3
 import subprocess
 import threading
+import time
 import uuid
 
 from . import claude_seat_auth as A,model_proxy as M,plugins as P,seat_retention as R,quota_measurement as Q,search_broker as S,seat_events as E,seat_sandbox as B,seat_tools as T,skills as K
@@ -730,6 +731,8 @@ class Seat:
             launched = True
             if cold_codex:
                 self.state['session_id'] = None   # a temporary Codex home cannot be resumed
+            if invest and not replay:
+                tools.pace_deadline = time.monotonic() + request['deadline_s']
             done=run_child(argv,input_bytes=input_bytes,timeout_s=self.cfg['wake_deadline_s']+60,cwd='/',env=None)
             lines=done['stdout'].decode('utf-8','replace').splitlines() if done['outcome'] in ('success','child_error') else []
             code=-1 if done['outcome']=='timeout' else done['returncode'] if done['outcome'] in ('success','child_error') else -2

@@ -34,7 +34,7 @@ LIFETIME_S = {topic: days * 86400 for topic, days in dict(
     deployed=180, audited=180, team=90, tokenomics=30, product=30, roadmap=30, partnership=7,
     catalyst=3, liquidity=1, trader_position=1, other=14).items()}
 PASSAGE_MIN = 20
-TEXT_MAX = 600
+TEXT_MAX = 1500
 LIST_MAX = 40
 DOC_MAX_BYTES = 65536
 _NOTE_TEXT_MAX = 240
@@ -1093,11 +1093,19 @@ def revision_schema():
                                     'readiness', 'reason', 'invalidators')), examples=[watch_example()])
 
 
-def _repair(field, expected, allowed=()):
+def _repair(field, expected, allowed=(), *, example=None):
     item = dict(field=field, expected=expected)
     if allowed:
         item['allowed'] = list(allowed)
+    if example is not None:
+        item['example'] = example
     return item
+
+
+def _case_example():
+    return dict(mcap_usd='unknown', future_supply='unknown', implied_token_price='unknown',
+                dilution_adjusted_multiple='unknown', horizon_days=30, what_must_happen='The milestone is reached.',
+                uncertainty='Supply and valuations still need verification.')
 
 
 _REPAIRS = {
@@ -1111,8 +1119,6 @@ _REPAIRS = {
     'conviction_explain_required': ('conviction_explain', 'Supply cause text, a non-empty drivers list, and a deductions list.'),
     'conviction_exceeds_value_capture': ('conviction', 'Use unknown or an integer from 0 to 30 when token value capture is none.'),
     'chart_nudge_invalid': ('chart_nudge', 'Use an integer from -5 to 5.'),
-    'contradicting_search_required': ('modules.contradicting_search.receipts',
-        'Use a search receipt obtained after the previous revision, with module status completed or partial.'),
     'readiness_needs_numeric_conviction': ('conviction', 'Supply an evidence-backed integer from 0 to 100.'),
     'readiness_claims_invalid': ('readiness.material_supporting_claims', 'Supply unique material claim IDs with fresh exact-coin support.'),
     'strategy_change_needs_readiness': ('readiness.state', 'Use ready_invest and supply investment readiness evidence.'),
@@ -1150,6 +1156,13 @@ def _field_repair(field, revision):
             detail = ('Use utility or revenue for investment.' if revision.get('strategy') == 'investment'
                       else 'Use a demand driver from the trade enum. Unknown is allowed on a watch.')
         return _repair(field, detail, enums[field])
+    if field == 'valuation.cases' or field in {f'valuation.cases.{name}' for name in _CASES}:
+        is_cases = field == 'valuation.cases'
+        return _repair(field, ('Pass an object with exactly bear, base and bull. ' if is_cases else '') +
+                       'Each case needs positive numbers or "unknown" for mcap_usd, future_supply, implied_token_price '
+                       'and dilution_adjusted_multiple, a positive integer horizon_days, and text in what_must_happen '
+                       'and uncertainty. key_assumptions and comparables are optional text arrays.',
+                       example={name: _case_example() for name in _CASES} if is_cases else _case_example())
     expected = {
         'identity': 'Pass network and contract as the top-level subject and pass identity as an object for that coin.',
         'arguments': 'Pass exactly network, mint, expected_seq and revision as the tool arguments.',
@@ -1161,10 +1174,6 @@ def _field_repair(field, revision):
         'class_claims': 'Pass an array of valid claim IDs.',
         'citations': 'Pass citations as objects with a host receipt ID in receipt.',
         'valuation': 'Pass an object with positive numbers or unknown, receipts, and bear, base and bull cases.',
-        'valuation.cases': 'Provide all three cases as objects.',
-        'valuation.cases.bear': 'Supply positive values or unknown, horizon_days, what_must_happen and uncertainty.',
-        'valuation.cases.base': 'Supply positive values or unknown, horizon_days, what_must_happen and uncertainty.',
-        'valuation.cases.bull': 'Supply positive values or unknown, horizon_days, what_must_happen and uncertainty.',
         'exit.new_material': 'Pass objects with claim and why_material for new exit claims.',
         'claims.compared_to': 'Provide a different exact coin identity for a comparative claim only.',
         'milestones.history': 'Pass ordered events with timestamp, deadline and reason.',
@@ -1184,6 +1193,10 @@ def _reason_repairs(reason, revision, positions):
     code, _, subject = reason.partition(':')
     if code in _REPAIRS:
         return [_repair(*_REPAIRS[code])]
+    if code == 'contradicting_search_required':
+        return [_repair('modules.contradicting_search.receipts', 'Use a host search receipt obtained after the previous revision. '
+                        'Set status to completed or partial and give a reason if partial.',
+                        example={'status': 'completed', 'receipts': ['<fresh_host_search_receipt_id>']})]
     if code == 'revision_invalid':
         return [_field_repair(subject, revision)]
     if code in ('assessment_incomplete', 'modules_incomplete'):
@@ -1219,7 +1232,8 @@ def _reason_repairs(reason, revision, positions):
     if code == 'dimension_unsupported':
         return [_repair(f'assessment.{subject}.receipts', 'Supply host receipt IDs for the score or use score unknown.')]
     if code == 'research_receipt_other_subject':
-        return [_repair(subject, 'Remove receipts for other coins. Use a comparative claim with compared_to for that evidence.')]
+        return [_repair(subject, 'Pass an array of host receipt IDs for this exact network and mint. Move other-coin '
+                        'evidence to a comparative claim with compared_to.', example=['<same_coin_host_receipt_id>'])]
     if code.startswith('receipt_') and code != 'receipt_other_subject':
         return [_repair('receipts', f'Replace {subject[:120]!r} with an existing host receipt retrieved by this wake or earlier.')]
     if code in ('claim_dropped', 'claim_repurposed', 'milestone_dropped', 'milestone_original_changed'):
@@ -1248,7 +1262,8 @@ def revision_refusal(reason, revision=None, *, positions=()):
             and (not isinstance(ready, dict) or ready.get('state') not in READINESS)):
         errors.append(_field_repair('readiness', revision))
     message = ' '.join(f"{item['field']}: {item['expected']}" +
-                       (f" Allowed: {', '.join(item['allowed'])}." if item.get('allowed') else '')
+                       (f" Allowed: {', '.join(item['allowed'])}." if item.get('allowed') else '') +
+                       (f" Example: {json.dumps(item['example'], separators=(',', ':'))}" if 'example' in item else '')
                        for item in errors)
     return dict(state='refused', reason=reason, message=message, errors=errors)
 

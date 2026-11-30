@@ -321,9 +321,7 @@ class Proxy:
                 if not part:raise netguard.Denied('request_framing')
                 upstream.sendall(part);sent+=len(part)
             received=0
-            while True:
-                part=upstream.recv(65536)
-                if not part:break
+            for part in _response_parts(upstream):
                 if received+len(part)>MAX_BODY:raise netguard.Denied('response_too_large')
                 tls.sendall(part);received+=len(part)
             self._record(host,'read_only_ok' if domain_read_only else 'ok',sent,received)
@@ -366,3 +364,41 @@ class Proxy:
 
     def stop(self):
         if self.sock is not None:self.sock.close()
+
+
+def _response_parts(upstream):
+    """Reserve the proxy's response header namespace across informational and final responses."""
+    pending = b''
+    for _ in range(8):
+        while b'\r\n\r\n' not in pending:
+            part = upstream.recv(4096)
+            if not part or len(pending) >= 4*MAX_HEADER:
+                raise netguard.Denied('response_framing')
+            pending += part
+        head, _, pending = pending.partition(b'\r\n\r\n')
+        if len(head) > 4*MAX_HEADER:
+            raise netguard.Denied('response_framing')
+        status, *headers = head.split(b'\r\n')
+        match = re.fullmatch(rb'HTTP/1\.[01][ \t]([1-5][0-9]{2})(?:[ \t][^\r\n]*)?', status)
+        if match is None or match[1] == b'101':
+            raise netguard.Denied('response_framing')
+        kept = [status]
+        drop = False
+        for header in headers:
+            if b'\r' in header or b'\n' in header:
+                raise netguard.Denied('response_framing')
+            if not header.startswith((b' ', b'\t')):
+                field, sep, _ = header.partition(b':')
+                if not sep:
+                    raise netguard.Denied('response_framing')
+                drop = field.strip().lower().startswith(b'x-office-')
+            if not drop:
+                kept.append(header)
+        yield b'\r\n'.join(kept) + b'\r\n\r\n'
+        if match[1][0] != ord('1'):
+            if pending:
+                yield pending
+            while part := upstream.recv(65536):
+                yield part
+            return
+    raise netguard.Denied('response_framing')

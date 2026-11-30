@@ -15,6 +15,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 from ..launcher_diagnostics import _SECRET, redact_text
 from ..desk import invest_runs as R
+from .invest_thesis import DIMENSIONS, MODULES
 
 LOG = logging.getLogger(__name__)
 RUN_BYTES = 8 * 1024 * 1024
@@ -24,17 +25,37 @@ TOTAL_BYTES = 500 * 1024 * 1024
 RETENTION_S = 30 * 86400
 _SECRET_KEY = re.compile(r'auth|cookie|header|(?:^|[_-])env(?:$|[_-])|environment|secret|password|privy|^lease$|'
                          r'(?:api|access|private)[_-]?key(?:_id)?$|^(?:' + _SECRET + r')$', re.I)
-_QUERY_SECRET = re.compile(r'token|key|auth|sig|secret|session|code|password', re.I)
+_QUERY_SECRET = re.compile(r'token|key|auth|sig|secret|session|code|pass|sid|jwt|cred', re.I)
 _ENV = re.compile(r'''\b[A-Z][A-Z0-9_]*[ \t]*=[ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s;&]+)''')
 _ENV_LINE = re.compile(r'''(?m)^[ \t]*(?:export[ \t]+)?[a-zA-Z_][a-zA-Z0-9_]*[ \t]*=[ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s;&]+)''')
 _AUTH_ASSIGNMENT = re.compile(r'''(?i)\b(?:auth|session|sig|secret|password|privy)[a-z0-9_-]*\s*[:=]\s*[^\s,;"']+''')
 _INLINE_URL = re.compile(r'''https?://[^\s<>"']+''', re.I)
+_OPAQUE = re.compile(r'[A-Za-z0-9_+/-]{32,}')
+_LONG_ASSIGNMENT = re.compile(r'''(?<![A-Za-z0-9_+/-])[A-Za-z0-9_+/-]{128,}[ \t]*[:=][ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s;&]+)''')
 _FIELD = re.compile(r'[A-Za-z0-9_.:-]{1,80}', re.ASCII)
 _ADDRESS_FIELDS = {'mint', 'pool', 'address', 'contract', 'token_address', 'wallet'}
 _STRUCTURED_ARGS = ('chain_', 'market_', 'signal_', 'invest_thesis_', 'invest_queue_', 'invest_candidate_')
 _FOMO_REASONS = {'rate_limited', 'bad_arguments', 'clock_unavailable', 'fomo_config_unknown',
                  'fomo_redaction_required', 'investor_role_or_book_required', 'investor_roster_unavailable',
-                 'provider_unavailable', 'provider_limit', 'fomo_unavailable', 'output_truncated'}
+                 'provider_unavailable', 'provider_limit', 'fomo_unavailable', 'output_truncated',
+                 'fomo_read_unavailable', 'fomo_read_interrupted', 'session_unavailable', 'rate_budget_unavailable'}
+_STATES = {'known', 'unknown', 'partial', 'refused', 'appended', 'completed', 'recorded', 'duplicate', 'queued',
+           'renewed', 'timeout', 'failed', 'ok', 'unavailable', 'success', 'status_error', 'transport_error',
+           'no_text', 'http_error', 'blocked', 'invalid', 'network_error'}
+_REASONS = (R._PLAIN_REASONS | _FOMO_REASONS | R._TUNNEL_CODES | {
+    'candidate_invalid', 'invest_candidates_cap', 'revision_attempts_exhausted', 'revision_append_limit',
+    'stale_seq', 'contradicting_search_required', 'valuation.cases', 'reason', 'open_questions_required',
+    'product_test_identity_site_required', 'product_page_required', 'product_final_page_required', 'pump_mint_invalid',
+    'x_reader_unavailable', 'pump_reader_unavailable', 'search_paced', 'search_stopped', 'budget_exhausted',
+    'search_fetch_unknown', 'search_response_too_large', 'all_engines_failed', 'search_inflight',
+    'search_config_unknown', 'search_clock_unknown', 'search_store_unknown', 'search_response_unknown',
+    'research_response_unavailable', 'readiness_mismatch', 'identity_unverified', 'identity_anchor_stale',
+    'readiness_claim_expired', 'no_value_capture', 'trader_not_listed', 'pair_not_found', 'paced',
+    'top_20_only', 'ticket_unknown', 'desk_stale', 'brain_refused', 'unclassified_error',
+} | {f'valuation.cases.{case}' for case in ('bear', 'base', 'bull')}
+   | {f'module_invalid:{module}' for module in MODULES}
+   | {f'research_receipt_other_subject:{group}.{name}.receipts'
+      for group, names in (('modules', MODULES), ('assessment', DIMENSIONS)) for name in names})
 
 
 def _omitted(reason):
@@ -43,6 +64,16 @@ def _omitted(reason):
 
 def _fomo(tool):
     return tool.startswith(('invest_fomo_', 'fomo_'))
+
+
+def _redact(value):
+    value = _LONG_ASSIGNMENT.sub('[REDACTED]', value)
+    def mask(match):
+        if value[match.end():].lstrip().startswith((':', '=')):
+            return match[0]  # Keep a possible credential key for the shared redactor.
+        return '[REDACTED]'
+
+    return redact_text(_OPAQUE.sub(mask, value))
 
 
 def _url(value):
@@ -60,7 +91,7 @@ def _url(value):
         if parts.port:
             host += f':{parts.port}'
         decoded_path = unquote(parts.path)
-        clean_path = redact_text(decoded_path)
+        clean_path = _redact(decoded_path)
         path = quote(clean_path, safe='/:@[]-._~')
         query = []
         for key, item in parse_qsl(parts.query, keep_blank_values=True, max_num_fields=32):
@@ -93,15 +124,23 @@ def _text(value, limit=4096, *, inline_urls=True):
         return _omitted('not_text')
     if len(value) > 65536:
         return _omitted('field_limit')
+    raw = value.encode('utf-8', 'replace')
+    limited = len(raw) > limit
+    if limited:
+        head = raw[:limit].decode('utf-8', 'ignore')
+        # Drop the final partial word so a split credential never becomes a short visible fragment.
+        boundary = max(head.rfind(' '), head.rfind('\n'), head.rfind('\t'))
+        value = head[:max(0, boundary)]
     if re.search(r'(?i)\bfomo\.env\b', value):
         return _omitted('host_session_reference')
     original = value
     value = ''.join(char for char in value if char.isprintable() or char in '\n\t')
     if inline_urls:
         value = _INLINE_URL.sub(_inline_url, value)
-    value = _AUTH_ASSIGNMENT.sub('[REDACTED]', _ENV.sub('[REDACTED]', _ENV_LINE.sub('[REDACTED]', redact_text(value))))
+    value = _ENV.sub('[REDACTED]', _ENV_LINE.sub('[REDACTED]', value))
+    value = _AUTH_ASSIGNMENT.sub('[REDACTED]', _redact(value))
     raw = value.encode('utf-8', 'replace')
-    if len(raw) > limit:
+    if limited or len(raw) > limit:
         return dict(head=raw[:limit].decode('utf-8', 'ignore'), omitted='field_limit')
     return dict(text=value, omitted='credential_or_control_text') if value != original else value
 
@@ -152,15 +191,22 @@ def _outcome(tool, out):
     except (TypeError, KeyError, IndexError):
         return dict(outcome='unknown', reason='invalid_response'), {}
     outcome, reason, doc = R.result_summary(tool, text, is_error)
-    summary = dict(outcome=outcome, reason=reason)
+    status = doc.get('status', doc.get('http_status'))
+    http_reason = f'http_{status}' if type(status) is int and 400 <= status <= 599 else None
+    derived_http = (tool == 'browse' and http_reason is not None
+                    and reason in {http_reason, *(host + ':' + http_reason for host in R._PUBLIC_HOSTS)})
+    summary = dict(outcome=outcome, reason=reason if reason in _REASONS or derived_http else
+                   'unclassified_error' if outcome != 'ok' else None)
     if _fomo(tool):
         summary['reason'] = reason if reason in _FOMO_REASONS or reason is None else 'fomo_result_omitted'
         summary['omitted'] = 'host_fomo_session'
         return summary, {}
-    for key in ('state', 'status', 'http_status', 'http_class', 'count', 'n', 'id', 'seq', 'next_offset'):
+    for key in ('state', 'status', 'http_status', 'http_class', 'count', 'n', 'id', 'seq', 'next_offset', 'retry_after_s'):
         value = doc.get(key)
-        if type(value) is int or R.code(value):
+        if type(value) is int or isinstance(value, str) and value in _STATES:
             summary[key] = value
+    if tool == 'invest_candidate_add' and doc.get('field') in ('network', 'mint', 'pool', 'why', 'scope'):
+        summary['field'] = doc['field']
     for key in ('items', 'rows', 'results'):
         if isinstance(doc.get(key), list):
             summary[key + '_count'] = len(doc[key])
@@ -169,7 +215,7 @@ def _outcome(tool, out):
             if key in doc:
                 summary[key] = _value(doc[key], key)
     if tool == 'shell' and isinstance(text, str) and text not in R._PLAIN_REASONS:
-        summary['stdout'] = _text(text, 512) if len(text.encode('utf-8', 'replace')) < 16384 else _omitted('cut_output')
+        summary['stdout'] = _text(text, 512) if len(text.encode('utf-8', 'replace')) < 65536 else _omitted('cut_output')
     if tool == 'invest_thesis_write' and isinstance(doc.get('doc'), dict):
         summary['doc'] = _value(doc['doc'])
     if tool == 'invest_queue_claimed':
@@ -318,12 +364,22 @@ def read_runs(office_path, *, actor, since, run_id=None):
                             or type(first.get('at')) not in (int, float) or first['at'] < since):
                         continue
                     records = []
+                    damaged = 0
                     for raw in stream.read(RUN_BYTES+1).splitlines(keepends=True):
                         if not raw.endswith(b'\n'):
+                            damaged += 1
                             break
-                        record = json.loads(raw)
+                        try:
+                            record = json.loads(raw)
+                        except (ValueError, RecursionError):
+                            damaged += 1
+                            continue
                         if isinstance(record, dict):
                             records.append(record)
+                        else:
+                            damaged += 1
+                    if damaged:
+                        records.append(dict(kind='damaged', count=damaged))
                     yield root / name, first, records
             except (OSError, ValueError, RecursionError):
                 continue
@@ -349,6 +405,8 @@ class Run:
                 LOG.warning('invest_run_audit_close_unavailable')
 
     def _emit(self, row, *, terminal=False):
+        if self.stream.closed:
+            return False
         try:
             raw = (json.dumps(row, allow_nan=False, separators=(',', ':')) + '\n').encode()
             max_bytes = min(RUN_BYTES - self.written - (0 if terminal else END_RESERVE),
@@ -356,13 +414,22 @@ class Run:
             if len(raw) > max_bytes:
                 self.omitted += 1
                 return False
+        except (TypeError, ValueError, RecursionError):
+            self.omitted += 1
+            return False
+        try:
             written = self.stream.write(raw)
             self.written += written
             if written == len(raw):
                 return True
-            self.omitted += 1
-        except (OSError, TypeError, ValueError, RecursionError):
-            self.omitted += 1
+        except OSError:
+            pass
+        self.omitted += 1
+        # A partial JSON line must remain terminal even if disk space returns later.
+        try:
+            self.stream.close()
+        except OSError:
+            pass
         return False
 
     def call(self, tool, args, at):

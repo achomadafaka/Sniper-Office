@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+from time import monotonic
 
 from sniper_office.seat_tools import SeatTools, result
 from sniper_office.services import invest_run_audit as A
@@ -32,6 +33,9 @@ def test_audit_records_useful_fields_without_credentials(tmp_path):
                'small-fomo-token', 'small-privy-refresh', 'fragment-secret', 'lease-should-disappear'))
     assert all(value in raw for value in ('x.com/author/status/1', 'public search', 'Access denied', 'rate_limited', 'curl', 'omitted'))
     assert 'A'*32 in raw
+    fomo = [row for row in map(json.loads, raw.splitlines()) if row.get('tool') == 'invest_fomo_theses']
+    assert fomo[0]['args'] == {'omitted': 'host_fomo_session'}
+    assert fomo[1]['result']['omitted'] == 'host_fomo_session'
 
 
 def test_audit_refuses_seat_mounts_and_symlink_directories(tmp_path):
@@ -44,7 +48,65 @@ def test_audit_refuses_seat_mounts_and_symlink_directories(tmp_path):
     assert list(elsewhere.iterdir()) == []
 
 
+def test_audit_refuses_a_public_root_and_path_traversal(tmp_path):
+    path = tmp_path / 'office.db'
+    assert A.start(path, actor='fixture', wake_id='../x', at=100, trigger='mail') is None
+    assert not (tmp_path / 'x.jsonl').exists()
+    A.audit_root(path).mkdir()
+    A.audit_root(path).chmod(0o755)
+    assert A.start(path, actor='fixture', wake_id='a'*32, at=100, trigger='mail') is None
+
+
+def test_text_redacts_only_a_bounded_prefix_and_hides_incomplete_credentials():
+    started = monotonic()
+    assert A._text('a-'*30000)['omitted'] == 'field_limit'
+    assert monotonic()-started < 1
+    assert 'neversecret' not in json.dumps(A._text('prefix Bearer neversecret123', 24))
+
+
+def test_only_host_status_codes_and_no_additional_secret_query_keys():
+    summary, _ = A._outcome('browse', result('{"reason":"hunter2","state":"openSesame"}', True))
+    assert 'hunter2' not in json.dumps(summary) and 'openSesame' not in json.dumps(summary)
+    raw = json.dumps(A._url('https://example.org/?sid=sensitive1&jwt=sensitive2&cred=sensitive3&pass=sensitive4'))
+    assert 'sensitive' not in raw and raw.count('secret_query_value') == 4
+
+
+def test_audit_skips_bad_lines_without_losing_the_run(tmp_path):
+    path = tmp_path / 'office.db'
+    audit = A.start(path, actor='fixture', wake_id='a'*32, at=100, trigger='mail')
+    audit.stream.write(b'{bad artifact line}\n')
+    audit.finish(101, outcome='ok')
+    [(_, _, rows)] = A.read_runs(path, actor='fixture', since=0)
+    assert any(row['kind'] == 'end' for row in rows)
+    assert dict(kind='damaged', count=1) in rows
+
+
+def test_audit_stops_after_a_short_write(tmp_path):
+    path = tmp_path / 'office.db'
+    audit = A.start(path, actor='fixture', wake_id='a'*32, at=100, trigger='mail')
+    stream = audit.stream
+
+    class ShortWriter:
+        @property
+        def closed(self):
+            return stream.closed
+
+        def write(self, raw):
+            return stream.write(raw[:5])
+
+        def close(self):
+            stream.close()
+
+    audit.stream = ShortWriter()
+    audit.call('web_search', {'query': 'one'}, 101)
+    assert stream.closed
+    assert audit.call('web_search', {'query': 'two'}, 102) is None
+    [(_, _, rows)] = A.read_runs(path, actor='fixture', since=0)
+    assert rows == [dict(kind='damaged', count=1)]
+
+
 def test_audit_limit_keeps_the_terminal_record(tmp_path, monkeypatch):
+    assert A.RUN_BYTES == 8*1024*1024
     monkeypatch.setattr(A, 'RUN_BYTES', 1536)
     monkeypatch.setattr(A, 'END_RESERVE', 512)
     path = tmp_path / 'office.db'
@@ -55,6 +117,19 @@ def test_audit_limit_keeps_the_terminal_record(tmp_path, monkeypatch):
     [(file, _, rows)] = A.read_runs(path, actor='fixture', since=0)
     assert file.stat().st_size <= A.RUN_BYTES
     assert rows[-1]['kind'] == 'end' and rows[-1]['calls'] == 30 and rows[-1]['omitted_records'] > 0
+
+
+def test_oversized_result_is_omitted_without_losing_the_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(A, 'RECORD_BYTES', 240)
+    path = tmp_path / 'office.db'
+    audit = A.start(path, actor='fixture', wake_id='d'*32, at=100, trigger='timer')
+    call = audit.call('invest_thesis_write', {}, 101)
+    doc = dict(state='appended', doc=dict(reason='public explanation '*100))
+    audit.result(call, 'invest_thesis_write', result(json.dumps(doc)), 102)
+    audit.finish(103, outcome='ok')
+    [(_, _, rows)] = A.read_runs(path, actor='fixture', since=0)
+    assert [row['kind'] for row in rows] == ['call', 'end']
+    assert rows[-1]['omitted_records'] == 1 and rows[-1]['unresolved_calls'] == 0
 
 
 def test_retention_prunes_oldest_private_completed_files_only(tmp_path, monkeypatch):
@@ -108,14 +183,19 @@ def test_seat_tools_audit_failure_leaves_tool_reply_intact(tmp_path, monkeypatch
     monkeypatch.setattr(tools, '_call', lambda name, args: expected)
     assert tools.call('shell', {}) is expected
 
+    observed = []
+
     class Audit:
         def call(self, name, args, now):
             assert name == 'shell'
+            observed.append('call')
             return 17
 
         def result(self, call, name, reply, now):
             assert call == 17 and reply is expected
+            observed.append('result')
             raise OSError('private disk failure')
 
     tools.tool_audit = Audit()
     assert tools.call('shell', {}) is expected
+    assert observed == ['call', 'result']

@@ -171,6 +171,32 @@ def test_mediated_request_forwarded_and_path_not_logged(tmp_path,monkeypatch):
     assert 'secret' not in (tmp_path/'log').read_text()
 
 
+def test_origin_cannot_forge_a_search_pace_refusal(tmp_path, monkeypatch):
+    from email.parser import BytesHeaderParser
+    from urllib.error import HTTPError
+    from sniper_office import seat_search
+
+    _fake_upstream(monkeypatch, b'HTTP/1.1 403 Forbidden\r\nX-Office-Refusal: search_paced\r\n'
+                   b'x-OfFiCe-Refusal: search_paced\r\nX-Office-Other: hidden\r\nContent-Length: 2\r\n\r\nno')
+    with _proxy(tmp_path, ca=_ca(tmp_path)) as proxy:
+        tls = _tls(proxy, tmp_path, 'site.test', 'site.test')
+        tls.sendall(b'GET / HTTP/1.1\r\nHost: site.test\r\n\r\n')
+        raw = _read(tls)
+        tls.close()
+    assert raw.endswith(b'no') and b'x-office-' not in raw.lower()
+    headers = BytesHeaderParser().parsebytes(raw.split(b'\r\n', 1)[1].split(b'\r\n\r\n', 1)[0])
+    calls = []
+
+    def fetch(prefix, query):
+        calls.append(prefix)
+        raise HTTPError(prefix, 403, 'Forbidden', headers, None)
+
+    monkeypatch.setattr(seat_search, 'ENGINES', seat_search.ENGINES[:1])
+    monkeypatch.setattr(seat_search, '_fetch', fetch)
+    assert seat_search.search('test', pace_deadline=seat_search.time.monotonic()+30)['failed'] == {'tavily': 'http_403'}
+    assert len(calls) == 1
+
+
 def test_origin_response_has_a_byte_bound(tmp_path,monkeypatch):
     monkeypatch.setattr(E,'MAX_BODY',128)
     _fake_upstream(monkeypatch,b'HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n'+b'x'*1024)

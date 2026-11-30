@@ -203,22 +203,32 @@ def _update_lease(conn, item_id, lease, owner, apply):
 
 def _candidate_scope(network, mint, pool):
     if not CH.valid_chain(network) or network not in CH.GECKO.keys() | CH.FOMO.keys():
-        return None
-    if not isinstance(mint, str) or not isinstance(pool, str) or CH.same_address(mint, pool):
-        return None
+        return None, 'network'
+    if not isinstance(mint, str):
+        return None, 'mint'
+    if not isinstance(pool, str) or CH.same_address(mint, pool):
+        return None, 'pool'
     if network == 'solana':
-        valid = M._addr_ok(network, mint) and M._addr_ok(network, pool)
+        valid_mint, valid_pool = M._addr_ok(network, mint), M._addr_ok(network, pool)
     elif network == 'sui':
-        valid = CH.MOVE_TYPE.fullmatch(mint) and _SUI_OBJECT.fullmatch(pool)
+        valid_mint, valid_pool = CH.MOVE_TYPE.fullmatch(mint), _SUI_OBJECT.fullmatch(pool)
     else:
-        valid = CH.EVM_ADDRESS.fullmatch(mint) and CH.EVM_ADDRESS.fullmatch(pool)
-    return identity(network, mint, pool) if valid else None
+        valid_mint, valid_pool = CH.EVM_ADDRESS.fullmatch(mint), CH.EVM_ADDRESS.fullmatch(pool)
+    if not valid_mint or not valid_pool:
+        return None, 'mint' if not valid_mint else 'pool'
+    scope = identity(network, mint, pool)
+    return scope, None if scope else 'scope'
 
 
 def _candidate(conn, tools, now, network, mint, pool, why):
-    scope = _candidate_scope(network, mint, pool)
-    if scope is None or not isinstance(why, str) or not 0 < len(why) <= 1024 or not why.isprintable() or not why.strip():
-        return dict(state='refused', reason='candidate_invalid')
+    scope, field = _candidate_scope(network, mint, pool)
+    if field is None and (not isinstance(why, str) or not 0 < len(why) <= 1024 or not why.isprintable() or not why.strip()):
+        field = 'why'
+    if field is not None:
+        hints = dict(network='Use a supported network slug.', mint='Use the exact token address for this network.',
+                     pool='Use the exact pool address for this network. It must differ from the token address.',
+                     why='Use 1 to 1024 printable characters with non-whitespace text.', scope='Check the exact network, token and pool.')
+        return dict(state='refused', reason='candidate_invalid', field=field, message=hints[field])
     network, mint, pool = scope
     cap = _positive(tools.cfg, 'invest_candidates_max', 5)
     day = int(now // _DAY_S)

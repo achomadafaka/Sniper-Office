@@ -431,6 +431,7 @@ class Reader:
         self.sleep = sleep
         self.lock = Lock()
         self.next_read = -math.inf
+        self.local_pace_at = None
         self.access_token = None
         self.expires_at = 0
         self.cache = {}
@@ -445,6 +446,7 @@ class Reader:
         if status != 200 or not isinstance(doc, dict):
             if status == 429:
                 self.next_read = self.timer() + 60
+                self.local_pace_at = None
             return None, refresh
         token = doc.get('token')
         if not isinstance(token, str) or not SECRET.fullmatch(token):
@@ -460,9 +462,32 @@ class Reader:
 
     def _reserve(self, budget, seconds=PACE_S):
         self.next_read = self.timer() + seconds
-        set_budget(budget, self.clock() + seconds)
+        at = self.clock() + seconds
+        self.local_pace_at = None
+        set_budget(budget, at)
+        if seconds == PACE_S:
+            self.local_pace_at = at
 
-    def _invest_reads(self, now, build):
+    def _paced(self, at, seconds, *, local_hint):
+        retry = math.ceil(seconds)
+        reply = dict(state='unknown', reason='rate_limited', retry_after_s=retry)
+        # An opaque on-disk deadline from a different reader could be provider backoff.
+        if local_hint and at == self.local_pace_at and self.timer() < self.next_read:
+            reply['_local_slot_wait'] = retry
+        return reply
+
+    def _with_slot(self, read, pace_deadline):
+        reply = read(pace_deadline is not None)
+        pause = reply.pop('_local_slot_wait', None)
+        if (numeric(pause) is not None and 0 < pause <= 15 and numeric(pace_deadline) is not None
+                and self.timer() + pause < pace_deadline):
+            self.sleep(pause)
+            if self.timer() < pace_deadline:
+                reply = read(True)
+                reply.pop('_local_slot_wait', None)
+        return reply
+
+    def _invest_reads(self, now, build, *, local_hint=False, pace_deadline=None):
         """One batch under the thesis budget. Each FOMO GET separately pays for its interval."""
         if numeric(now) is None:
             return dict(state='unknown', reason='clock_unavailable')
@@ -475,7 +500,7 @@ class Reader:
                     return dict(state='unknown', reason='rate_budget_unavailable')
                 remaining = max(deadline - self.clock(), self.next_read - self.timer())
                 if remaining > 0:
-                    return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(remaining))
+                    return self._paced(deadline, remaining, local_hint=local_hint)
                 self._reserve(budget)
                 try:
                     previous, refresh = read_secret(self.secret_path)
@@ -496,7 +521,10 @@ class Reader:
                     if not _allowed_request(url, None):
                         raise _ReadStopped('fomo_route_refused')
                     if not first:
-                        self.sleep(max(0, self.next_read - self.timer()))
+                        pause = max(0, self.next_read - self.timer())
+                        if numeric(pace_deadline) is not None and self.timer() + pause >= pace_deadline:
+                            raise _ReadStopped('fomo_read_interrupted')
+                        self.sleep(pause)
                         if self.timer() < self.next_read or self.clock() >= self.expires_at:
                             raise _ReadStopped('fomo_read_interrupted')
                     first = False
@@ -529,7 +557,7 @@ class Reader:
         finally:
             self.lock.release()
 
-    def profile_for_investor(self, handle, now):
+    def profile_for_investor(self, handle, now, *, pace_deadline=None):
         key = handle_key(handle)
         if key is None:
             return dict(state='refused', reason='fomo_handle_invalid')
@@ -566,9 +594,10 @@ class Reader:
                                                         recent is not None and len(activity['items']) > len(recent)),
                         holdings_limited=isinstance(balances.get('balances'), list) and len(balances['balances']) > 10)
 
-        return self._invest_reads(now, build)
+        return self._with_slot(lambda hint: self._invest_reads(now, build, local_hint=hint, pace_deadline=pace_deadline),
+                               pace_deadline)
 
-    def following_for_investor(self, now, *, known=()):
+    def following_for_investor(self, now, *, known=(), pace_deadline=None):
         def build(get, private):
             rows = get(API+FOLLOWING).get('followingIds')
             ids = _sample(rows, lambda value: _opaque(value, _USER_ID, private), FOLLOW_MAX, scan=FOLLOW_MAX)
@@ -590,9 +619,10 @@ class Reader:
                         limited=len(rows) > FOLLOW_MAX or len(ids) != len(rows),
                         lookup_limited=len(missing) > HANDLE_LOOKUPS)
 
-        return self._invest_reads(now, build)
+        return self._with_slot(lambda hint: self._invest_reads(now, build, local_hint=hint, pace_deadline=pace_deadline),
+                               pace_deadline)
 
-    def activity_for_investor(self, limit, now):
+    def activity_for_investor(self, limit, now, *, pace_deadline=None):
         if type(limit) is not int or not 1 <= limit <= ACTIVITY_MAX:
             return dict(state='refused', reason='fomo_limit_invalid')
 
@@ -604,7 +634,8 @@ class Reader:
             return dict(state='known', activity=items,
                         limited=page.get('hasNextPage') is True or len(page['items']) != len(items))
 
-        return self._invest_reads(now, build)
+        return self._with_slot(lambda hint: self._invest_reads(now, build, local_hint=hint, pace_deadline=pace_deadline),
+                               pace_deadline)
 
     def read(self, mint, actor, epoch, now, *, network='solana'):
         if numeric(now) is None:
@@ -622,7 +653,7 @@ class Reader:
             return dict(state='unknown', reason='rug_evidence_unavailable')
         return self._read_budgeted_board(mint, network)
 
-    def _validated_board(self, mint, now, *, network='solana', fresh=None):
+    def _validated_board(self, mint, now, *, network='solana', fresh=None, local_hint=False):
         network = network_slug(network)
         if network not in NETWORKS:
             return dict(state='unknown', reason='unsupported_network')
@@ -631,13 +662,14 @@ class Reader:
             return dict(state='unknown', reason='invalid_network_mint')
         if numeric(now) is None:
             return dict(state='unknown', reason='clock_unavailable')
-        return self._read_budgeted_board(mint, network, fresh=fresh)
+        return self._read_budgeted_board(mint, network, fresh=fresh, local_hint=local_hint)
 
     theses_for_order = _validated_board      # host order path only: call after the current network rug gate passes
 
-    def theses_for_evidence(self, mint, now, *, network='solana', fresh=None):
+    def theses_for_evidence(self, mint, now, *, network='solana', fresh=None, pace_deadline=None):
         """Full-look model input: force a provider read or use only a current cached board."""
-        board = self._validated_board(mint, now, network=network, fresh=fresh)
+        board = self._with_slot(lambda hint: self._validated_board(mint, now, network=network, fresh=fresh, local_hint=hint),
+                               pace_deadline)
         if fresh is None:
             return board
         if board['state'] == 'known':
@@ -652,8 +684,8 @@ class Reader:
         score = heat_score(heat_inputs(data['theses'], max(now, at)))
         return score, at, 'heat_inputs_incomplete' if score is None else None
 
-    def _read_budgeted_board(self, mint, network, *, fresh=None):
-        if not self.lock.acquire(blocking=fresh is not False):
+    def _read_budgeted_board(self, mint, network, *, fresh=None, local_hint=False):
+        if not self.lock.acquire(blocking=fresh is not False and not local_hint):
             return dict(state='unknown', reason='rate_limited')
         try:
             hit = self.cache.get((network, mint))
@@ -669,7 +701,7 @@ class Reader:
                         return dict(state='unknown', reason='rate_budget_unavailable')
                     remaining = deadline - self.clock()
                     if remaining > 0:
-                        return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(remaining))
+                        return self._paced(deadline, max(remaining, self.next_read-self.timer()), local_hint=local_hint)
                     board = self._read_uncached(mint, network, budget, wall_now)
                     if fresh is True and board['state'] != 'known' and (provider_backoff := self.next_read - self.timer()) > 10:
                         return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(provider_backoff))
@@ -685,28 +717,25 @@ class Reader:
         elapsed = self.timer()
         if elapsed < self.next_read:
             return dict(state='unknown', reason='rate_limited', retry_after_s=math.ceil(self.next_read - elapsed))
-        self.next_read = elapsed + 10
-        set_budget(budget, self.clock() + 10)
+        self._reserve(budget)
         try:
             previous, refresh = read_secret(self.secret_path)
             access, rotated = self.session(wall_now, previous, refresh)
             if self.next_read - self.timer() > 10:
-                set_budget(budget, self.clock() + 60)
+                self._reserve(budget, BACKOFF_S)
         except (OSError, ValueError):
             return dict(state='unknown', reason='session_unavailable')
         if not access:
             return dict(state='unknown', reason='session_unavailable')
         chain_id = NETWORKS[network]
         params = urlencode(dict(tokenAddress=mint, networkId=chain_id, limit=10, threshold=0))
-        self.next_read = self.timer() + 10
-        set_budget(budget, self.clock() + 10)
+        self._reserve(budget)
         status, data = self.request(THESES + '?' + params,
                                     {'authorization': 'Bearer ' + access, 'accept': 'application/json',
                                      'user-agent': BROWSER_UA,
                                      'origin': 'https://fomo.family', 'x-supported-chains': str(chain_id)})
         if status == 429:
-            self.next_read = self.timer() + 60
-            set_budget(budget, self.clock() + 60)
+            self._reserve(budget, BACKOFF_S)
         if status == 401:
             self.access_token = None
         envelope = data.get('responseObject') if isinstance(data, dict) else None

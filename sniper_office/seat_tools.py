@@ -23,6 +23,7 @@ from .plugins import Tool
 from .supervisor import run_child
 
 MAX_OUTPUT=16384
+INVESTOR_SHELL_OUTPUT=65536
 NOTIFY_FIELD_MAX=1200
 NOTIFY_PAGE_S=3600
 MAX_RPC_LINE_BYTES=65536
@@ -213,15 +214,19 @@ class SeatTools:
     def _shell(self,command,timeout_s=120):
         self._taint()   # a shell can fetch anything through the proxy; conservative
         if not isinstance(command,str) or type(timeout_s) is not int or not 1<=timeout_s<=600:raise ValueError('bad_arguments')
+        if self.cfg.get('role')=='omo_investor':
+            cap=self.cfg.get('shell_output_bytes', INVESTOR_SHELL_OUTPUT)
+            cap=cap if type(cap) is int and MAX_OUTPUT<=cap<=INVESTOR_SHELL_OUTPUT else MAX_OUTPUT
+            return self._run_tool(['/bin/bash','-c',command],timeout_s=timeout_s,output_limit=cap)
         return self._run_tool(['/bin/bash','-c',command],timeout_s=timeout_s)
 
-    def _run_tool(self,command,*,timeout_s):
+    def _run_tool(self,command,*,timeout_s,output_limit=MAX_OUTPUT):
         unit=UNIT_PREFIX+'%s-tool-%s'%(self.actor,uuid.uuid4().hex[:12])
         argv=B.unit_args(unit,runtime_s=timeout_s+10)+B.tool_args(self.actor,self.workspace,bridge=self.bridge)+[
             SANDBOX_PYTHON,'-I',RELEASE+'seat_forward.py',*command]
-        done=run_child(argv,timeout_s=timeout_s+20,cwd='/',env=None,max_output_bytes=MAX_OUTPUT,input_bytes=b'')
+        done=run_child(argv,timeout_s=timeout_s+20,cwd='/',env=None,max_output_bytes=output_limit,input_bytes=b'')
         if done['outcome'] in ('timeout','output_limit'):return result(done['outcome'],True)
-        text=(done['stdout']+done['stderr'])[-MAX_OUTPUT:].decode('utf-8','replace')
+        text=(done['stdout']+done['stderr'])[-output_limit:].decode('utf-8','replace')
         return result(text or '(no output)',done['outcome']!='success')
 
     def _browse(self,url,offset=0):
@@ -276,7 +281,10 @@ class SeatTools:
         self._event('browser_visit','search',refs=dict(host='search',query=query[:200]),web_tainted=1)
         if self.search_broker is None:return result(json.dumps(dict(state='unknown',reason='search_config_unknown')),True)
         def fetch():
-            out=self._shell('/opt/runtime/bin/python3 '+RELEASE+'seat_search.py '+shlex.quote(query),timeout_s=70)
+            command='/opt/runtime/bin/python3 '+RELEASE+'seat_search.py '+shlex.quote(query)
+            if self.cfg.get('role')=='omo_investor' and (deadline:=getattr(self,'pace_deadline',None)) is not None:
+                command+=' --pace-deadline '+repr(float(deadline))
+            out=self._shell(command,timeout_s=70)
             if out['isError']:return dict(state='unknown',reason=out['content'][0]['text'] if out['content'][0]['text'] in ('timeout','output_limit') else 'search_fetch_unknown')
             try:return json.loads(out['content'][0]['text'])
             except ValueError:return dict(state='unknown',reason='search_response_unknown')
