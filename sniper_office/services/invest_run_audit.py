@@ -33,8 +33,9 @@ _INLINE_URL = re.compile(r'''https?://[^\s<>"']+''', re.I)
 _OPAQUE = re.compile(r'[A-Za-z0-9_+/-]{32,}')
 _LONG_ASSIGNMENT = re.compile(r'''(?<![A-Za-z0-9_+/-])[A-Za-z0-9_+/-]{128,}[ \t]*[:=][ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s;&]+)''')
 _FIELD = re.compile(r'[A-Za-z0-9_.:-]{1,80}', re.ASCII)
-_PUBLIC_CHAIN_ID = re.compile(r'0x(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})|[1-9A-HJ-NP-Za-km-z]{32,44}', re.ASCII)
+_PUBLIC_CHAIN_ID = re.compile(r'0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44}', re.ASCII)
 _PUBLIC_CHAIN_QUERY = {'token', 'address', 'mint', 'pool', 'tx'}
+_PUBLIC_TRANSACTION_QUERY = {'tx', 'hash'}
 _JWT_TEXT = re.compile(r'\beyJ[A-Za-z0-9_.-]{8,}', re.ASCII)
 _ADDRESS_FIELDS = {'mint', 'pool', 'address', 'contract', 'token_address', 'wallet'}
 _STRUCTURED_ARGS = ('chain_', 'market_', 'signal_', 'invest_thesis_', 'invest_queue_', 'invest_candidate_')
@@ -85,10 +86,12 @@ def _public_chain_id(value):
 
 
 def _redact_path(path):
-    parts = [unquote(segment) for segment in path.split('/')]
+    parts = path.split('/')
     clean, pending = [], []
-    for segment in parts:
-        if _public_chain_id(segment):
+    for index, raw_segment in enumerate(parts):
+        segment = unquote(raw_segment)
+        transaction = index > 0 and parts[index - 1] == 'tx' and R._EVM_TX_HASH.fullmatch(segment)
+        if transaction or _public_chain_id(segment):
             if pending:
                 clean.append(_redact('/'.join(pending)))
                 pending.clear()
@@ -122,7 +125,8 @@ def _url(value):
         for key, item in parse_qsl(parts.query, keep_blank_values=True, max_num_fields=32):
             if not _FIELD.fullmatch(key) or redact_text(key) != key:
                 query.append(_omitted('unsafe_query_key'))
-            elif key.lower() in _PUBLIC_CHAIN_QUERY and _public_chain_id(item):
+            elif ((key in _PUBLIC_CHAIN_QUERY and _public_chain_id(item))
+                  or (key in _PUBLIC_TRANSACTION_QUERY and R._EVM_TX_HASH.fullmatch(item))):
                 query.append(dict(key=key, value=item))
             else:
                 query.append(dict(key=key, value=_omitted('secret_query_value') if _QUERY_SECRET.search(key)

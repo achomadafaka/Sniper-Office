@@ -1,3 +1,4 @@
+from collections import Counter
 from contextlib import closing
 import json
 import sqlite3
@@ -10,6 +11,11 @@ from sniper_office.services import invest_run_audit, invest_thesis
 
 
 MINT = 'A' * 32
+
+
+def test_legacy_database_decoder_requires_an_allowed_reason():
+    assert A._db_read_reason('statement_invalid') == 'statement_invalid'
+    assert A._db_read_reason('fixture_secret') is None
 
 
 def test_legacy_runs_keep_refusals_and_dry_run_buy_check(tmp_path):
@@ -88,10 +94,12 @@ def test_old_audit_recovers_reason_only_from_matching_legacy_totals(tmp_path, mo
                                      at=at, kind=kind, text=text, refs=refs)
 
         event(100, 'lifecycle', 'wake_start', wake_id=wake_id, type='mail')
-        for _ in range(1 + extra_event):
+        event(101, 'tool_call', 'db_read', tool='db_read')
+        if extra_event:
+            # Equal outcome and reason totals leave the unmatched call as the only mismatch.
             event(101, 'tool_call', 'db_read', tool='db_read')
-            event(102, 'tool_result', '{"state":"unknown","reason":"no such table: hidden_fixture"}',
-                  tool='db_read', is_error=True)
+        event(102, 'tool_result', '{"state":"unknown","reason":"no such table: hidden_fixture"}',
+              tool='db_read', is_error=True)
         event(103, 'lifecycle', 'wake_end', wake_id=wake_id, outcome='ok')
         office.commit()
         journal.commit()
@@ -104,3 +112,14 @@ def test_old_audit_recovers_reason_only_from_matching_legacy_totals(tmp_path, mo
     [run] = A.report(office_path, journal_path, since=99)['runs']
     assert run['refusals']['db_read'] == {('unclassified_error' if extra_event else 'db_read_no_such_table'): 1}
     assert run.get('reasons_recovered_from_events') == (None if extra_event else {'db_read': 1})
+
+
+def test_event_recovery_rejects_legacy_reasons_that_disagree_with_known_labels():
+    totals = {'db_read': Counter(calls=2, unknown=2)}
+    captured = Counter(db_read_unavailable=1, unclassified_error=1)
+    run = dict(tools=totals, refusals={'db_read': captured.copy()})
+    # Old or incomplete events can lack a known reason even if the tool counts match.
+    legacy = dict(ended_at=103, tools=totals, refusals={'db_read': Counter(db_read_no_such_table=1)})
+    A._recover_event_reasons(run, legacy)
+    assert run['refusals']['db_read'] == captured
+    assert 'reasons_recovered_from_events' not in run

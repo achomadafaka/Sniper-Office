@@ -20,6 +20,7 @@ ACTOR = 'ag_bc7eb1dd62db6554'
 SINCE = '2026-11-29T21:00:00Z'
 _CODE = re.compile(r'[a-z][a-z0-9_.:-]{0,99}', re.ASCII)
 _WAKE = re.compile(r'[0-9a-f]{32}')
+_EVM_TX_HASH = re.compile(r'0x[0-9a-fA-F]{64}', re.ASCII)
 _JSON = json.JSONDecoder()
 _PUBLIC_HOSTS = {'x.com', 'twitter.com', 'pump.fun', 'api.fxtwitter.com', 'www.pump.fun', 'www.x.com', 'mobile.x.com'}
 _BROWSE_FAILURE = 'ERR_TUNNEL_CONNECTION_FAILED'
@@ -157,7 +158,13 @@ def result_summary(tool, text, is_error, *, truncated=False):
 
 
 def scope(value):
-    return _identity(value) if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        return None
+    mint = value.get('mint')
+    # The general identity parser also accepts opaque alphanumeric strings.
+    if isinstance(mint, str) and _EVM_TX_HASH.fullmatch(mint):
+        return None
+    return _identity(value)
 
 
 def _run(wake_id, at, trigger):

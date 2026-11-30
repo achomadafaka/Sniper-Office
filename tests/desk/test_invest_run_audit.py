@@ -73,7 +73,7 @@ def test_only_host_status_codes_and_no_additional_secret_query_keys():
     assert 'sensitive' not in raw and raw.count('secret_query_value') == 4
 
 
-@pytest.mark.parametrize('identifier', ['0x'+'aB'*20, '0x'+'9a'*32, 'B'*32, '7'*44])
+@pytest.mark.parametrize('identifier', ['0x'+'aB'*20, 'B'*32, '7'*44])
 def test_audit_preserves_exact_public_chain_identifiers_in_url_fields(identifier):
     page = f'https://explorer.example/address/{identifier}/transactions'
     query = '&'.join(f'{key}={identifier}' for key in ('token', 'address', 'mint', 'pool', 'tx'))
@@ -81,6 +81,56 @@ def test_audit_preserves_exact_public_chain_identifiers_in_url_fields(identifier
     assert clean['base'] == page
     assert [pair['value'] for pair in clean['query']] == [identifier]*5 + [{'omitted': 'secret_query_value'}]
     assert 'path_redacted' not in clean
+
+
+@pytest.mark.parametrize('path,kept', [
+    ('/tx/{}', True), ('/chain/tx/{}/details', True), ('/address/{}', False), ('/Tx/{}', False),
+    ('/tx//{}', False), ('/tx%2F{}', False), ('/tx/not-the-hash/{}', False),
+])
+def test_audit_preserves_64_hex_only_immediately_after_literal_tx_segment(path, kept):
+    identifier = '0x' + '9a'*32
+    page = 'https://explorer.example' + path.format(identifier)
+    clean = A._url(page)
+    if kept:
+        assert clean['base'] == page
+    else:
+        assert identifier not in json.dumps(clean)
+
+
+def test_audit_preserves_64_hex_only_in_lowercase_transaction_query_fields():
+    identifier = '0x' + '9a'*32
+    keys = ('tx', 'hash', 'mint', 'address', 'pool', 'token', 'TX', 'Hash', 'api_key')
+    clean = A._url('https://explorer.example/?' + '&'.join(f'{key}={identifier}' for key in keys))
+    fields = {item['key']: item['value'] for item in clean['query']}
+    assert fields['tx'] == fields['hash'] == identifier
+    assert all(identifier not in json.dumps(fields[key]) for key in keys[2:])
+
+
+def test_audit_matches_public_query_keys_in_lowercase_only():
+    identifier = '7'*44
+    keys = ('mint', 'Mint', 'Token', 'POOL', 'TX', 'hash', 'api_key')
+    clean = A._url('https://explorer.example/?' + '&'.join(f'{key}={identifier}' for key in keys))
+    fields = {item['key']: item['value'] for item in clean['query']}
+    assert fields['mint'] == identifier
+    assert all(identifier not in json.dumps(fields[key]) for key in keys[1:])
+    assert fields['api_key'] == {'omitted': 'secret_query_value'}
+
+
+def test_audit_never_treats_64_hex_as_a_structured_address():
+    identifier = '0x' + '9a'*32
+    identity = {'network': 'bsc', 'mint': identifier}
+    summary, _ = A._outcome('market_data', result(json.dumps(dict(state='known', scope=identity))))
+    assert identifier not in json.dumps(A._value(identity))
+    assert 'scope' not in summary
+
+
+def test_jwt_prefix_takes_precedence_over_the_public_base58_shape():
+    jwt_header = 'eyJ' + 'a'*33
+    clean = A._url(f'https://explorer.example/address/{jwt_header}?token={jwt_header}')
+    assert jwt_header not in json.dumps(clean)
+    assert clean['query'][0]['value'] == {'omitted': 'secret_query_value'}
+    jwt = jwt_header + '.fixturePayload.fixtureSignature'
+    assert all(part not in A._redact(jwt) for part in jwt.split('.'))
 
 
 def test_public_url_exemption_does_not_restore_adjacent_or_embedded_credentials():
@@ -110,6 +160,13 @@ def test_audit_captures_tool_owned_failure_reasons_without_free_text(tool, body,
     summary, _ = A._outcome(tool, result(body if isinstance(body, str) else json.dumps(body), True))
     assert summary['reason'] == expected
     assert 'private_fixture' not in json.dumps(summary)
+
+
+def test_audit_database_reasons_keep_only_known_codes():
+    known, _ = A._outcome('db_read', result('{"state":"unknown","reason":"statement_invalid"}', True))
+    unknown, _ = A._outcome('db_read', result('{"state":"unknown","reason":"fixture_secret"}', True))
+    assert known['reason'] == 'statement_invalid'
+    assert unknown['reason'] == 'unclassified_error'
 
 
 def test_audit_skips_bad_lines_without_losing_the_run(tmp_path):
