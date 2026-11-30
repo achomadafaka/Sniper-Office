@@ -118,3 +118,20 @@ def test_video_lab_status_links_only_the_saved_exact_rule_report(head):
     assert passed['backtest_id']=='bt_good' and passed['tested_timeframe']=='4h' and passed['symbols']==['BTCUSDT']
     assert passed['holdout_trades']==77 and passed['mean_net_return']==.002 and passed['coverage']['complete'] is True
     assert _read(H.video_lab_status(head,'researcher',100,105,rule_id='vr_other'))['rows']==[]
+
+
+def test_db_schema_uses_the_seats_projection_without_opening_sources(head,tmp_path):
+    path=tmp_path/'sources.json'
+    source=tmp_path/'absent.db'
+    path.write_text(json.dumps({'sources':{'s':str(source)},'tables':{
+        'video_reports':{'source':'s','source_table':'private_backing_table','time_column':'created_at',
+                         'time_kind':'epoch','columns':['id','created_at','status']}}}))
+    head.data_sources=path
+    head.cfg.clear()
+    assert _read(H.db_schema(head))['tables']==['video_reports']
+    named=_read(H.db_schema(head,'video_reports'))
+    assert named['columns']==['id','created_at','status'] and named['time_column']=='created_at'
+    assert str(source) not in str(named) and 'private_backing_table' not in str(named) and not source.exists()
+    assert _read(H.db_schema(head,'private_backing_table'))['reason']=='db_schema_table_not_allowed'
+    head.actor='other'
+    assert _read(H.db_schema(head))['reason']=='head_role_required'

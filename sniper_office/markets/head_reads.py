@@ -8,6 +8,7 @@ import re
 import sqlite3
 import time
 
+from .. import seat_db
 from . import common as C, tools as T, video_provenance
 
 
@@ -24,14 +25,18 @@ def _reader(path):
     return conn
 
 
+def _is_head(tools):
+    with closing(_reader(tools.db_path)) as office:
+        row = office.execute('SELECT role,epoch_id,sealed,incarnation FROM office_v2_roster WHERE actor_id=?',
+                             (tools.actor,)).fetchone()
+        return row is not None and tuple(row) == ('head',tools.epoch,0,tools.incarnation)
+
+
 def _head_read(fn):
     @wraps(fn)
     def read(tools, *args, **kwargs):
         try:
-            with closing(_reader(tools.db_path)) as office:
-                seat = office.execute('SELECT role,epoch_id,sealed,incarnation FROM office_v2_roster WHERE actor_id=?',
-                                      (tools.actor,)).fetchone()
-            if seat is None or tuple(seat) != ('head',tools.epoch,0,tools.incarnation):
+            if not _is_head(tools):
                 return T.refused('head_role_required')
             path = tools.cfg.get('markets_ledger_db')
             if not path:
@@ -222,6 +227,26 @@ def video_lab_status(tools,ledger,now,role,start,end,rule_id=None,limit=12,befor
                       next_before_id=candidates[limit-1]['cursor'] if len(candidates)>limit else None))
 
 
+def db_schema(tools,table=None):
+    try:
+        if not _is_head(tools):
+            return T.refused('head_role_required')
+        if not getattr(tools,'data_sources',None):
+            return T.unknown('db_read_unavailable')
+        tables = seat_db.load_spec(tools.data_sources)['tables']
+    except (OSError,sqlite3.Error,ValueError,TypeError,AttributeError,RecursionError):
+        return T.unknown('db_schema_unavailable')
+    names = sorted(tables)
+    if table is None:
+        return T.out(dict(state='known',tables=names[:128],limited=len(names)>128,count=len(names)))
+    if not isinstance(table,str) or not 1<=len(table)<=63 or table not in tables:
+        return T.refused('db_schema_table_not_allowed',hint='Call db_schema() for the allowed names.',tables=names[:128])
+    spec = tables[table]
+    cut_column = spec['time_column'] if spec['time_column'] in spec['columns'] else None
+    return T.out(dict(state='known',table=table,columns=spec['columns'],time_column=cut_column,
+                      time_kind=spec['time_kind'] if cut_column is not None else None))
+
+
 TOOLS = (
     ('book_orders','Head: read persisted paper order attempts for an exact book, over [start,end) UTC epoch seconds. Filled/refused counts and receipt rows; checks before the ledger are unavailable.',
      dict(book_id=T.S,start=T.N,end=T.N,limit={'type':'integer'},before_id={'type':'integer'}),
@@ -231,4 +256,6 @@ TOOLS = (
     ('video_lab_status','Head: page through Video Lab rules created in [start,end) UTC epoch seconds by role and optional exact rule_id. Returns current status, the linked backtest, net holdout performance and coverage.',
      dict(role=T.S,start=T.N,end=T.N,rule_id=T.S,limit={'type':'integer'},before_id={'type':'integer'}),
      ['role','start','end'],video_lab_status),
+    ('db_schema','Head: list the exact tables and columns allowed by your db_read projection. Omit table for all names, or pass one exact table name for its columns and timestamp format.',
+     dict(table=T.S),[],db_schema),
 )
