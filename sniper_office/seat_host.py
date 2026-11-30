@@ -586,10 +586,10 @@ class Seat:
                 LOG.exception('wake_prepare_release_failed actor=%s', self.actor)
 
     def wake(self,wake_type,*,note=None,extra=None):
-        with ExitStack() as abort:
-            return self._wake(wake_type, note, extra, abort)
+        with ExitStack() as abort, ExitStack() as audit_cleanup:
+            return self._wake(wake_type, note, extra, abort, audit_cleanup)
 
-    def _wake(self, wake_type, note, extra, abort):
+    def _wake(self, wake_type, note, extra, abort, audit_cleanup):
         invest = self._invest_admission()
         replay = offline_replay_enabled(getattr(self, 'cfg', {}))
         mail_id = None
@@ -679,6 +679,17 @@ class Seat:
         wake_refs = dict(type=wake_type, wake_id=wake_id, calibration=calibration)
         if mail:
             wake_refs['operator_message_id'] = mail_id
+        audit = None
+        if invest and not replay:
+            from .services import invest_run_audit
+
+            audit = invest_run_audit.start(self.cfg['office_db'], actor=self.actor, wake_id=wake_id,
+                                          at=started, trigger=wake_type, leases=receipt_leases,
+                                          journal_path=self.cfg.get('omo_pipeline_db'),
+                                          seat_paths=(self.cfg.get('workspace'), self.cfg.get('state_dir')))
+            if audit is not None:
+                tools.tool_audit = audit
+                audit_cleanup.callback(audit.close)
         self._event('lifecycle','wake_start',refs=wake_refs)
         stop=threading.Event()
         wake_signal=threading.Event() if invest else stop
@@ -712,6 +723,8 @@ class Seat:
             input_bytes = (json.dumps(request)+'\n').encode()
             if invest and (reason := self.gate(operator_mail_id=mail_id if mail else None, require_selected=True)):
                 self._event('lifecycle', 'wake_end', state='unknown', refs=dict(wake_id=wake_id, outcome='parked', reason=reason))
+                if audit is not None:
+                    audit.finish(self.clock(), outcome='parked', reason=reason)
                 return dict(state='unknown', outcome='parked', reason=reason, used=None)
             abort.pop_all()
             launched = True
@@ -790,6 +803,8 @@ class Seat:
         elif end_reason:
             end_refs['reason'] = end_reason
         self._event('lifecycle','wake_end',state='known' if result else 'unknown',refs=end_refs)
+        if audit is not None:
+            audit.finish(self.clock(), outcome=outcome, reason=end_refs.get('reason'))
         if operator_notes and outcome=='ok':
             try:acknowledge()
             except Exception:LOG.exception('operator_note_ack_failed actor=%s',self.actor)

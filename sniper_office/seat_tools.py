@@ -113,6 +113,7 @@ class SeatTools:
         self.page_operator=plugins.pager if plugins is not None else None
         self.groups=frozenset(groups)
         self.plugin_state={}                      # per wake; a plug-in keeps what its handlers share here
+        self.tool_audit=None                     # optional host-owned observer for this wake
         self.wake_end_reason=None;self.on_wake_end=None
         self.peer_tainted=False;self.denied=frozenset()
         self.operator_mail=False;self.operator_prior=False;self.on_operator_read=None   # the host sets both after construction
@@ -137,7 +138,20 @@ class SeatTools:
             if self.closed:return result('incarnation_closed',True)   # a stale harness cannot act after its wake ended
             if self.wake_end_reason:return result(self.wake_end_reason,True)
             self.inflight+=1;self.idle.clear()
-        try:return self._call(name,args)
+        try:
+            audit=getattr(self,'tool_audit',None)
+            if audit is None:return self._call(name,args)
+            audited_name=name if isinstance(name,str) and name in self._names() else 'unknown_tool'
+            call_id=None
+            try:call_id=audit.call(audited_name,args,self.clock())
+            except Exception:logging.getLogger(__name__).warning('tool_audit_call_unavailable')
+            reply=None
+            try:
+                reply=self._call(name,args)
+                return reply
+            finally:
+                try:audit.result(call_id,audited_name,reply,self.clock())
+                except Exception:logging.getLogger(__name__).warning('tool_audit_result_unavailable')
         finally:
             with self.lock:
                 self.inflight-=1

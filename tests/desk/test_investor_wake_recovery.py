@@ -14,6 +14,7 @@ from sniper_office.model_proxy import ModelProxy
 from sniper_office.desk import invest_research, invest_wake, investor, paper
 from sniper_office.seat_tools import SeatTools
 from sniper_office.services import invest_queue as queue
+from sniper_office.services import invest_run_audit
 from sniper_office.services import invest_receipts as receipts
 from sniper_office.services import invest_thesis as thesis
 
@@ -84,6 +85,35 @@ def invest_admission_seat(tmp_path, monkeypatch):
     finally:
         s.office.close()
         s.quota.close()
+
+
+def test_host_starts_and_finishes_private_investor_audit(invest_admission_seat, tmp_path, monkeypatch):
+    seat, _, launches = invest_admission_seat
+    for key in ('workspace', 'state_dir'):
+        mount = tmp_path / key
+        mount.mkdir()
+        seat.cfg[key] = str(mount)
+    build, child = H.T.SeatTools, H.run_child
+    tools = []
+
+    def build_tools(**kwargs):
+        tool = build(**kwargs)
+        tools.append(tool)
+        return tool
+
+    def run(*args, **kwargs):
+        audit = tools[0].tool_audit
+        call = audit.call('web_search', {'query': 'public launch announcement'}, NOW)
+        audit.result(call, 'web_search', {'content': [{'text': '{"state":"known"}'}], 'isError': False}, NOW)
+        return child(*args, **kwargs)
+
+    monkeypatch.setattr(H.T, 'SeatTools', build_tools)
+    monkeypatch.setattr(H, 'run_child', run)
+    assert seat.wake('standup')['outcome'] == 'ok' and len(launches) == 1
+    [(_, start, records)] = invest_run_audit.read_runs(seat.cfg['office_db'], actor=seat.actor, since=0)
+    assert start['trigger'] == 'timer'
+    assert [row['kind'] for row in records] == ['call', 'result', 'end']
+    assert records[-1]['outcome'] == 'ok'
 
 
 def test_usage_limit_ends_wake_and_parks_investor_and_eval_until_one_hour(invest_admission_seat, tmp_path, monkeypatch):

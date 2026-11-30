@@ -1,0 +1,73 @@
+from contextlib import closing
+import json
+import sqlite3
+
+from sniper_office import seat_events
+from sniper_office.desk import invest_runs as A
+from sniper_office.services import invest_run_audit, invest_thesis
+
+
+MINT = 'A' * 32
+
+
+def test_legacy_runs_keep_refusals_and_dry_run_buy_check(tmp_path):
+    office_path, journal_path = tmp_path / 'office.db', tmp_path / 'journal.db'
+    with closing(sqlite3.connect(office_path)) as office, closing(sqlite3.connect(journal_path)) as journal:
+        seat_events.ensure_schema(office)
+        invest_thesis.ensure_schema(journal)
+
+        def event(at, kind, text, **refs):
+            seat_events.record_event(office, epoch_id='epoch', actor_id=A.ACTOR, generation=1, incarnation=1,
+                                     at=at, kind=kind, text=text, refs=refs)
+
+        event(100, 'lifecycle', 'wake_start', wake_id='a'*32, type='invest_queue')
+        event(101, 'tool_call', 'browse', tool='browse')
+        event(102, 'tool_result', json.dumps({'result': {'url': 'https://x.com/example/status/123',
+              'status': 403, 'text': 'p' * 4500}}), tool='browse', is_error=True)
+        event(103, 'tool_call', 'invest_thesis_write', tool='invest_thesis_write')
+        event(104, 'tool_result', json.dumps(dict(state='refused', reason='revision_invalid:valuation.cases')),
+              tool='invest_thesis_write', is_error=True)
+        event(105, 'tool_call', 'invest_thesis_write', tool='invest_thesis_write')
+        event(106, 'tool_result', json.dumps(dict(state='appended', seq=1, doc={'text': 'x' * 4600})),
+              tool='invest_thesis_write', is_error=False)
+        event(107, 'lifecycle', 'wake_end', wake_id='a'*32, outcome='ok')
+        journal.execute('INSERT INTO invest_theses VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                        ('solana', MINT, 1, 106, A.ACTOR, 'tech', 'trade', 'watch', 'unknown', None,
+                         'reason text', json.dumps(dict(strategy='trade', action='watch', readiness={'state': 'unknown'}))))
+        office.commit()
+        journal.commit()
+
+    report = A.report(office_path, journal_path, since=99)
+    [wake] = report['runs']
+    assert (wake['trigger'], wake['outcome']) == ('queue', 'ok')
+    assert wake['tools']['invest_thesis_write'] == {'calls': 2, 'ok': 1, 'refused': 1}
+    assert wake['theses'][0]['action'] == 'watch'
+    assert wake['coins'][0]['buy_block'] == 'readiness_mismatch'
+    assert report['rollup']['thesis_write'] == {'calls': 2, 'refused': 1, 'share': 0.5}
+    assert report['rollup']['refusals']['browse']['x.com:http_403'] == 1
+    assert report['rollup']['refusals']['invest_thesis_write']['valuation.cases'] == 1
+    assert report['rollup']['coins_by_buy_block'] == {'readiness_mismatch': 1}
+
+
+def test_host_artifact_fills_audit_even_after_events_expire(tmp_path):
+    office_path, journal_path = tmp_path / 'office.db', tmp_path / 'journal.db'
+    with closing(sqlite3.connect(office_path)) as office, closing(sqlite3.connect(journal_path)) as journal:
+        seat_events.ensure_schema(office)
+        invest_thesis.ensure_schema(journal)
+        office.commit()
+        journal.commit()
+    audit = invest_run_audit.start(office_path, actor=A.ACTOR, wake_id='b'*32, at=200,
+                                   trigger='mail', journal_path=journal_path,
+                                   leases=[dict(item_id=12, network='solana', mint=MINT, lease_epoch=3)])
+    call = audit.call('invest_queue_done', {'item_id': 12, 'lease': 'do-not-store'}, 201)
+    audit.result(call, 'invest_queue_done', {'content': [{'text': '{"state":"completed","id":12}'}],
+                                           'isError': False}, 202)
+    audit.finish(203, outcome='ok')
+
+    result = A.report(office_path, journal_path, since=99, details=True)
+    [wake] = result['runs']
+    assert wake['source'] == 'host_audit'
+    assert (wake['claimed'], wake['done']) == ([12], [12])
+    assert wake['coins'][0]['buy_block'] == 'buy_revision_required'
+    assert wake['tools']['invest_queue_done'] == {'calls': 1, 'ok': 1}
+    assert len(wake['capture']) == 2 and 'do-not-store' not in json.dumps(wake)

@@ -1,0 +1,337 @@
+"""Read-only Investor wake audit, including history from before audit capture."""
+
+import argparse
+from collections import Counter, defaultdict
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+import math
+from pathlib import Path
+import re
+import sqlite3
+from urllib.parse import urlsplit
+
+from ..launcher_diagnostics import redact_text
+from ..services.omo_dossiers import _identity
+from .investor import _buy_thesis_refusal
+
+ACTOR = 'ag_bc7eb1dd62db6554'
+SINCE = '2026-11-29T21:00:00Z'
+_CODE = re.compile(r'[a-z][a-z0-9_.:-]{0,99}', re.ASCII)
+_WAKE = re.compile(r'[0-9a-f]{32}')
+_JSON = json.JSONDecoder()
+_PUBLIC_HOSTS = {'x.com', 'twitter.com', 'pump.fun', 'api.fxtwitter.com', 'www.pump.fun', 'www.x.com', 'mobile.x.com'}
+_BROWSE_FAILURE = 'ERR_TUNNEL_CONNECTION_FAILED'
+_TUNNEL_CODES = {_BROWSE_FAILURE, *(host + ':' + _BROWSE_FAILURE for host in _PUBLIC_HOSTS)}
+_PLAIN_REASONS = {'output_limit', 'timeout', 'bad_arguments', 'unknown_tool', 'tool_failed', 'database_unknown'}
+_TRUSTED_LONG_CODES = {'product_test_identity_site_required', 'investor_role_or_book_required'}
+
+
+def readonly(path):
+    return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+
+
+def code(value, default=None):
+    if isinstance(value, str) and value in _TUNNEL_CODES:
+        return value
+    if isinstance(value, str) and _CODE.fullmatch(value) and (value in _TRUSTED_LONG_CODES or redact_text(value) == value):
+        return value
+    return default
+
+
+def object_prefix(text, *, truncated=False):
+    """Recover complete leading fields, without inventing values from a cut event."""
+    if not isinstance(text, str):
+        return {}
+    try:
+        value = json.loads(text)
+        return value if isinstance(value, dict) else {}
+    except (ValueError, RecursionError):
+        return _prefix(text.lstrip(), 0) if truncated else {}
+
+
+def _prefix(text, depth):
+    result = {}
+    if depth >= 2 or not text.startswith('{'):
+        return result
+    text = text[1:].lstrip()
+    while text.startswith('"'):
+        key = None
+        try:
+            key, end = _JSON.raw_decode(text)
+            text = text[end:].lstrip()
+            if not text.startswith(':'):
+                break
+            text = text[1:].lstrip()
+            value, end = _JSON.raw_decode(text)
+        except (ValueError, RecursionError):
+            if key is not None and text.startswith('{'):
+                result[key] = _prefix(text, depth+1)
+            break
+        after = text[end:].lstrip()
+        if not after or after[0] not in ',}':
+            break
+        result[key] = value
+        if after[0] != ',':
+            break
+        text = after[1:].lstrip()
+    return result
+
+
+def result_summary(tool, text, is_error, *, truncated=False):
+    top = object_prefix(text, truncated=truncated)
+    inner = top.get('result')
+    doc = {**inner, 'http_class': top.get('http_class')} if isinstance(inner, dict) else top
+    state = code(doc.get('state'))
+    reason = code(doc.get('reason'))
+    raw_failure = ' '.join(doc[key] for key in ('reason', 'error', 'detail') if isinstance(doc.get(key), str))
+    try:
+        host = urlsplit(doc.get('url') or doc.get('final_url') or '').hostname
+    except (ValueError, TypeError, AttributeError):
+        host = None
+    if host not in _PUBLIC_HOSTS:
+        host = None
+    status = doc.get('status', doc.get('http_status'))
+    if tool == 'browse':
+        if type(status) is int and 400 <= status <= 599:
+            reason = f'http_{status}'
+            is_error = True
+        elif _BROWSE_FAILURE in raw_failure:
+            reason = _BROWSE_FAILURE
+            if host is None:
+                host = next((name for name in ('pump.fun', 'x.com') if f'https://{name}/' in raw_failure), None)
+            is_error = True
+        if reason and host and (reason.startswith('http_') or reason.startswith('ERR_')):
+            reason = host + ':' + reason
+    if isinstance(text, str) and text in _PLAIN_REASONS:
+        reason = text
+    if reason and reason.startswith('revision_invalid:'):
+        reason = reason.split(':', 1)[1]
+    outcome = ('refused' if state == 'refused' else 'unknown' if state in ('unknown', 'partial')
+               else 'refused' if is_error else 'ok')
+    return outcome, reason or ('unclassified_error' if outcome != 'ok' else None), doc
+
+
+def scope(value):
+    return _identity(value) if isinstance(value, dict) else None
+
+
+def _run(wake_id, at, trigger):
+    return dict(run_id=wake_id, started_at=at, ended_at=None, trigger=trigger, outcome='unfinished',
+                source='legacy_events', tools=defaultdict(Counter), refusals=defaultdict(Counter),
+                browser_visits=Counter(), claimed={}, done=set(), touched=set(), theses=[], coins=[], truncated_results=0)
+
+
+def trigger_type(value):
+    return {'mail': 'mail', 'invest_queue': 'queue'}.get(code(value), 'timer')
+
+
+def _result(run, tool, outcome, reason, doc):
+    run['tools'][tool][outcome] += 1
+    if outcome != 'ok':
+        run['refusals'][tool][reason] += 1
+    for subject in (doc, doc.get('scope'), doc.get('signal')):
+        if (key := scope(subject)) is not None:
+            run['touched'].add(key)
+    if tool == 'invest_queue_claimed' and isinstance(doc.get('items'), list):
+        for item in doc['items']:
+            if (key := scope(item)) and type(item.get('id')) is int:
+                run['claimed'][item['id']] = key
+                run['touched'].add(key)
+    if tool == 'invest_queue_done' and doc.get('state') == 'completed' and type(doc.get('id')) is int:
+        run['done'].add(doc['id'])
+
+
+def _legacy(office, actor, since):
+    active, runs = {}, {}
+    for epoch, gen, inc, at, kind, text, raw, truncated in office.execute('''
+            SELECT epoch_id,generation,incarnation,corrected_at,kind,text,refs_json,truncated
+            FROM office_v2_events WHERE actor_id=? AND corrected_at>=?
+            AND kind IN ('lifecycle','tool_call','tool_result','browser_visit') ORDER BY seq''', (actor, since)):
+        seat = (epoch, gen, inc)
+        refs = object_prefix(raw)
+        wake_id = refs.get('wake_id')
+        if kind == 'lifecycle' and isinstance(wake_id, str) and _WAKE.fullmatch(wake_id):
+            if text == 'wake_start':
+                active[seat] = runs[wake_id] = _run(wake_id, at, trigger_type(refs.get('type')))
+            elif text == 'wake_end' and wake_id in runs:
+                runs[wake_id].update(ended_at=at, outcome=code(refs.get('outcome'), 'unknown'), reason=code(refs.get('reason')))
+                if active.get(seat) is runs[wake_id]:
+                    del active[seat]
+        elif kind in ('tool_call', 'tool_result') and seat in active:
+            run = active[seat]
+            tool = code(refs.get('tool'), 'unavailable')
+            if kind == 'tool_call':
+                run['tools'][tool]['calls'] += 1
+            else:
+                outcome, reason, doc = result_summary(tool, text, refs.get('is_error') is True, truncated=bool(truncated))
+                run['truncated_results'] += bool(truncated)
+                _result(run, tool, outcome, reason, doc)
+        elif kind == 'browser_visit' and seat in active and isinstance(refs.get('host'), str) and refs['host'] in _PUBLIC_HOSTS:
+            active[seat]['browser_visits'][refs['host']] += 1
+    return runs
+
+
+def _thesis_row(row):
+    network, address, seq, at, kind, strategy, action, readiness, conviction = row[:9]
+    return dict(network=network, mint=address, seq=seq, at=at, **{'class': code(kind, 'unknown')},
+                strategy=code(strategy, 'unknown'), action=code(action, 'unknown'),
+                readiness=code(readiness, 'unknown'), conviction=conviction if type(conviction) is int else 'unknown')
+
+
+_THESIS_FIELDS = 'network,mint,seq,at,class,strategy,action,readiness,conviction,doc'
+
+
+def journal_summary(journal, actor, started, ended, touched):
+    records = []
+    for row in journal.execute(f'''SELECT {_THESIS_FIELDS} FROM invest_theses
+                                 WHERE actor_id=? AND at>=? AND at<=? ORDER BY at,network,mint,seq''', (actor, started, ended)):
+        thesis = _thesis_row(row)
+        if (key := scope(thesis)) is not None:
+            records.append(thesis)
+            touched.add(key)
+    verdicts = []
+    for network, address in sorted(touched):
+        row = journal.execute(f'''SELECT {_THESIS_FIELDS} FROM invest_theses WHERE actor_id=? AND network=? AND mint=?
+                                  AND at<=? ORDER BY seq DESC LIMIT 1''', (actor, network, address, ended)).fetchone()
+        verdict = _thesis_row(row) if row else dict(network=network, mint=address)
+        try:
+            reason = _buy_thesis_refusal(json.loads(row[-1]) if row else None, verdict.get('strategy'), ended)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            reason = 'thesis_unverifiable'
+        verdicts.append(dict(verdict, buy_block=reason))
+    return records, verdicts
+
+
+def _rollup(runs):
+    totals, blocked, refusals, verdicts, visits = defaultdict(Counter), Counter(), defaultdict(Counter), Counter(), Counter()
+    latest = {}
+    for run in runs:
+        for tool, counts in run['tools'].items():
+            totals[tool].update(counts)
+        visits.update(run['browser_visits'])
+        for tool, counts in run['refusals'].items():
+            refusals[tool].update(counts)
+        for thesis in run['theses']:
+            verdicts[thesis['action'], thesis['conviction'], thesis['class'], thesis['readiness']] += 1
+        for coin in run['coins']:
+            latest[coin['network'], coin['mint']] = coin['buy_block']
+    blocked.update(reason or 'clear' for reason in latest.values())
+    writes = totals['invest_thesis_write']
+    return dict(runs=len(runs), outcomes=dict(Counter(run['outcome'] for run in runs)),
+                truncated_results=sum(run['truncated_results'] for run in runs),
+                thesis_write=dict(calls=writes['calls'], refused=writes['refused'],
+                                  share=writes['refused']/writes['calls'] if writes['calls'] else None),
+                tool_totals=dict(totals), browser_visits=dict(visits),
+                refusals={tool: dict(counts.most_common()) for tool, counts in sorted(refusals.items())},
+                coins_by_buy_block=dict(blocked),
+                thesis_verdicts=[dict(action=a, conviction=c, **{'class': k}, readiness=r, count=n)
+                                 for (a, c, k, r), n in verdicts.most_common()])
+
+
+def _with_captures(runs, office_path, actor, since, run_id, details):
+    from ..services.invest_run_audit import read_runs
+
+    for path, start, records in read_runs(office_path, actor=actor, since=since, run_id=run_id):
+        wake_id = start['run_id']
+        legacy = runs.get(wake_id)
+        run = _run(wake_id, start['at'], start['trigger'])
+        if legacy is not None:
+            run['browser_visits'] = legacy['browser_visits']
+            run['truncated_results'] = legacy['truncated_results']
+        for claimed in start.get('claimed', ()):
+            if (key := scope(claimed)) is not None and type(claimed.get('item_id')) is int:
+                run['claimed'][claimed['item_id']] = key
+                run['touched'].add(key)
+        terminal = None
+        for record in records:
+            tool = code(record.get('tool'), 'unavailable')
+            if record.get('kind') == 'call':
+                run['tools'][tool]['calls'] += 1
+                if (key := scope(record.get('args'))) is not None:
+                    run['touched'].add(key)
+            elif record.get('kind') == 'result' and isinstance(doc := record.get('result'), dict):
+                outcome = doc.get('outcome')
+                if outcome in ('ok', 'refused', 'unknown'):
+                    _result(run, tool, outcome, code(doc.get('reason'), 'unclassified_error'), doc)
+            elif record.get('kind') == 'end':
+                terminal = record
+                break
+        complete = terminal is not None and terminal.get('omitted_records') == 0 and terminal.get('unresolved_calls') == 0
+        if not complete and legacy is not None:
+            legacy['claimed'].update(run['claimed'])
+            legacy['touched'].update(run['touched'])
+            run = legacy
+        if terminal is not None:
+            run.update(ended_at=terminal['at'], outcome=terminal['outcome'], reason=terminal.get('reason'))
+            run['done'].update(terminal.get('done', ()))
+            for key in ('theses', 'coins', 'journal'):
+                if key in terminal:
+                    run[key] = terminal[key]
+            run['omitted_records'] = terminal['omitted_records']
+            run['unresolved_calls'] = terminal['unresolved_calls']
+        run['source'] = 'host_audit' if complete else 'host_audit_partial'
+        run['artifact'] = str(path)
+        if details:
+            run['capture'] = [record for record in records if record.get('kind') in ('call', 'result')]
+        runs[wake_id] = run
+    return sorted(runs.values(), key=lambda run: (run['started_at'], run['run_id']))
+
+
+def report(office_path, journal_path, *, actor=ACTOR, since, run_id=None, details=False):
+    with closing(readonly(office_path)) as office:
+        runs = _legacy(office, actor, since)
+    runs = _with_captures(runs, office_path, actor, since, run_id, details)
+    if run_id is not None:
+        runs = [run for run in runs if run['run_id'] == run_id]
+    try:
+        with closing(readonly(journal_path)) as journal:
+            journal.execute('BEGIN')
+            for run in runs:
+                if run['ended_at'] is not None and (run['source'] != 'host_audit' or 'journal' in run):
+                    run['theses'], run['coins'] = journal_summary(journal, actor, run['started_at'], run['ended_at'], run['touched'])
+                    run.pop('journal', None)
+    except (OSError, sqlite3.Error):
+        for run in runs:
+            if run['source'] != 'host_audit':
+                run['journal'] = {'omitted': 'journal_unavailable'}
+    for run in runs:
+        run['claimed'] = sorted(run['claimed'])
+        run['done'] = sorted(run['done'])
+        run.pop('touched')
+    return dict(actor=actor, since=since, runs=runs, rollup=_rollup(runs))
+
+
+def _since(value):
+    try:
+        at = float(value)
+    except ValueError:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        at = stamp.timestamp()
+    if not math.isfinite(at) or at < 0:
+        raise argparse.ArgumentTypeError('expected a finite non-negative UTC time')
+    return at
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--office', default='run/data/office.db')
+    parser.add_argument('--journal', default='run/data/omo_pipeline.db')
+    parser.add_argument('--actor', default=ACTOR)
+    parser.add_argument('--since', type=_since, default=SINCE, help='UTC time (ISO 8601) or epoch seconds')
+    parser.add_argument('--run', dest='run_id')
+    parser.add_argument('--details', action='store_true', help='include redacted per-call records')
+    parser.add_argument('--rollup-only', action='store_true')
+    args = parser.parse_args(argv)
+    doc = report(args.office, args.journal, actor=args.actor, since=args.since, run_id=args.run_id, details=args.details)
+    if args.run_id and not doc['runs']:
+        parser.error('run not found in the requested range')
+    if args.rollup_only:
+        doc.pop('runs')
+    print(json.dumps(doc, indent=2, allow_nan=False))
+
+
+if __name__ == '__main__':
+    main()
