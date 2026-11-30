@@ -797,12 +797,79 @@ def _evm_sell_quote(tools, network, address, values, reference_at, deadline):
                    scope=dict(network=network, mint=address), evidence_cutoff=max(row['fetched_at'] for row in quotes))
 
 
+def _robinhood_sell_quote(tools, mint, values):
+    address = providers._evm(mint)
+    if address is None or address == BS.USDC or values is None:
+        return _failure('refused', 'sell_quote_arguments_invalid')
+    client = _blockscout_client(tools, 30)
+    if client is None:
+        return _failure('unknown', 'provider_key_missing')
+    snap, reference_at, _ = market.M.read_pair(mint=address, chain=BS.NETWORK)
+    snap = C._dict(snap)
+    price = snap.get('price_usd')
+    now = P._now(tools)
+    if (not CH.same_address(C._dict(snap.get('reserves')).get('base_token'), address)
+            or not finite(price) or price <= 0 or now is None or not finite(reference_at) or not -1 <= now-reference_at <= 60):
+        return _failure('unknown', 'sell_quote_reference_unavailable')
+    block, reason = client.latest_block()
+    if block is None:
+        return _failure('unknown', reason)
+    height, block_at = block
+    now = P._now(tools)
+    if now is None or not 0 < block_at <= now or now - block_at > 60:
+        return _failure('unknown', 'quote_block_stale')
+    output, reason = client.bridge_output(height)
+    if output is None:
+        return _failure('unknown', reason)
+    output_decimals, reason = client.decimals(output, height)
+    if output_decimals != BS.USDC_DECIMALS:
+        return _failure('unknown', reason or 'quote_output_unverified')
+    decimals, reason = client.decimals(address, height)
+    if decimals is None:
+        return _failure('unknown', reason)
+
+    quotes, failures = [], []
+    for size in values:
+        with localcontext() as context:
+            context.prec = 400
+            atomic = (size / Decimal(str(price))).scaleb(decimals).to_integral_value(rounding=ROUND_DOWN)
+        if not 0 < atomic < 1 << 256:
+            failures.append(dict(requested_usd=float(size), reason='quote_amount_unavailable'))
+            continue
+        out, reason = client.quote(address, int(atomic), height)
+        if out is None:
+            failures.append(dict(requested_usd=float(size), reason=reason))
+            break
+        amount = out / 10**output_decimals
+        quotes.append(dict(requested_usd=float(size), input_amount_atomic=str(int(atomic)),
+                           output_amount_atomic=str(out), expected_usdc=amount,
+                           price_deviation_over_50pct=abs(amount / float(size) - 1) > .5))
+    if not quotes:
+        return _failure('unknown', failures[-1]['reason'])
+    now = P._now(tools)
+    if now is None or not 0 <= now - block_at <= 60 or not -1 <= now - reference_at <= 60:
+        return _failure('unknown', 'quote_block_stale')
+    doc = dict(state='partial' if failures else 'known', **({'reason': failures[-1]['reason']} if failures else {}),
+               provider='blockscout', network=BS.NETWORK, chain_id=BS.CHAIN_ID, mint=address, router=BS.ROUTER,
+               route=[address, output], quote_kind='v2_reserve_quote', sellability='unknown',
+               output_token=output, output_symbol='USDC', output_basis='canonical_bridge_echo',
+               token_decimals=decimals, block_height=height, block_at=block_at,
+               reference_source='dexscreener', reference_usd=price, reference_at=reference_at,
+               quotes=quotes, failures=failures)
+    return _record(tools, doc, kind='provider_metrics', source_url=BS.RPC_URL,
+                   query=dict(network=BS.NETWORK, mint=address, usd_sizes=[float(value) for value in values]),
+                   scope=dict(network=BS.NETWORK, mint=address), observed_at=block_at,
+                   observed_basis='measured', evidence_cutoff=block_at)
+
+
 @_research_tool
 def invest_sell_quote(tools, network, mint, usd_sizes):
-    supported = ['solana', *NR.OPENOCEAN_CHAINS]
+    supported = ['solana', *NR.OPENOCEAN_CHAINS, BS.NETWORK]
     if network not in supported:
         return _failure('unknown', 'unsupported_network', supported_networks=supported)
     values = SQ.sizes(usd_sizes)
+    if network == BS.NETWORK:
+        return _robinhood_sell_quote(tools, mint, values)
     if network != 'solana':
         address = providers._evm(mint)
         if address is None or address == NR.OPENOCEAN_CHAINS[network][1] or values is None:
@@ -1152,7 +1219,8 @@ def register(host):
                                   'Robinhood explorer metadata leaves honeypot behavior and taxes unknown.',
          dict(network=string, address=string, **coverage), ['network', 'address'], invest_token_security),
         ('invest_sell_quote', 'Read exact-input quotes into USDC for up to four sizes, $50 to $5,000. '
-                              'Uses Jupiter on Solana and OpenOcean on BSC, Ethereum and Base. No transaction is built.',
+                              'Uses Jupiter on Solana, OpenOcean on BSC, Ethereum and Base, and direct Uniswap v2 reserve quotes on Robinhood. '
+                              'Reserve quotes leave sellability unknown. No transaction is built.',
          dict(network=string, mint=string, usd_sizes={'type': 'array', 'minItems': 1, 'maxItems': 4,
                                                      'items': {'type': 'number', 'minimum': 50, 'maximum': 5000}}),
          ['network', 'mint', 'usd_sizes'], invest_sell_quote),

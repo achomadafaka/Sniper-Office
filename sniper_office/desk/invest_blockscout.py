@@ -1,6 +1,7 @@
 """Host-only, read-only Blockscout access for Robinhood Chain research."""
 
 from contextlib import closing
+from datetime import datetime
 from http.client import HTTPException
 import json
 import math
@@ -12,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .. import public_quote_pace as pace
+from ..services.creator._abi import keccak
 from . import chain_data as C
 from . import invest_providers as providers
 
@@ -19,11 +21,18 @@ NETWORK = 'robinhood'
 CHAIN_ID = 4663
 ROOT = f'https://api.blockscout.com/{CHAIN_ID}'
 TOKEN_ROOT = ROOT + '/api/v2/tokens/'
+BLOCKS_URL = ROOT + '/api/v2/main-page/blocks'
+RPC_URL = ROOT + '/json-rpc'
+ROUTER = '0x89e5db8b5aa49aa85ac63f691524311aeb649eba'
+L2_GATEWAY = '0x1e324b9316138ca9a73f960213621ad1aaf01b89'
+L1_USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'
+USDC = '0x80e0e24718dbfcad49ecaa6f1e6c89a190586ca8'
+USDC_DECIMALS = 6
 # ponytail: bound both lanes to 2,000 requests per UTC day. Upgrade to a per-route
 # credit tariff if more capacity is needed. Blockscout bills by endpoint, not request.
 DAILY_REQUESTS = 2000
 PACE_S = 2
-PENDING_S = 60
+PENDING_S = pace.PENDING_S
 AUTH_STOP_S = 900
 BODY_LIMIT = 256 * 1024
 HOLDERS_LIMIT = 20
@@ -32,6 +41,9 @@ _REST = 'rest'
 _RPC = 'rpc'
 _STOP_STATUS = {401: 'provider_access_refused', 403: 'provider_access_refused',
                 402: 'provider_credits_exhausted', 429: 'provider_rate_limited'}
+_BRIDGE_SELECTOR = keccak(text='calculateL2TokenAddress(address)')[:4].hex()
+_DECIMALS_CALL = '0x313ce567'
+_QUOTE_SELECTOR = '0xd06ca61f'
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -143,7 +155,10 @@ class Client:
         self.budget = Budget(Path(stem) / 'blockscout_invest_reads.db', clock=clock)
         self.deadline, self.monotonic, self.sleep = deadline, monotonic, sleep
 
-    def _request(self, lane, url, payload=None):
+    def _request(self, lane, url, payload=None, *, response_type=dict):
+        if not (lane == _REST and payload is None and url.startswith(ROOT + '/api/v2/')
+                or lane == _RPC and url == RPC_URL and isinstance(payload, bytes)):
+            return None, 'bad_arguments'
         while self.deadline - self.monotonic() >= .1:
             slot, reason, retry = self.budget.reserve(lane)
             if slot is not None:
@@ -187,7 +202,7 @@ class Client:
             return None, 'response_too_large'
         try:
             value = json.loads(raw, object_pairs_hook=_unique)
-            if not isinstance(value, dict) or self._key in json.dumps(value, ensure_ascii=False):
+            if not isinstance(value, response_type) or self._key in json.dumps(value, ensure_ascii=False):
                 return None, 'provider_data_unverified'
         except (ValueError, RecursionError):
             return None, 'provider_data_unverified'
@@ -205,9 +220,83 @@ class Client:
             return None, 'bad_arguments'
         return self._request(_REST, holder_url(address))
 
+    def latest_block(self):
+        blocks, reason = self._request(_REST, BLOCKS_URL, response_type=list)
+        if blocks is None:
+            return None, reason
+        row = C._dict(blocks[0]) if blocks else {}
+        height, at = _uint(row.get('height')), _timestamp(row.get('timestamp'))
+        if (height is None or not 0 < height < 1 << 64 or at is None
+                or 'chain_id' in row and _uint(row['chain_id']) != CHAIN_ID):
+            return None, 'provider_data_unverified'
+        return (height, at), None
+
+    def _eth_call(self, to, data, height):
+        body = json.dumps(dict(jsonrpc='2.0', id=1, method='eth_call', params=[dict(to=to, data=data), hex(height)])).encode()
+        doc, reason = self._request(_RPC, RPC_URL, body)
+        if doc is None:
+            return None, reason
+        if doc.get('jsonrpc') != '2.0' or type(doc.get('id')) is not int or doc['id'] != 1:
+            return None, 'provider_data_unverified'
+        if 'error' in doc:
+            return None, 'provider_contract_call_refused'
+        value = doc.get('result')
+        if not isinstance(value, str) or not re.fullmatch(r'0x[0-9a-fA-F]{64,256}', value):
+            return None, 'provider_data_unverified'
+        return value[2:].lower(), None
+
+    def bridge_output(self, height):
+        data = '0x' + _BRIDGE_SELECTOR + _address_word(L1_USDC)
+        word, reason = self._eth_call(L2_GATEWAY, data, height)
+        if word is None:
+            return None, reason
+        if word != _address_word(USDC):
+            return None, 'quote_output_unverified'
+        return USDC, None
+
+    def decimals(self, address, height):
+        address = providers._evm(address)
+        if address is None:
+            return None, 'bad_arguments'
+        word, reason = self._eth_call(address, _DECIMALS_CALL, height)
+        if word is None:
+            return None, reason
+        if len(word) != 64 or (value := int(word, 16)) > 255:
+            return None, 'provider_data_unverified'
+        return value, None
+
+    def quote(self, address, amount, height):
+        address = providers._evm(address)
+        if address is None or address == USDC or type(amount) is not int or not 0 < amount < 1 << 256:
+            return None, 'bad_arguments'
+        data = _QUOTE_SELECTOR + f'{amount:064x}{64:064x}{2:064x}' + _address_word(address) + _address_word(USDC)
+        words, reason = self._eth_call(ROUTER, data, height)
+        if words is None:
+            return None, 'quote_route_unavailable' if reason == 'provider_contract_call_refused' else reason
+        if len(words) != 256:
+            return None, 'quote_route_unavailable'
+        offset, count, seen, output = (int(words[i:i+64], 16) for i in range(0, 256, 64))
+        if (offset, count, seen) != (32, 2, amount) or output <= 0:
+            return None, 'quote_route_unavailable'
+        return output, None
+
 
 def holder_url(address):
     return f'{TOKEN_ROOT}{address}/holders?items_count={HOLDERS_LIMIT}'
+
+
+def _address_word(address):
+    return '0' * 24 + address[2:]
+
+
+def _timestamp(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 40:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+        return stamp.timestamp() if stamp.utcoffset() is not None else None
+    except (ValueError, OSError, OverflowError):
+        return None
 
 
 def _uint(value):

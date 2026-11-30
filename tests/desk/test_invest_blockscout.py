@@ -173,3 +173,117 @@ def test_blockscout_never_reads_redirect_target_and_rejects_oversize(tmp_path, m
     monkeypatch.setattr(B._OPENER, 'open', lambda req, **_: Response(req.full_url, b'b' * (B.BODY_LIMIT + 1)))
     assert client.token(MINT_A) == (None, 'response_too_large')
     assert clock.now == 102.
+
+
+def test_robinhood_quote_missing_key_refuses_before_reference_read(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(B._OPENER, 'open', lambda *_a, **_k: pytest.fail('missing key sent a request'))
+    error, reply = call(tools, 'invest_sell_quote', network='robinhood', mint=MINT_A, usd_sizes=[100])
+    assert error and reply['receipt_id'] is None and reply['result']['reason'] == 'provider_key_missing'
+
+
+def evm_word(value):
+    return format(value, '064x') if isinstance(value, int) else '0' * 24 + value[2:]
+
+
+def quote_fixture(tmp_path, monkeypatch, *, block_age=12, mode=None):
+    from datetime import datetime, timezone
+    from sniper_office.desk import invest_research as research
+    from test_investor_research import NOW
+    tools, _ = configured(tmp_path, monkeypatch)
+    clock = SimpleNamespace(now=float(NOW))
+    tools.clock = lambda: clock.now
+    monkeypatch.setattr(B, 'research_key', lambda _: KEY)
+    original = B.Client
+
+    def advance(seconds):
+        clock.now += seconds
+
+    def client(stem, key, *, deadline):
+        return original(stem, key, deadline=clock.now + 30, clock=lambda: clock.now,
+                        monotonic=lambda: clock.now, sleep=advance)
+
+    monkeypatch.setattr(B, 'Client', client)
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **kw: (
+        dict(reserves=dict(base_token=MINT_A if mode != 'wrong_reference' else MINT_B), price_usd=3),
+        clock.now, None))
+    chain_id = '0x1234'
+    timestamp = datetime.fromtimestamp(NOW-block_age, timezone.utc).isoformat()
+    seen = []
+
+    def capture(request, **_):
+        body = json.loads(request.data) if request.data else None
+        seen.append((request.get_method(), request.full_url, body))
+        assert request.get_header('Authorization') == 'Bearer ' + KEY
+        if body is None:
+            assert request.full_url == 'https://api.blockscout.com/4663/api/v2/main-page/blocks'
+            return Response(request.full_url, [dict(height=int(chain_id, 16), timestamp=timestamp)])
+        assert request.full_url == 'https://api.blockscout.com/4663/json-rpc'
+        assert body.keys() == {'jsonrpc', 'id', 'method', 'params'}
+        assert (body['jsonrpc'], body['id'], body['method']) == ('2.0', 1, 'eth_call')
+        contract, block = body['params']
+        assert block == chain_id and set(contract) == {'to', 'data'}
+        to, data = contract['to'], contract['data']
+        if to == '0x1e324b9316138ca9a73f960213621ad1aaf01b89':
+            from sniper_office.services.creator._abi import keccak
+            gateway_selector = keccak(text='calculateL2TokenAddress(address)')[:4].hex()
+            assert data == '0x' + gateway_selector + evm_word('0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48')
+            returned = evm_word(MINT_B if mode == 'wrong_gateway' else '0x80e0e24718dbfcad49ecaa6f1e6c89a190586ca8')
+        elif data == '0x313ce567':
+            if to == MINT_A:
+                returned = evm_word(2)
+            else:
+                assert to == '0x80e0e24718dbfcad49ecaa6f1e6c89a190586ca8'
+                returned = evm_word(18 if mode == 'wrong_output_decimals' else 6)
+        else:
+            assert to == '0x89e5db8b5aa49aa85ac63f691524311aeb649eba'
+            assert data == '0xd06ca61f' + ''.join(map(evm_word, (
+                3333, 64, 2, MINT_A, '0x80e0e24718dbfcad49ecaa6f1e6c89a190586ca8')))
+            if mode == 'rate_limited':
+                raise HTTPError(request.full_url, 429, '', Message(), BytesIO())
+            returned = ''.join(map(evm_word, (32, 2, 3334 if mode == 'wrong_amount' else 3333, 92000000)))
+        return Response(request.full_url, dict(jsonrpc='2.0', id=1, result='0x' + returned))
+
+    monkeypatch.setattr(B._OPENER, 'open', capture)
+    return tools, seen
+
+
+def test_robinhood_quote_binds_canonical_usdc_route_sizes_and_block(tmp_path, monkeypatch):
+    tools, seen = quote_fixture(tmp_path, monkeypatch)
+    error, reply = call(tools, 'invest_sell_quote', network='robinhood', mint=MINT_A, usd_sizes=[100])
+    assert not error, reply
+    result = reply['result']
+    assert result['quote_kind'] == 'v2_reserve_quote' and result['sellability'] == 'unknown'
+    assert result['quotes'][0]['expected_usdc'] == 92
+    assert result['quotes'][0]['input_amount_atomic'] == '3333'
+    assert result['block_height'] == 0x1234 and result['token_decimals'] == 2
+    assert [method for method, _, _ in seen] == ['GET', 'POST', 'POST', 'POST', 'POST']
+    receipt = load_receipt(tools, reply)
+    assert (receipt['network'], receipt['mint'], receipt['source_url']) == (
+        'robinhood', MINT_A, 'https://api.blockscout.com/4663/json-rpc')
+    assert KEY not in json.dumps([reply, receipt])
+
+
+def test_robinhood_quote_tool_cannot_accept_a_method_or_destination(tmp_path, monkeypatch):
+    tools, seen = quote_fixture(tmp_path, monkeypatch)
+    error, reply = call(tools, 'invest_sell_quote', network='robinhood', mint=MINT_A,
+                        usd_sizes=[100], method='eth_sendRawTransaction', to=MINT_B)
+    assert error and reply == 'bad_arguments' and not seen
+
+
+@pytest.mark.parametrize('mode,block_age,reason,total', [
+    ('wrong_reference', 12, 'sell_quote_reference_unavailable', 0),
+    ('wrong_gateway', 12, 'quote_output_unverified', 2),
+    ('wrong_output_decimals', 12, 'quote_output_unverified', 3),
+    ('wrong_amount', 12, 'quote_route_unavailable', 5),
+    ('rate_limited', 12, 'provider_rate_limited', 5),
+    (None, 61, 'quote_block_stale', 1),
+])
+def test_robinhood_quote_fails_closed_without_route_proof_or_current_data(
+        tmp_path, monkeypatch, mode, block_age, reason, total):
+    tools, seen = quote_fixture(tmp_path, monkeypatch, block_age=block_age, mode=mode)
+    error, reply = call(tools, 'invest_sell_quote', network='robinhood', mint=MINT_A, usd_sizes=[100])
+    assert error and reply['receipt_id'] is None and reply['result']['reason'] == reason, reply
+    assert len(seen) == total
+    assert audit._outcome('invest_sell_quote', P.out(reply, error))[0]['reason'] == reason
+    assert not tmp_path.joinpath('journal.sqlite').exists()
