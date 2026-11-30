@@ -140,6 +140,33 @@ def test_provider_quota_regex_detects_limit_message(message):
     assert egress_proxy._quota_reply(response)
 
 
+@pytest.mark.parametrize('bad', ['input', 'output', 'amount', 'zero_output', 'output_decimals'])
+def test_openocean_exact_amount_and_echo(tmp_path, bad):
+    from decimal import Decimal
+    address, other = '0x' + '12'*20, '0x' + '34'*20
+    stable, decimals = N.OPENOCEAN_CHAINS['bsc'][1:]
+    raw = {'inToken': {'address': address, 'decimals': 2}, 'outToken': {'address': stable, 'decimals': decimals},
+           'inAmount': '125', 'outAmount': str(3*10**decimals)}
+    assert P.openocean_fields({'code': 200, 'data': raw}, address, stable, decimals, Decimal('1.25'))['expected_usdc'] == '3'
+    if bad == 'input':
+        raw['inToken']['address'] = other
+    elif bad == 'output':
+        raw['outToken']['address'] = other
+    elif bad == 'amount':
+        raw['inAmount'] = '126'
+    elif bad == 'zero_output':
+        raw['outAmount'] = '0'
+    else:
+        raw['outToken']['decimals'] = 6
+    assert P.openocean_fields({'code': 200, 'data': raw}, address, stable, decimals, Decimal('1.25')) is None
+    policy = N.gates(tmp_path)[N.OPENOCEAN_HOST]
+    path = f'/v4/bsc/quote?inTokenAddress={address}&outTokenAddress={stable}&amount=1.25&gasPrice=3'.encode()
+    assert policy.allow(path) and policy.store.pace_s == 3
+    assert not policy.allow(path.replace(b'/quote?', b'/swap?'))
+    assert not policy.allow(path.replace(stable.encode(), other.encode()))
+    assert not policy.allow(path + b'&recipient=' + other.encode())
+
+
 def test_bound_provider_pace_stops_across_proxy_instances_and_rejects_writes(tmp_path, monkeypatch):
     from dataclasses import replace
     from test_public_quote_pace import Stream

@@ -2,6 +2,7 @@
 
 from http.client import HTTPException, HTTPSConnection
 from datetime import datetime
+from decimal import Decimal, localcontext
 import json
 import math
 import re
@@ -145,6 +146,35 @@ def goplus_fields(payload, address):
                 is_proxy=_binary(row.get('is_proxy')), is_open_source=_binary(row.get('is_open_source')),
                 buy_tax_fraction=_fraction(row.get('buy_tax')), sell_tax_fraction=_fraction(row.get('sell_tax')),
                 owner_address=_evm(row.get('owner_address')), decimals=decimals if decimals is not None and decimals <= 255 else None)
+
+
+def _uint256(value):
+    if isinstance(value, str) and 0 < len(value) <= 78 and value.isascii() and value.isdecimal():
+        number = int(value)
+        if 0 < number < 2**256:
+            return number
+    return None
+
+
+def openocean_fields(payload, address, stable, stable_decimals, requested):
+    payload = _object(payload)
+    if type(payload.get('code')) is not int or payload['code'] != 200:
+        return None
+    data = _object(payload.get('data'))
+    token_in, token_out = _object(data.get('inToken')), _object(data.get('outToken'))
+    if (_evm(token_in.get('address')) != address or _evm(token_out.get('address')) != stable
+            or _reported_int(token_out.get('decimals')) != stable_decimals):
+        return None
+    decimals = _reported_int(token_in.get('decimals'))
+    amount_in, amount_out = _uint256(data.get('inAmount')), _uint256(data.get('outAmount'))
+    if decimals is None or decimals > 255 or amount_in is None or amount_out is None:
+        return None
+    with localcontext() as context:
+        context.prec = 96
+        if int(requested.scaleb(decimals)) != amount_in:
+            return None
+        return dict(input_amount_atomic=str(amount_in), output_amount_atomic=str(amount_out),
+                    token_decimals=decimals, expected_usdc=format(Decimal(amount_out).scaleb(-stable_decimals).normalize(), 'f'))
 
 
 def capture(url, timeout):

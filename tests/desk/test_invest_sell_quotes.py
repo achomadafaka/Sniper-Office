@@ -79,7 +79,7 @@ def test_waits_only_for_local_pace_then_stops_sizing_on_429():
     assert requests == [20, 22] and doc['quotes'] == [] and doc['reason'] == 'quote_provider_stop'
 
 
-@pytest.mark.parametrize('network,mint,usd', [('bsc', SOL, [50]), ('bsc', MINT_B, [50]),
+@pytest.mark.parametrize('network,mint,usd', [('monad', MINT_B, [50]), ('bsc', SOL, [50]),
                                              ('solana', SOL+'?op=write', [50]), ('solana', Q.USDC, [50]),
                                              ('solana', SOL, [50, 100, 150, 200, 250]), ('solana', SOL, [1]),
                                              ('solana', SOL, [5000.01]), ('solana', SOL, [50, 50.0])])
@@ -89,7 +89,76 @@ def test_invalid_requests_refuse_before_reference_or_network(tmp_path, monkeypat
     monkeypatch.setattr(tools, '_browse_json', lambda url: pytest.fail('invalid request reached quote endpoint'))
     error, response = call(tools, 'invest_sell_quote', network=network, mint=mint, usd_sizes=usd)
     assert error and response['receipt_id'] is None
-    assert response['result']['reason'] == ('unsupported_network' if network == 'bsc' else 'sell_quote_arguments_invalid')
+    assert response['result']['reason'] == ('unsupported_network' if network == 'monad' else 'sell_quote_arguments_invalid')
+
+
+@pytest.mark.parametrize('chain_decimals,reported,expected', [(None, 9, 'openocean_unconfirmed'),
+                                                               (9, 9, 'chain_receipt'),
+                                                               (8, 9, 'sell_quote_decimals_conflict')])
+def test_evm_quote_checks_decimal_conflicts(tmp_path, monkeypatch, chain_decimals, reported, expected):
+    from sniper_office.services import invest_network_reads as networks
+
+    tools, _ = configured(tmp_path, monkeypatch)
+    stable, stable_decimals = networks.OPENOCEAN_CHAINS['bsc'][1:]
+    monkeypatch.setattr(research, '_recorded_evm_decimals', lambda *args: (chain_decimals, None), raising=False)
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **kw: (
+        {'reserves': {'base_token': MINT_B}, 'price_usd': 100}, NOW - 5, None))
+    seen = []
+
+    def capture(_tools, url, _deadline, pace):
+        seen.append((url, pace))
+        query = parse_qs(urlsplit(url).query)
+        assert query['amount'] == ['0.5']
+        return {'code': 200, 'data': {'inToken': {'address': MINT_B, 'decimals': reported},
+                                      'outToken': {'address': stable, 'decimals': stable_decimals},
+                                      'inAmount': str(5*10**(reported-1)), 'outAmount': str(24*10**stable_decimals)}}, None
+
+    monkeypatch.setattr(research, '_read_invest_provider', capture)
+    error, result = call(tools, 'invest_sell_quote', network='bsc', mint=MINT_B, usd_sizes=[50])
+    assert len(seen) == 1 and seen[0][0].startswith('https://open-api.openocean.finance/v4/bsc/quote?')
+    if chain_decimals == 8:
+        assert error and result['result']['reason'] == expected and result['receipt_id'] is None
+    else:
+        assert not error and result['result']['token_decimals_source'] == expected
+        assert result['result']['quotes'][0]['expected_usdc'] == '24'
+        assert load_receipt(tools, result)['mint'] == MINT_B
+
+
+def test_evm_quote_proof_uses_only_exact_scoped_chain_and_recent_goplus(tmp_path, monkeypatch):
+    from contextlib import closing
+    import sqlite3
+
+    tools, _ = configured(tmp_path, monkeypatch)
+    with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as journal:
+        def record(kind, network, address, decimals, at):
+            measured = kind == 'chain'
+            R.record(journal, actor_id=tools.actor, kind=kind, source_url='https://example.com/report', text='Report',
+                     now=at, query={}, scope=dict(network=network, mint=address),
+                     structured={'tool': 'chain_token_decimals', 'provider': 'goplus', 'scope_basis': 'exact_echo',
+                                 'decimals': decimals}, observed_at=at if measured else None,
+                     observed_basis='measured' if measured else 'unknown')
+
+        record('chain', 'bsc', MINT_B, 9, NOW-100)
+        record('provider_metrics', 'bsc', MINT_B, 9, NOW-90)
+        record('provider_metrics', 'bsc', '0x'+'ab'*20, 8, NOW-60)
+        record('chain', 'base', MINT_B, 6, NOW-60)
+    assert research._recorded_evm_decimals(tools, 'bsc', MINT_B, NOW) == (9, 9)
+    assert research._recorded_evm_decimals(tools, 'bsc', MINT_B, NOW+86400) == (9, None)
+
+
+def test_evm_quote_stop_ends_remaining_sizes(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **kw: (
+        {'reserves': {'base_token': MINT_B}, 'price_usd': 100}, NOW-5, None))
+    calls = []
+
+    def capture(*args):
+        calls.append(args)
+        return None, 'quote_provider_stop'
+
+    monkeypatch.setattr(research, '_read_invest_provider', capture)
+    error, result = call(tools, 'invest_sell_quote', network='bsc', mint=MINT_B, usd_sizes=[50, 100])
+    assert error and result['result']['reason'] == 'quote_provider_stop' and len(calls) == 1
 
 
 def test_largest_quote_is_included_at_exactly_5000():

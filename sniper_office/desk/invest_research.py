@@ -2,16 +2,19 @@
 
 from contextlib import closing
 from datetime import datetime
+from decimal import Decimal, ROUND_DOWN, localcontext
 from functools import wraps
 import json
 import re
 import sqlite3
 import time
 from urllib.parse import urldefrag, urlsplit
+from urllib.parse import urlencode
 
 from .. import desk as market
 from ..seat_tools import MAX_OUTPUT, RELEASE, SANDBOX_PYTHON, result
 from ..services import invest_receipts as R, invest_thesis as T, omo_dossiers
+from ..services import invest_network_reads as NR
 from ..store import canonical_json, write_transaction
 from . import chain_data as C, chains as CH, cluster_watch as CW, copydesk as CD, fomo_reader as FR, invest_holders as IH
 from . import invest_providers as providers, invest_sell_quotes as SQ, j7_roster_audit, paper as P, pump_page, seals
@@ -559,11 +562,105 @@ def _quote_decimals(tools, mint, now, deadline, fetch):
     return dict(state='unknown', reason=reason)
 
 
+def _recorded_evm_decimals(tools, network, mint, now):
+    """Use any host-recorded chain proof and recent independent provider report for this contract."""
+    chain = reported = None
+    try:
+        with closing(P.ro(P.path_of(tools, 'omo_pipeline_db'))) as conn:
+            rows = conn.execute('''SELECT kind,observed_basis,observed_at,retrieved_at,structured FROM invest_receipts
+                WHERE actor_id=? AND network=? AND mint=? AND kind IN ('chain','provider_metrics') AND retrieved_at<=?
+                AND structured IS NOT NULL ORDER BY retrieved_at DESC,rowid DESC LIMIT 50''', (tools.actor, network, mint, now))
+            for kind, basis, observed, retrieved, raw in rows:
+                doc = C._dict(json.loads(raw))
+                value = doc.get('decimals')
+                if type(value) is not int or not 0 <= value <= 255:
+                    continue
+                if (chain is None and kind == 'chain' and basis == 'measured' and finite(observed) and 0 < observed <= retrieved
+                        and doc.get('tool') == 'chain_token_decimals'):
+                    chain = value
+                if (reported is None and kind == 'provider_metrics' and now - retrieved <= 86400
+                        and doc.get('provider') == 'goplus' and doc.get('scope_basis') == 'exact_echo'):
+                    reported = value
+    except (OSError, sqlite3.Error, ValueError, RecursionError):
+        pass
+    return chain, reported
+
+
+def _evm_sell_quote(tools, network, address, values, reference_at, deadline):
+    slug, stable, stable_decimals = NR.OPENOCEAN_CHAINS[network]
+    chain, reported = _recorded_evm_decimals(tools, network, address, reference_at)
+    if chain is not None and reported is not None and chain != reported:
+        return _answer(dict(state='refused', reason='sell_quote_decimals_conflict', network=network, mint=address,
+                            observed_decimals=chain, provider_decimals=reported), error=True)
+    verified = chain if chain is not None else reported
+    snap, fetched_at, _ = market.M.read_pair(mint=address, chain=network)
+    snap = C._dict(snap)
+    price = snap.get('price_usd')
+    now = P._now(tools)
+    if (not CH.same_address(C._dict(snap.get('reserves')).get('base_token'), address)
+            or not finite(price) or price <= 0 or now is None or not finite(fetched_at) or not -1 <= now-fetched_at <= 60):
+        return _failure('unknown', 'sell_quote_reference_unavailable')
+    quotes, failures = [], []
+    reason = None
+    for size in values:
+        with localcontext() as context:
+            context.prec = 96
+            amount = size / Decimal(str(price))
+            if amount >= 10**36:
+                failures.append(dict(requested_usd=float(size), reason='quote_amount_unavailable'))
+                continue
+            amount = amount.quantize(Decimal(1).scaleb(-min(18, verified if verified is not None else 18)), rounding=ROUND_DOWN)
+        if not amount:
+            failures.append(dict(requested_usd=float(size), reason='quote_amount_unavailable'))
+            continue
+        amount_text = format(amount, 'f')
+        if '.' in amount_text:
+            amount_text = amount_text.rstrip('0').rstrip('.')
+        params = dict(inTokenAddress=address, outTokenAddress=stable, amount=amount_text, gasPrice=3)
+        url = f'https://{NR.OPENOCEAN_HOST}/v4/{slug}/quote?' + urlencode(params)
+        data, reason = _read_invest_provider(tools, url, deadline, 3)
+        if reason:
+            break
+        quote = providers.openocean_fields(data, address, stable, stable_decimals, amount)
+        if quote is None:
+            failures.append(dict(requested_usd=float(size), reason='quote_unavailable'))
+            continue
+        decimals = quote['token_decimals']
+        if verified is not None and decimals != verified:
+            return _answer(dict(state='refused', reason='sell_quote_decimals_conflict', network=network, mint=address,
+                                observed_decimals=verified, provider_decimals=decimals), error=True)
+        verified = decimals
+        at = P._now(tools)
+        if at is None:
+            return _failure('unknown', 'clock_unavailable')
+        quotes.append(dict(quote, requested_usd=float(size), fetched_at=at, source_url=url))
+    doc = dict(state='known' if len(quotes) == len(values) else 'partial' if quotes else 'unknown',
+               reason=reason or ('quote_unavailable' if failures else None), quotes=quotes, failed_sizes=failures,
+               reference_source='dexscreener', reference_at=fetched_at, unit_price_reference_usd=price,
+               provider='openocean', observed_basis='provider_reported', token_decimals=verified,
+               token_decimals_source='chain_receipt' if chain is not None else 'goplus_unconfirmed' if reported is not None
+               else 'openocean_unconfirmed', output_token=stable, gas_price_input_gwei=3)
+    if not quotes:
+        return _answer(doc, error=True)
+    return _record(tools, doc, kind='provider_metrics', source_url=quotes[0]['source_url'],
+                   query=dict(network=network, mint=address, usd_sizes=[float(value) for value in values]),
+                   scope=dict(network=network, mint=address), evidence_cutoff=max(row['fetched_at'] for row in quotes))
+
+
 @_research_tool
 def invest_sell_quote(tools, network, mint, usd_sizes):
-    if network != 'solana':
-        return _failure('unknown', 'unsupported_network', supported_networks=['solana'])
+    supported = ['solana', *NR.OPENOCEAN_CHAINS]
+    if network not in supported:
+        return _failure('unknown', 'unsupported_network', supported_networks=supported)
     values = SQ.sizes(usd_sizes)
+    if network != 'solana':
+        address = providers._evm(mint)
+        if address is None or address == NR.OPENOCEAN_CHAINS[network][1] or values is None:
+            return _failure('refused', 'sell_quote_arguments_invalid')
+        now = P._now(tools)
+        if now is None:
+            return _failure('unknown', 'clock_unavailable')
+        return _evm_sell_quote(tools, network, address, values, now, _invest_deadline(tools, SQ.WAIT_S))
     if CW.RC._decode(mint) is None or mint == SQ.USDC or values is None:
         return _failure('refused', 'sell_quote_arguments_invalid',
                         hint='Use a Solana token and one to four distinct USD sizes from 50 to 5000.')
@@ -891,8 +988,8 @@ def register(host):
          dict(mint=string, subject=string, network=string), ['mint'], chain_token_holders),
         ('invest_token_security', 'Read exact-token holder and security reports for Solana, BSC, Ethereum or Base. Missing flags stay unknown.',
          dict(network=string, address=string), ['network', 'address'], invest_token_security),
-        ('invest_sell_quote', 'Read exact-input Jupiter route quotes into USDC for up to four Solana sizes, $50 to $5,000. '
-                              'Returns expected output, impact, route and a receipt. No transaction is built.',
+        ('invest_sell_quote', 'Read exact-input quotes into USDC for up to four sizes, $50 to $5,000. '
+                              'Uses Jupiter on Solana and OpenOcean on BSC, Ethereum and Base. No transaction is built.',
          dict(network=string, mint=string, usd_sizes={'type': 'array', 'minItems': 1, 'maxItems': 4,
                                                      'items': {'type': 'number', 'minimum': 50, 'maximum': 5000}}),
          ['network', 'mint', 'usd_sizes'], invest_sell_quote),
