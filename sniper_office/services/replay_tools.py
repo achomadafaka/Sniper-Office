@@ -15,7 +15,7 @@ from sniper_office.backtest import Bar
 from sniper_office.markets import books as B, tools as T
 from sniper_office.markets import video_provenance
 from . import replay_history as H, replay_reports as R, replay_sources as A
-from . import bybit_history as BH, bybit_replay as BR, inside_hour as IH
+from . import bybit_history as BH, bybit_replay as BR, hourly_setup as HS, inside_hour as IH
 from .replay_jail import ReplayFailed
 from .replay_workspace import SandboxWorkspace
 
@@ -411,6 +411,10 @@ def inside_hour_prefilter(tools, experiment_id, candles, coverage):
     return T.out(IH.prefilter(experiment_id, candles, coverage, T.now_of(tools)))
 
 
+def hourly_setup_prefilter(tools, experiment_id, coin, candles, coverage, breakdown=None):
+    return T.out(HS.prefilter(experiment_id, coin, candles, coverage, T.now_of(tools), breakdown))
+
+
 N = {"type": "number"}
 TOOLS = (
     ("bybit_rule_replay", "Read-only BTCUSDT perpetual Video Lab replay for vr_99c48e36feea. "
@@ -431,6 +435,16 @@ TOOLS = (
           coverage=dict(O, properties=dict(latest_close=I, missing_hours=I, stale={"type": "boolean"}),
                         required=["latest_close", "missing_hours", "stale"])),
      ["experiment_id", "candles", "coverage"], inside_hour_prefilter),
+    ("hourly_setup_prefilter", "Read-only candle check for registered BTC/HYPE hourly paper setups. Supply completed contiguous 1h candles oldest first (5 for failed breakout, 3 for rising closes, 1 for a retest) and coverage. The confirmed breakdown needs the measured pre-rebound low and dated samples. Pending still requires every live check in the rule.",
+     dict(experiment_id=dict(S, enum=list(HS.WINDOWS)), coin=dict(S,enum=['BTC','HYPE']),
+          candles=dict(type='array',minItems=1,maxItems=5,items=dict(O,
+              properties=dict(start_ts=I,end_ts=I,high=N,low=N,close=N,coin=S,interval=S,status=S),
+              required=['start_ts','high','low','close'])),
+          coverage=dict(O,properties=dict(latest_close=I,missing_hours=I,stale={'type':'boolean'}),
+                        required=['latest_close','missing_hours','stale']),
+          breakdown=dict(O,properties=dict(breakdown_low=N,breakdown_at=N,rebound_at=N),
+                         required=['breakdown_low','breakdown_at','rebound_at'])),
+     ['experiment_id','coin','candles','coverage'],hourly_setup_prefilter),
     ("history_read", "Read completed candles from the history archive. UTC epoch seconds, page of up to 60.",
      dict(PROPERTIES, venue=S, after={"type": "array"},
           dataset=dict(S, enum=["outcome_prices", "sports_lines", "bybit_polls", *A.SOURCES])), REQUIRED, history_read),

@@ -20,9 +20,9 @@ def _finite_number(value):
         return False
 
 
-def _hour_range(candle):
+def _hour_range(candle, coin='BTC'):
     if (not isinstance(candle, dict) or candle.get('status', 'ok') != 'ok'
-            or candle.get('coin', 'BTC') != 'BTC' or candle.get('interval', '1h') != '1h'):
+            or candle.get('coin', coin) != coin or candle.get('interval', '1h') != '1h'):
         return None
     start, high, low = (candle.get(key) for key in ('start_ts', 'high', 'low'))
     if (type(start) is not int or start < 0 or start % HOUR
