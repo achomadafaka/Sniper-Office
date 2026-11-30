@@ -157,11 +157,48 @@ def _web_entities(text):
                               or CH.MOVE_TYPE.fullmatch(address)))[:100]
 
 
+def _browse_target(url):
+    parts = _https_url(url)
+    origin = (parts.hostname.rstrip('.'), parts.port or 443)
+    return origin, (origin, parts.path or '/', parts.query)
+
+
+def _browse_block(tools, url):
+    origin, key = _browse_target(url)
+    if origin in tools.plugin_state.get('browse_rate_stops', ()):
+        return dict(state='unknown', reason='browser_origin_rate_limited',
+                    hint='This origin returned 429. Use existing evidence for the rest of this wake.')
+    if key in tools.plugin_state.get('browse_refused_urls', ()):
+        return dict(state='unknown', reason='browser_url_refused_this_wake',
+                    hint='This URL already failed. Use a verified alternative or record the evidence gap.')
+    return None
+
+
+def _remember_browse_status(tools, requested, final, status):
+    if status in (403, 404, 429):
+        origin, final_key = _browse_target(final)
+        _, request_key = _browse_target(requested)
+        tools.plugin_state.setdefault('browse_refused_urls', set()).update((request_key, final_key))
+        if status == 429:
+            tools.plugin_state.setdefault('browse_rate_stops', set()).add(origin)
+
+
 def _read_page(tools, url, offset):
     if _https_url(url) is None or type(offset) is not int or offset < 0:
         return dict(state='refused', reason='https_url_and_offset_required'), 'status_unknown'
+    blocked = _browse_block(tools, url)
+    if blocked is not None:
+        return blocked, 'status_unknown'
     doc, error = _response(tools._browse(url, offset=offset))
     classification = _http_class(doc)
+    if classification == 'client_error' and doc['status'] == 429:
+        _remember_browse_status(tools, url, doc['url'], 429)
+    if (error and doc.get('reason') == 'Error' and isinstance(detail := doc.get('detail'), str)
+            and 'net::ERR_TUNNEL_CONNECTION_FAILED' in detail):
+        _, key = _browse_target(url)
+        tools.plugin_state.setdefault('browse_refused_urls', set()).add(key)
+        return dict(state='unknown', reason='browser_tunnel_unavailable',
+                    hint='Check the current official hostname or use other evidence.'), 'status_unknown'
     if classification == 'success' and (error or not isinstance(doc.get('text'), str)):
         classification = 'status_unknown'
     return doc, classification
@@ -260,6 +297,11 @@ def _read_x(tools, url, offset, subject, handle, status_id):
         target = f'{_FX_ORIGIN}/2/status/{status_id}'
     else:
         target = f'{_FX_ORIGIN}/{handle}/status/{status_id}'
+    # X handles are case-insensitive; failure suppression uses the actual API route.
+    failure_key = target.lower()
+    blocked = _browse_block(tools, failure_key)
+    if blocked is not None:
+        return _answer(blocked, error=True, http_class='status_unknown')
     page, error = _response(tools._browse_json(target))
     payload = _captured_json(page, error, target)
     fields = _x_fields(payload, handle, status_id)
@@ -268,6 +310,8 @@ def _read_x(tools, url, offset, subject, handle, status_id):
         status = page.get('status') if exact else None
         if isinstance(payload, dict) and type(payload.get('code')) is int and 400 <= payload['code'] <= 599:
             status = payload['code']
+        if exact:
+            _remember_browse_status(tools, failure_key, failure_key, status)
         failure = dict(state='unknown', reason='x_reader_unavailable', status=status, url=target, original_url=url)
         if exact and page.get('proxy_refusal'):
             failure['proxy_refusal'] = page['proxy_refusal']
@@ -289,9 +333,14 @@ def _read_x(tools, url, offset, subject, handle, status_id):
 
 def _read_pump(tools, url, offset, subject, mint):
     target = pump_page.coin_url(mint)
+    blocked = _browse_block(tools, target)
+    if blocked is not None:
+        return _answer(blocked, error=True, http_class='status_unknown')
     tools._browser_visit(target)
     page, error = _response(tools._run_tool([SANDBOX_PYTHON, '-I', RELEASE+'desk/pump_page.py', mint], timeout_s=35))
     classification = _http_class(page)
+    if page.get('reason') == 'pump_http_status' and page.get('url') == page.get('response_url') == target:
+        _remember_browse_status(tools, target, target, page.get('status'))
     if (page.get('state') == 'unknown' and page.get('reason') == 'pump_parse_failed'
             and page.get('status') == 200 and page.get('url') == target):
         return None
@@ -375,9 +424,13 @@ def browse(tools, url, offset=0, subject=None):
             rendered, reason = _read_jina(tools, target, subject)
             if rendered is not None:
                 return rendered
+            if reason == 'reader_origin_rate_limited':
+                _remember_browse_status(tools, url, target, 429)
             if classification != 'success' or reason != 'provider_read_unavailable':
                 answer_reason = reason
     if classification != 'success':
+        if classification == 'client_error' and doc['status'] in (403, 404):
+            _remember_browse_status(tools, url, doc['url'], doc['status'])
         reply_fields = {'reason': answer_reason} if answer_reason else {}
         return _answer(doc, error=True, http_class=classification, **reply_fields)
     final = doc['url']
@@ -1034,6 +1087,7 @@ def register(host):
         ('browse', 'Read an HTTPS page and record the final document receipt on a verified 2xx response. '
                    'Supported X profiles and posts go directly to the public FxTwitter reader. '
                    'An eligible public page that returns 403 or an empty JavaScript shell may use a third-party Jina render. '
+                   'A 429 stops that origin for the wake. Use another source after a terminal URL failure. '
                    'For FxTwitter and Pump.fun coin receipts, use the recorded creation time and omit date_passage.',
          dict(url=string, offset={'type': 'integer'}, subject=string), ['url'], browse),
         ('web_search', 'Search by project name, site and exact contract. Results have unknown observation time.',

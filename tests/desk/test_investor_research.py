@@ -111,11 +111,75 @@ def test_jina_never_retries_a_proxy_refusal_or_accepts_a_changed_target(tmp_path
     monkeypatch.setattr(research, '_read_invest_provider', lambda *_: pytest.fail('proxy refusal must not be retried'))
     assert call(tools, 'browse', url=target)[0]
     del page['proxy_refusal']
+    target = SITE + '/different-doc'
+    page.update(url=target, response_url=target)
     monkeypatch.setattr(research, '_read_invest_provider', lambda *_: (
         {'code': 200, 'data': {'url': target, 'finalUrl': 'https://elsewhere.example/', 'httpStatus': 200,
                                'content':'Unverified page.'}}, None))
     error, reply = call(tools, 'browse', url=target)
     assert error and reply['receipt_id'] is None and reply['result']['status'] == 403
+
+
+def test_browse_stops_an_origin_after_429_but_other_origins_still_work(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    attempted = []
+
+    def browse(url, offset=0):
+        attempted.append(url)
+        return browser_page(url, status=429 if url == SITE + '/limited' else 200)
+
+    monkeypatch.setattr(tools, '_browse', browse)
+    monkeypatch.setattr(research, '_read_invest_provider', lambda *_: pytest.fail('origin 429 reached the renderer'))
+    assert call(tools, 'browse', url=SITE + '/limited')[1]['result']['status'] == 429
+    error, stopped = call(tools, 'browse', url=SITE + '/another')
+    assert error and stopped['result']['reason'] == 'browser_origin_rate_limited'
+    other = 'https://another.example/'
+    assert not call(tools, 'browse', url=other)[0]
+    assert attempted == [SITE + '/limited', other]
+
+
+@pytest.mark.parametrize('status', [403, 404])
+def test_browse_remembers_terminal_urls_after_permitted_readers(tmp_path, monkeypatch, status):
+    tools, _ = configured(tmp_path, monkeypatch)
+    attempted = []
+
+    def browse(url, offset=0):
+        attempted.append(url)
+        return browser_page(url, status=status if url == SITE + '/blocked' else 200)
+
+    monkeypatch.setattr(tools, '_browse', browse)
+    blocked = SITE + '/blocked'
+    assert call(tools, 'browse', url=blocked)[1]['result']['status'] == status
+    error, stopped = call(tools, 'browse', url=blocked + '#same-page')
+    assert error and stopped['result']['reason'] == 'browser_url_refused_this_wake'
+    assert not call(tools, 'browse', url=SITE + '/readable')[0]
+    assert attempted == [blocked, SITE + '/readable']
+
+
+def test_browse_types_chromium_tunnel_failure_and_remembers_the_url(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    url = 'https://missing.example/'
+    monkeypatch.setattr(tools, '_browse', lambda *_args, **_kw: P.out(dict(
+        state='unknown', reason='Error', detail=f'Page.goto: net::ERR_TUNNEL_CONNECTION_FAILED at {url}'), True))
+    error, reply = call(tools, 'browse', url=url)
+    assert error and reply['result']['reason'] == 'browser_tunnel_unavailable'
+    assert audit._outcome('browse', P.out(reply, error))[0]['reason'] == 'browser_tunnel_unavailable'
+    monkeypatch.setattr(tools, '_browse', lambda *_args, **_kw: pytest.fail('same failed tunnel retried'))
+    assert call(tools, 'browse', url=url)[1]['result']['reason'] == 'browser_url_refused_this_wake'
+
+
+@pytest.mark.parametrize('status, next_url, reason', [
+    (404, 'https://twitter.com/harbor?source=link', 'browser_url_refused_this_wake'),
+    (429, 'https://x.com/another', 'browser_origin_rate_limited'),
+])
+def test_fx_profile_failure_stops_another_request_to_the_reader(tmp_path, monkeypatch, status, next_url, reason):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(tools, '_browse', lambda *_args, **_kw: pytest.fail('public X page tried'))
+    monkeypatch.setattr(tools, '_browse_json', lambda url: browser_page(url, text=json.dumps(dict(code=status))))
+    assert call(tools, 'browse', url='https://x.com/Harbor')[1]['result']['status'] == status
+    monkeypatch.setattr(tools, '_browse_json', lambda _url: pytest.fail('failed FxTwitter request retried'))
+    error, reply = call(tools, 'browse', url=next_url)
+    assert error and reply['result']['reason'] == reason
 
 
 @pytest.mark.parametrize('host', ['r.jina.ai', 'jina.ai', 'r.jina.ai.', 'translate.jina.ai'])

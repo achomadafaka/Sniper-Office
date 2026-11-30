@@ -51,6 +51,7 @@ _HOLDER_REASONS = {'bad_arguments', 'chain_config_unknown', 'chain_store_unknown
                    'quota_suspected', 'provider_metrics_unavailable', 'provider_read_unavailable',
                    'provider_identity_unverified', 'invest_receipts_unavailable', 'quote_provider_stop',
                    'quote_local_deadline', 'response_too_large'}
+_BROWSE_REASONS = {'browser_origin_rate_limited', 'browser_url_refused_this_wake', 'browser_tunnel_unavailable'}
 _TOOL_REASONS = {
     'db_read': _DB_READ_CODES | set(_DB_MESSAGE_CODES.values()) | {
         'db_read_not_authorized', 'db_read_syntax_error', 'db_read_database_locked',
@@ -58,12 +59,13 @@ _TOOL_REASONS = {
     'cluster_check': {'role_cannot_read_cluster', 'desk_config_unknown', 'network_cluster_not_observed'},
     **dict.fromkeys(_HOLDER_TOOLS, _HOLDER_REASONS),
     'chain_transaction': {'provider_off'},
+    'browse': _BROWSE_REASONS,
     'invest_thesis_read': {'thesis_fields_invalid', 'thesis_projection_too_large', 'invest_store_unavailable',
                            'invest_journal_unavailable', 'identity'},
     'invest_sell_quote': {'unsupported_network', 'sell_quote_arguments_invalid', 'sell_quote_decimals_unavailable',
                           'sell_quote_decimals_conflict', 'sell_quote_reference_unavailable', 'quote_provider_stop', 'quote_endpoint_unavailable',
                           'quote_local_deadline', 'quote_unavailable'},
-    'invest_product_test': {'invest_identity_invalid', 'product_test_notes_invalid', 'invest_thesis_unavailable',
+    'invest_product_test': _BROWSE_REASONS | {'invest_identity_invalid', 'product_test_notes_invalid', 'invest_thesis_unavailable',
                             'product_test_identity_site_required', 'product_page_required', 'product_final_page_required',
                             'https_url_and_offset_required', 'invest_receipts_unavailable', 'redirect', 'status_unknown'},
     **dict.fromkeys(_THESIS_TOOLS, _THESIS_REASONS),
