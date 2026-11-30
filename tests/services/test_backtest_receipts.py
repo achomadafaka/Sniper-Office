@@ -155,6 +155,57 @@ def explicit_replay(tools, job):
     return json.loads(result["content"][0]["text"])
 
 
+def test_bybit_30m_rolling_stop_tool_records_receipt_and_cache_evidence(tmp_path, monkeypatch):
+    monkeypatch.setattr(R.T, "role_of", lambda _: "researcher")
+    monkeypatch.setattr(R, "SandboxWorkspace", lambda tools: LocalWorkspace(tools.workspace))
+    cfg = {"markets_ledger_db": tmp_path / "ledger.db", "bybit_history_db": tmp_path / "bybit.db"}
+    with closing(C.connect(cfg["markets_ledger_db"], C.LEDGER_SCHEMA)):
+        pass
+    start, end = 100 * R.R.DAY_S, 100 * R.R.DAY_S + 4 * 1800
+    warm_start = start - 2 * R.R.DAY_S
+    crossed = start + 3 * 1800 + 120
+    with closing(R.H.writer(cfg["bybit_history_db"])) as history:
+        history.executemany(
+            "INSERT INTO bars VALUES ('bybit','ETHUSDT','1m',?,?,100,100,?,100,1,'fixture')",
+            ((at, at + 60, 98 if at < start else 97 if at == crossed else 100)
+             for at in range(warm_start, end, 60)))
+        history.execute("INSERT INTO market_terms VALUES ('ETHUSDT',0,20)")
+        history.execute("INSERT INTO funding VALUES ('bybit','ETHUSDT',?,0,'fixture')", (start * 1000,))
+        history.commit()
+    (tmp_path / "strategy.py").write_text(
+        "class Strategy:\n    def __init__(self, params): self.n = 0\n"
+        "    def on_bar(self, ctx):\n        self.n += 1\n"
+        "        if self.n != 1: return {}\n"
+        "        return {'ETHUSDT': dict(side='long', margin_usd=25, leverage=2, sl_pct=8, tp_pct=10)}\n"
+    )
+    tools = SimpleNamespace(actor="researcher-1", epoch="epoch-1", clock=lambda: end, cfg=cfg, workspace=tmp_path)
+    job = dict(path_to_strategy_file="strategy.py", symbols=["ETHUSDT"], timeframe="30m", start=start, end=end,
+               venue="bybit", train=2, test=2, rolling_session_low={})
+    first = explicit_replay(tools, job)
+    assert first["state"] == "known", first
+    assert first["coverage_complete"]
+    metadata = first["rolling_session_low"]
+    assert metadata == dict(sessions=2, session="utc_calendar_day", side="long", execution_timeframe="1m",
+                            gap_fill="minute_open", same_minute="stop_before_target",
+                            minutes_sha256=metadata["minutes_sha256"])
+    doc = json.loads((tmp_path / first["files"][0]).read_text())
+    assert doc["timeframe"] == "30m" and doc["coverage"]["bars_by_symbol"] == {"ETHUSDT": 4}
+    [trade] = doc["folds"][0]["out_of_sample"]["trades"]
+    assert (trade["entry_at"], trade["exit_at"], trade["rolling_stop_price"]) == (start + 5400, crossed + 60, 98)
+    with closing(sqlite3.connect(cfg["markets_ledger_db"])) as ledger:
+        [receipt] = ledger.execute("SELECT report FROM bk_backtests").fetchone()
+        assert json.loads(receipt)["rolling_session_low"] == metadata
+    assert explicit_replay(tools, dict(job, rolling_session_low={"sessions": 2}))["backtest_id"] == first["backtest_id"]
+    with closing(R.H.writer(cfg["bybit_history_db"])) as history, history:
+        history.execute("UPDATE bars SET volume=2 WHERE start=?", (warm_start,))
+    changed = explicit_replay(tools, job)
+    assert changed["backtest_id"] != first["backtest_id"]
+    assert changed["rolling_session_low"]["minutes_sha256"] != metadata["minutes_sha256"]
+    with closing(R.H.writer(cfg["bybit_history_db"])) as history, history:
+        history.execute("DELETE FROM bars WHERE start=?", (warm_start,))
+    assert explicit_replay(tools, job)["reason"] == "bybit_rolling_stop_coverage_unavailable"
+
+
 @pytest.mark.parametrize('changes', [dict(source_timeframe='15m'), dict(source_timeframe='1m', deviations=['Changed entry trigger.'])])
 def test_video_adaptation_never_counts_as_running_the_source_rule(duplicate_replay, changes):
     tools, job, _, _ = duplicate_replay

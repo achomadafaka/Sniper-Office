@@ -110,14 +110,15 @@ def window_plan(bars, configs, train, test, *, calendar=None):
     return list(windows(boundaries, train * units, test * units))
 
 
-def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyperliquid", *, plan=None):
+def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyperliquid", *, plan=None, rolling=None):
     """Select parameters in each train window, then score unseen windows cold."""
     schedule = window_plan(bars, configs, train, test) if plan is None else plan
     deadline = time.monotonic() + RUN_LIMIT_S
     folds = []
+    execution_options = {} if rolling is None else {"rolling": rolling}
     for in_sample, holdout in schedule:
         train_scores = [
-            one(db, bars, symbols, code, params, in_sample, pol, deadline, venue)["stats"]
+            one(db, bars, symbols, code, params, in_sample, pol, deadline, venue, **execution_options)["stats"]
             for params in configs
         ]
         best = max(
@@ -125,7 +126,7 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyp
             key=lambda i: (train_scores[i]["mean_return"]
                            if train_scores[i]["mean_return"] is not None else float("-inf")),
         )
-        out = one(db, bars, symbols, code, configs[best], holdout, pol, deadline, venue)
+        out = one(db, bars, symbols, code, configs[best], holdout, pol, deadline, venue, **execution_options)
         folds.append({
             "train": in_sample, "holdout": holdout, "params": configs[best],
             "train_scores": train_scores, "out_of_sample": out,
@@ -161,7 +162,7 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyp
                                funding_coverage='unknown_or_incomplete' if any(run['missing_terms'] for run in sampled) else 'observed',
                                leverage_terms='paper_policy_cap_venue_limits_unknown')
     venue_costs = (dict(venue=venue,funding_freshness='archived interval plus 60 seconds') if venue==F.VENUE else {})
-    return {
+    doc = {
         "symbols": symbols, "code_sha256": hashlib.sha256(code).hexdigest(),
         "folds": folds, "out_of_sample": cost_stats, "equity_curve": combined, "coverage_complete": complete,
         "verdict": verdict, "min_n": min_n, "passed": passed, "per_symbol": per_symbol,
@@ -173,9 +174,15 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyp
         "warning": "Parameter selection across multiple tests raises overfitting risk." if len(configs) > 1 else None,
         **flow_provenance,
     }
+    if rolling is not None:
+        doc["rolling_session_low"] = dict(sessions=rolling.sessions, session="utc_calendar_day", side="long",
+                                          execution_timeframe="1m", gap_fill="minute_open",
+                                          same_minute="stop_before_target", minutes_sha256=rolling.digest)
+        doc["cost_model"]["execution"] = "signal-bar decisions, 1m open fills and adverse intrabar rail first"
+    return doc
 
 
-def one(db, bars, symbols, code, params, span, pol, deadline, venue="hyperliquid"):
+def one(db, bars, symbols, code, params, span, pol, deadline, venue="hyperliquid", *, rolling=None):
     subset = [b for b in bars if span[0] <= b.start and b.end <= span[1]]
     flow = F.features(db) if venue==F.VENUE else None
     lookup, missing = (F.funding_terms(db,span,paper_leverage=B.policy(pol)['perp_max_leverage'])
@@ -192,8 +199,12 @@ def one(db, bars, symbols, code, params, span, pol, deadline, venue="hyperliquid
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise ReplayFailed("run time limit")
+    execution_options = {}
+    if rolling is not None:
+        minutes = [bar for bar in rolling.minutes if span[0] <= bar.start and bar.end <= span[1]]
+        execution_options.update(execution=minutes, session_lows=rolling.levels)
     with Jail(code, params, timeout=min(REPLAY_LIMIT_S, remaining)) as worker:
-        result = bar_book.run(subset, on_bar, terms=lookup, policy=pol)
+        result = bar_book.run(subset, on_bar, terms=lookup, policy=pol, **execution_options)
     result["stats"] = metrics(result["trades"], result["equity_curve"], result["starting_cash"])
     # An open terminal position or gap prevents a tested receipt.
     observed = {}
@@ -271,7 +282,7 @@ def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io, includ
     )}
     for key in ("timeframe", "start", "end", "coverage", "venue", "min_n", "passed", "cost_model", "warning", "configs",
                 "max_hold_s", "per_symbol", "positive_symbols", "majority_positive", "replay_key", "last_fold_stats",
-                *FIDELITY_FIELDS, *FLOW_FIELDS):
+                *FIDELITY_FIELDS, *FLOW_FIELDS, "rolling_session_low"):
         if key in doc:
             digest[key] = doc[key]
     digest["folds"] = [{key: fold[key] for key in ("train", "holdout", "params", "train_scores") if key in fold}

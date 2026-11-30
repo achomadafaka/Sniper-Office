@@ -1,7 +1,7 @@
 """Seat entry points for read-only history and host-scored workspace replay."""
 
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import hashlib
 from heapq import merge
 from itertools import groupby, islice
@@ -31,7 +31,7 @@ PROPERTIES = {
 REQUIRED = list(PROPERTIES)
 
 
-BYBIT_INTERVALS = {**H.INTERVALS, "15m": 900, "8h": 28800}
+BYBIT_INTERVALS = {**H.INTERVALS, "15m": 900, "30m": 1800, "8h": 28800}
 BYBIT_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "HYPEUSDT")   # 1m candles, funding and terms in bybit_history.db
 _RUN_SLOT = Lock()
 
@@ -120,11 +120,12 @@ def history_read(tools, _feed, _ledger, _pol, _role, now, symbols, timeframe, st
 
 def backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
                  params=None, sweep=None, train=None, test=None, min_n=10, rule_id=None, venue="hyperliquid", max_hold_s=None,
-                 train_days=None, test_days=None, source_timeframe=None, tested_timeframe=None, deviations=None):
+                 train_days=None, test_days=None, source_timeframe=None, tested_timeframe=None, deviations=None,
+                 rolling_session_low=None):
     return _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
                          params, sweep, train, test, min_n, rule_id=rule_id, venue=venue, max_hold_s=max_hold_s,
                          train_days=train_days, test_days=test_days, source_timeframe=source_timeframe,
-                         tested_timeframe=tested_timeframe, deviations=deviations)
+                         tested_timeframe=tested_timeframe, deviations=deviations, rolling_session_low=rolling_session_low)
 
 
 MAX_HOLD_CAP_S = 30 * 86400
@@ -172,6 +173,45 @@ def _bybit_bars(db, symbols, timeframe, start, end):
     return _archived_bars(db, BH.VENUE, symbols, timeframe, start, end)
 
 
+class RollingCoverageError(ValueError):
+    """The archive cannot prove a complete rolling stop window."""
+
+
+@dataclass(frozen=True, slots=True)
+class _RollingInputs:
+    sessions: int
+    minutes: list
+    levels: dict
+    digest: str
+
+
+def _bybit_session_inputs(db, symbols, start, end, sessions):
+    first_session = start // R.DAY_S * R.DAY_S
+    warm_start = first_session - sessions * R.DAY_S
+    digest = hashlib.sha256()
+    minutes, levels = [], {}
+    for symbol in symbols:
+        expected = warm_start
+        daily_lows = {}
+        for bar in _symbol_bars(db, BH.VENUE, symbol, "1m", warm_start, end, 60):
+            if (bar.start != expected or bar.end != expected + 60
+                    or not all(math.isfinite(x) for x in (bar.open, bar.high, bar.low, bar.close, bar.volume))
+                    or not 0 < bar.low <= min(bar.open, bar.close)
+                    or bar.high < max(bar.open, bar.close) or bar.volume < 0):
+                break
+            digest.update(repr(bar).encode() + b"\n")
+            expected = bar.end
+            day = bar.start // R.DAY_S * R.DAY_S
+            daily_lows[day] = min(daily_lows.get(day, bar.low), bar.low)
+            if bar.start >= start:
+                minutes.append(bar)
+        if expected != end:
+            raise RollingCoverageError(f"{symbol} missing or invalid 1m bar at {expected}")
+        for day in range(first_session, end, R.DAY_S):
+            levels[symbol, day] = min(daily_lows[day - offset * R.DAY_S] for offset in range(1, sessions + 1))
+    return _RollingInputs(sessions, minutes, levels, digest.hexdigest())
+
+
 def _engine_digest():
     """Source hash of the replay engine: any change to scoring, fills or the jail misses the dedupe cache."""
     here = Path(__file__).resolve().parent
@@ -209,7 +249,7 @@ def _replay_reply(doc, identifier, files, *, reused=False, automatic=False):
     reply.update(files=files, out_of_sample=doc["out_of_sample"], last_fold_stats=doc["last_fold_stats"],
                  equity_curve=R.curve_points(doc)[::4], verdict=doc["verdict"], warning=doc["warning"],
                  per_symbol=doc.get("per_symbol", {}), passed=doc["passed"], coverage_complete=doc["coverage_complete"])
-    reply.update({key: doc[key] for key in (*R.FIDELITY_FIELDS,*R.FLOW_FIELDS) if key in doc})
+    reply.update({key: doc[key] for key in (*R.FIDELITY_FIELDS, *R.FLOW_FIELDS, "rolling_session_low") if key in doc})
     if reused:
         # The sampled curve is already in the reply. Keep the full plot in the saved artifact.
         saved = {key: value for key, value in doc.items() if key not in ("replay_key", "equity_curve")}
@@ -232,7 +272,7 @@ def automatic_backtest(tools, previous):
         job = json.loads(raw)
         required = {"path_to_strategy_file", *REQUIRED}
         optional = {"params", "sweep", "train", "test", "train_days", "test_days", "min_n", "rule_id", "venue", "max_hold_s",
-                    'source_timeframe', 'tested_timeframe', 'deviations'}
+                    'source_timeframe', 'tested_timeframe', 'deviations', "rolling_session_low"}
         if not isinstance(job, dict) or not required <= job.keys() or job.keys() - required - optional:
             return None
         path = job["path_to_strategy_file"]
@@ -261,7 +301,7 @@ def _backtest_run(*args, **kwargs):
 def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
                 params=None, sweep=None, train=None, test=None, min_n=10, *, rule_id=None, snapshot=None,
                 venue="hyperliquid", max_hold_s=None, train_days=None, test_days=None, source_timeframe=None,
-                tested_timeframe=None, deviations=None):
+                tested_timeframe=None, deviations=None, rolling_session_low=None):
     now = T.now_of(tools)
     try:
         role = T.role_of(tools)
@@ -276,7 +316,9 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
         checked(symbols, start, end, now)
         intervals = F.PERIODS if flow else BYBIT_INTERVALS if venue==BH.VENUE else H.INTERVALS
         if timeframe not in intervals:
-            raise ValueError("unsupported timeframe" + (" (15m and 8h need venue bybit)" if timeframe in BYBIT_INTERVALS else ""))
+            hint = " (30m needs venue bybit)" if timeframe == "30m" else (
+                " (15m and 8h need venue bybit)" if timeframe in BYBIT_INTERVALS else "")
+            raise ValueError("unsupported timeframe" + hint)
         if tested_timeframe is not None and tested_timeframe != timeframe:
             raise ValueError('tested_timeframe must match the replay timeframe')
         configs = [params if params is not None else {}, *(sweep or [])]
@@ -294,6 +336,19 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
             raise ValueError('deviations must contain up to 12 non-empty changes, at most 300 characters each')
         if venue not in ("hyperliquid", BH.VENUE, F.VENUE) or (venue==BH.VENUE and not set(symbols)<=set(BYBIT_SYMBOLS)):
             raise ValueError(f"venue is hyperliquid, bybit with symbols from {list(BYBIT_SYMBOLS)}, or binance_vision")
+        sessions = None
+        if rolling_session_low is not None:
+            if role != "researcher" or venue != BH.VENUE:
+                raise ValueError("rolling_session_low requires a Researcher Bybit replay")
+            if not isinstance(rolling_session_low, dict) or rolling_session_low.keys() - {"sessions"}:
+                raise ValueError("rolling_session_low must be an object with optional sessions")
+            sessions = rolling_session_low.get("sessions", 2)
+            if type(sessions) is not int or not 1 <= sessions <= 7:
+                raise ValueError("rolling_session_low.sessions must be an integer from 1 to 7")
+            step = intervals[timeframe]
+            if start % step or end % step:
+                raise ValueError("align the rolling stop window to the requested timeframe")
+            _bar_budget(symbols, start, end, 60, "1m")
         if flow:
             step = intervals[timeframe]
             if not set(symbols)<=set(F.SYMBOLS) or start%step or end%step:
@@ -348,6 +403,7 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
                 db.execute("BEGIN")
                 bars = (_bybit_bars(db, symbols, timeframe, start, end) if venue == BH.VENUE else
                         _archived_bars(db, venue, symbols, timeframe, start, end))
+            rolling = None if sessions is None else _bybit_session_inputs(db, symbols, start, end, sessions)
             counts = dict.fromkeys(symbols, 0)
             observed = {}
             for bar in bars:
@@ -373,13 +429,20 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
                 plan = R.window_plan(bars, configs, train, test, calendar=calendar)
             except ValueError as exc:
                 return T.refused("backtest_input", stage="parameters", detail=str(exc))
+            stop_inputs = ({} if rolling is None else
+                           dict(rolling_session_low=dict(sessions=rolling.sessions, minutes_sha256=rolling.digest)))
             fingerprint = _replay_fingerprint(db, code, bars, symbols=symbols, timeframe=timeframe, start=start,
                                               end=end, venue=venue, configs=configs, plan=plan, min_n=min_n,
-                                              policy=pol, rule_id=rule_id, source_timeframe=source_timeframe, deviations=deviations)
+                                              policy=pol, rule_id=rule_id, source_timeframe=source_timeframe, deviations=deviations,
+                                              **stop_inputs)
             with closing(H.reader(ledger_path)) as ledger:
                 saved = R.cached(ledger, role, tools.actor, tools.epoch, fingerprint)
             if saved is None:
-                doc = R.report(db, bars, symbols, code, configs, train, test, pol, min_n, venue=venue, plan=plan)
+                report_options = {} if rolling is None else {"rolling": rolling}
+                doc = R.report(db, bars, symbols, code, configs, train, test, pol, min_n, venue=venue,
+                               plan=plan, **report_options)
+    except RollingCoverageError as exc:
+        return T.unknown("bybit_rolling_stop_coverage_unavailable", stage="bar_coverage", detail=str(exc))
     except (OSError, KeyError, sqlite3.Error):
         return T.unknown("history_unavailable", stage="bar_coverage")
     except (ValueError, ReplayFailed) as exc:
@@ -499,15 +562,21 @@ TOOLS = (
      ['symbol','timeframe','start','end'],orderflow_read),
     ("backtest_run", "Replay a workspace Python Strategy(params). on_bar(ctx) receives only completed bars. "
      "Execution is perps only, using native perpetual candles. Files and verdict are host-scored. "
-     "Use Bybit for BTCUSDT, ETHUSDT, SOLUSDT, DOGEUSDT and HYPEUSDT. One run supports a year at 5m for those five, "
+     "Use Bybit for BTCUSDT, ETHUSDT, SOLUSDT, DOGEUSDT and HYPEUSDT, including 30m bars. "
+     "One run supports a year at 5m for those five, "
      "or 90 days at 1m for one symbol. Supply train_days and test_days together for UTC-day windows; train and test "
      "are legacy bar counts. Up to eight chronological folds and 24 train/holdout replays fit a parameter sweep. "
      "max_hold_s (60 to 2592000) replaces the live 4 h perps hold limit for this run when the source rule holds longer. "
      "Researcher can opt into venue binance_vision for same-venue bars and ctx.orderflow. Full bar coverage is required. "
+     "For a Bybit replay, Researcher can enable rolling_session_low={} for longs. The stop is the low of the previous "
+     "two completed UTC days by default. Set sessions from 1 to 7. Execution uses 1m bars and requires all warm-up "
+     "and execution minutes. Same-minute stop and target touches take the stop. "
      "Supply source_timeframe and list any deviations from the original rule. Changed rules are labeled adaptations.",
-     dict(PROPERTIES, path_to_strategy_file=S, params=O, sweep={"type": "array", "items": O},
+     dict(PROPERTIES, timeframe=dict(S, enum=list(BYBIT_INTERVALS)), path_to_strategy_file=S, params=O,
+          sweep={"type": "array", "items": O},
           train=I, test=I, train_days=I, test_days=I, min_n=I, rule_id=S,
           venue=dict(S, enum=["hyperliquid", "bybit", F.VENUE]), max_hold_s=I, source_timeframe=S, tested_timeframe=S,
-          deviations={'type':'array','items':S,'maxItems':12}),
+          deviations={'type':'array','items':S,'maxItems':12},
+          rolling_session_low=dict(O, properties={"sessions": dict(I, minimum=1, maximum=7)}, additionalProperties=False)),
      ["path_to_strategy_file", *REQUIRED], backtest_run),
 )

@@ -1,4 +1,6 @@
 from contextlib import closing
+import hashlib
+import json
 
 import pytest
 
@@ -15,6 +17,9 @@ def test_round_trip_matches_paper_book():
     result = run(bars, lambda at, completed, positions: {7200: {"BTC": entry},
                                              10800: {"BTC": "close"}}.get(at, {}),
                  terms=lambda symbol, at: (0.0001, 20))
+    # Captured from the default replay before the minute execution option.
+    serial = json.dumps(result, separators=(",", ":")).encode()
+    assert hashlib.sha256(serial).hexdigest() == "da24e8aa5f282effe5a6eee61a0cd0f5737fd3787bd966b95d4549cea8f28046"
     with closing(C.connect(":memory:", C.LEDGER_SCHEMA)) as led, closing(
         C.connect(":memory:", C.FEED_SCHEMA)
     ) as feed:
@@ -119,3 +124,56 @@ def test_private_replay_index_keeps_trades_marks_and_context_identical(monkeypat
     monkeypatch.setattr(bar_book, "_OPEN_POSITIONS_SQL", "SELECT * FROM bk_positions WHERE status='open'")
     assert indexed["trades"] and any(positions for _, positions in observed)
     assert replay() == (indexed, observed)
+
+
+@pytest.mark.parametrize(("gap", "fixed_stop", "earlier_target", "expected_raw", "expected_rolling", "ambiguous"), [
+    (False, 8, False, 98, 98, True),
+    (True, 8, False, 96, 98, False),
+    (False, 1, False, None, None, True),
+    (False, 8, True, None, None, False),
+])
+def test_rolling_stop_first_minute_and_fixed_rails(gap, fixed_stop, earlier_target, expected_raw, expected_rolling, ambiguous):
+    start = 86400
+    signal_bars = [Bar("ETHUSDT", at, at + 1800, 100, 115, 95, 100, 30)
+                   for at in range(start, start + 5400, 1800)]
+    trigger_at = start + 1800 + 120
+    minutes = [Bar("ETHUSDT", at, at + 60, 100, 100.25, 99.9, 100, 1)
+               for at in range(start, start + 5400, 60)]
+    minutes[32] = Bar("ETHUSDT", trigger_at, trigger_at + 60, 96 if gap else 100, 115, 95, 100, 1)
+    if earlier_target:
+        minutes[31] = Bar("ETHUSDT", trigger_at - 60, trigger_at, 100, 115, 99.9, 100, 1)
+    entry = dict(side="long", margin_usd=25, leverage=2, sl_pct=fixed_stop, tp_pct=10)
+    seen = []
+
+    def on_bar(at, bars, positions):
+        seen.append((at, bars[0].end - bars[0].start, bool(positions)))
+        return {"ETHUSDT": entry} if at == start + 1800 else {}
+
+    result = run(signal_bars, on_bar, terms=lambda symbol, at: (0, 20), execution=minutes,
+                 session_lows={("ETHUSDT", start): 98})
+    [trade] = result["trades"]
+    assert trade["entry_at"] == start + 1800
+    assert trade["exit_at"] == trigger_at + (0 if gap or earlier_target else 60)
+    assert trade["exit_reason"] == ("take_profit" if earlier_target else "stop_loss")
+    expected_price = expected_raw * 0.9998 if expected_raw else trade["entry_price"] * (1.1 if earlier_target else .99)
+    assert trade["exit_price"] == pytest.approx(expected_price)
+    assert trade.get("rolling_stop_price") == expected_rolling
+    assert trade["ambiguous_rail_bar"] is ambiguous
+    assert seen == [(start + 1800, 1800, False), (start + 3600, 1800, False), (start + 5400, 1800, False)]
+    assert [point["at"] for point in result["equity_curve"]] == list(range(start, start + 5401, 1800))
+
+
+@pytest.mark.parametrize("enter_on_gap", [False, True])
+def test_rolling_stop_reprices_at_new_utc_session_open(enter_on_gap):
+    midnight = 3 * 86400
+    bars = [Bar("ETHUSDT", at, at + 60, p, p, p, p, 1)
+            for at, p in [(midnight - 120, 102), (midnight - 60, 97), (midnight, 96)]]
+    decision = midnight if enter_on_gap else midnight - 60
+    entry = dict(side="long", margin_usd=25, leverage=2, sl_pct=8, tp_pct=10)
+    result = run(bars, lambda at, *_: {"ETHUSDT": entry} if at == decision else {},
+                 terms=lambda symbol, at: (0, 20), execution=bars,
+                 session_lows={("ETHUSDT", midnight - 86400): 90, ("ETHUSDT", midnight): 98})
+    [trade] = result["trades"]
+    assert trade["exit_at"] == midnight
+    assert trade["rolling_stop_price"] == 98
+    assert trade["exit_price"] == pytest.approx(96 * 0.9998)

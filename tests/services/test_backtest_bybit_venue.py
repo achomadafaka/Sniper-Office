@@ -91,11 +91,40 @@ def test_bybit_builds_15m_and_8h_from_1m(tmp_path):
         assert all(b.end - b.start == 28800 for b in eight)
 
 
-@pytest.mark.parametrize("timeframe", ["15m", "8h"])
-def test_15m_and_8h_are_bybit_only(timeframe, monkeypatch):
+@pytest.mark.parametrize("timeframe", ["15m", "30m", "8h"])
+def test_extended_intervals_are_bybit_only(timeframe, monkeypatch):
     monkeypatch.setattr(RT.T, "now_of", lambda tools: 10 ** 10)
     monkeypatch.setattr(RT.T, "role_of", lambda tools: "researcher")
     out = RT._backtest_run(object(), "s.py", ["BTC"], timeframe, 0, 3600)
-    assert "need venue bybit" in out["content"][0]["text"]
+    assert "venue bybit" in out["content"][0]["text"]
     with pytest.raises(AttributeError):   # accepted for bybit: reaches the workspace on the fake tools object
         RT._backtest_run(object(), "s.py", ["BTCUSDT"], timeframe, 0, 3600, venue="bybit")
+
+
+def test_bybit_30m_excludes_incomplete_and_forming_buckets(tmp_path):
+    db, start = archive(tmp_path, 120, skip={35})
+    with closing(db):
+        bars = RT._bybit_bars(db, ["BTCUSDT"], "30m", start, start + 90 * 60 + 1799)
+    assert [(b.start, b.end, b.open, b.high, b.low, b.close, b.volume) for b in bars] == [
+        (start, start + 1800, 100, 130, 99, 129.5, 30),
+        (start + 3600, start + 5400, 160, 190, 159, 189.5, 30),
+    ]
+
+
+def test_rolling_session_levels_use_completed_utc_days_and_hash_their_minutes(tmp_path):
+    day = R.DAY_S
+    db, first = archive(tmp_path, 3 * 1440 + 30)
+    start, end = first + 3 * day - 1800, first + 3 * day + 1800
+    with closing(db):
+        rolling = RT._bybit_session_inputs(db, ["BTCUSDT"], start, end, sessions=2)
+        assert [bar.start for bar in rolling.minutes] == list(range(start, end, 60))
+        assert rolling.levels == {("BTCUSDT", first + 2 * day): 99, ("BTCUSDT", first + 3 * day): 1539}
+        db.execute("UPDATE bars SET volume=2 WHERE start=?", (first,))
+        assert RT._bybit_session_inputs(db, ["BTCUSDT"], start, end, 2).digest != rolling.digest
+
+
+@pytest.mark.parametrize("missing", [23, 2 * 1440 + 23, 2 * 1440 + 46])
+def test_rolling_session_requires_warmup_and_every_execution_minute(tmp_path, missing):
+    db, first = archive(tmp_path, 2 * 1440 + 60, skip={missing})
+    with closing(db), pytest.raises(RT.RollingCoverageError, match="BTCUSDT"):
+        RT._bybit_session_inputs(db, ["BTCUSDT"], first + 2 * R.DAY_S + 1800, first + 2 * R.DAY_S + 3600, 2)
