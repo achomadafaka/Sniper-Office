@@ -255,7 +255,8 @@ def _args(tool, args, *, receipt_lookup=None):
         return _value(args, receipt_lookup=receipt_lookup)
     if tool.startswith(_STRUCTURED_ARGS) or tool in ('invest_product_test', 'invest_sell_quote'):
         return _value(args)
-    allowed = {'browse': {'url', 'offset'}, 'web_search': {'query'}, 'shell': {'command', 'timeout_s'}}.get(tool, set())
+    allowed = {'browse': {'url', 'offset'}, 'web_search': {'query'}, 'shell': {'command', 'timeout_s'},
+               'invest_token_security': {'network'}}.get(tool, set())
     projected = {key: item if key in allowed else _omitted('tool_field_policy') for key, item in args.items()}
     return _value(projected)
 
@@ -288,10 +289,12 @@ def _outcome(tool, out, *, receipt_lookup=None):
             value = doc.get(key)
             if type(value) is int and 0 <= value <= 255:
                 summary[key] = value
-    if tool == 'chain_token_holders':
-        if doc.get('fallback_from') in ('provider_auth_refused', 'provider_unavailable'):
-            summary['fallback_from'] = doc['fallback_from']
-        until = doc.get('primary_auth_pause_until')
+    if tool in R._HOLDER_TOOLS:
+        measured = doc.get('measured')
+        details = measured if isinstance(measured, dict) else doc
+        if details.get('fallback_from') in ('provider_auth_refused', 'provider_unavailable'):
+            summary['fallback_from'] = details['fallback_from']
+        until = details.get('primary_auth_pause_until')
         if type(until) in (int, float) and math.isfinite(until) and until > 0:
             summary['primary_auth_pause_until'] = until
     for key in ('items', 'rows', 'results'):

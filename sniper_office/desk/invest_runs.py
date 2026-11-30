@@ -44,15 +44,21 @@ _MILESTONE_REASON = re.compile(r'milestone_(?:original_changed|dropped):M[1-9][0
 _THESIS_REASONS = (set(T._REPAIRS) | (T._SHAPE_REFUSALS - {'revision_invalid', 'module_invalid'}) | _THESIS_FIELDS
                    | {'trader_thesis_invalid', 'revision_check_limit'}
                    | {f'dimension_unsupported:{dim}' for dim in T.DIMENSIONS})
+_HOLDER_TOOLS = {'chain_token_holders', 'invest_token_security'}
+_HOLDER_REASONS = {'bad_arguments', 'chain_config_unknown', 'chain_store_unknown', 'holder_sample_unverified',
+                   'unsupported_network', 'trace_deadline', 'provider_unavailable', 'provider_backoff',
+                   'provider_rate_limited', 'provider_quota_exhausted', 'provider_auth_refused', 'provider_error',
+                   'quota_suspected', 'provider_metrics_unavailable', 'provider_read_unavailable',
+                   'provider_identity_unverified', 'invest_receipts_unavailable', 'quote_provider_stop',
+                   'quote_local_deadline', 'response_too_large'}
 _TOOL_REASONS = {
     'db_read': _DB_READ_CODES | set(_DB_MESSAGE_CODES.values()) | {
         'db_read_not_authorized', 'db_read_syntax_error', 'db_read_database_locked',
     },
     'cluster_check': {'role_cannot_read_cluster', 'desk_config_unknown', 'network_cluster_not_observed'},
-    'chain_token_holders': {'chain_config_unknown', 'chain_store_unknown', 'holder_sample_unverified',
-                            'unsupported_network', 'trace_deadline', 'provider_unavailable', 'provider_backoff',
-                            'provider_rate_limited', 'provider_quota_exhausted', 'provider_auth_refused',
-                            'provider_error', 'quota_suspected'},
+    **dict.fromkeys(_HOLDER_TOOLS, _HOLDER_REASONS),
+    'invest_thesis_read': {'thesis_fields_invalid', 'thesis_projection_too_large', 'invest_store_unavailable',
+                           'invest_journal_unavailable', 'identity'},
     'invest_sell_quote': {'unsupported_network', 'sell_quote_arguments_invalid', 'sell_quote_decimals_unavailable',
                           'sell_quote_decimals_conflict', 'sell_quote_reference_unavailable', 'quote_provider_stop', 'quote_endpoint_unavailable',
                           'quote_local_deadline', 'quote_unavailable'},
@@ -146,6 +152,11 @@ def result_summary(tool, text, is_error, *, truncated=False):
     doc = {**inner, 'http_class': top.get('http_class')} if isinstance(inner, dict) else top
     state = code(doc.get('state'))
     reason = code(doc.get('reason'))
+    if reason is None and state == 'partial' and tool in _HOLDER_TOOLS:
+        measured = doc.get('measured')
+        fallback = code(measured.get('reason')) if isinstance(measured, dict) else None
+        if fallback in _HOLDER_REASONS:
+            reason = fallback
     raw_failure = ' '.join(doc[key] for key in ('reason', 'error', 'detail') if isinstance(doc.get(key), str))
     try:
         host = urlsplit(doc.get('url') or doc.get('final_url') or '').hostname

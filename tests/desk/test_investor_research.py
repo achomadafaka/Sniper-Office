@@ -11,7 +11,7 @@ from sniper_office import plugins, seat_browse
 from sniper_office.desk import invest_research as research
 from sniper_office.desk import paper as P
 from sniper_office.seat_tools import MAX_OUTPUT, RELEASE, SANDBOX_PYTHON
-from sniper_office.services import invest_receipts as R
+from sniper_office.services import invest_receipts as R, invest_run_audit as audit
 from test_desk_plugin import NOW, call, seat
 
 
@@ -536,7 +536,11 @@ def test_research_reads_return_receipts_for_partial_holder_and_exact_tx_entities
     assert failed['receipt_id'] is None and failed['result']['reason'] == 'paced'
 
 
-def test_provider_report_is_usable_when_measured_holder_coverage_is_down(tmp_path, monkeypatch):
+@pytest.mark.parametrize('tool, query', [
+    ('chain_token_holders', dict(mint=SOL)),
+    ('invest_token_security', dict(network='solana', address=SOL)),
+])
+def test_provider_report_is_usable_when_measured_holder_coverage_is_down(tmp_path, monkeypatch, tool, query):
     tools, _ = configured(tmp_path, monkeypatch)
     fetched = []
 
@@ -547,12 +551,15 @@ def test_provider_report_is_usable_when_measured_holder_coverage_is_down(tmp_pat
 
     monkeypatch.setattr(tools, '_browse_json', read)
     monkeypatch.setattr(research.market, '_chain', lambda *_: None)
-    monkeypatch.setattr(research.IH, 'read', lambda *_args, **_kw: dict(state='unknown', reason='provider_unavailable'))
+    monkeypatch.setattr(research.IH, 'read', lambda *_args, **_kw: dict(state='unknown', reason='quota_suspected'))
     monkeypatch.setattr(research, '_read_invest_provider', lambda *args: ({'mint': SOL, 'score': 100}, None), raising=False)
-    error, reply = call(tools, 'chain_token_holders', mint=SOL)
+    error, reply = call(tools, tool, **query)
     assert not error and fetched == [research.SQ.TOKEN_INFO + '?query=' + SOL]
     result = reply['result']
     assert result['state'] == 'partial' and result['measured']['state'] == 'unknown'
+    assert result['reason'] == 'quota_suspected'
+    summary, _ = audit._outcome(tool, P.out(reply, error))
+    assert (summary['state'], summary['reason']) == ('partial', 'quota_suspected')
     jupiter = result['provider_reports']['jupiter']
     assert jupiter['holder_count'] == 37 and jupiter['observed_basis'] == 'provider_reported'
     assert jupiter['freeze_authority_disabled'] is None
@@ -591,6 +598,17 @@ def test_holder_research_declines_uncovered_network_before_rpc(tmp_path, monkeyp
     monkeypatch.setattr(research.market, '_chain', lambda *args: pytest.fail('unsupported network reached RPC'))
     error, response = call(tools, 'chain_token_holders', mint=MINT_B, network='bsc')
     assert error and response['result']['reason'] == 'unsupported_network' and response['receipt_id'] is None
+
+
+def test_security_audits_unsupported_chain_without_a_provider_call(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(research, '_read_invest_provider', lambda *_: pytest.fail('unexpected provider call'))
+    args = dict(network='robinhood', address=MINT_A)
+    error, reply = call(tools, 'invest_token_security', **args)
+    assert error and reply['result']['reason'] == 'unsupported_network'
+    summary, _ = audit._outcome('invest_token_security', P.out(reply, error))
+    assert summary['reason'] == 'unsupported_network'
+    assert audit._args('invest_token_security', args)['network'] == 'robinhood'
 
 
 def test_search_keeps_unknown_observation_time(tmp_path, monkeypatch):

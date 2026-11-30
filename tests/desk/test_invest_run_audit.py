@@ -223,6 +223,11 @@ def test_public_url_exemption_does_not_restore_adjacent_or_embedded_credentials(
     ('cluster_check', {'state': 'refused', 'reason': 'role_cannot_read_cluster'}, 'role_cannot_read_cluster'),
     ('invest_thesis_write', {'state': 'refused', 'reason': 'valuation_multiple_mismatch'}, 'valuation_multiple_mismatch'),
     ('invest_thesis_write', {'state': 'refused', 'reason': 'revision_invalid:valuation.cases'}, 'valuation.cases'),
+    ('invest_thesis_read', {'state': 'refused', 'reason': 'thesis_fields_invalid'}, 'thesis_fields_invalid'),
+    ('invest_thesis_read', {'state': 'refused', 'reason': 'thesis_projection_too_large'}, 'thesis_projection_too_large'),
+    ('invest_token_security', {'state': 'unknown', 'reason': 'provider_identity_unverified'}, 'provider_identity_unverified'),
+    ('chain_token_holders', {'state': 'partial', 'measured': {'reason': 'quota_suspected'}}, 'quota_suspected'),
+    ('invest_token_security', {'state': 'partial', 'measured': {'reason': 'quota_suspected'}}, 'quota_suspected'),
 ])
 def test_audit_captures_tool_owned_failure_reasons_without_free_text(tool, body, expected):
     summary, _ = A._outcome(tool, result(body if isinstance(body, str) else json.dumps(body), True))

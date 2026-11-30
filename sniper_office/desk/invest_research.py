@@ -519,7 +519,7 @@ def chain_token_holders(tools, mint, subject=None, network='solana'):
         return _answer(dict(measured, provider_reports=reports), receipt_id=envelope.get('receipt_id'))
     if not any(report['state'] == 'known' for report in reports.values()):
         return _answer(dict(measured, provider_reports=reports), error=True)
-    return _answer(dict(state='partial', measured=measured, provider_reports=reports))
+    return _answer(dict(state='partial', reason=measured.get('reason'), measured=measured, provider_reports=reports))
 
 
 @_research_tool
