@@ -706,12 +706,23 @@ def test_holder_research_declines_uncovered_network_before_rpc(tmp_path, monkeyp
 def test_security_audits_unsupported_chain_without_a_provider_call(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     monkeypatch.setattr(research, '_read_invest_provider', lambda *_: pytest.fail('unexpected provider call'))
-    args = dict(network='robinhood', address=MINT_A)
+    args = dict(network='elysium', address=MINT_A)
     error, reply = call(tools, 'invest_token_security', **args)
     assert error and reply['result']['reason'] == 'unsupported_network'
     summary, _ = audit._outcome('invest_token_security', P.out(reply, error))
     assert summary['reason'] == 'unsupported_network'
-    assert audit._args('invest_token_security', args)['network'] == 'robinhood'
+    assert audit._args('invest_token_security', args)['network'] == 'elysium'
+
+
+@pytest.mark.parametrize('name, args', [('chain_token_holders', dict(mint=MINT_A)),
+                                       ('invest_token_security', dict(address=MINT_A))])
+def test_robinhood_missing_key_is_typed_and_does_not_create_a_pace_store(tmp_path, monkeypatch, name, args):
+    tools, _ = configured(tmp_path, monkeypatch)
+    error, reply = call(tools, name, network='robinhood', **args)
+    assert error and reply['receipt_id'] is None
+    assert reply['result']['reason'] == 'provider_key_missing'
+    assert audit._outcome(name, P.out(reply, error))[0]['reason'] == 'provider_key_missing'
+    assert not list(tmp_path.glob('blockscout*.db'))
 
 
 @pytest.mark.parametrize('snapshot, fetched_at, why, expected', [

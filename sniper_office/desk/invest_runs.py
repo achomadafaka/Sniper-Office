@@ -45,12 +45,16 @@ _THESIS_REASONS = (set(T._REPAIRS) | (T._SHAPE_REFUSALS - {'revision_invalid', '
                    | {'trader_thesis_invalid', 'revision_check_limit'}
                    | {f'dimension_unsupported:{dim}' for dim in T.DIMENSIONS})
 _HOLDER_TOOLS = {'chain_token_holders', 'invest_token_security'}
+_BLOCKSCOUT_REASONS = {'provider_key_missing', 'provider_access_refused', 'provider_credits_exhausted',
+                      'provider_daily_budget_exhausted', 'provider_local_deadline', 'provider_paced',
+                      'provider_pace_unavailable', 'provider_data_unavailable', 'provider_data_unverified',
+                      'indexed_holder_sample', 'token_behavior_unverified'}
 _HOLDER_REASONS = {'bad_arguments', 'chain_config_unknown', 'chain_store_unknown', 'holder_sample_unverified',
                    'unsupported_network', 'trace_deadline', 'provider_unavailable', 'provider_backoff',
                    'provider_rate_limited', 'provider_quota_exhausted', 'provider_auth_refused', 'provider_error',
                    'quota_suspected', 'provider_metrics_unavailable', 'provider_read_unavailable',
                    'provider_identity_unverified', 'invest_receipts_unavailable', 'quote_provider_stop',
-                   'quote_local_deadline', 'response_too_large', 'measured_sample_not_requested'}
+                   'quote_local_deadline', 'response_too_large', 'measured_sample_not_requested'} | _BLOCKSCOUT_REASONS
 _BROWSE_REASONS = {'browser_origin_rate_limited', 'browser_url_refused_this_wake', 'browser_tunnel_unavailable'}
 _TOOL_REASONS = {
     'db_read': _DB_READ_CODES | set(_DB_MESSAGE_CODES.values()) | {

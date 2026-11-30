@@ -1,0 +1,259 @@
+"""Host-only, read-only Blockscout access for Robinhood Chain research."""
+
+from contextlib import closing
+from http.client import HTTPException
+import json
+import math
+from pathlib import Path
+import re
+import sqlite3
+import time
+from urllib.error import HTTPError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from .. import public_quote_pace as pace
+from . import chain_data as C
+from . import invest_providers as providers
+
+NETWORK = 'robinhood'
+CHAIN_ID = 4663
+ROOT = f'https://api.blockscout.com/{CHAIN_ID}'
+TOKEN_ROOT = ROOT + '/api/v2/tokens/'
+# ponytail: bound both lanes to 2,000 requests per UTC day. Upgrade to a per-route
+# credit tariff if more capacity is needed. Blockscout bills by endpoint, not request.
+DAILY_REQUESTS = 2000
+PACE_S = 2
+PENDING_S = 60
+AUTH_STOP_S = 900
+BODY_LIMIT = 256 * 1024
+HOLDERS_LIMIT = 20
+KEY = re.compile(r'proapi_[A-Za-z0-9_-]{1,128}', re.ASCII)
+_REST = 'rest'
+_RPC = 'rpc'
+_STOP_STATUS = {401: 'provider_access_refused', 403: 'provider_access_refused',
+                402: 'provider_credits_exhausted', 429: 'provider_rate_limited'}
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = build_opener(ProxyHandler({}), _NoRedirect())
+
+
+def _time_valid(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _stop(status, headers, now):
+    reason = _STOP_STATUS.get(status)
+    if reason == 'provider_credits_exhausted' or status == 200 and headers.get('X-Credits-Remaining') == '0':
+        return (int(now // 86400) + 1) * 86400, 'provider_credits_exhausted'
+    if reason is None:
+        return 0, None
+    retry = headers.get('Retry-After', '')
+    delay = pace.retry_delay([b'Retry-After: ' + retry.encode('ascii', 'ignore')], now)
+    if status in (401, 403):
+        delay = max(delay, AUTH_STOP_S)
+    return now + delay, reason
+
+
+class Budget:
+    """Independent lane schedules, one account stop and one atomic request count."""
+
+    def __init__(self, path, *, clock=time.time):
+        self.store = pace.Gate(path, bounded=True)
+        self.clock = clock
+
+    def reserve(self, lane):
+        now = self.clock()
+        if lane not in (_REST, _RPC) or not _time_valid(now):
+            return None, 'provider_pace_unavailable', 0
+        day = int(now // 86400)
+        try:
+            with closing(self.store._connect()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('''CREATE TABLE IF NOT EXISTS account(
+                    id INTEGER PRIMARY KEY CHECK(id=1), day INTEGER NOT NULL, used INTEGER NOT NULL,
+                    last_at REAL NOT NULL, pending_until REAL NOT NULL, stop_until REAL NOT NULL, reason TEXT)''')
+                db.execute('''CREATE TABLE IF NOT EXISTS schedules(
+                    lane TEXT PRIMARY KEY CHECK(lane IN ('rest','rpc')), next_at REAL NOT NULL)''')
+                row = db.execute('SELECT day,used,last_at,pending_until,stop_until,reason FROM account WHERE id=1').fetchone()
+                used = 0
+                if row is not None:
+                    prior_day, prior_used, last, pending, stop, reason = row
+                    if (type(prior_day) is not int or type(prior_used) is not int or prior_day < 0 or prior_used < 0
+                            or not all(map(_time_valid, (last, pending, stop))) or now < last or day < prior_day
+                            or reason not in {*_STOP_STATUS.values(), None} or bool(stop) != (reason is not None)):
+                        return None, 'provider_pace_unavailable', 0
+                    if now < stop:
+                        return None, reason, 0
+                    used = prior_used if day == prior_day else 0
+                    if used >= DAILY_REQUESTS:
+                        return None, 'provider_daily_budget_exhausted', 0
+                    if now < pending:
+                        return None, 'provider_paced', pending - now
+                schedule = db.execute('SELECT next_at FROM schedules WHERE lane=?', (lane,)).fetchone()
+                if schedule is not None:
+                    if not _time_valid(schedule[0]):
+                        return None, 'provider_pace_unavailable', 0
+                    if now < schedule[0]:
+                        return None, 'provider_paced', schedule[0] - now
+                db.execute('REPLACE INTO account VALUES(1,?,?,?,?,0,NULL)', (day, used + 1, now, now + PENDING_S))
+                db.execute('REPLACE INTO schedules VALUES(?,?)', (lane, now + PACE_S))
+                return now, None, 0
+        except (OSError, sqlite3.Error, ValueError):
+            return None, 'provider_pace_unavailable', 0
+
+    def settle(self, lane, slot, status, headers):
+        clock = self.clock()
+        if not _time_valid(clock):
+            return False
+        now = max(slot, clock)
+        stop, reason = _stop(status, headers, now)
+        try:
+            with closing(self.store._connect()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                updated = db.execute('''UPDATE account SET pending_until=0,stop_until=?,reason=?
+                                      WHERE id=1 AND last_at=? AND pending_until>0''', (stop, reason, slot))
+                if updated.rowcount != 1:
+                    return False
+                db.execute('UPDATE schedules SET next_at=? WHERE lane=?', (now + PACE_S, lane))
+                return True
+        except (OSError, sqlite3.Error, ValueError):
+            return False
+
+
+def research_key(path):
+    value = C._env_value(path, 'BLOCKSCOUT_API_KEY') if isinstance(path, str) and path else None
+    return value if isinstance(value, str) and KEY.fullmatch(value) else None
+
+
+def _unique(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('duplicate_json_key')
+    return fields
+
+
+class Client:
+    def __init__(self, stem, key, *, deadline, clock=time.time, monotonic=time.monotonic, sleep=time.sleep):
+        self._key = key
+        self.budget = Budget(Path(stem) / 'blockscout_invest_reads.db', clock=clock)
+        self.deadline, self.monotonic, self.sleep = deadline, monotonic, sleep
+
+    def _request(self, lane, url, payload=None):
+        while self.deadline - self.monotonic() >= .1:
+            slot, reason, retry = self.budget.reserve(lane)
+            if slot is not None:
+                break
+            if reason != 'provider_paced' or not 0 < retry <= 3 or self.monotonic() + retry >= self.deadline - .1:
+                return None, reason
+            self.sleep(retry)
+        else:
+            return None, 'provider_local_deadline'
+
+        status, headers, raw = None, {}, None
+        try:
+            request = Request(url, data=payload, headers={
+                'Authorization': 'Bearer ' + self._key,
+                'User-Agent': 'Sniper-Office/1',
+                'Accept': 'application/json',
+                'Accept-Encoding': 'identity',
+                **({'Content-Type': 'application/json'} if payload is not None else {}),
+            })
+            with _OPENER.open(request, timeout=min(8, max(.1, self.deadline - self.monotonic()))) as response:
+                if response.geturl() == url:
+                    status, headers = response.status, response.headers
+                    if status == 200:
+                        raw = response.read(BODY_LIMIT + 1)
+        except HTTPError as exc:
+            status, headers = exc.code, exc.headers or {}
+            exc.close()
+        except (OSError, ValueError, HTTPException):
+            pass
+        finally:
+            settled = self.budget.settle(lane, slot, status, headers)
+        if not settled:
+            return None, 'provider_pace_unavailable'
+        if status in _STOP_STATUS:
+            return None, _STOP_STATUS[status]
+        if status == 404:
+            return None, 'provider_data_unavailable'
+        if raw is None:
+            return None, 'provider_read_unavailable'
+        if len(raw) > BODY_LIMIT:
+            return None, 'response_too_large'
+        try:
+            value = json.loads(raw, object_pairs_hook=_unique)
+            if not isinstance(value, dict) or self._key in json.dumps(value, ensure_ascii=False):
+                return None, 'provider_data_unverified'
+        except (ValueError, RecursionError):
+            return None, 'provider_data_unverified'
+        return value, None
+
+    def token(self, address):
+        address = providers._evm(address)
+        if address is None:
+            return None, 'bad_arguments'
+        return self._request(_REST, TOKEN_ROOT + address)
+
+    def holders(self, address):
+        address = providers._evm(address)
+        if address is None:
+            return None, 'bad_arguments'
+        return self._request(_REST, holder_url(address))
+
+
+def holder_url(address):
+    return f'{TOKEN_ROOT}{address}/holders?items_count={HOLDERS_LIMIT}'
+
+
+def _uint(value):
+    if isinstance(value, str) and re.fullmatch(r'[0-9]{1,78}', value):
+        value = int(value)
+    return value if type(value) is int and 0 <= value < 1 << 256 else None
+
+
+def token_fields(doc, address):
+    if (providers._evm(doc.get('address_hash')) != address or doc.get('type') != 'ERC-20'
+            or 'chain_id' in doc and _uint(doc['chain_id']) != CHAIN_ID):
+        return None
+    decimals, supply = _uint(doc.get('decimals')), _uint(doc.get('total_supply'))
+    count = _uint(doc.get('holders_count'))
+    if decimals is None and supply is None and count is None:
+        return None
+    reputation = doc.get('reputation')
+    return dict(state='partial', reason='token_behavior_unverified', provider='blockscout', network=NETWORK,
+                chain_id=CHAIN_ID, mint=address, scope_basis='exact_echo', observed_basis='provider_reported',
+                token_type='ERC-20', decimals=decimals if decimals is not None and decimals <= 255 else None,
+                total_supply_atomic=str(supply) if supply is not None else None, holder_count=count,
+                explorer_reputation=reputation if reputation in ('ok', 'scam') else None,
+                is_honeypot=None, buy_tax_pct=None, sell_tax_pct=None)
+
+
+def holder_fields(doc, address):
+    rows, cursor = doc.get('items'), doc.get('next_page_params')
+    if (not isinstance(rows, list) or not 0 < len(rows) <= HOLDERS_LIMIT or 'next_page_params' not in doc
+            or cursor is not None and not isinstance(cursor, dict)
+            or 'chain_id' in doc and _uint(doc['chain_id']) != CHAIN_ID
+            or 'token' in doc and providers._evm(C._dict(doc['token']).get('address_hash')) != address):
+        return None
+    holders = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get('token_id') is not None:
+            return None
+        holder = providers._evm(C._dict(row.get('address')).get('hash'))
+        balance = _uint(row.get('value'))
+        if holder is None or holder in seen or not balance:
+            return None
+        if 'token' in row and providers._evm(C._dict(row['token']).get('address_hash')) != address:
+            return None
+        seen.add(holder)
+        holders.append(dict(address=holder, balance_atomic=str(balance)))
+    return dict(state='partial', reason='indexed_holder_sample', provider='blockscout', network=NETWORK,
+                chain_id=CHAIN_ID, mint=address, scope_basis='url_bound', observed_basis='provider_reported',
+                holders=holders, holders_returned=len(holders), more_holders=cursor is not None,
+                concentration=None)

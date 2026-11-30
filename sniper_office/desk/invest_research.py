@@ -19,6 +19,7 @@ from ..services import invest_receipts as R, invest_thesis as T, omo_dossiers
 from ..services import invest_network_reads as NR
 from ..store import canonical_json, write_transaction
 from . import chain_data as C, chains as CH, cluster_watch as CW, copydesk as CD, fomo_reader as FR, invest_holders as IH
+from . import invest_blockscout as BS
 from . import invest_providers as providers, invest_sell_quotes as SQ, j7_roster_audit, paper as P, pump_page, seals
 from .feed import finite
 
@@ -572,10 +573,37 @@ def _solana_provider_reports(tools, mint, subject):
     return dict(jupiter=metadata, rugcheck=risk)
 
 
+def _blockscout_client(tools, wait_s):
+    key = BS.research_key(tools.cfg.get('research_env_file'))
+    return BS.Client(Path(tools.db_path).resolve().parent, key, deadline=_invest_deadline(tools, wait_s)) if key else None
+
+
+def _blockscout_report(tools, address, *, holders, subject=None):
+    address = providers._evm(address)
+    if address is None:
+        return _failure('refused', 'bad_arguments')
+    client = _blockscout_client(tools, 12)
+    if client is None:
+        return _failure('unknown', 'provider_key_missing')
+    read, project = (client.holders, BS.holder_fields) if holders else (client.token, BS.token_fields)
+    raw, reason = read(address)
+    if raw is None:
+        return _failure('unknown', reason)
+    fields = project(raw, address)
+    if fields is None:
+        return _failure('unknown', 'provider_data_unverified')
+    url = BS.holder_url(address) if holders else BS.TOKEN_ROOT + address
+    identity = dict(network=BS.NETWORK, mint=address)
+    return _record(tools, fields, kind='provider_metrics', source_url=url, query=identity, scope=identity,
+                   caller_subject=subject, http_status=200)
+
+
 @_research_tool
 def chain_token_holders(tools, mint, subject=None, network='solana', coverage='measured'):
+    if network == BS.NETWORK:
+        return _blockscout_report(tools, mint, holders=True, subject=subject)
     if network != 'solana':
-        return _failure('unknown', 'unsupported_network', supported_networks=['solana'])
+        return _failure('unknown', 'unsupported_network', supported_networks=['solana', BS.NETWORK])
     if CW.RC._decode(mint) is None or coverage not in ('measured', 'provider_only'):
         return _failure('refused', 'bad_arguments')
     reports = _solana_provider_reports(tools, mint, subject)
@@ -596,9 +624,11 @@ def chain_token_holders(tools, mint, subject=None, network='solana', coverage='m
 def invest_token_security(tools, network, address, coverage='measured'):
     if network == 'solana':
         return chain_token_holders(tools, mint=address, coverage=coverage)
+    if network == BS.NETWORK:
+        return _blockscout_report(tools, address, holders=False)
     chain = providers.GOPLUS_CHAINS.get(network) if isinstance(network, str) else None
     if chain is None:
-        return _failure('unknown', 'unsupported_network', supported_networks=['solana', *providers.GOPLUS_CHAINS])
+        return _failure('unknown', 'unsupported_network', supported_networks=['solana', *providers.GOPLUS_CHAINS, BS.NETWORK])
     mint = providers._evm(address)
     if mint is None or coverage != 'measured':
         return _failure('refused', 'bad_arguments')
@@ -1116,9 +1146,10 @@ def register(host):
          dict(query=string, subject=string), ['query'], web_search),
         ('market_data', 'Record public provider claims for the returned pair. Give an exact pool or a token mint.',
          dict(chain=string, mint=string, pool=string, subject=string), [], market_data),
-        ('chain_token_holders', 'Read exact-mint Solana holder reports from Jupiter and RugCheck, alongside any measured RPC sample.',
+        ('chain_token_holders', 'Read Solana holder reports and optional RPC samples, or an indexed Robinhood first-page holder sample.',
          dict(mint=string, subject=string, network=string, **coverage), ['mint'], chain_token_holders),
-        ('invest_token_security', 'Read exact-token holder and security reports for Solana, BSC, Ethereum or Base. Missing flags stay unknown.',
+        ('invest_token_security', 'Read exact-token reports for Solana, BSC, Ethereum, Base or Robinhood. '
+                                  'Robinhood explorer metadata leaves honeypot behavior and taxes unknown.',
          dict(network=string, address=string, **coverage), ['network', 'address'], invest_token_security),
         ('invest_sell_quote', 'Read exact-input quotes into USDC for up to four sizes, $50 to $5,000. '
                               'Uses Jupiter on Solana and OpenOcean on BSC, Ethereum and Base. No transaction is built.',
