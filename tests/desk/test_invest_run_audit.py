@@ -42,6 +42,21 @@ def test_thesis_audit_keeps_only_host_verified_receipt_references(tmp_path):
         assert digest not in json.dumps(capture['arbitrary']) and valid not in json.dumps(capture['arbitrary'])
 
 
+def test_thesis_audit_limits_distinct_receipt_lookups(tmp_path):
+    journal = tmp_path / 'journal.sqlite'
+    with sqlite3.connect(journal) as conn:
+        ids = [R.record(conn, actor_id='fixture', kind='web', source_url='https://example.org/',
+                        text=str(i), now=99, query={}, scope={}) for i in range(600)]
+    revision = {'claims': [{'citations': [{'receipt': ident} for ident in ids[i:i+200]]}
+                           for i in range(0, 600, 200)]}
+    with A._receipt_lookup(journal, 'invest_thesis_write', 'fixture', 100) as lookup:
+        capture = A._args('invest_thesis_write', {'revision': revision}, receipt_lookup=lookup)
+        values = [citation['receipt'] for claim in capture['revision']['claims'] for citation in claim['citations']]
+        assert values[:512] == ids[:512]
+        assert values[512:] == [{'omitted': 'unverified_receipt_id'}] * 88
+        assert lookup(ids[0]) is not None
+
+
 def test_audit_records_useful_fields_without_credentials(tmp_path):
     wake = 'a' * 32
     audit = A.start(tmp_path / 'office.db', actor='fixture', wake_id=wake, at=100,

@@ -23,6 +23,7 @@ _X_PROFILE_RESERVED = frozenset(('home', 'explore', 'search', 'settings', 'notif
                                  'compose', 'i', 'intent', 'share', 'hashtag', 'login', 'signup', 'logout'))
 _X_HANDLE = r'[a-zA-Z0-9_]{1,15}'
 _X_PATH = re.compile(rf'/({_X_HANDLE})(?:/status/([0-9]{{1,20}}))?/?')
+_X_ID_PATH = re.compile(r'/i/(?:web/)?status/([0-9]{1,20})/?')
 
 
 def _answer(doc, *, receipt_id=None, error=False, **fields):
@@ -192,7 +193,7 @@ def _media_alt_text(media):
 def _x_fields(payload, handle, status_id):
     if not isinstance(payload, dict) or payload.get('code') != 200:
         return None
-    tweet = _fields(payload.get('tweet')) if status_id else {}
+    tweet = _fields(payload.get('tweet') or payload.get('status')) if status_id else {}
     author = _fields(tweet.get('author') if status_id else payload.get('user'))
     screen_name, name = author.get('screen_name'), author.get('name')
     if not isinstance(screen_name, str) or not re.fullmatch(_X_HANDLE, screen_name) or not isinstance(name, str):
@@ -244,15 +245,28 @@ def _captured_json(page, error, target):
 
 
 def _read_x(tools, url, offset, subject, handle, status_id):
-    target = f'{_FX_ORIGIN}/{handle}' + (f'/status/{status_id}' if status_id else '')
+    if status_id is None:
+        target = f'{_FX_ORIGIN}/2/profile/{handle}'
+    elif handle is None:
+        target = f'{_FX_ORIGIN}/2/status/{status_id}'
+    else:
+        target = f'{_FX_ORIGIN}/{handle}/status/{status_id}'
     page, error = _response(tools._browse_json(target))
     payload = _captured_json(page, error, target)
     fields = _x_fields(payload, handle, status_id)
     if fields is None:
-        return None
+        exact = page.get('url') == target and page.get('response_url') == target
+        status = page.get('status') if exact else None
+        if isinstance(payload, dict) and type(payload.get('code')) is int and 400 <= payload['code'] <= 599:
+            status = payload['code']
+        failure = dict(state='unknown', reason='x_reader_unavailable', status=status, url=target, original_url=url)
+        if exact and page.get('proxy_refusal'):
+            failure['proxy_refusal'] = page['proxy_refusal']
+        return _answer(failure, error=True, http_class=_http_class(page) if exact else 'status_unknown')
     fields['original_url'] = url
     capture = dict(url=target, response_url=target, status=page['status'], **fields)
-    timestamp = _fields(payload.get('tweet')).get('created_timestamp') if status_id else None
+    post = _fields(payload.get('tweet') or payload.get('status'))
+    timestamp = post.get('created_timestamp') if status_id else None
     if type(timestamp) is int:
         capture['created_timestamp'] = timestamp
     observation = _x_observed_at(timestamp, fields.get('created_at'), P._now(tools))
@@ -301,10 +315,18 @@ def _read_pump(tools, url, offset, subject, mint):
 def browse(tools, url, offset=0, subject=None):
     answer_reason = None
     parsed = _https_url(url)
+    if parsed is None or type(offset) is not int or offset < 0:
+        return _failure('refused', 'https_url_and_offset_required', http_class='status_unknown')
+    parts = _x_parts(url)
+    if parts:
+        if match := _X_ID_PATH.fullmatch(parts.path):
+            return _read_x(tools, url, offset, subject, None, match[1])
+        if match := _X_PATH.fullmatch(parts.path):
+            handle, status_id = match.groups()
+            if status_id is not None or handle.lower() not in _X_PROFILE_RESERVED:
+                return _read_x(tools, url, offset, subject, handle, status_id)
     if (parsed and parsed.hostname in R.PUMP_PAGE_HOSTS and parsed.port in (None, 443)
             and parsed.path.startswith('/coin/')):
-        if type(offset) is not int or offset < 0:
-            return _failure('refused', 'https_url_and_offset_required', http_class='status_unknown')
         mint = parsed.path.removeprefix('/coin/').removesuffix('/')
         if not C.ADDRESS.fullmatch(mint):
             return _failure('refused', 'pump_mint_invalid', http_class='status_unknown')
@@ -313,16 +335,6 @@ def browse(tools, url, offset=0, subject=None):
             return reply
         answer_reason = _PUMP_UNAVAILABLE
     doc, classification = _read_page(tools, url, offset)
-    parts = _x_parts(url)
-    match = _X_PATH.fullmatch(parts.path) if parts else None
-    if (match and classification in ('success', 'client_error') and doc.get('status') != 429
-            and not doc.get('proxy_refusal') and _x_parts(doc.get('url'))):
-        handle, status_id = match.groups()
-        if status_id is not None or handle.lower() not in _X_PROFILE_RESERVED:
-            reply = _read_x(tools, url, offset, subject, handle, status_id)
-            if reply is not None:
-                return reply
-            return _answer(doc, error=True, http_class=classification, reason='x_reader_unavailable')
     if classification != 'success':
         reply_fields = {'reason': answer_reason} if answer_reason else {}
         return _answer(doc, error=True, http_class=classification, **reply_fields)
@@ -411,11 +423,19 @@ def signal_read(tools, signal_id=None, ticket_id=None, subject=None):
 def _product_url(url, site):
     parts = _https_url(url)
     canonical = R._official_path(R._url(url))
-    if parts is None or canonical is None:
+    if parts is None or canonical is None or _listing_or_social(url, parts):
         return False
     host, expected = parts.hostname.rstrip('.'), site.hostname.rstrip('.')
     return ((host == expected or host.endswith('.' + expected)) and (parts.port or 443) == (site.port or 443)
             and canonical[1].lower() not in ('/', '/index.html'))
+
+
+def _listing_or_social(url, parts):
+    return parts.hostname.rstrip('.') in R.PUMP_PAGE_HOSTS or _x_parts(url) is not None
+
+
+def _product_refusal(reason, hint):
+    return _answer(dict(state='refused', reason=reason, hint=hint), error=True)
 
 
 def _verified_product_path(journal, identity, url, now):
@@ -437,6 +457,9 @@ def invest_product_test(tools, network, mint, url, objective, steps, observed, r
     if (not all(words(notes[key]) for key in ('objective', 'observed', 'result', 'limitations'))
             or not (words(steps) or isinstance(steps, list) and 0 < len(steps) <= 20 and all(map(words, steps)))):
         return _failure('refused', 'product_test_notes_invalid')
+    if (requested := _https_url(url)) is not None and _listing_or_social(url, requested):
+        return _product_refusal('product_page_required',
+                                'Use browse for this listing or social page. Test a specific feature on the project site.')
     path = P.path_of(tools, 'omo_pipeline_db')
     try:
         if path.is_file():
@@ -450,15 +473,20 @@ def invest_product_test(tools, network, mint, url, objective, steps, observed, r
     url_site = identity.get('site')
     site = _https_url('https://' + url_site if isinstance(url_site, str) and '://' not in url_site else url_site)
     if site is None:
-        return _failure('refused', 'product_test_identity_site_required')
+        return _product_refusal('product_test_identity_site_required',
+                                'Use market_data for the exact mint and browse the project site to verify it. Save '
+                                'identity.site via invest_thesis_write, then test the product path. If no official '
+                                'site can be confirmed, mark the product test unavailable.')
     if not _product_url(url, site):
-        return _failure('refused', 'product_page_required')
+        return _product_refusal('product_page_required',
+                                'Use an HTTPS feature or demo path on the saved project site. Use browse for its homepage or listings.')
     doc, classification = _read_page(tools, url, 0)
     if classification != 'success':
         return _answer(doc, error=True, http_class=classification)
     final = doc['url']
     if not _product_url(final, site):
-        return _failure('refused', 'product_final_page_required')
+        return _product_refusal('product_final_page_required',
+                                'The browser ended outside an eligible project product path. Confirm and open the direct feature URL.')
     cutoff = P._now(tools)
     if cutoff is None:
         return _failure('unknown', 'clock_unavailable')
@@ -636,6 +664,7 @@ def register(host):
     string = {'type': 'string'}
     specs = (
         ('browse', 'Read an HTTPS page and record the final document receipt on a verified 2xx response. '
+                   'Supported X profiles and posts go directly to the public FxTwitter reader. '
                    'For FxTwitter and Pump.fun coin receipts, use the recorded creation time and omit date_passage.',
          dict(url=string, offset={'type': 'integer'}, subject=string), ['url'], browse),
         ('web_search', 'Search by project name, site and exact contract. Results have unknown observation time.',
@@ -648,7 +677,9 @@ def register(host):
          dict(signature=string, subject=string), ['signature'], chain_transaction),
         ('signal_read', 'Read the stored J7 signal and record the relay-supplied coin and timestamp.',
          dict(signal_id=string, ticket_id=string, subject=string), [], signal_read),
-        ('invest_product_test', 'Record a read-only visit to the product page on the thesis site. Your test notes are audit context.',
+        ('invest_product_test', 'Record a read-only visit to an actual feature or demo on the saved thesis identity.site. '
+                               'Discover the exact-mint site with market_data and verify it with browse before saving it. '
+                               'Use browse for social pages and listings. Your test notes are audit context.',
          dict(network=string, mint=string, url=string, objective=string, observed=string, result=string,
               limitations=string, steps={'anyOf': [string, {'type': 'array', 'items': string}]}),
          ['network', 'mint', 'url', 'objective', 'steps', 'observed', 'result', 'limitations'], invest_product_test),

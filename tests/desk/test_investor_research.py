@@ -129,7 +129,7 @@ def test_x_status_browse_records_actual_response_and_structures_post(tmp_path, m
     monkeypatch.setattr(tools, '_browse', fetch)
     monkeypatch.setattr(tools, '_browse_json', lambda address: fetch(address, capture_json=True))
     error, response = call(tools, 'browse', url=url)
-    assert not error and visits == [(url, 0, False), (target, 0, True)]
+    assert not error and visits == [(target, 0, True)]
     post = dict(original_url=url, post_text=text, author_handle='Harbor', author_name='Harbor Labs',
                 created_at=created_at, quoted_text='Quoted release.', replied_text='Parent announcement.',
                 media_alt_text=['Screenshot of the release.'], likes=0, reposts=12, views=901)
@@ -151,7 +151,7 @@ def test_x_status_browse_records_actual_response_and_structures_post(tmp_path, m
 def test_x_profile_uses_public_profile_and_no_publisher_witness(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     url = 'https://x.com/Harbor'
-    target = 'https://api.fxtwitter.com/Harbor'
+    target = 'https://api.fxtwitter.com/2/profile/Harbor'
     raw = json.dumps(dict(code=200, user=dict(screen_name='harbor', name='Harbor Labs',
                                             description=f'Harbor on BSC. Token address {MINT_B}.')))
     visits = []
@@ -163,13 +163,26 @@ def test_x_profile_uses_public_profile_and_no_publisher_witness(tmp_path, monkey
     monkeypatch.setattr(tools, '_browse', fetch)
     monkeypatch.setattr(tools, '_browse_json', lambda address: fetch(address, capture_json=True))
     error, response = call(tools, 'browse', url=url)
-    assert not error and visits == [(url, False), (target, True)]
+    assert not error and visits == [(target, True)]
     receipt = load_receipt(tools, response)
     assert receipt['structured']['original_url'] == url and receipt['source_url'] == target
     assert receipt['structured']['bio'] == response['result']['bio'] == f'Harbor on BSC. Token address {MINT_B}.'
     assert response['result']['author_handle'] == 'harbor'
     assert receipt['observed_at'] is None
     assert R._official_path(R._url(target)) is None
+
+
+def test_x_canonical_post_url_reads_public_status_by_id(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    requested = 'https://x.com/i/web/status/123'
+    target = 'https://api.fxtwitter.com/2/status/123'
+    monkeypatch.setattr(tools, '_browse', lambda *args, **kw: pytest.fail('X web page was requested'))
+    raw = json.dumps(dict(code=200, status=dict(id='123', text='An exact post.',
+                                                author=dict(screen_name='Harbor', name='Harbor Labs'))))
+    monkeypatch.setattr(tools, '_browse_json', lambda url: browser_page(url, text=raw))
+    error, response = call(tools, 'browse', url=requested)
+    assert not error and response['result']['url'] == target
+    assert load_receipt(tools, response)['requested_url'] == requested
 
 
 def test_large_fx_post_keeps_verifiable_full_text_and_raw_digest_without_the_response_body(tmp_path, monkeypatch):
@@ -204,10 +217,11 @@ def test_browse_refuses_raw_url_controls_before_fetch_or_receipt(tmp_path, monke
 
 
 @pytest.mark.parametrize('status, refusal', [(403, 'denied_funded_lane'), (403, 'denied_rate'), (429, None)])
-def test_x_browse_does_not_fallback_after_proxy_refusal_or_rate_limit(tmp_path, monkeypatch, status, refusal):
+def test_x_reader_does_not_retry_after_proxy_refusal_or_rate_limit(tmp_path, monkeypatch, status, refusal):
     tools, _ = configured(tmp_path, monkeypatch)
     url = 'https://x.com/Harbor/status/123'
-    page = dict(state='known', status=status, url=url, response_url=url, text='')
+    target = 'https://api.fxtwitter.com/Harbor/status/123'
+    page = dict(state='known', status=status, url=target, response_url=target, text='')
     if refusal:
         page['proxy_refusal'] = refusal
     visits = []
@@ -219,8 +233,9 @@ def test_x_browse_does_not_fallback_after_proxy_refusal_or_rate_limit(tmp_path, 
     monkeypatch.setattr(tools, '_browse', fetch)
     monkeypatch.setattr(tools, '_browse_json', lambda address: fetch(address, capture_json=True))
     error, response = call(tools, 'browse', url=url)
-    assert error and response == dict(receipt_id=None, result=page, http_class='client_error')
-    assert visits == [url]
+    assert error and response['result']['status'] == status
+    assert response['result']['reason'] == 'x_reader_unavailable'
+    assert visits == [target]
 
 
 @pytest.mark.parametrize('host, body, status', [
@@ -230,7 +245,7 @@ def test_x_browse_does_not_fallback_after_proxy_refusal_or_rate_limit(tmp_path, 
     ('mirror.example', '{"code":200,"tweet":{"id":"123"}}', 200),
     ('api.fxtwitter.com', '{"code":403}', 403),
 ])
-def test_fx_failure_keeps_original_403(tmp_path, monkeypatch, host, body, status):
+def test_fx_failure_reports_actual_status_without_loading_x(tmp_path, monkeypatch, host, body, status):
     tools, _ = configured(tmp_path, monkeypatch)
     url = 'https://x.com/Harbor/status/123'
     page = dict(state='known', status=403, url=url, response_url=url, text='')
@@ -244,8 +259,9 @@ def test_fx_failure_keeps_original_403(tmp_path, monkeypatch, host, body, status
     monkeypatch.setattr(tools, '_browse', fetch)
     monkeypatch.setattr(tools, '_browse_json', lambda address: fetch(address, capture_json=True))
     error, response = call(tools, 'browse', url=url)
-    assert error and response == dict(receipt_id=None, result=page, http_class='client_error', reason='x_reader_unavailable')
-    assert visits == [url, 'https://api.fxtwitter.com/Harbor/status/123']
+    assert error and response['result']['reason'] == 'x_reader_unavailable'
+    assert response['result']['status'] == (status if host == 'api.fxtwitter.com' else None)
+    assert visits == ['https://api.fxtwitter.com/Harbor/status/123']
     assert not tmp_path.joinpath('journal.sqlite').exists()
 
 
@@ -487,6 +503,10 @@ def test_product_test_needs_product_page_of_identity_site(tmp_path, monkeypatch)
                      observed='Model claims that this was faster.', result='Model passed.', limitations='Read-only browser.')
     _, no_thesis = call(tools, 'invest_product_test', url=SITE + '/product', **arguments)
     assert no_thesis['receipt_id'] is None and not seen
+    assert 'market_data' in no_thesis['result']['hint'] and 'invest_thesis_write' in no_thesis['result']['hint']
+    _, marketplace = call(tools, 'invest_product_test', url=PUMP_PAGE, **arguments)
+    assert marketplace['result']['reason'] == 'product_page_required' and 'browse' in marketplace['result']['hint']
+    assert marketplace['receipt_id'] is None and not seen
     tmp_path.joinpath('journal.sqlite').touch()
     monkeypatch.setattr(research.T, 'latest', lambda *args: dict(seq=1, doc=dict(identity=dict(site=SITE, name='Harbor Tech'))))
     for url in (SITE + '/', SITE + '/index.html', SITE + '/app/../index.html', SITE + '/app%2f..%2findex.html',

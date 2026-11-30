@@ -217,14 +217,22 @@ class SeatTools:
         if self.cfg.get('role')=='omo_investor':
             cap=self.cfg.get('shell_output_bytes', INVESTOR_SHELL_OUTPUT)
             cap=cap if type(cap) is int and MAX_OUTPUT<=cap<=INVESTOR_SHELL_OUTPUT else MAX_OUTPUT
-            return self._run_tool(['/bin/bash','-c',command],timeout_s=timeout_s,output_limit=cap)
+            return self._run_tool(['/bin/bash','-c',command],timeout_s=timeout_s,output_limit=cap,preview_overflow=True)
         return self._run_tool(['/bin/bash','-c',command],timeout_s=timeout_s)
 
-    def _run_tool(self,command,*,timeout_s,output_limit=MAX_OUTPUT):
+    def _run_tool(self,command,*,timeout_s,output_limit=MAX_OUTPUT,preview_overflow=False):
         unit=UNIT_PREFIX+'%s-tool-%s'%(self.actor,uuid.uuid4().hex[:12])
         argv=B.unit_args(unit,runtime_s=timeout_s+10)+B.tool_args(self.actor,self.workspace,bridge=self.bridge)+[
             SANDBOX_PYTHON,'-I',RELEASE+'seat_forward.py',*command]
         done=run_child(argv,timeout_s=timeout_s+20,cwd='/',env=None,max_output_bytes=output_limit,input_bytes=b'')
+        if done['outcome']=='output_limit' and preview_overflow:
+            # Budget for JSON escaping even when every preview byte is a control character.
+            stdout,stderr=done.get('stdout',b''),done.get('stderr',b'')
+            preview=(stdout or stderr)[:(output_limit-512)//6].decode('utf-8','replace')
+            return result(json.dumps(dict(state='partial',reason='output_limit',limit_bytes=output_limit,
+                                          output_preview=preview,
+                                          hint='Read a smaller slice or summarize the output inside the command.'),
+                                     ensure_ascii=False),True)
         if done['outcome'] in ('timeout','output_limit'):return result(done['outcome'],True)
         text=(done['stdout']+done['stderr'])[-output_limit:].decode('utf-8','replace')
         return result(text or '(no output)',done['outcome']!='success')
