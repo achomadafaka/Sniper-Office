@@ -8,9 +8,10 @@ from sniper_office.services import replay_history as H, replay_reports as R, rep
 def archive(tmp_path, minutes, start=86400 * 100, skip=()):
     db = H.writer(tmp_path / "bybit.db")
     with db:
+        db.execute("BEGIN")
         db.executemany("INSERT INTO bars VALUES ('bybit','BTCUSDT','1m',?,?,?,?,?,?,?,'fixture')",
-                       [(start + 60 * i, start + 60 * i + 60, 100 + i, 101 + i, 99 + i, 100.5 + i, 1.)
-                        for i in range(minutes) if i not in skip])
+                       ((start + 60 * i, start + 60 * i + 60, 100 + i, 101 + i, 99 + i, 100.5 + i, 1.)
+                        for i in range(minutes) if i not in skip))
     return db, start
 
 
@@ -23,6 +24,15 @@ def test_bybit_1m_builds_complete_higher_timeframes_only(tmp_path):
         assert len(RT._bybit_bars(db, ["BTCUSDT"], "1m", start, start + 3 * 3600)) == 179
 
 
+def test_bybit_reads_90_days_of_native_minutes(tmp_path):
+    minutes = 90 * 24 * 60
+    db, start = archive(tmp_path, minutes)
+    with closing(db):
+        bars = RT._bybit_bars(db, ["BTCUSDT"], "1m", start, start + minutes * 60)
+    assert len(bars) == minutes
+    assert bars[0].start == start and bars[-1].end == start + minutes * 60
+
+
 def test_bybit_funding_uses_its_own_venue_and_eight_hour_cadence(tmp_path):
     db, _ = archive(tmp_path, 1)
     with closing(db), db:
@@ -32,6 +42,20 @@ def test_bybit_funding_uses_its_own_venue_and_eight_hour_cadence(tmp_path):
         assert lookup("BTCUSDT", 1000 + 8 * 3600) == (0.0001, 150) and not missing   # 8 h after the settlement
         hl, missing_hl = R.terms(db, "hyperliquid")
         assert hl("BTCUSDT", 1000 + 3600)[0] is None and missing_hl == {"BTCUSDT"}    # never another venue's funding
+
+
+def test_replay_terms_keep_point_in_time_bounds_and_fallback(tmp_path):
+    db, _ = archive(tmp_path, 1)
+    with closing(db), db:
+        db.executemany("INSERT INTO funding VALUES ('hyperliquid','A',?,?, 'fixture')", [(1000, 0.1), (8000000, 0.2)])
+        db.executemany("INSERT INTO market_terms VALUES ('A',?,?)", [(100, 10), (5000, 20)])
+        lookup, missing = R.terms(db, span=(50, 9000))
+        assert lookup('A', 50) == (0.1, 10) and lookup.assumed == {'A'}
+        assert lookup('A', 100) == (0.1, 10)
+        assert lookup('A', 5000) == (0.1, 20)
+        assert lookup('A', 7201) == (0.1, 20) and not missing
+        assert lookup('A', 7202) == (None, 20) and missing == {'A'}
+        assert lookup('A', 8000) == (0.2, 20)
 
 
 @pytest.mark.parametrize("venue,symbols", [("binance", ["BTC"]), ("bybit", ["BTC"]), ("bybit", ["BTCUSDT", "XRPUSDT"])])

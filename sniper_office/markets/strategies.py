@@ -69,6 +69,8 @@ def receipt(led, role, lane, identifier, scope, min_n):
     doc = json.loads(row[0])
     if not doc["coverage_complete"] or not eligible(doc["out_of_sample"], min_n):
         return False
+    if len(doc.get("symbols", ())) > 1 and "per_symbol" in doc and doc.get("majority_positive") is not True:
+        return False
     led.execute(LINK_SCHEMA)
     return True
 

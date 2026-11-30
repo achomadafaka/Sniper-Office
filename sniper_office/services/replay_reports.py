@@ -1,14 +1,17 @@
 """Host-side replay scoring and evidence storage."""
 
+from bisect import bisect_right
 from contextlib import closing
+from functools import lru_cache
 import hashlib
 import json
+from operator import itemgetter
 import sqlite3
 import time
 import uuid
 
 from sniper_office.backtest.metrics import eligible, metrics, windows
-from sniper_office.markets import common as C
+from sniper_office.markets import books as B, common as C
 from . import bar_book, replay_history as H
 from .replay_jail import Jail, ReplayFailed
 from .replay_workspace import REPORT_LIMIT, source
@@ -25,63 +28,102 @@ LINK_SCHEMA = """CREATE TABLE IF NOT EXISTS bk_strategy_backtests (
 RUN_LIMIT_S = 120      # whole report: every fold and parameter set
 REPLAY_LIMIT_S = 45    # one replay; long-hold runs keep positions open and take longer per bar
 FUNDING_WINDOW_S = {"hyperliquid": 7200, "bybit": 9 * 3600}   # hourly settlements vs Bybit's 8-hourly, plus slack
+DAY_S = 86400
+_TRADE_METRICS = ("n", "win_rate", "mean_return", "median_return", "mean_cost_return", "profit_factor", "cost_share_of_gross")
 
 
-def terms(db, venue="hyperliquid"):
+def term_rows(db, venue, symbol, span=None):
+    funding_sql = "SELECT at_ms,rate FROM funding WHERE venue=? AND symbol=?"
+    leverage_sql = "SELECT at,max_leverage FROM market_terms WHERE symbol=?"
+    if span is None:
+        funding = db.execute(funding_sql + " ORDER BY at_ms", (venue, symbol)).fetchall()
+        leverage = db.execute(leverage_sql + " ORDER BY at", (symbol,)).fetchall()
+    else:
+        start, end = span
+        funding = db.execute(funding_sql + " AND at_ms BETWEEN ? AND ? ORDER BY at_ms",
+                             (venue, symbol, (start - FUNDING_WINDOW_S[venue]) * 1000, end * 1000)).fetchall()
+        leverage = db.execute(leverage_sql + " AND at<=? ORDER BY at", (symbol, end)).fetchall()
+        if not leverage:
+            leverage = db.execute(leverage_sql + " ORDER BY at LIMIT 1", (symbol,)).fetchall()
+    return funding, leverage
+
+
+def terms(db, venue="hyperliquid", *, span=None):
     """lookup(symbol, at) -> (funding rate, max leverage); missing names symbols with no usable terms. Max leverage was only
     recorded from 2026-11-25, so a bar older than the first observation uses that first observation: a venue setting that
     rarely moves, assumed rather than observed, and named in `assumed` so the report says so. Funding is never assumed."""
     missing, assumed = set(), set()
+    timestamp = itemgetter(0)
+
+    @lru_cache(maxsize=32)
+    def series(symbol):
+        return term_rows(db, venue, symbol, span)
 
     def lookup(symbol, at):
-        funding = db.execute(
-            "SELECT rate FROM funding WHERE venue=? AND symbol=? "
-            "AND at_ms BETWEEN ? AND ? ORDER BY at_ms DESC LIMIT 1",
-            (venue, symbol, (at - FUNDING_WINDOW_S[venue]) * 1000, at * 1000),
-        ).fetchone()
-        leverage = db.execute(
-            "SELECT max_leverage FROM market_terms WHERE symbol=? AND at<=? ORDER BY at DESC LIMIT 1",
-            (symbol, at),
-        ).fetchone()
-        if leverage is None:
-            leverage = db.execute("SELECT max_leverage FROM market_terms WHERE symbol=? ORDER BY at LIMIT 1", (symbol,)).fetchone()
-            if leverage is not None:
-                assumed.add(symbol)
-        if funding is None or leverage is None:
+        funding, leverage = series(symbol)
+        fund_idx = bisect_right(funding, at * 1000, key=timestamp) - 1
+        leverage_idx = bisect_right(leverage, at, key=timestamp) - 1
+        has_funding = fund_idx >= 0 and funding[fund_idx][0] >= (at - FUNDING_WINDOW_S[venue]) * 1000
+        if leverage and leverage_idx < 0:
+            assumed.add(symbol)
+        if not has_funding or not leverage:
             missing.add(symbol)
-        return funding[0] if funding else None, leverage[0] if leverage else None
+        return funding[fund_idx][1] if has_funding else None, leverage[max(0, leverage_idx)][1] if leverage else None
 
     lookup.assumed = assumed
     return lookup, missing
 
 
-def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyperliquid"):
-    """Select parameters in each train window, then score unseen windows cold."""
-    boundaries = sorted({b.start for b in bars} | {b.end for b in bars})
+def window_plan(bars, configs, train, test, *, calendar=None):
+    if calendar is None:
+        boundaries = sorted({b.start for b in bars} | {b.end for b in bars})
+        units = 1
+        train_arg, test_arg = "train", "test"
+    else:
+        start, end, step = calendar
+        if start % step or end % step:
+            raise ValueError("align start and end to the timeframe for train_days/test_days")
+        boundaries = range(start, end + 1, step)
+        units = DAY_S // step
+        train_arg, test_arg = "train_days", "test_days"
+    intervals = len(boundaries) - 1
     if train is None and test is None:
-        train = (len(boundaries) - 1) * 2 // 3
-        test = len(boundaries) - 1 - train
-    if not (isinstance(train, int) and isinstance(test, int)):
-        raise ValueError("train and test windows must be specified together")
-    schedule = list(windows(boundaries, train, test))
-    if not 1 <= len(schedule) <= 8 or len(schedule) * (len(configs) + 1) > 24:
-        raise ValueError("expected 1–8 windows and at most 24 total replays")
+        train = intervals * 2 // 3
+        test = intervals - train
+    if not all(type(value) is int and value > 0 for value in (train, test)):
+        raise ValueError(f"{train_arg} and {test_arg} must be positive integers supplied together")
+    remaining = intervals - train * units
+    folds = remaining // (test * units)
+    limit = min(8, 24 // (len(configs) + 1))
+    if folds < 1:
+        raise ValueError(f"range holds {intervals // units} units; use {train_arg} + {test_arg} <= {intervals // units}, "
+                         "or extend the range")
+    if folds > limit:
+        minimum = remaining // ((limit + 1) * units) + 1
+        raise ValueError(f"{folds} folds requested; up to {limit} fit this parameter sweep. "
+                         f"Keep {train_arg}={train} and use {test_arg}={minimum} or larger within the remaining range.")
+    return list(windows(boundaries, train * units, test * units))
+
+
+def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyperliquid", *, plan=None):
+    """Select parameters in each train window, then score unseen windows cold."""
+    schedule = window_plan(bars, configs, train, test) if plan is None else plan
     deadline = time.monotonic() + RUN_LIMIT_S
     folds = []
     for in_sample, holdout in schedule:
-        candidates = [
-            one(db, bars, symbols, code, params, in_sample, pol, deadline, venue)
+        train_scores = [
+            one(db, bars, symbols, code, params, in_sample, pol, deadline, venue)["stats"]
             for params in configs
         ]
         best = max(
-            range(len(candidates)),
-            key=lambda i: (candidates[i]["stats"]["mean_return"]
-                           if candidates[i]["stats"]["mean_return"] is not None else float("-inf")),
+            range(len(train_scores)),
+            key=lambda i: (train_scores[i]["mean_return"]
+                           if train_scores[i]["mean_return"] is not None else float("-inf")),
         )
         out = one(db, bars, symbols, code, configs[best], holdout, pol, deadline, venue)
         folds.append({
             "train": in_sample, "holdout": holdout, "params": configs[best],
-            "train_scores": [candidate["stats"] for candidate in candidates], "out_of_sample": out,
+            "train_scores": train_scores, "out_of_sample": out,
         })
     sampled = [entry["out_of_sample"] for entry in folds]
     trades = [trade for run in sampled for trade in run["trades"]]
@@ -92,21 +134,38 @@ def report(db, bars, symbols, code, configs, train, test, pol, min_n, venue="hyp
         combined.extend(dict(point, equity=point["equity"] * factor) for point in run["equity_curve"])
     cost_stats = metrics(trades, combined, starting_cash)
     complete = all(run["coverage_complete"] for run in sampled)
-    passed = complete and eligible(cost_stats, min_n)
+    by_symbol = {symbol: [] for symbol in symbols}
+    for trade in trades:
+        by_symbol[trade["instrument"].split(":", 1)[1]].append(trade)
+    per_symbol = {}
+    for symbol, rows in by_symbol.items():
+        stats = metrics(rows, (), starting_cash)
+        per_symbol[symbol] = {key: stats[key] for key in _TRADE_METRICS}
+    positive = sum(stats["mean_return"] is not None and stats["mean_return"] > 0 for stats in per_symbol.values())
+    majority_positive = 2 * positive > len(symbols)
+    pooled_passed = eligible(cost_stats, min_n)
+    passed = complete and pooled_passed and majority_positive
     verdict = ("Holdout met the minimum trade count with positive mean net return." if passed else
                "Holdout coverage is incomplete." if not complete else
+               "Pooled holdout passed, but a majority of symbols need positive mean net return." if pooled_passed else
                "Holdout needs the minimum trade count and positive mean net return.")
+    policy = B.policy(pol)
     return {
         "symbols": symbols, "code_sha256": hashlib.sha256(code).hexdigest(),
         "folds": folds, "out_of_sample": cost_stats, "equity_curve": combined, "coverage_complete": complete,
-        "verdict": verdict, "min_n": min_n, "passed": passed,
+        "verdict": verdict, "min_n": min_n, "passed": passed, "per_symbol": per_symbol,
+        "positive_symbols": positive, "majority_positive": majority_positive,
+        "cost_model": dict(fee_bps_per_side=policy["perp_fee_bps"], slippage_bps_per_side=policy["perp_slip_bps"],
+                           funding="archived venue rate accrued by the paper book",
+                           funding_rate_interval_hours=1, funding_max_age_s=FUNDING_WINDOW_S[venue],
+                           execution="bar-open fills, with adverse intrabar rail first"),
         "warning": "Parameter selection across multiple tests raises overfitting risk." if len(configs) > 1 else None,
     }
 
 
 def one(db, bars, symbols, code, params, span, pol, deadline, venue="hyperliquid"):
     subset = [b for b in bars if span[0] <= b.start and b.end <= span[1]]
-    lookup, missing = terms(db, venue)
+    lookup, missing = terms(db, venue, span=span)
 
     def on_bar(at, completed, positions):
         orders = worker.on_bar(at, completed, positions)
@@ -141,6 +200,15 @@ def one(db, bars, symbols, code, params, span, pol, deadline, venue="hyperliquid
     return result
 
 
+def cached(ledger, role, actor, epoch, key):
+    if not ledger.execute("SELECT 1 FROM sqlite_master WHERE name='bk_backtests'").fetchone():
+        return None
+    row = ledger.execute("""SELECT id,report FROM bk_backtests WHERE role=? AND actor=? AND epoch=? AND lane='perps'
+                            AND CASE WHEN json_valid(report) THEN json_extract(report,'$.replay_key') END=?
+                            ORDER BY at DESC,id DESC LIMIT 1""", (role, actor, epoch, key)).fetchone()
+    return (row[0], json.loads(row[1])) if row else None
+
+
 def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io):
     identifier = "bt_" + uuid.uuid4().hex
     report_text = json.dumps(doc, allow_nan=False)
@@ -149,6 +217,12 @@ def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io):
     digest = {key: doc[key] for key in (
         "symbols", "code_sha256", "coverage_complete", "out_of_sample", "verdict",
     )}
+    for key in ("timeframe", "start", "end", "coverage", "venue", "min_n", "passed", "cost_model", "warning", "configs",
+                "max_hold_s", "per_symbol", "positive_symbols", "majority_positive", "replay_key", "last_fold_stats"):
+        if key in doc:
+            digest[key] = doc[key]
+    digest["folds"] = [{key: fold[key] for key in ("train", "holdout", "params", "train_scores") if key in fold}
+                       for fold in doc["folds"]]
     digest["equity_curve"] = curve_points(doc)
     rule_id = doc.get("rule_id")
     if rule_id is not None:

@@ -11,6 +11,7 @@ BOOK = "replay"
 STRATEGY = "workspace-replay"
 REQUIRED = {"side", "margin_usd", "leverage", "sl_pct", "tp_pct"}
 POSITION_FIELDS = ("side", "qty", "entry_price", "entry_at", "notional", "sl_price", "tp_price")
+_OPEN_POSITIONS_SQL = f"SELECT * FROM bk_positions WHERE book_id='{BOOK}' AND status='open'"
 
 
 def run(bars, on_bar, *, terms, policy=None):
@@ -30,10 +31,8 @@ def run(bars, on_bar, *, terms, policy=None):
             "VALUES (?,'perps','replay','testing',0)", (STRATEGY,),
         )
         curve = []
-        positions_sql = "SELECT * FROM bk_positions WHERE status='open'"
-
         def positions(symbol):
-            return ledger.execute(positions_sql + " AND instrument=?",
+            return ledger.execute(_OPEN_POSITIONS_SQL + " AND instrument=? ORDER BY rowid",
                                   ("hyperliquid:" + symbol,)).fetchall()
 
         def quote_at(at, symbol, price, mark):
@@ -69,13 +68,13 @@ def run(bars, on_bar, *, terms, policy=None):
         def open_positions():
             # What the strategy may read at its entry check: fills from the previous boundary and rail exits in the bar just completed.
             out = {}
-            for pos in ledger.execute(positions_sql + " ORDER BY entry_at, pos_id").fetchall():
+            for pos in ledger.execute(_OPEN_POSITIONS_SQL + " ORDER BY entry_at, pos_id").fetchall():
                 out.setdefault(pos["instrument"].split(":", 1)[1], []).append({key: pos[key] for key in POSITION_FIELDS})
             return out
 
         def sample(at):
             cash = ledger.execute("SELECT cash FROM bk_books WHERE book_id=?", (BOOK,)).fetchone()[0]
-            open_positions = ledger.execute(positions_sql).fetchall()
+            open_positions = ledger.execute(_OPEN_POSITIONS_SQL + " ORDER BY rowid").fetchall()
             equity = cash
             for pos in open_positions:
                 # The last observed price can mark equity even when a new fill would be stale.

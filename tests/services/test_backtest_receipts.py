@@ -128,7 +128,7 @@ def duplicate_replay(tmp_path, monkeypatch):
 
     launches = []
 
-    def report(db, bars, symbols, code, configs, train, test, policy, min_n, venue):
+    def report(db, bars, symbols, code, configs, train, test, policy, min_n, venue, **kwargs):
         launches.append((symbols, code, configs, train, test, policy["perp_max_hold_s"], min_n, venue))
         return dict(symbols=symbols, code_sha256=hashlib.sha256(code).hexdigest(), coverage_complete=True,
                     out_of_sample=dict(n=0), verdict="fixture", passed=False, warning=None,
@@ -191,8 +191,10 @@ def test_completed_explicit_replay_skips_identical_saved_job_and_settles_memo(du
     Seat._run_saved_backtest(host, tools)
     assert len(events) == 1 and replay_ids(tools) == [identifier] and len(launches) == 1
 
-    second = explicit_replay(tools, job)["backtest_id"]
-    assert second != identifier and replay_ids(tools) == [identifier, second]
+    second = explicit_replay(tools, job)
+    assert second["backtest_id"] == identifier and second["reason"] == f"duplicate_of={identifier}"
+    assert second["report"]["out_of_sample"] == {"n": 0}
+    assert replay_ids(tools) == [identifier] and len(launches) == 1
 
 
 @pytest.mark.parametrize(("direct_changes", "saved_changes", "code_change"), [
@@ -270,6 +272,50 @@ def test_explicit_fingerprint_matches_any_success_in_its_own_wake(duplicate_repl
 
     tools.plugin_state = {}
     _, replay = R.automatic_backtest(tools, None)
-    third = replay["backtest_id"]
-    assert replay == dict(state="known", backtest_id=third)
+    assert replay == dict(state="known", backtest_id=first, reason=f"duplicate_of={first}")
+    assert replay_ids(tools) == [first, second] and len(launches) == 2
+
+
+def test_identical_parameters_replay_after_archive_or_seat_changes(duplicate_replay):
+    tools, job, _, launches = duplicate_replay
+    first = explicit_replay(tools, job)["backtest_id"]
+    with closing(sqlite3.connect(tools.cfg["history_db"], isolation_level=None)) as history:
+        history.execute("UPDATE bars SET close=101,high=101 WHERE symbol='BTCUSDT' AND timeframe='1m' AND start=0")
+    second = explicit_replay(tools, job)["backtest_id"]
+    assert second != first
+    tools.actor = "researcher-2"
+    third = explicit_replay(tools, job)["backtest_id"]
+    assert third not in (first, second)
+    tools.epoch = "epoch-2"
+    fourth = explicit_replay(tools, job)["backtest_id"]
+    assert fourth not in (first, second, third)
+    assert replay_ids(tools) == [first, second, third, fourth] and len(launches) == 4
+
+
+def test_replay_cache_includes_funding_and_leverage_used_by_the_paper_book(duplicate_replay):
+    tools, job, _, launches = duplicate_replay
+    first = explicit_replay(tools, job)["backtest_id"]
+    with closing(sqlite3.connect(tools.cfg["history_db"], isolation_level=None)) as history:
+        history.execute("INSERT INTO funding VALUES ('hyperliquid','BTCUSDT',0,0.0001,'fixture')")
+        second = explicit_replay(tools, job)["backtest_id"]
+        history.execute("INSERT INTO market_terms VALUES ('BTCUSDT',0,20)")
+        third = explicit_replay(tools, job)["backtest_id"]
+        history.execute("INSERT INTO market_terms VALUES ('BTCUSDT',900,50)")
     assert replay_ids(tools) == [first, second, third] and len(launches) == 3
+    assert explicit_replay(tools, job)["backtest_id"] == third
+
+
+def test_walk_forward_days_validate_and_explain_the_fold_budget(duplicate_replay):
+    tools, job, _, launches = duplicate_replay
+    day = 86400
+    tools.clock = lambda: 30 * day
+    with closing(sqlite3.connect(tools.cfg["history_db"], isolation_level=None)) as history:
+        history.executemany("INSERT INTO bars VALUES ('hyperliquid','BTCUSDT','1d',?,?,100,100,100,100,1,'fixture')",
+                            ((at, at + day) for at in range(0, 30 * day, day) if at not in (8*day, 9*day)))
+    job = dict(job, timeframe="1d", end=30 * day, train_days=6, test_days=1)
+    refused = explicit_replay(tools, job)
+    assert refused["reason"] == "backtest_input"
+    assert "24 folds" in refused["detail"] and "test_days=3" in refused["detail"]
+    assert not launches
+    known = explicit_replay(tools, dict(job, test_days=3))
+    assert known["state"] == "known" and len(launches) == 1

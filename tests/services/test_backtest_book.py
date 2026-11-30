@@ -4,6 +4,7 @@ import pytest
 
 from sniper_office.backtest import Bar
 from sniper_office.markets import books as B, common as C
+from sniper_office.services import bar_book
 from sniper_office.services.bar_book import run
 
 
@@ -94,3 +95,24 @@ def test_repeated_entries_are_all_visible_and_close_exits_all():
     result = run(bars, on_bar, terms=lambda symbol, at: (0.0, 20))
     assert [seen[at] for at in (7200, 10800, 14400, 18000)] == [0, 1, 2, 0]
     assert not result["equity_curve"][-1]["open"]
+
+
+def test_private_replay_index_keeps_trades_marks_and_context_identical(monkeypatch):
+    bars = [Bar(symbol, at, at + 300, price, price + 2, price - 1, price + 1, 1)
+            for at, price in ((0, 100), (300, 101), (600, 110), (900, 112)) for symbol in ("A", "B")]
+    entry = dict(side="long", margin_usd=20, leverage=2, sl_pct=2, tp_pct=20)
+
+    def replay():
+        seen = []
+
+        def on_bar(at, completed, positions):
+            seen.append((at, positions))
+            return {300: {"A": entry, "B": dict(entry, side="short")},
+                    900: {"A": "close", "B": "close"}}.get(at, {})
+
+        return run(bars, on_bar, terms=lambda symbol, at: (0.0001, 20)), seen
+
+    indexed, observed = replay()
+    monkeypatch.setattr(bar_book, "_OPEN_POSITIONS_SQL", "SELECT * FROM bk_positions WHERE status='open'")
+    assert indexed["trades"] and any(positions for _, positions in observed)
+    assert replay() == (indexed, observed)

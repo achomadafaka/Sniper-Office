@@ -1,6 +1,5 @@
 """Isolate strategy callbacks and bound every byte crossing their pipe."""
 
-from dataclasses import asdict
 import json
 import os
 from pathlib import Path
@@ -64,7 +63,8 @@ class Jail:
         data = memoryview((json.dumps(value, allow_nan=False) + "\n").encode())
         if len(data) > MAX_BYTES:
             raise ReplayFailed("strategy input limit")
-        with selectors.DefaultSelector() as selector:
+        # A poll selector has no per-exchange kernel descriptor to create and close.
+        with selectors.PollSelector() as selector:
             selector.register(self.child.stdin, selectors.EVENT_WRITE)
             selector.register(self.child.stdout, selectors.EVENT_READ)
             while time.monotonic() < self.deadline:
@@ -95,7 +95,10 @@ class Jail:
         raise ReplayFailed("strategy time limit")
 
     def on_bar(self, at, bars, positions=None):
-        result = self._exchange({"at": at, "bars": [asdict(bar) for bar in bars], "positions": positions or {}})
+        result = self._exchange({"at": at, "bars": [
+            dict(symbol=bar.symbol, start=bar.start, end=bar.end, open=bar.open, high=bar.high,
+                 low=bar.low, close=bar.close, volume=bar.volume) for bar in bars
+        ], "positions": positions or {}})
         if not isinstance(result, dict) or len(result) > 32:
             raise ReplayFailed("expected a symbol-to-order mapping")
         return result

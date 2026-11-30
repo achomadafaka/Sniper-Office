@@ -2,6 +2,7 @@ import time
 
 import pytest
 
+from sniper_office.backtest import Bar
 from sniper_office.services.replay_jail import Jail, ReplayFailed
 
 
@@ -47,3 +48,18 @@ class Strategy:
     with Jail(code, {}) as worker:
         assert worker.on_bar(10, (), {"A": [{"side": "short"}], "B": [{"side": "long"}]}) == {"A": "close"}
         assert worker.on_bar(20, ()) == {}
+
+
+def test_worker_receives_every_bar_field_in_order():
+    code = b"""
+class Strategy:
+    def __init__(self, params): pass
+    def on_bar(self, ctx):
+        assert ctx.at == 300
+        assert tuple((b.symbol, b.start, b.end, b.open, b.high, b.low, b.close, b.volume) for b in ctx.bars) == (
+            ('A', 0, 300, 100, 103, 97, 99, 5), ('B', 0, 300, 30, 31, 29, 30, 2))
+        return {'B': 'close'}
+"""
+    bars = (Bar('A', 0, 300, 100, 103, 97, 99, 5), Bar('B', 0, 300, 30, 31, 29, 30, 2))
+    with Jail(code, {}) as worker:
+        assert worker.on_bar(300, bars) == {'B': 'close'}

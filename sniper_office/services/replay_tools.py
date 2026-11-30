@@ -2,12 +2,14 @@
 
 from contextlib import closing
 from dataclasses import asdict
-from itertools import islice
 import hashlib
+from heapq import merge
+from itertools import groupby, islice
 import json
 import math
 from pathlib import Path
 import sqlite3
+from threading import Lock
 
 from sniper_office.backtest import Bar
 from sniper_office.markets import books as B, tools as T
@@ -29,6 +31,7 @@ REQUIRED = list(PROPERTIES)
 
 BYBIT_INTERVALS = {**H.INTERVALS, "15m": 900, "8h": 28800}
 BYBIT_SYMBOLS = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT", "HYPEUSDT")   # 1m candles, funding and terms in bybit_history.db
+_RUN_SLOT = Lock()
 
 
 def bybit_archive(tools):
@@ -110,63 +113,82 @@ def history_read(tools, _feed, _ledger, _pol, _role, now, symbols, timeframe, st
 
 
 def backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                 params=None, sweep=None, train=None, test=None, min_n=10, rule_id=None, venue="hyperliquid", max_hold_s=None):
+                 params=None, sweep=None, train=None, test=None, min_n=10, rule_id=None, venue="hyperliquid", max_hold_s=None,
+                 train_days=None, test_days=None):
     return _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                         params, sweep, train, test, min_n, rule_id=rule_id, venue=venue, max_hold_s=max_hold_s)
+                         params, sweep, train, test, min_n, rule_id=rule_id, venue=venue, max_hold_s=max_hold_s,
+                         train_days=train_days, test_days=test_days)
 
 
 MAX_HOLD_CAP_S = 30 * 86400
-BYBIT_PAGES = 12   # 1m pages of 100k bars: about 2.3 years, enough for the archive
+MAX_MINUTE_BARS = 90 * R.DAY_S // 60
+MAX_REPLAY_BARS = 5 * 366 * R.DAY_S // 300
+MAX_BYBIT_MINUTES = 5 * 366 * R.DAY_S // 60
 
 
-def _bybit_bars(db, symbols, timeframe, start, end):
-    """Bybit's archive holds 1m candles only: page through them and build the asked timeframe from closed 1m bars."""
-    step = BYBIT_INTERVALS[timeframe]
-    rows, after = [], None
-    for _ in range(BYBIT_PAGES):
-        page = list(islice(H.read_bars(db, BH.VENUE, symbols, "1m", start, end, after=after), 99999))
-        rows += page
-        if len(page) < 99999:
-            break
-        after = (page[-1].start, page[-1].symbol)
-    else:
-        raise ValueError("bybit range too long")
-    if step == 60:
-        bars = rows
-    else:
-        groups = {}
-        for b in rows:
-            groups.setdefault((b.symbol, b.start // step * step), []).append(b)
-        bars = [Bar(symbol, t, t + step, g[0].open, max(x.high for x in g), min(x.low for x in g), g[-1].close,
-                  sum(x.volume for x in g))
-                for (symbol, t), g in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0]))
-                if len(g) == step // 60]   # only complete periods: a missing minute leaves a gap the coverage check reports
-    if len(bars) > 100000:
-        raise ValueError("over 100000 bars: use a coarser timeframe")
+def _symbol_bars(db, venue, symbol, timeframe, start, end, step):
+    native = "1m" if venue == BH.VENUE else timeframe
+    rows = db.execute("""SELECT start,end,open,high,low,close,volume FROM bars
+                         WHERE venue=? AND symbol=? AND timeframe=? AND start>=? AND start<? AND end<=?
+                         ORDER BY start""", (venue, symbol, native, start, end, end))
+    if native == timeframe:
+        yield from (Bar(symbol, *row) for row in rows)
+        return
+    # Keep only one bucket of raw minutes at a time. Gaps leave the whole bucket missing.
+    for at, minute_rows in groupby(rows, key=lambda row: row[0] // step * step):
+        bucket = list(minute_rows)
+        if len(bucket) == step // 60 and all(row[:2] == (at + 60*i, at + 60*(i+1)) for i, row in enumerate(bucket)):
+            yield Bar(symbol, at, at + step, bucket[0][2], max(row[3] for row in bucket), min(row[4] for row in bucket),
+                      bucket[-1][5], sum(row[6] for row in bucket))
+
+
+def _archived_bars(db, venue, symbols, timeframe, start, end):
+    step = (BYBIT_INTERVALS if venue == BH.VENUE else H.INTERVALS)[timeframe]
+    limit = MAX_MINUTE_BARS if step == 60 else MAX_REPLAY_BARS
+    if ((end - start) // step * len(symbols) > limit
+            or (venue == BH.VENUE and (end - start) // 60 * len(symbols) > MAX_BYBIT_MINUTES)):
+        raise ValueError(f"range exceeds the replay bar budget ({limit} completed {timeframe} bars); "
+                         "shorten the range, use fewer symbols, or use a coarser timeframe")
+    streams = (_symbol_bars(db, venue, symbol, timeframe, start, end, step) for symbol in symbols)
+    bars = list(islice(merge(*streams, key=lambda bar: (bar.start, bar.symbol)), limit+1))
+    if len(bars) > limit:
+        raise ValueError(f"over {limit} archived bars; shorten the range")
     return bars
 
 
-def _relabel(value, old, new):
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if isinstance(item, str) and item.startswith(old):
-                value[key] = new + item[len(old):]
-            else:
-                _relabel(item, old, new)
-    elif isinstance(value, list):
-        for item in value:
-            _relabel(item, old, new)
+def _bybit_bars(db, symbols, timeframe, start, end):
+    return _archived_bars(db, BH.VENUE, symbols, timeframe, start, end)
 
 
-def _replay_fingerprint(code, *, max_hold_s, **arguments):
-    """Hash effective arguments in a fixed field order, preserving strategy parameter order."""
-    try:
-        effective_hold = float(max_hold_s) if type(max_hold_s) in (int, float) else max_hold_s
-        encoded = json.dumps(dict(arguments, max_hold_s=effective_hold),
-                             separators=(",", ":"), allow_nan=False).encode("utf-8")
-    except (TypeError, ValueError, OverflowError, RecursionError):
-        return None
-    return hashlib.sha256(hashlib.sha256(code).digest() + encoded).digest()
+def _replay_fingerprint(db, code, bars, *, symbols, venue, start, end, **arguments):
+    """Bind the receipt to effective inputs and the archive snapshot used to replay."""
+    encoded = json.dumps(dict(symbols=symbols, venue=venue, start=start, end=end, **arguments),
+                         separators=(",", ":"), allow_nan=False).encode("utf-8")
+    digest = hashlib.sha256(b"workspace-replay-v1\0" + hashlib.sha256(code).digest() + encoded)
+    for bar in bars:
+        digest.update(repr(bar).encode() + b"\n")
+    for symbol in symbols:
+        digest.update(repr(R.term_rows(db, venue, symbol, (start, end))).encode() + b"\n")
+    return digest.hexdigest()
+
+
+def _replay_reply(doc, identifier, files, *, reused=False, automatic=False):
+    reply = dict(state="known", backtest_id=identifier)
+    if reused:
+        reply["reason"] = f"duplicate_of={identifier}"
+    if automatic:
+        return T.out(reply)
+    reply.update(files=files, out_of_sample=doc["out_of_sample"], last_fold_stats=doc["last_fold_stats"],
+                 equity_curve=R.curve_points(doc)[::4], verdict=doc["verdict"], warning=doc["warning"],
+                 per_symbol=doc.get("per_symbol", {}), passed=doc["passed"], coverage_complete=doc["coverage_complete"])
+    if reused:
+        # The sampled curve is already in the reply. Keep the full plot in the saved artifact.
+        saved = {key: value for key, value in doc.items() if key not in ("replay_key", "equity_curve")}
+        if len(json.dumps(dict(reply, report=saved))) <= T.MAX_OUTPUT:
+            reply["report"] = saved
+        else:
+            reply["report_in_artifact"] = files[0]
+    return T.out(reply)
 
 
 def automatic_backtest(tools, previous):
@@ -180,7 +202,8 @@ def automatic_backtest(tools, previous):
             return None
         job = json.loads(raw)
         required = {"path_to_strategy_file", *REQUIRED}
-        if not isinstance(job, dict) or not required <= job.keys() or job.keys() - required - {"params", "train", "test", "min_n", "rule_id", "venue", "max_hold_s"}:
+        optional = {"params", "sweep", "train", "test", "train_days", "test_days", "min_n", "rule_id", "venue", "max_hold_s"}
+        if not isinstance(job, dict) or not required <= job.keys() or job.keys() - required - optional:
             return None
         path = job["path_to_strategy_file"]
         if not isinstance(path, str) or not path.endswith(".py"):
@@ -196,8 +219,18 @@ def automatic_backtest(tools, previous):
     return digest, {key: receipt[key] for key in ("state", "reason", "stage", "backtest_id") if key in receipt}
 
 
-def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
-                  params=None, sweep=None, train=None, test=None, min_n=10, *, rule_id=None, snapshot=None, venue="hyperliquid", max_hold_s=None):
+def _backtest_run(*args, **kwargs):
+    if not _RUN_SLOT.acquire(blocking=False):
+        return T.unknown("backtest_busy", stage="replay")
+    try:
+        return _run_replay(*args, **kwargs)
+    finally:
+        _RUN_SLOT.release()
+
+
+def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
+                params=None, sweep=None, train=None, test=None, min_n=10, *, rule_id=None, snapshot=None,
+                venue="hyperliquid", max_hold_s=None, train_days=None, test_days=None):
     now = T.now_of(tools)
     try:
         role = T.role_of(tools)
@@ -207,7 +240,8 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
         return T.refused("seat_not_in_epoch")
     try:
         checked(symbols, start, end, now)
-        if timeframe not in (BYBIT_INTERVALS if venue == BH.VENUE else H.INTERVALS):
+        intervals = BYBIT_INTERVALS if venue == BH.VENUE else H.INTERVALS
+        if timeframe not in intervals:
             raise ValueError("unsupported timeframe" + (" (15m and 8h need venue bybit)" if timeframe in BYBIT_INTERVALS else ""))
         configs = [params if params is not None else {}, *(sweep or [])]
         if len(configs) > 8 or any(not isinstance(x, dict) for x in configs):
@@ -220,6 +254,12 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
             raise ValueError(f"venue is hyperliquid, or bybit with symbols from {list(BYBIT_SYMBOLS)}")
         if max_hold_s is not None and (type(max_hold_s) is not int or not 60 <= max_hold_s <= MAX_HOLD_CAP_S):
             raise ValueError(f"max_hold_s is whole seconds from 60 to {MAX_HOLD_CAP_S}")
+        calendar = None
+        if train_days is not None or test_days is not None:
+            if train is not None or test is not None:
+                raise ValueError("choose either train_days/test_days or train/test bar counts")
+            train, test = train_days, test_days
+            calendar = (start, end, intervals[timeframe])
     except (TypeError, ValueError) as exc:
         return T.refused("backtest_input", stage="parameters", detail=str(exc)[:240])
 
@@ -231,10 +271,6 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
             workspace, code = snapshot
     except (OSError, TypeError, ValueError):
         return T.unknown("workspace_file_unavailable", stage="workspace_file")
-
-    state = getattr(tools, "plugin_state", None)
-    completed = state.setdefault("completed_backtest_runs", {}) if role == "researcher" and isinstance(state, dict) else None
-    fingerprint = None
 
     ledger_path = tools.cfg.get("markets_ledger_db")
     try:
@@ -250,35 +286,35 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
     coverage = None
     try:
         with closing(bybit_archive(tools) if venue == BH.VENUE else archive(tools)) as db:
-            bars = (_bybit_bars(db, symbols, timeframe, start, end) if venue == BH.VENUE
-                    else list(H.read_bars(db, "hyperliquid", symbols, timeframe, start, end)))
+            db.execute("BEGIN")
+            bars = (_bybit_bars(db, symbols, timeframe, start, end) if venue == BH.VENUE else
+                    _archived_bars(db, venue, symbols, timeframe, start, end))
             counts = dict.fromkeys(symbols, 0)
+            observed = {}
             for bar in bars:
                 if isinstance(bar.close, (int, float)) and math.isfinite(bar.close):
                     counts[bar.symbol] += 1
+                    span = observed.setdefault(bar.symbol, [bar.start, bar.end])
+                    span[1] = max(span[1], bar.end)
             coverage = dict(start=start, end=end, timeframe=timeframe, bars_by_symbol=counts,
+                            observed_by_symbol=observed,
                             missing_symbols=[symbol for symbol, n in counts.items() if not n])
             if coverage["missing_symbols"] or sum(counts.values()) != len(bars):
                 return T.unknown("bar_coverage_unavailable", stage="bar_coverage", coverage=coverage)
             pol = B.policy(tools.cfg)
-            if max_hold_s is not None:   # use the source rule's own holding limit
-                pol["perp_max_hold_s"] = float(max_hold_s)
-            if completed is not None:
-                effective_train, effective_test = train, test
-                if train is None and test is None:
-                    # Match the default split in replay_reports.report after loading the actual bars.
-                    windows = len({b.start for b in bars} | {b.end for b in bars}) - 1
-                    effective_train = windows * 2 // 3
-                    effective_test = windows - effective_train
-                fingerprint = _replay_fingerprint(
-                    code, symbols=symbols, timeframe=timeframe, start=start, end=end, venue=venue,
-                    configs=configs, train=effective_train, test=effective_test, min_n=min_n,
-                    max_hold_s=pol["perp_max_hold_s"], rule_id=rule_id,
-                )
-                if snapshot is not None and fingerprint is not None and fingerprint in completed:
-                    identifier = completed[fingerprint]
-                    return T.out(dict(state="known", backtest_id=identifier, reason=f"duplicate_of={identifier}"))
-            doc = R.report(db, bars, symbols, code, configs, train, test, pol, min_n, venue=venue)
+            # A source rule may override the configured holding limit.
+            pol["perp_max_hold_s"] = float(pol["perp_max_hold_s"] if max_hold_s is None else max_hold_s)
+            try:
+                plan = R.window_plan(bars, configs, train, test, calendar=calendar)
+            except ValueError as exc:
+                return T.refused("backtest_input", stage="parameters", detail=str(exc))
+            fingerprint = _replay_fingerprint(db, code, bars, symbols=symbols, timeframe=timeframe, start=start,
+                                              end=end, venue=venue, configs=configs, plan=plan, min_n=min_n,
+                                              policy=pol, rule_id=rule_id)
+            with closing(H.reader(ledger_path)) as ledger:
+                saved = R.cached(ledger, role, tools.actor, tools.epoch, fingerprint)
+            if saved is None:
+                doc = R.report(db, bars, symbols, code, configs, train, test, pol, min_n, venue=venue, plan=plan)
     except (OSError, KeyError, sqlite3.Error):
         return T.unknown("history_unavailable", stage="bar_coverage")
     except (ValueError, ReplayFailed) as exc:
@@ -289,9 +325,18 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
             return T.refused("seat_not_in_epoch")
     except (OSError, sqlite3.Error):
         return T.unknown("seat_identity_unavailable", stage="identity")
-    doc.update(timeframe=timeframe, start=start, end=end, venue=venue, max_hold_s=pol["perp_max_hold_s"])
-    if venue != "hyperliquid":   # the paper perps book simulates under one internal venue name; label trades with the data's venue
-        _relabel(doc, "hyperliquid:", venue + ":")
+    if saved is not None:
+        identifier, doc = saved
+        return _replay_reply(doc, identifier, [identifier + ext for ext in (".json", ".svg")],
+                             reused=True, automatic=snapshot is not None)
+    doc.update(timeframe=timeframe, start=start, end=end, venue=venue, max_hold_s=pol["perp_max_hold_s"],
+               coverage=coverage, configs=configs, replay_key=fingerprint,
+               last_fold_stats=doc["folds"][-1]["out_of_sample"]["stats"])
+    if venue != "hyperliquid":
+        for fold in doc["folds"]:
+            for trade in fold["out_of_sample"].get("trades", ()):
+                # The paper replay uses one internal venue name. Label only the instrument.
+                trade["instrument"] = venue + ":" + trade["instrument"].split(":", 1)[1]
     if rule_id is not None:
         doc["rule_id"] = rule_id
     try:
@@ -305,15 +350,7 @@ def _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
         return T.unknown("workspace_report_unavailable", stage="workspace_report", coverage=coverage)
     except (ValueError, ReplayFailed) as exc:
         return T.refused("backtest_failed", stage="report", detail=str(exc)[:240])
-    if snapshot is not None:
-        return T.out(dict(state="known", backtest_id=identifier))
-    if completed is not None and fingerprint is not None:
-        completed[fingerprint] = identifier
-    curve = R.curve_points(doc)
-    last_stats = doc["folds"][-1]["out_of_sample"]["stats"]
-    return T.out(dict(state="known", backtest_id=identifier, files=files,
-                      out_of_sample=doc["out_of_sample"], last_fold_stats=last_stats,
-                      equity_curve=curve[::4], verdict=doc["verdict"], warning=doc["warning"]))
+    return _replay_reply(doc, identifier, files, automatic=snapshot is not None)
 
 
 def bybit_rule_replay(tools, start, end, venue="bybit", fee_bps=5.5, spread_bps=4.0):
@@ -351,10 +388,12 @@ TOOLS = (
           dataset=dict(S, enum=["outcome_prices", "sports_lines", "bybit_polls", *A.SOURCES])), REQUIRED, history_read),
     ("backtest_run", "Replay a workspace Python Strategy(params). on_bar(ctx) receives only completed bars. "
      "Execution is perps only, using native perpetual candles. Files and verdict are host-scored. "
-     "venue 'hyperliquid' (default) or 'bybit' (symbols ['BTCUSDT'], about a year of 1m candles built into 5m/1h/4h/1d; "
-     "use 1h or coarser for long ranges, 1m allows about 69 days). "
+     "Use Bybit for BTCUSDT, ETHUSDT, SOLUSDT, DOGEUSDT and HYPEUSDT. One run supports a year at 5m for those five, "
+     "or 90 days at 1m for one symbol. Supply train_days and test_days together for UTC-day windows; train and test "
+     "are legacy bar counts. Up to eight chronological folds and 24 train/holdout replays fit a parameter sweep. "
      "max_hold_s (60 to 2592000) replaces the live 4 h perps hold limit for this run when the source rule holds longer.",
      dict(PROPERTIES, path_to_strategy_file=S, params=O, sweep={"type": "array", "items": O},
-          train=I, test=I, min_n=I, rule_id=S, venue=dict(S, enum=["hyperliquid", "bybit"]), max_hold_s=I),
+          train=I, test=I, train_days=I, test_days=I, min_n=I, rule_id=S,
+          venue=dict(S, enum=["hyperliquid", "bybit"]), max_hold_s=I),
      ["path_to_strategy_file", *REQUIRED], backtest_run),
 )
