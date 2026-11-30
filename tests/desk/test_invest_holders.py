@@ -1,9 +1,14 @@
-from types import SimpleNamespace
+from io import BytesIO
+import json
 import sqlite3
+from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
-from sniper_office.desk import chain_data as C, cluster_watch as CW, invest_holders as H, rugcheck as RC
+from sniper_office.desk import chain_data as C, cluster_watch as CW, invest_holders as H, invest_runs as R, rugcheck as RC
+from sniper_office.seat_tools import result
+from sniper_office.services import invest_run_audit as A
 
 
 MINT = 'So11111111111111111111111111111111111111112'
@@ -66,11 +71,12 @@ def test_fallback_respects_same_paced_public_cache_and_reports_owner_concentrati
     assert doc['concentration']['excluded_accounts'] == {'exchange': 1, 'burn': 1, 'pool': 0}
 
 
-@pytest.mark.parametrize('status,reason', [(429, 'provider_rate_limited'), (402, 'provider_quota_exhausted')])
-def test_holder_read_never_attempts_fallback_around_provider_stop(tmp_path, status, reason):
+@pytest.mark.parametrize('status,body,reason', [(429, None, 'provider_rate_limited'),
+                                              (402, {'quota': True}, 'provider_quota_exhausted'),
+                                              (403, {'error': {'code': -32429}}, 'provider_quota_exhausted')])
+def test_holder_read_never_attempts_fallback_around_provider_stop(tmp_path, status, body, reason):
     clock, primary, public = timed_clients(tmp_path, status)
-    if status == 402:
-        primary.rpc = lambda *a: (402, {'quota': True})
+    primary.rpc = lambda *a: (status, body)
     doc = H.read(primary, lambda: pytest.fail('fallback bypassed provider stop'), MINT, deadline=clock.now+9)
     assert doc['state'] == 'unknown' and doc['reason'] == reason
 
@@ -82,14 +88,141 @@ def test_cross_mint_account_never_produces_concentration(tmp_path):
     assert doc['coverage_reason'] == 'holder_owner_snapshot_unverified'
 
 
-@pytest.mark.parametrize('status,expected', [(400, 'provider_error'), (401, 'provider_auth_refused'),
-                                             (403, 'provider_auth_refused'), (200, 'provider_error')])
-def test_client_errors_and_malformed_200_are_not_outages(tmp_path, status, expected):
+@pytest.mark.parametrize('status', [400, 404, 200])
+def test_other_client_errors_and_malformed_200_do_not_enable_fallback(tmp_path, status):
     clock, primary, public = timed_clients(tmp_path, status, edit=lambda *a: None)
     fail = lambda: pytest.fail('bad request or auth refusal used fallback')
     doc = H.read(primary, fail, MINT, deadline=clock.now+9)
-    assert doc['reason'] == expected
+    assert doc['reason'] == 'provider_error'
     assert len(clock.calls) == 1
+
+
+@pytest.mark.parametrize('status', [401, 402, 403])
+def test_auth_refusal_allows_one_public_fallback_and_records_6_hour_pause(tmp_path, status):
+    clock, primary, public = timed_clients(tmp_path, status)
+    opened = []
+
+    def fallback():
+        opened.append(True)
+        return public
+
+    doc = H.read(primary, fallback, MINT, deadline=clock.now+12)
+    assert opened == [True]
+    assert doc['provider'] == 'solana_public_rpc' and doc['fallback_from'] == 'provider_auth_refused'
+    assert doc['primary_auth_pause_until'] == 21700.
+    assert doc['concentration']['top1_pct'] == 14
+    assert len([row for row in clock.calls if row[0] == 'primary']) == 1
+    with sqlite3.connect(primary.path) as db:
+        assert db.execute('SELECT stop_until FROM investor_holder_auth_gate').fetchall() == [(21700.,)]
+        assert db.execute('SELECT outcome,stop_until FROM calls').fetchall() == [('provider_auth_refused', 21700.)]
+        assert db.execute('SELECT stop_until,stop_reason FROM gate').fetchall() == [(0., None)]
+    summary, _ = A._outcome('chain_token_holders', result(json.dumps(doc)))
+    assert summary['fallback_from'] == 'provider_auth_refused'
+    run = R._run('a'*32, 100., 'timer')
+    R._result(run, 'chain_token_holders', summary['outcome'], summary['reason'], summary)
+    assert run['holder_primary_auth_pause_until'] == 21700.
+
+
+@pytest.mark.parametrize('body', [b'quota exhausted', b'usage limit reached', b'rate limit reached', b'{"quota":true}',
+                                 b'{"error":{"code":-32429}}'])
+def test_real_transport_treats_auth_status_with_quota_evidence_as_a_stop(tmp_path, monkeypatch, body):
+    def refused(req, **_):
+        raise HTTPError(req.full_url, 401, 'Unauthorized', {}, BytesIO(body))
+
+    monkeypatch.setattr(C._OPENER, 'open', refused)
+    primary = C.ChainData(tmp_path/'chain.db', lambda: 'https://rpc.example.invalid')
+    doc = H.read(primary, lambda: pytest.fail('quota reply reached public RPC'), MINT, deadline=primary.monotonic()+10)
+    assert doc['reason'] == 'provider_quota_exhausted'
+    with sqlite3.connect(primary.path) as db:
+        assert db.execute("SELECT stop_reason FROM gate WHERE id=1").fetchone() == ('provider_quota_exhausted',)
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='investor_holder_auth_gate'").fetchall()
+
+
+def test_real_transport_ordinary_429_keeps_the_shared_rate_backoff(tmp_path, monkeypatch):
+    def refused(req, **_):
+        raise HTTPError(req.full_url, 429, 'Too Many Requests', {}, BytesIO(b'rate limit reached'))
+
+    monkeypatch.setattr(C._OPENER, 'open', refused)
+    primary = C.ChainData(tmp_path/'chain.db', lambda: 'https://rpc.example.invalid', clock=lambda: 100.)
+    doc = H.read(primary, lambda: pytest.fail('429 reached public RPC'), MINT, deadline=primary.monotonic()+10)
+    assert doc['reason'] == 'provider_rate_limited'
+    with sqlite3.connect(primary.path) as db:
+        assert db.execute('SELECT stop_until,stop_reason FROM gate').fetchone() == (1000., 'provider_backoff')
+
+
+def test_auth_on_owner_read_still_pauses_the_primary_and_falls_back(tmp_path):
+    clock, primary, public = timed_clients(tmp_path, 200)
+    upstream = primary.rpc
+
+    def fail_on_owners(origin, method, params):
+        if method == 'getMultipleAccounts':
+            return 403, None
+        return upstream(origin, method, params)
+
+    primary.rpc = fail_on_owners
+    doc = H.read(primary, lambda: public, MINT, deadline=clock.now+12)
+    assert doc['provider'] == 'solana_public_rpc' and doc['fallback_from'] == 'provider_auth_refused'
+    assert doc['primary_auth_pause_until'] == 21702.
+    assert doc['owners'] == 'known'
+
+
+def test_pause_survives_new_clients_skips_credentials_and_ends_at_six_hours(tmp_path):
+    clock, primary, public = timed_clients(tmp_path, 401)
+    H.read(primary, lambda: None, MINT, deadline=clock.now+12)
+    _, reopened, _ = timed_clients(tmp_path, 401)
+    reopened.clock = reopened.monotonic = lambda: clock.now
+    reopened.url_of = lambda: pytest.fail('paused primary read credentials')
+    reopened.rpc = lambda *a: pytest.fail('paused primary made a request')
+    clock.now = 21699.9
+    assert H.read(reopened, lambda: None, MINT, deadline=clock.now+12)['primary_auth_pause_until'] == 21700.
+    with sqlite3.connect(primary.path) as db:
+        assert db.execute('SELECT count(*) FROM calls').fetchone() == (1,)
+    clock.now = 21700.
+    H.read(primary, lambda: None, MINT, deadline=clock.now+12)
+    assert len(clock.calls) == 2
+
+
+def test_pause_recorded_between_preflight_and_admission_prevents_primary_request(tmp_path):
+    clock, primary, _ = timed_clients(tmp_path, 401)
+
+    def resolve():
+        with sqlite3.connect(primary.path) as db:
+            db.execute('CREATE TABLE investor_holder_auth_gate(id INTEGER PRIMARY KEY, stop_until REAL NOT NULL)')
+            db.execute('INSERT INTO investor_holder_auth_gate VALUES(1,21700.)')
+        return 'primary'
+
+    primary.url_of = resolve
+    doc = H.read(primary, lambda: None, MINT, deadline=clock.now+12)
+    assert doc['reason'] == 'provider_auth_refused' and doc['primary_auth_pause_until'] == 21700.
+    assert not clock.calls
+    with sqlite3.connect(primary.path) as db:
+        assert db.execute('SELECT count(*) FROM calls').fetchone() == (0,)
+
+
+def test_shared_quota_stop_takes_precedence_and_holder_pause_does_not_stop_other_reads(tmp_path):
+    clock, primary, public = timed_clients(tmp_path, 401)
+    H.read(primary, lambda: None, MINT, deadline=clock.now+12)
+    clock.now += 2
+    with pytest.raises(C._Refused, match='provider_unavailable'):
+        primary.call('getTokenLargestAccounts', [MINT, dict(commitment='finalized')])
+    assert len(clock.calls) == 2
+    with sqlite3.connect(primary.path) as db:
+        db.execute("UPDATE gate SET stop_until=300,stop_reason='quota_suspected'")
+    doc = H.read(primary, lambda: pytest.fail('shared quota stop reached public RPC'), MINT, deadline=clock.now+12)
+    assert doc['reason'] == 'quota_suspected' and 'fallback_from' not in doc
+    assert len(clock.calls) == 2
+
+
+def test_public_rpc_keeps_its_own_pause_after_auth_fallback(tmp_path):
+    clock, primary, public = timed_clients(tmp_path, 401)
+    with public._conn() as db:
+        db.execute("INSERT INTO gate VALUES(1,100,300,'provider_backoff')")
+    doc = H.read(primary, lambda: public, MINT, deadline=clock.now+12)
+    assert doc['fallback_from'] == 'provider_auth_refused' and doc['reason'] == 'provider_backoff'
+    assert clock.calls == [('primary', 'getTokenLargestAccounts', 100.)]
+    with sqlite3.connect(public.path) as db:
+        assert db.execute('SELECT stop_until,stop_reason FROM gate').fetchall() == [(300., 'provider_backoff')]
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='investor_holder_auth_gate'").fetchall()
 
 
 @pytest.mark.parametrize('fault', ['stale_slot', 'oversupply', 'zero_supply'])

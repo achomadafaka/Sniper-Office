@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 import fcntl
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -287,6 +288,12 @@ def _outcome(tool, out, *, receipt_lookup=None):
             value = doc.get(key)
             if type(value) is int and 0 <= value <= 255:
                 summary[key] = value
+    if tool == 'chain_token_holders':
+        if doc.get('fallback_from') in ('provider_auth_refused', 'provider_unavailable'):
+            summary['fallback_from'] = doc['fallback_from']
+        until = doc.get('primary_auth_pause_until')
+        if type(until) in (int, float) and math.isfinite(until) and until > 0:
+            summary['primary_auth_pause_until'] = until
     for key in ('items', 'rows', 'results'):
         if isinstance(doc.get(key), list):
             summary[key + '_count'] = len(doc[key])

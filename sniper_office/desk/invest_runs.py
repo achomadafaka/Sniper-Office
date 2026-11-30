@@ -191,6 +191,9 @@ def _result(run, tool, outcome, reason, doc):
     run['tools'][tool][outcome] += 1
     if outcome != 'ok':
         run['refusals'][tool][reason] += 1
+    if tool == 'chain_token_holders' and (until := doc.get('primary_auth_pause_until')) is not None:
+        if type(until) in (int, float) and math.isfinite(until) and until > 0:
+            run['holder_primary_auth_pause_until'] = max(run.get('holder_primary_auth_pause_until', 0), until)
     for subject in (doc, doc.get('scope'), doc.get('signal')):
         if (key := scope(subject)) is not None:
             run['touched'].add(key)

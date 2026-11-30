@@ -1,5 +1,6 @@
 """Host-side read-only Solana data for seats. A fixed method list on the research key only; one shared pace and stop across seats. No free text reaches a seat: token names, memos and logs are hostile, so results carry numbers, addresses and signatures."""
 import hashlib
+from http.client import HTTPException
 import json
 import math
 from pathlib import Path
@@ -11,6 +12,7 @@ import urllib.request
 import uuid
 
 from ..markets.common import _NoRedirect
+from ..store import write_transaction
 
 
 
@@ -20,8 +22,10 @@ PACE=2
 TTL=60
 FINAL_TTL=86400
 STOP_429=900
+INVEST_HOLDER_AUTH_PAUSE_S=6*3600
 TIMEOUT=10
 READ_BOUND=5_000_000
+HOLDER_ERROR_BOUND=16_384
 CREDITS_ESTIMATE=100   # pessimistic per call until per-method costs are verified; labelled estimate wherever it is shown
 PLAN_CREDITS=10_000_000
 PAGE_AT=(50,80)
@@ -43,7 +47,7 @@ def _quota_text(text):
     return any(word in str(text).lower() for word in QUOTA_WORDS)
 
 
-def _rpc(url,method,params,*,timeout=TIMEOUT):
+def _rpc(url,method,params,*,timeout=TIMEOUT,holder_primary=False):
     """The URL carries the key, so nothing from a failure may quote it: only a status and a typed body flag leave here."""
     body=json.dumps(dict(jsonrpc='2.0',id=1,method=method,params=params)).encode()
     req=urllib.request.Request(url,data=body,headers={'Content-Type':'application/json','User-Agent':'sniper-office/1'})
@@ -52,8 +56,23 @@ def _rpc(url,method,params,*,timeout=TIMEOUT):
             try:return r.status,json.loads(r.read(READ_BOUND))
             except (ValueError,RecursionError):return r.status,None
     except urllib.error.HTTPError as exc:
-        try:text=exc.read(2000).decode('utf-8','replace')
-        except OSError:text=''
+        try:
+            text=exc.read(HOLDER_ERROR_BOUND+1 if holder_primary else 2000)
+        except (OSError,HTTPException) as error:
+            if not holder_primary and isinstance(error,HTTPException):raise
+            return exc.code,dict(http_error_unverified=True) if holder_primary else None
+        if holder_primary and len(text)>HOLDER_ERROR_BOUND:
+            return exc.code,dict(http_error_unverified=True)
+        text=text.decode('utf-8','replace')
+        if holder_primary:
+            text_lower=text.lower()
+            auth_limit = exc.code in (401,402,403) and ('rate limit' in text_lower or 'usage limit' in text_lower)
+            if _quota_text(text) or auth_limit:
+                return exc.code,dict(quota=True)
+            try:doc=_dict(json.loads(text))
+            except (ValueError,RecursionError):doc={}
+            code=_dict(doc.get('error')).get('code')
+            return exc.code,dict(quota=True) if doc.get('quota') or type(code) is int and code in QUOTA_CODES else None
         return exc.code,dict(quota=True) if exc.code in (402,403,429) and _quota_text(text) else None
     except (OSError,ValueError):return None,None
 
@@ -151,13 +170,14 @@ class ChainData:
             raise
         return conn
 
-    def _admit(self,conn,method):
+    def _admit(self,conn,method,*,holder_primary=False):
         conn.execute('BEGIN IMMEDIATE')
         try:
             now=self.clock()
             last,stop,why=conn.execute('SELECT last_at,stop_until,stop_reason FROM gate WHERE id=1').fetchone() or (0.,0.,None)
             if now<last:return 'clock_unknown'
             if now<stop:return why or 'provider_backoff'
+            if holder_primary:self._check_holder_auth_pause(conn,now)
             if now-last<PACE:return 'paced'
             conn.execute('INSERT OR REPLACE INTO gate VALUES(1,?,?,?)',(now,stop,why))
             return conn.execute('INSERT INTO calls(at,method,credits_charged) VALUES(?,?,?)',(now,method,CREDITS_ESTIMATE)).lastrowid
@@ -167,7 +187,32 @@ class ChainData:
         conn.execute('UPDATE gate SET stop_until=?,stop_reason=? WHERE id=1',(until,why))
         conn.execute('UPDATE calls SET outcome=?,stop_until=? WHERE rowid=?',(outcome,until,reservation))
 
-    def call(self,method,params,*,ttl=TTL,strict_transport=False):
+    def _check_holder_auth_pause(self,conn,now,*,dialed=False):
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='investor_holder_auth_gate'").fetchone():
+            return
+        row=conn.execute('SELECT stop_until FROM investor_holder_auth_gate WHERE id=1').fetchone()
+        if row is None:return
+        until=row[0]
+        if type(until) not in (int,float) or not math.isfinite(until) or until<0:
+            raise _Refused('chain_store_unknown',dialed=dialed)
+        if now>=until:return
+        # A shared quota or rate stop always wins over the scoped authentication pause.
+        last,stop,why=conn.execute('SELECT last_at,stop_until,stop_reason FROM gate WHERE id=1').fetchone() or (0.,0.,None)
+        if now<last:raise _Refused('clock_unknown',dialed=dialed)
+        if now<stop:raise _Refused(why or 'provider_backoff',dialed=dialed)
+        raise _Refused('provider_auth_refused',dialed=dialed,auth_pause_until=until)
+
+    def _pause_holder_auth(self,conn,now,reservation):
+        with write_transaction(conn):
+            conn.execute('''CREATE TABLE IF NOT EXISTS investor_holder_auth_gate(
+                id INTEGER PRIMARY KEY CHECK(id=1), stop_until REAL NOT NULL)''')
+            until,=conn.execute('''INSERT INTO investor_holder_auth_gate VALUES(1,?)
+                ON CONFLICT(id) DO UPDATE SET stop_until=MAX(stop_until,excluded.stop_until)
+                RETURNING stop_until''',(now+INVEST_HOLDER_AUTH_PAUSE_S,)).fetchone()
+            conn.execute("UPDATE calls SET outcome='provider_auth_refused',stop_until=? WHERE rowid=?",(until,reservation))
+        return until
+
+    def call(self,method,params,*,ttl=TTL,strict_transport=False,holder_primary=False):
         """Returns (result, cached, at), or raises _Refused with a typed reason."""
         if method not in self.methods:raise _Refused('method_refused')
         reference=method in ('getSlot','getBlockTime')
@@ -181,6 +226,7 @@ class ChainData:
         key=hashlib.sha256(json.dumps([method,params],sort_keys=True).encode()).hexdigest()
         conn=self._conn()
         try:
+            if holder_primary:self._check_holder_auth_pause(conn,self.clock())
             hit=None if method=='getSlot' else conn.execute('SELECT at,expires,doc FROM cache WHERE key=?',(key,)).fetchone()
             if hit and method=='getBlockTime':
                 observed=self.clock()
@@ -194,9 +240,11 @@ class ChainData:
             elif hit and 0<=self.clock()<hit[1]:return json.loads(hit[2]),True,hit[0]
             try:url=self.url_of()
             except ValueError as exc:raise _Refused(str(exc)) from None
-            reservation=self._admit(conn,method)
+            reservation=self._admit(conn,method,holder_primary=holder_primary)
             if isinstance(reservation,str):raise _Refused(reservation)
-            status,doc=self.rpc(url,method,params)
+            if holder_primary and self.rpc is _rpc:
+                status,doc=self.rpc(url,method,params,holder_primary=True)
+            else:status,doc=self.rpc(url,method,params)
             now=self.clock()
             if _dict(doc).get('quota'):
                 self._stop(conn,_next_utc_day(now),'provider_quota_exhausted',reservation,'provider_quota_exhausted')
@@ -214,8 +262,14 @@ class ChainData:
                 raise _Refused('provider_quota_exhausted',dialed=True)
             if status!=200 or not isinstance(doc,dict) or 'result' not in doc and error is None:
                 reason='provider_unavailable'
-                if strict_transport and status is not None and not 500<=status<=599:
+                if holder_primary and _dict(doc).get('http_error_unverified'):
+                    reason='provider_error'
+                elif (strict_transport or holder_primary) and status is not None and not 500<=status<=599:
                     reason='provider_auth_refused' if status in (401,402,403) else 'provider_error'
+                if holder_primary and reason=='provider_auth_refused':
+                    until=self._pause_holder_auth(conn,now,reservation)
+                    self._check_holder_auth_pause(conn,self.clock(),dialed=True)
+                    raise _Refused(reason,dialed=True,auth_pause_until=until)
                 conn.execute('UPDATE calls SET outcome=? WHERE rowid=?',(reason,reservation))
                 raise _Refused(reason,dialed=True)
             if error is not None:
@@ -256,6 +310,7 @@ class ChainData:
             out=fn()
         except _Refused as exc:
             out=dict(state='unknown',reason=exc.reason,asof=dict(kind='unknown'))
+            if exc.auth_pause_until is not None:out['primary_auth_pause_until']=exc.auth_pause_until
         except (OSError,sqlite3.Error,ValueError,TypeError,KeyError,AttributeError):
             out=dict(state='unknown',reason='chain_store_unknown',asof=dict(kind='unknown'))
         out=dict(out,tool=tool,asked=asked,network_id='solana',provenance='research_rpc')
@@ -342,12 +397,13 @@ class ChainData:
                         items=items,item_count=len(items),malformed_fields=bad,owners=owners_state,owners_note='two reads, not one snapshot: accounts then owners, asof is the later read; top accounts only; pool, exchange and program owners appear as plain owners; a failed owner read leaves token accounts only')
         return self._answer('chain_token_holders',asked,fn)
 
-    def _paced_call(self,method,params,deadline,dials,*,ttl=TTL,strict_transport=False):
+    def _paced_call(self,method,params,deadline,dials,*,ttl=TTL,strict_transport=False,holder_primary=False):
         """A trace needs several calls, so it waits its turn; any other refusal ends it."""
+        options = {'strict_transport': True} if strict_transport else {}
+        if holder_primary:options['holder_primary']=True
         while True:
             if self.monotonic()>=deadline:raise _Refused('trace_deadline')
             try:
-                options = {'strict_transport': True} if strict_transport else {}
                 out=self.call(method,params,ttl=ttl,**options)
                 if not out[1]:dials.append(1)
                 return out
@@ -395,5 +451,6 @@ class ChainData:
         return self._answer('chain_funding_trace',asked,fn)
 
 class _Refused(Exception):
-    def __init__(self,reason,dialed=False):
+    def __init__(self,reason,dialed=False,*,auth_pause_until=None):
         super().__init__(reason);self.reason,self.dialed=reason,dialed
+        self.auth_pause_until=auth_pause_until

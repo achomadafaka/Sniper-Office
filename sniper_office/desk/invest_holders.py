@@ -79,10 +79,10 @@ def _concentration(items, supply, decimals, rpc):
                 excluded_accounts=dict(counts), sampled_owners=len(ranked), sample_only=True), None
 
 
-def _observe(client, mint, deadline):
+def _observe(client, mint, deadline, *, holder_primary=False):
     def observe():
         def paced(method, params):
-            return client._paced_call(method, params, deadline, [], strict_transport=True)
+            return client._paced_call(method, params, deadline, [], strict_transport=True, holder_primary=holder_primary)
 
         def rpc(method, params):
             return paced(method, params)[0], None
@@ -114,25 +114,32 @@ def _observe(client, mint, deadline):
             doc['concentration'], doc['coverage_reason'] = _concentration(owners, supply, decimals, rpc)
         except C._Refused as exc:
             doc['coverage_reason'] = exc.reason
+            if exc.auth_pause_until is not None:
+                doc['primary_auth_pause_until'] = exc.auth_pause_until
         return doc
 
     return client._answer('chain_token_holders', dict(mint=mint, as_of=None), observe)
 
 
 def read(primary, public_client, mint, *, deadline, on_primary_fetch=None):
-    result = _observe(primary, mint, deadline)
+    result = _observe(primary, mint, deadline, holder_primary=True)
     if on_primary_fetch is not None and 'fetch_id' in result:
         on_primary_fetch(result['fetch_id'])
     result['provider'] = 'helius_research_rpc'
-    if 'provider_unavailable' not in (result.get('reason'), result.get('coverage_reason')):
+    reason = next((code for code in (result.get('reason'), result.get('coverage_reason'))
+                   if code in ('provider_unavailable', 'provider_auth_refused')), None)
+    if reason is None:
         return result
     public = public_client() if primary.monotonic() < deadline else None
     if public is None:
         return result
     fallback = _observe(public, mint, deadline)
+    context = {'fallback_from': reason}
+    if 'primary_auth_pause_until' in result:
+        context['primary_auth_pause_until'] = result['primary_auth_pause_until']
     if fallback['state'] == 'partial' or result['state'] != 'partial':
-        return dict(fallback, provider='solana_public_rpc', fallback_from='provider_unavailable')
-    return dict(result, fallback_reason=fallback.get('reason'))
+        return dict(fallback, provider='solana_public_rpc', **context)
+    return dict(result, fallback_reason=fallback.get('reason'), **context)
 
 
 def cached_count(path, mint, program, now):
