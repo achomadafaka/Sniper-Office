@@ -2,6 +2,8 @@ from contextlib import closing
 import json
 import sqlite3
 
+import pytest
+
 from sniper_office import seat_events
 from sniper_office.desk import invest_runs as A
 from sniper_office.services import invest_run_audit, invest_thesis
@@ -71,3 +73,34 @@ def test_host_artifact_fills_audit_even_after_events_expire(tmp_path):
     assert wake['coins'][0]['buy_block'] == 'buy_revision_required'
     assert wake['tools']['invest_queue_done'] == {'calls': 1, 'ok': 1}
     assert len(wake['capture']) == 2 and 'do-not-store' not in json.dumps(wake)
+
+
+@pytest.mark.parametrize('extra_event', [False, True])
+def test_old_audit_recovers_reason_only_from_matching_legacy_totals(tmp_path, monkeypatch, extra_event):
+    office_path, journal_path = tmp_path / 'office.db', tmp_path / 'journal.db'
+    wake_id = 'c'*32
+    with closing(sqlite3.connect(office_path)) as office, closing(sqlite3.connect(journal_path)) as journal:
+        seat_events.ensure_schema(office)
+        invest_thesis.ensure_schema(journal)
+
+        def event(at, kind, text, **refs):
+            seat_events.record_event(office, epoch_id='epoch', actor_id=A.ACTOR, generation=1, incarnation=1,
+                                     at=at, kind=kind, text=text, refs=refs)
+
+        event(100, 'lifecycle', 'wake_start', wake_id=wake_id, type='mail')
+        for _ in range(1 + extra_event):
+            event(101, 'tool_call', 'db_read', tool='db_read')
+            event(102, 'tool_result', '{"state":"unknown","reason":"no such table: hidden_fixture"}',
+                  tool='db_read', is_error=True)
+        event(103, 'lifecycle', 'wake_end', wake_id=wake_id, outcome='ok')
+        office.commit()
+        journal.commit()
+
+    audit = invest_run_audit.start(office_path, actor=A.ACTOR, wake_id=wake_id, at=100, trigger='mail', journal_path=journal_path)
+    monkeypatch.setattr(invest_run_audit, '_outcome', lambda *args: (dict(outcome='unknown', reason='unclassified_error'), {}))
+    call = audit.call('db_read', {}, 101)
+    audit.result(call, 'db_read', {}, 102)
+    audit.finish(103, outcome='ok')
+    [run] = A.report(office_path, journal_path, since=99)['runs']
+    assert run['refusals']['db_read'] == {('unclassified_error' if extra_event else 'db_read_no_such_table'): 1}
+    assert run.get('reasons_recovered_from_events') == (None if extra_event else {'db_read': 1})

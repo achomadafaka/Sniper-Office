@@ -3,6 +3,8 @@ import os
 import stat
 from time import monotonic
 
+import pytest
+
 from sniper_office.seat_tools import SeatTools, result
 from sniper_office.services import invest_run_audit as A
 
@@ -69,6 +71,45 @@ def test_only_host_status_codes_and_no_additional_secret_query_keys():
     assert 'hunter2' not in json.dumps(summary) and 'openSesame' not in json.dumps(summary)
     raw = json.dumps(A._url('https://example.org/?sid=sensitive1&jwt=sensitive2&cred=sensitive3&pass=sensitive4'))
     assert 'sensitive' not in raw and raw.count('secret_query_value') == 4
+
+
+@pytest.mark.parametrize('identifier', ['0x'+'aB'*20, '0x'+'9a'*32, 'B'*32, '7'*44])
+def test_audit_preserves_exact_public_chain_identifiers_in_url_fields(identifier):
+    page = f'https://explorer.example/address/{identifier}/transactions'
+    query = '&'.join(f'{key}={identifier}' for key in ('token', 'address', 'mint', 'pool', 'tx'))
+    clean = A._url(page + '?' + query + '&api_key=' + identifier)
+    assert clean['base'] == page
+    assert [pair['value'] for pair in clean['query']] == [identifier]*5 + [{'omitted': 'secret_query_value'}]
+    assert 'path_redacted' not in clean
+
+
+def test_public_url_exemption_does_not_restore_adjacent_or_embedded_credentials():
+    address = '0x' + 'aB'*20
+    fake_key = 'sk-' + 'c'*30
+    fake_jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoidGVzdCJ9.dGVzdHNpZ25hdHVyZQ'
+    scan = A._url(f'https://explorer.example/{fake_key}/{address}/{fake_jwt}?token={fake_jwt}&other={address}')
+    raw = json.dumps(scan)
+    assert address in raw and fake_key not in raw and fake_jwt not in raw
+    assert all(fragment not in raw for fragment in fake_jwt.split('.'))
+    assert scan['query'][0]['value'] == {'omitted': 'secret_query_value'}
+    assert address not in json.dumps(scan['query'][1])
+    invalid_segment = 'z'*45
+    raw = json.dumps(A._url(f'https://explorer.example/{invalid_segment}/{address}?token={invalid_segment}'))
+    assert invalid_segment not in raw
+
+
+@pytest.mark.parametrize('tool,body,expected', [
+    ('invest_product_test', {'result': {'status': 403, 'state': 'unknown'}, 'http_class': 'client_error'}, 'http_403'),
+    ('db_read', {'state': 'unknown', 'reason': 'no such table: private_fixture'}, 'db_read_no_such_table'),
+    ('db_read', 'db_read_unavailable', 'db_read_unavailable'),
+    ('cluster_check', {'state': 'refused', 'reason': 'role_cannot_read_cluster'}, 'role_cannot_read_cluster'),
+    ('invest_thesis_write', {'state': 'refused', 'reason': 'valuation_multiple_mismatch'}, 'valuation_multiple_mismatch'),
+    ('invest_thesis_write', {'state': 'refused', 'reason': 'revision_invalid:valuation.cases'}, 'valuation.cases'),
+])
+def test_audit_captures_tool_owned_failure_reasons_without_free_text(tool, body, expected):
+    summary, _ = A._outcome(tool, result(body if isinstance(body, str) else json.dumps(body), True))
+    assert summary['reason'] == expected
+    assert 'private_fixture' not in json.dumps(summary)
 
 
 def test_audit_skips_bad_lines_without_losing_the_run(tmp_path):

@@ -12,6 +12,7 @@ import sqlite3
 from urllib.parse import urlsplit
 
 from ..launcher_diagnostics import redact_text
+from ..services import invest_thesis as T
 from ..services.omo_dossiers import _identity
 from .investor import _buy_thesis_refusal
 
@@ -24,7 +25,27 @@ _PUBLIC_HOSTS = {'x.com', 'twitter.com', 'pump.fun', 'api.fxtwitter.com', 'www.p
 _BROWSE_FAILURE = 'ERR_TUNNEL_CONNECTION_FAILED'
 _TUNNEL_CODES = {_BROWSE_FAILURE, *(host + ':' + _BROWSE_FAILURE for host in _PUBLIC_HOSTS)}
 _PLAIN_REASONS = {'output_limit', 'timeout', 'bad_arguments', 'unknown_tool', 'tool_failed', 'database_unknown'}
-_TRUSTED_LONG_CODES = {'product_test_identity_site_required', 'investor_role_or_book_required'}
+_DB_READ_CODES = {
+    'db_read_unknown', 'db_read_unavailable', 'statement_invalid', 'response_too_large',
+    'output_bytes', 'row_limit', 'deadline', 'memory_limit', 'spec_invalid',
+}
+_DB_MESSAGE_CODES = {
+    'no such table:': 'db_read_no_such_table',
+    'no such column:': 'db_read_no_such_column',
+    'ambiguous column name:': 'db_read_ambiguous_column',
+}
+_HTTP_TOOLS = {'browse', 'invest_product_test'}
+_TOOL_REASONS = {
+    'db_read': _DB_READ_CODES | set(_DB_MESSAGE_CODES.values()) | {
+        'db_read_not_authorized', 'db_read_syntax_error', 'db_read_database_locked',
+    },
+    'cluster_check': {'role_cannot_read_cluster', 'desk_config_unknown', 'network_cluster_not_observed'},
+    'invest_product_test': {'invest_identity_invalid', 'product_test_notes_invalid', 'invest_thesis_unavailable',
+                            'product_test_identity_site_required', 'product_page_required', 'product_final_page_required',
+                            'https_url_and_offset_required', 'invest_receipts_unavailable', 'redirect', 'status_unknown'},
+    'invest_thesis_write': set(T._REPAIRS) | (T._SHAPE_REFUSALS - {'revision_invalid', 'module_invalid'}),
+}
+_TRUSTED_LONG_CODES = {'investor_role_or_book_required'}.union(*_TOOL_REASONS.values())
 
 
 def readonly(path):
@@ -78,6 +99,23 @@ def _prefix(text, depth):
     return result
 
 
+def _db_read_reason(reason):
+    if not isinstance(reason, str):
+        return None
+    if reason in _DB_READ_CODES:
+        return reason
+    for prefix, label in _DB_MESSAGE_CODES.items():
+        if reason.startswith(prefix):
+            return label
+    if reason == 'not authorized' or (reason.startswith('access to ') and reason.endswith(' is prohibited')):
+        return 'db_read_not_authorized'
+    if reason in ('syntax error', 'incomplete input') or (reason.startswith('near ') and reason.endswith(': syntax error')):
+        return 'db_read_syntax_error'
+    if reason in ('database is locked', 'database table is locked'):
+        return 'db_read_database_locked'
+    return None
+
+
 def result_summary(tool, text, is_error, *, truncated=False):
     top = object_prefix(text, truncated=truncated)
     inner = top.get('result')
@@ -92,7 +130,7 @@ def result_summary(tool, text, is_error, *, truncated=False):
     if host not in _PUBLIC_HOSTS:
         host = None
     status = doc.get('status', doc.get('http_status'))
-    if tool == 'browse':
+    if tool in _HTTP_TOOLS:
         if type(status) is int and 400 <= status <= 599:
             reason = f'http_{status}'
             is_error = True
@@ -103,6 +141,12 @@ def result_summary(tool, text, is_error, *, truncated=False):
             is_error = True
         if reason and host and (reason.startswith('http_') or reason.startswith('ERR_')):
             reason = host + ':' + reason
+        if tool == 'invest_product_test' and is_error and reason is None:
+            fallback = top.get('receipt_reason') or doc.get('http_class')
+            if isinstance(fallback, str) and fallback in _TOOL_REASONS[tool]:
+                reason = fallback
+    if tool == 'db_read':
+        reason = _db_read_reason(doc.get('reason', text))
     if isinstance(text, str) and text in _PLAIN_REASONS:
         reason = text
     if reason and reason.startswith('revision_invalid:'):
@@ -229,6 +273,32 @@ def _rollup(runs):
                                  for (a, c, k, r), n in verdicts.most_common()])
 
 
+def _recover_event_reasons(run, legacy):
+    """Recover old aggregate labels only when both records account for the same outcomes."""
+    if legacy['ended_at'] is None:
+        return
+    recovered = {}
+    for tool, codes in _TOOL_REASONS.items():
+        captured = run['refusals'].get(tool)
+        if not captured or not (missing := captured.get('unclassified_error')):
+            continue
+        if run['tools'].get(tool) != legacy['tools'].get(tool):
+            continue
+        events = legacy['refusals'].get(tool, Counter())
+        known = captured.copy()
+        del known['unclassified_error']
+        extra = events - known
+        if not known <= events or extra.total() != missing:
+            continue
+        if any(reason not in codes and not (tool == 'invest_product_test' and (
+                reason in _TUNNEL_CODES or re.fullmatch(r'http_[45][0-9]{2}', reason))) for reason in extra):
+            continue
+        run['refusals'][tool] = events.copy()
+        recovered[tool] = missing
+    if recovered:
+        run['reasons_recovered_from_events'] = recovered
+
+
 def _with_captures(runs, office_path, actor, since, run_id, details):
     from ..services.invest_run_audit import read_runs
 
@@ -264,6 +334,8 @@ def _with_captures(runs, office_path, actor, since, run_id, details):
             legacy['claimed'].update(run['claimed'])
             legacy['touched'].update(run['touched'])
             run = legacy
+        elif complete and legacy is not None:
+            _recover_event_reasons(run, legacy)
         if terminal is not None:
             run.update(ended_at=terminal['at'], outcome=terminal['outcome'], reason=terminal.get('reason'))
             run['done'].update(terminal.get('done', ()))

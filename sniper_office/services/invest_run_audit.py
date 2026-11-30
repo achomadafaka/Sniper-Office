@@ -33,6 +33,9 @@ _INLINE_URL = re.compile(r'''https?://[^\s<>"']+''', re.I)
 _OPAQUE = re.compile(r'[A-Za-z0-9_+/-]{32,}')
 _LONG_ASSIGNMENT = re.compile(r'''(?<![A-Za-z0-9_+/-])[A-Za-z0-9_+/-]{128,}[ \t]*[:=][ \t]*(?:"[^"\n]*"|'[^'\n]*'|[^\s;&]+)''')
 _FIELD = re.compile(r'[A-Za-z0-9_.:-]{1,80}', re.ASCII)
+_PUBLIC_CHAIN_ID = re.compile(r'0x(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})|[1-9A-HJ-NP-Za-km-z]{32,44}', re.ASCII)
+_PUBLIC_CHAIN_QUERY = {'token', 'address', 'mint', 'pool', 'tx'}
+_JWT_TEXT = re.compile(r'\beyJ[A-Za-z0-9_.-]{8,}', re.ASCII)
 _ADDRESS_FIELDS = {'mint', 'pool', 'address', 'contract', 'token_address', 'wallet'}
 _STRUCTURED_ARGS = ('chain_', 'market_', 'signal_', 'invest_thesis_', 'invest_queue_', 'invest_candidate_')
 _FOMO_REASONS = {'rate_limited', 'bad_arguments', 'clock_unavailable', 'fomo_config_unknown',
@@ -67,6 +70,7 @@ def _fomo(tool):
 
 
 def _redact(value):
+    value = _JWT_TEXT.sub('[REDACTED]', value)
     value = _LONG_ASSIGNMENT.sub('[REDACTED]', value)
     def mask(match):
         if value[match.end():].lstrip().startswith((':', '=')):
@@ -74,6 +78,27 @@ def _redact(value):
         return '[REDACTED]'
 
     return redact_text(_OPAQUE.sub(mask, value))
+
+
+def _public_chain_id(value):
+    return not _JWT_TEXT.fullmatch(value) and _PUBLIC_CHAIN_ID.fullmatch(value) is not None
+
+
+def _redact_path(path):
+    parts = [unquote(segment) for segment in path.split('/')]
+    clean, pending = [], []
+    for segment in parts:
+        if _public_chain_id(segment):
+            if pending:
+                clean.append(_redact('/'.join(pending)))
+                pending.clear()
+            clean.append(segment)
+        else:
+            pending.append(segment)
+    if pending:
+        clean.append(_redact('/'.join(pending)))
+    out = '/'.join(clean)
+    return '/' + out if path.startswith('/') and not out.startswith('/') else out
 
 
 def _url(value):
@@ -91,12 +116,14 @@ def _url(value):
         if parts.port:
             host += f':{parts.port}'
         decoded_path = unquote(parts.path)
-        clean_path = _redact(decoded_path)
+        clean_path = _redact_path(parts.path)
         path = quote(clean_path, safe='/:@[]-._~')
         query = []
         for key, item in parse_qsl(parts.query, keep_blank_values=True, max_num_fields=32):
             if not _FIELD.fullmatch(key) or redact_text(key) != key:
                 query.append(_omitted('unsafe_query_key'))
+            elif key.lower() in _PUBLIC_CHAIN_QUERY and _public_chain_id(item):
+                query.append(dict(key=key, value=item))
             else:
                 query.append(dict(key=key, value=_omitted('secret_query_value') if _QUERY_SECRET.search(key)
                                   else _text(item, 256, inline_urls=False)))
@@ -193,9 +220,10 @@ def _outcome(tool, out):
     outcome, reason, doc = R.result_summary(tool, text, is_error)
     status = doc.get('status', doc.get('http_status'))
     http_reason = f'http_{status}' if type(status) is int and 400 <= status <= 599 else None
-    derived_http = (tool == 'browse' and http_reason is not None
+    derived_http = (tool in R._HTTP_TOOLS and http_reason is not None
                     and reason in {http_reason, *(host + ':' + http_reason for host in R._PUBLIC_HOSTS)})
-    summary = dict(outcome=outcome, reason=reason if reason in _REASONS or derived_http else
+    typed = reason in _REASONS or reason in R._TOOL_REASONS.get(tool, ())
+    summary = dict(outcome=outcome, reason=reason if typed or derived_http else
                    'unclassified_error' if outcome != 'ok' else None)
     if _fomo(tool):
         summary['reason'] = reason if reason in _FOMO_REASONS or reason is None else 'fomo_result_omitted'
