@@ -27,6 +27,32 @@ def test_rugcheck_requires_exact_mint_and_does_not_treat_missing_lock_metrics_as
     assert fields['provider_as_of'] is None
 
 
+def test_goplus_only_allows_one_exact_contract_and_preserves_unknown_honeypot(tmp_path):
+    address = '0x' + '12'*20
+    other = '0x' + '34'*20
+    path = f'/api/v1/token_security/56?contract_addresses={address}'.encode()
+    gate = N.gates(tmp_path)[N.GOPLUS_HOST]
+    assert gate.allow(path) and gate.store.pace_s == 3
+    assert not gate.allow(path + b'&api_key=reject')
+    assert not gate.allow(path + b',' + other.encode())
+    assert not gate.allow(path.replace(b'/56?', b'/137?'))
+    assert P.goplus_fields({'code': 1, 'result': {other: {}}}, address) is None
+    assert P.goplus_fields({'code': 429, 'result': {address: {}}}, address) is None
+    fields = P.goplus_fields({'code': 1, 'result': {address: {'holder_count': '50', 'is_proxy': '1'}}}, address)
+    assert fields['holder_count'] == 50 and fields['is_proxy'] is True
+    assert fields['is_honeypot'] is None and fields['sell_tax_fraction'] is None
+
+
+def test_goplus_truncates_holder_lists_without_making_up_unknown_percentages():
+    address = '0x' + '12'*20
+    holders = [{'address': f'0x{i+1:040x}', 'percent': '0.2'} for i in range(25)]
+    holders[1].update(percent='not measured')
+    fields = P.goplus_fields({'code': 1, 'result': {address: {'holders': holders, 'is_honeypot': '0'}}}, address)
+    assert len(fields['top_holders']) == 10
+    assert fields['top_holders'][1]['share_fraction'] is None
+    assert fields['is_honeypot'] is False
+
+
 def test_bound_provider_pace_stops_across_proxy_instances_and_rejects_writes(tmp_path, monkeypatch):
     from dataclasses import replace
     from test_public_quote_pace import Stream

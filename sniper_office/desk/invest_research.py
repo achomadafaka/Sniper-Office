@@ -472,6 +472,22 @@ def chain_token_holders(tools, mint, subject=None, network='solana'):
     return _answer(dict(state='partial', measured=measured, provider_reports=reports))
 
 
+@_research_tool
+def invest_token_security(tools, network, address):
+    if network == 'solana':
+        return chain_token_holders(tools, mint=address)
+    chain = providers.GOPLUS_CHAINS.get(network) if isinstance(network, str) else None
+    if chain is None:
+        return _failure('unknown', 'unsupported_network', supported_networks=['solana', *providers.GOPLUS_CHAINS])
+    mint = providers._evm(address)
+    if mint is None:
+        return _failure('refused', 'bad_arguments')
+    url = f'{providers.GOPLUS}/{chain}?contract_addresses={mint}'
+    row, reason = _read_invest_provider(tools, url, _invest_deadline(tools, 12), 3)
+    report = _provider_report(tools, providers.goplus_fields(row, mint), reason, url, network, mint)
+    return _answer(report, receipt_id=report.get('receipt_id'), error=report['state'] != 'known')
+
+
 def _chain_quote_decimals(tools, journal, mint, now, deadline):
     if mint == CW.RC.WSOL:
         return 9, 'wrapped_sol'
@@ -869,9 +885,10 @@ def register(host):
          dict(query=string, subject=string), ['query'], web_search),
         ('market_data', 'Record public provider claims for the returned pair. Give an exact pool or a token mint.',
          dict(chain=string, mint=string, pool=string, subject=string), [], market_data),
-        ('chain_token_holders', 'Record an exact-mint Solana top-account sample, verified owner concentration '
-                               'and an available recent total holder count. Sample shares are not full owner rankings.',
+        ('chain_token_holders', 'Read exact-mint Solana holder reports from Jupiter and RugCheck, alongside any measured RPC sample.',
          dict(mint=string, subject=string, network=string), ['mint'], chain_token_holders),
+        ('invest_token_security', 'Read exact-token holder and security reports for Solana, BSC, Ethereum or Base. Missing flags stay unknown.',
+         dict(network=string, address=string), ['network', 'address'], invest_token_security),
         ('invest_sell_quote', 'Read exact-input Jupiter route quotes into USDC for up to four Solana sizes, $50 to $5,000. '
                               'Returns expected output, impact, route and a receipt. No transaction is built.',
          dict(network=string, mint=string, usd_sizes={'type': 'array', 'minItems': 1, 'maxItems': 4,

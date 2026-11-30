@@ -6,8 +6,12 @@ from ..public_quote_pace import Gate, ReadGate
 
 
 RUGCHECK_HOST = 'api.rugcheck.xyz'
+GOPLUS_HOST = 'api.gopluslabs.io'
 _RUG_REPORT = re.compile(rb'/v1/tokens/[1-9A-HJ-NP-Za-km-z]{32,44}/report')
+_GOPLUS_REPORT = re.compile(rb'/api/v1/token_security/(?:1|56|8453)\?contract_addresses=0x[0-9a-f]{40}')
 
 
 def gates(directory):
-    return {RUGCHECK_HOST: ReadGate(Gate(directory / 'read_rugcheck.db', pace_s=2, bounded=True), _RUG_REPORT.fullmatch)}
+    providers = ((RUGCHECK_HOST, 'rugcheck', 2, _RUG_REPORT), (GOPLUS_HOST, 'goplus', 3, _GOPLUS_REPORT))
+    return {host: ReadGate(Gate(directory / f'read_{name}.db', pace_s=pace, bounded=True), path.fullmatch)
+            for host, name, pace, path in providers}

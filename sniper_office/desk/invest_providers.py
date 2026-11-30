@@ -11,9 +11,12 @@ from urllib.parse import urlsplit
 
 
 RUGCHECK = 'https://api.rugcheck.xyz'
+GOPLUS = 'https://api.gopluslabs.io/api/v1/token_security'
+GOPLUS_CHAINS = {'ethereum': 1, 'bsc': 56, 'base': 8453}
 BODY_LIMIT = 64 * 1024
 WIRE_LIMIT = 6 * BODY_LIMIT + 4096  # JSON escaping can expand a captured UTF-8 body.
 _BASE58 = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')
+_EVM = re.compile(r'0x[0-9a-fA-F]{40}')
 _DATE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})', re.ASCII)
 
 
@@ -73,6 +76,50 @@ def rugcheck_fields(row, mint):
                 lp_locked_pct_by_pool=pools or None, risks=risks if isinstance(raw_risks, list) else None,
                 risk_count=len(raw_risks) if isinstance(raw_risks, list) else None, rugged=_flag(row.get('rugged')),
                 score=_int(row.get('score')), score_normalised=_int(row.get('score_normalised')))
+
+
+def _evm(value):
+    return value.lower() if isinstance(value, str) and _EVM.fullmatch(value) else None
+
+
+def _reported_int(value):
+    if isinstance(value, str) and 0 < len(value) <= 19 and value.isascii() and value.isdecimal():
+        value = int(value)
+    return _int(value)
+
+
+def _binary(value):
+    return {'0': False, '1': True}.get(str(value)) if type(value) in (str, int) else None
+
+
+def _fraction(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9](?:\.[0-9]{1,24})?', value):
+        return None
+    return value if 0 <= float(value) <= 1 else None
+
+
+def _holder_rows(rows):
+    if not isinstance(rows, list):
+        return None
+    return [dict(address=address, share_fraction=_fraction(holder.get('percent')),
+                 locked=_binary(holder.get('is_locked'))) for holder in rows[:10]
+            if isinstance(holder, dict) and (address := _evm(holder.get('address'))) is not None]
+
+
+def goplus_fields(payload, address):
+    payload = _object(payload)
+    if type(payload.get('code')) is not int or payload['code'] != 1:
+        return None
+    matches = [row for key, row in _object(payload.get('result')).items() if _evm(key) == address]
+    if len(matches) != 1 or not isinstance(row := matches[0], dict):
+        return None
+    decimals = _reported_int(row.get('decimals'))
+    return dict(state='known', provider='goplus', observed_basis='provider_reported', scope_basis='exact_echo',
+                holder_count=_reported_int(row.get('holder_count')), top_holders=_holder_rows(row.get('holders')),
+                lp_holders=_holder_rows(row.get('lp_holders')), is_honeypot=_binary(row.get('is_honeypot')),
+                is_proxy=_binary(row.get('is_proxy')), is_open_source=_binary(row.get('is_open_source')),
+                buy_tax_fraction=_fraction(row.get('buy_tax')), sell_tax_fraction=_fraction(row.get('sell_tax')),
+                owner_address=_evm(row.get('owner_address')), decimals=decimals if decimals is not None and decimals <= 255 else None)
 
 
 def capture(url, timeout):

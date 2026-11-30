@@ -458,7 +458,8 @@ def _response_parts(upstream,*,on_final=None,header_deadline=None):
     raise netguard.Denied('response_framing')
 
 
-_QUOTA_MESSAGE=re.compile(r'\b(?:rate limit(?:ed| exceeded)?|quota (?:exceeded|exhausted)|too many requests)\b',re.I)
+_QUOTA_MESSAGE=re.compile(r'\b(?:rate limit(?:ed| exceeded)?|quota (?:exceeded|exhausted)|too many requests|'
+                          r'(?:api call|request) limit (?:exceeded|reached))\b',re.I)
 
 
 def _quota_reply(raw):

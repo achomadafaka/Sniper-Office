@@ -495,6 +495,23 @@ def test_provider_report_is_usable_when_measured_holder_coverage_is_down(tmp_pat
     assert result['provider_reports']['rugcheck']['score'] == 100
 
 
+def test_evm_security_tool_records_an_exact_provider_receipt(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    requests = []
+
+    def capture(_tools, url, _deadline, pace):
+        requests.append((url, pace))
+        return {'code': 1, 'result': {MINT_B: {'holder_count': '12'}}}, None
+
+    monkeypatch.setattr(research, '_read_invest_provider', capture)
+    error, reply = call(tools, 'invest_token_security', network='bsc', address=MINT_B)
+    assert not error and requests == [(f'https://api.gopluslabs.io/api/v1/token_security/56?contract_addresses={MINT_B}', 3)]
+    receipt = load_receipt(tools, reply)
+    assert (receipt['kind'], receipt['network'], receipt['mint']) == ('provider_metrics', 'bsc', MINT_B)
+    assert reply['result']['is_honeypot'] is None
+    assert R.source_type(receipt, dict(network='bsc', mint=MINT_B)) == 'aggregator'
+
+
 def test_holder_research_declines_uncovered_network_before_rpc(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     monkeypatch.setattr(research.market, '_chain', lambda *args: pytest.fail('unsupported network reached RPC'))
