@@ -243,7 +243,7 @@ def _citation(item, *, subject, identity, evidence, paths, branches):
         if basis != 'published' or timestamp is None or timestamp != observed or not capture.get(f'{reader}_capture_sha256'):
             observed, basis = None, 'unknown'
     if 'date_passage' in item:
-        _require(not reader and receipt.get('kind') not in R.FOMO_KINDS, reason)
+        _require(not reader and receipt.get('kind') not in (*R.FOMO_KINDS, 'third_party_render'), reason)
         observed = R.dated_observed_at(receipt.get('extract'), item['date_passage'])
         _require(observed is not None, reason)
         basis = 'dated_passage'
@@ -1200,6 +1200,10 @@ def _field_repair(field, revision):
                            id='M1', deliverable='Public release', verification='Check official releases',
                            importance='material', original_deadline=1798761600, deadline=1798761600,
                            status='pending', history=[], citations=[])])
+    if field == 'traders':
+        return _repair(field, 'Pass a list of tool-backed trader observations with trader_id, thesis_state, horizon '
+                       '(short, long, unknown), conviction (rising, falling, flat, unknown), and optional independent_of.',
+                       example=[dict(trader_id='<listed_trader_id>', thesis_state='unavailable', horizon='unknown', conviction='unknown')])
     expected = {
         'identity': 'Pass network and contract as the top-level subject and pass identity as an object for that coin.',
         'arguments': 'Pass exactly network, mint, expected_seq and revision as the tool arguments.',
@@ -1213,7 +1217,6 @@ def _field_repair(field, revision):
         'exit.new_material': 'Pass objects with claim and why_material for new exit claims.',
         'claims.compared_to': 'Provide a different exact coin identity for a comparative claim only.',
         'milestones.history': 'Pass ordered events with timestamp, deadline and reason.',
-        'traders': 'Pass a list of tool-backed trader observations.',
     }
     if field.startswith('assessment.'):
         if field.endswith('.token_value_capture'):
@@ -1276,9 +1279,14 @@ def _reason_repairs(reason, revision, positions):
                         'evidence to a comparative claim with compared_to.', example=['<same_coin_host_receipt_id>'])]
     if code.startswith('receipt_') and code != 'receipt_other_subject':
         return [_repair('receipts', f'Replace {subject[:120]!r} with an existing host receipt retrieved by this wake or earlier.')]
-    if code in ('claim_dropped', 'claim_repurposed', 'milestone_dropped', 'milestone_original_changed'):
-        field = 'claims' if code.startswith('claim_') else 'milestones'
-        return [_repair(f'{field}[{subject}]', 'Carry forward the saved entry with its original ID and scope.')]
+    if code in ('claim_dropped', 'claim_repurposed'):
+        return [_repair(f'claims[{subject}]', 'Carry forward the saved entry with its original ID and scope.')]
+    if code == 'milestone_dropped':
+        return [_repair(f'milestones[{subject}]', 'Copy this saved milestone into the draft with the same ID and original_deadline. '
+                        'Record progress using status and dated citations.')]
+    if code == 'milestone_original_changed':
+        return [_repair(f'milestones[{subject}].original_deadline', 'Keep the saved original_deadline. If the schedule changed, '
+                        'update deadline and append a history entry with at, deadline, and reason.')]
     if code == 'claim_change_unexplained':
         return [_repair('changes', f'Add an object with claim={subject!r} and explain why it changed.')]
     if code == 'review_by_invalid':

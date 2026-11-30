@@ -181,6 +181,23 @@ def test_thesis_check_matches_write_without_mutating_journal_or_write_budgets(of
         assert saved['dropped_claims'] == check['dropped_claims']
 
 
+def test_thesis_read_projects_large_arrays_and_exact_dotted_fields(office):
+    rig, tools, _ = office
+    doc = T.watch_example()
+    doc['milestones'] = [dict(id=f'M{i}', deliverable='Release', verification='Check docs', importance='minor',
+                              original_deadline=rig.now+10, deadline=rig.now+10, status='pending', history=[], citations=[])
+                         for i in range(1, 8)]
+    assert write_thesis(tools, 0, doc)[1]['state'] == 'appended'
+    args = dict(network=NETWORK, mint=MINT, fields=['milestones', 'identity.name', 'valuation.bull_history'], limit=2)
+    read = call(tools, 'invest_thesis_read', **args)[1]['result']
+    assert set(read['doc']) == {'milestones', 'identity.name', 'valuation.bull_history'}
+    assert [row['id'] for row in read['doc']['milestones']] == ['M1','M2']
+    assert read['next_offsets'] == {'milestones':2}
+    read = call(tools, 'invest_thesis_read', **dict(args, fields=['milestones'], offset=2))[1]['result']
+    assert [row['id'] for row in read['doc']['milestones']] == ['M3','M4']
+    assert call(tools, 'invest_thesis_read', **dict(args, fields=['..secret']))[1]['reason'] == 'thesis_fields_invalid'
+
+
 def sell(tools, order_id, *, key='sell-one', thesis_seq=2):
     return call(tools, 'invest_sell', order_id=order_id, thesis_seq=thesis_seq, idempotency_key=key)
 

@@ -340,6 +340,24 @@ def test_replay_thesis_check_validates_without_saving(tmp_path):
     with connect(cfg) as journal:
         assert T.latest(journal, args['network'], args['mint']) is None
     assert call(host, tools, 'invest_thesis_write', **args)['state'] == 'appended'
+    read = call(host, tools, 'invest_thesis_read', network=args['network'], mint=args['mint'], fields=['identity.name'])
+    assert read['state'] == 'known' and set(read['result']['doc']) == {'identity.name'}
+
+
+def test_frozen_jina_receipt_retains_third_party_kind_and_drops_url_query(tmp_path):
+    case = E.load_case(fixture())
+    original = 'https://project.example/docs'
+    row = dict(kind='third_party_render', text='An archived render of the project page.', query={'url':original},
+               source_url='https://r.jina.ai/' + original, scope={}, http_status=200, observed_at=None,
+               observed_basis='unknown', retrieved_at=case['cutoff']-10, structured={'rendered_url':original})
+    case['receipts'].append(row)
+    case_path = tmp_path/'case.json'
+    case_path.write_text(json.dumps(case))
+    cfg, host, tools = build(tmp_path, case_path)
+    result = call(host, tools, 'browse', url=original + '?opaque=ignored')
+    with connect(cfg) as journal:
+        receipt = R.get(journal, [result['receipt_id']])[result['receipt_id']]
+    assert receipt['kind'] == 'third_party_render' and receipt['observed_at'] is None
 
 
 def test_actual_host_registry_exposes_only_frozen_tools(tmp_path):

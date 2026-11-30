@@ -270,7 +270,7 @@ def _outcome(tool, out, *, receipt_lookup=None):
     http_reason = f'http_{status}' if type(status) is int and 400 <= status <= 599 else None
     derived_http = (tool in R._HTTP_TOOLS and http_reason is not None
                     and reason in {http_reason, *(host + ':' + http_reason for host in R._PUBLIC_HOSTS)})
-    typed = reason in _REASONS or reason in R._TOOL_REASONS.get(tool, ())
+    typed = reason in _REASONS or R.allowed_tool_reason(tool, reason)
     summary = dict(outcome=outcome, reason=reason if typed or derived_http else
                    'unclassified_error' if outcome != 'ok' else None)
     if _fomo(tool):

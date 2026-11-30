@@ -2,6 +2,7 @@
 
 from contextlib import closing, nullcontext
 import json
+import re
 import sqlite3
 from sys import float_info
 from threading import Lock
@@ -26,6 +27,7 @@ _THESIS_REFUSAL_LIMIT = 24
 _THESIS_APPEND_LIMIT = 6
 _THESIS_CHECK_LIMIT = 20
 _THESIS_EXHAUSTED = 'revision_attempts_exhausted'
+_THESIS_FIELD = re.compile(r'[a-z][a-z0-9_]{0,63}(?:\.(?:[a-z][a-z0-9_]{0,63}|[0-9]{1,2})){0,4}')
 
 
 def pricing_state(ledger_conn, order_id, now, *, max_age_s=300.):
@@ -529,9 +531,52 @@ def _read(tools, network, mint, read):
     return _call(tools, observe)
 
 
-def invest_thesis_read(tools, network, mint, seq=None):
-    return _read(tools, network, mint, lambda conn: T.latest(conn, network, mint) if seq is None
-                 else T.revision(conn, network, mint, seq))
+def thesis_read_result(conn, network, mint, *, seq=None, fields=None, offset=0, limit=6):
+    if (fields is not None and (not isinstance(fields, list) or not 1 <= len(fields) <= 8
+            or not all(isinstance(path, str) and _THESIS_FIELD.fullmatch(path) for path in fields))
+            or type(offset) is not int or not 0 <= offset <= T.LIST_MAX
+            or type(limit) is not int or not 1 <= limit <= 20):
+        return _refusal('thesis_fields_invalid', message='Use up to eight dotted fields, offset 0–40, and limit 1–20.',
+                        example={'fields': ['claims.0.citations', 'milestones', 'valuation.bull_history'], 'limit': 2})
+    row = T.latest(conn, network, mint) if seq is None else T.revision(conn, network, mint, seq)
+    if row is None or fields is None:
+        return dict(state='known' if row else 'absent', result=row)
+    projected, next_offsets, missing = {}, {}, []
+    unset = object()
+    for path in dict.fromkeys(fields):
+        value = row['doc']
+        for key in path.split('.'):
+            if isinstance(value, dict):
+                value = value.get(key, unset)
+            elif isinstance(value, list) and key.isascii() and key.isdigit() and int(key) < len(value):
+                value = value[int(key)]
+            else:
+                value = unset
+            if value is unset:
+                break
+        if value is unset:
+            missing.append(path)
+        elif isinstance(value, list):
+            projected[path] = value[offset:offset+limit]
+            if offset + limit < len(value):
+                next_offsets[path] = offset + limit
+        else:
+            projected[path] = value
+    response = dict(state='known', result=dict(row, doc=projected, next_offsets=next_offsets, missing_fields=missing))
+    if len(json.dumps(response)) > P.MAX_OUTPUT:
+        return _refusal('thesis_projection_too_large', message='Read fewer fields or reduce limit. Select a subfield for a large object.')
+    return response
+
+
+def invest_thesis_read(tools, network, mint, seq=None, fields=None, offset=0, limit=6):
+    def read(conn, _now):
+        if not _token(network, mint):
+            return _refusal('revision_invalid:identity')
+        response = thesis_read_result(conn, network, mint, seq=seq, fields=fields, offset=offset, limit=limit)
+        if response['state'] != 'refused':
+            mark_thesis_access(tools, network, mint)
+        return response
+    return _call(tools, read)
 
 
 def invest_thesis_diff(tools, network, mint, seq_a, seq_b):
@@ -680,11 +725,12 @@ def register(host):
     invest_research.register(host)
     strings = ('network', 'mint', 'pool', 'strategy', 'idempotency_key', 'order_id', 'claim_id',
                'trader_id', 'action', 'reason', 'signal_id')
-    numbers = ('thesis_seq', 'expected_seq', 'seq', 'seq_a', 'seq_b')
+    numbers = ('thesis_seq', 'expected_seq', 'seq', 'seq_a', 'seq_b', 'offset', 'limit')
     properties = {key: {'type': 'string'} for key in strings}
     properties.update({key: {'type': 'integer'} for key in numbers})
     properties['revision'] = T.revision_schema()
     properties['receipts'] = {'type': 'array', 'items': {'type': 'string'}}
+    properties['fields'] = {'type': 'array', 'items': {'type': 'string'}, 'minItems': 1, 'maxItems': 8}
     definitions = (
         (invest_buy, 'Paper buy for the latest explicit thesis decision on an exact pool. Reuse the same key for retries.',
          ('network', 'mint', 'pool', 'thesis_seq', 'strategy', 'idempotency_key'), ()),
@@ -697,7 +743,8 @@ def register(host):
          ('network', 'mint', 'expected_seq', 'revision'), ()),
         (invest_thesis_check, 'Check an exact-coin draft with the save validator. Returns valid, dropped claims, or repair hints without saving.',
          ('network', 'mint', 'expected_seq', 'revision'), ()),
-        (invest_thesis_read, 'Read the latest or a specified saved thesis revision.', ('network', 'mint'), ('seq',)),
+        (invest_thesis_read, 'Read a saved thesis. Use fields such as claims, milestones or valuation.bull_history '
+         'to keep the reply small. Paginate list fields with offset and limit.', ('network', 'mint'), ('seq', 'fields', 'offset', 'limit')),
         (invest_thesis_diff, 'Read the change between two saved thesis revisions.', ('network', 'mint', 'seq_a', 'seq_b'), ()),
         (invest_claim_history, 'Read the saved history for one claim.', ('network', 'mint', 'claim_id'), ()),
         (invest_portfolio, 'Read open paper positions, mark coverage, and pending decisions.', (), ()),

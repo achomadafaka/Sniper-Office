@@ -66,7 +66,7 @@ _DDL = (
     'CREATE UNIQUE INDEX replay_one_buy ON invest_replay_orders(network,mint) WHERE op=\'buy\'',
     'CREATE UNIQUE INDEX replay_one_sell ON invest_replay_orders(order_id) WHERE op=\'sell\'',
 )
-_RESEARCH = dict(browse=('web','repo'), web_search=('search',), market_data=('market',),
+_RESEARCH = dict(browse=('web','repo','third_party_render'), web_search=('search',), market_data=('market',),
                  chain_token_holders=('chain',), chain_transaction=('chain',), signal_read=('trader_signal',),
                  invest_product_test=('product_test',), invest_fomo_theses=('fomo_thesis',), invest_omo_read=('fast_omo',))
 _THESIS_SUBMISSIONS = {'invest_thesis_write', 'invest_thesis_check'}
@@ -197,11 +197,19 @@ def load_case(case):
                     or (row['observed_at'] is None) != (row['observed_basis'] == 'unknown')
                     or (row['observed_at'] is not None and not (
                         _time(row['observed_at']) and row['observed_at'] <= row['retrieved_at']))
-                    or (row['kind'] in ('web','repo','product_test') and not (
+                    or (row['kind'] in ('web','repo','product_test','third_party_render') and not (
                         type(row.get('http_status')) is int and 200 <= row['http_status'] <= 299
                         and isinstance(row.get('source_url'), str)
                         and row['source_url'].startswith('https://')))):
                 raise ValueError
+            if row['kind'] == 'third_party_render':
+                from ..services import invest_network_reads as network_reads
+
+                query = row.get('query')
+                target = network_reads.reader_url(query.get('url')) if isinstance(query, dict) else None
+                if (target is None or row['source_url'] != f'https://{network_reads.JINA_HOST}/{target}'
+                        or row['observed_basis'] != 'unknown'):
+                    raise ValueError
         for row in doc['j7_signals']:
             if (not _matches(doc['identity'], row['chain'], row['token']) or not _time(row['recv_at'])
                     or row['recv_at'] > cutoff or not _text(row['signal_id']) or not _text(row['trader_id'])
@@ -428,7 +436,12 @@ def _research_rows(tool, args, identity, sources):
             return []
         if tool == 'invest_product_test' and not _matches(identity,args.get('network'),args.get('mint')):
             return []
-        return [row for row in candidates if row['source_url'].rstrip('/') == args['url'].rstrip('/')][:1]
+        from ..services import invest_network_reads as network_reads
+
+        target = network_reads.reader_url(args['url'])
+        return [row for row in candidates if (target is not None and target == row['query'].get('url')
+                                             if row['kind'] == 'third_party_render'
+                                             else row['source_url'].rstrip('/') == args['url'].rstrip('/'))][:1]
     if tool == 'market_data':
         chain, mint, pool = args.get('chain','solana'), args.get('mint'), args.get('pool')
         if not (mint or pool):
@@ -539,9 +552,8 @@ def _local(conn, tools, case, tool, args, now, run_id):
             return investor._thesis_write(tools,conn,now,network,mint,args.get('expected_seq'),revision,
                                           replay_entry=entry,replay_run_id=run_id,check=tool == 'invest_thesis_check')
         if tool == 'invest_thesis_read':
-            seq = args.get('seq')
-            row = T.latest(conn,network,mint) if seq is None else T.revision(conn,network,mint,seq)
-            return dict(state='known' if row else 'absent',result=row)
+            return investor.thesis_read_result(conn, network, mint, seq=args.get('seq'), fields=args.get('fields'),
+                                               offset=args.get('offset', 0), limit=args.get('limit', 6))
         if tool == 'invest_thesis_diff':
             return dict(state='known',result=T.diff(conn,network,mint,args.get('seq_a'),args.get('seq_b')))
         if tool == 'invest_claim_history':

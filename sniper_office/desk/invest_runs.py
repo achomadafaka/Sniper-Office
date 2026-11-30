@@ -39,7 +39,8 @@ _DB_MESSAGE_CODES = {
 }
 _HTTP_TOOLS = {'browse', 'invest_product_test'}
 _THESIS_TOOLS = {'invest_thesis_write', 'invest_thesis_check'}
-_THESIS_FIELDS = {'accounts', 'milestones'} | {f'assessment.{dim}' for dim in T.DIMENSIONS}
+_THESIS_FIELDS = {'accounts', 'milestones', 'traders'} | {f'assessment.{dim}' for dim in T.DIMENSIONS}
+_MILESTONE_REASON = re.compile(r'milestone_(?:original_changed|dropped):M[1-9][0-9]{0,8}')
 _THESIS_REASONS = (set(T._REPAIRS) | (T._SHAPE_REFUSALS - {'revision_invalid', 'module_invalid'}) | _THESIS_FIELDS
                    | {'trader_thesis_invalid', 'revision_check_limit'}
                    | {f'dimension_unsupported:{dim}' for dim in T.DIMENSIONS})
@@ -71,9 +72,16 @@ def readonly(path):
 def code(value, default=None):
     if isinstance(value, str) and value in _TUNNEL_CODES:
         return value
+    if isinstance(value, str) and _MILESTONE_REASON.fullmatch(value):
+        return value
     if isinstance(value, str) and _CODE.fullmatch(value) and (value in _TRUSTED_LONG_CODES or redact_text(value) == value):
         return value
     return default
+
+
+def allowed_tool_reason(tool, reason):
+    return reason in _TOOL_REASONS.get(tool, ()) or (
+        tool in _THESIS_TOOLS and isinstance(reason, str) and _MILESTONE_REASON.fullmatch(reason) is not None)
 
 
 def object_prefix(text, *, truncated=False):
@@ -304,7 +312,7 @@ def _recover_event_reasons(run, legacy):
     if legacy['ended_at'] is None:
         return
     recovered = {}
-    for tool, codes in _TOOL_REASONS.items():
+    for tool in _TOOL_REASONS:
         captured = run['refusals'].get(tool)
         if not captured or not (missing := captured.get('unclassified_error')):
             continue
@@ -316,7 +324,7 @@ def _recover_event_reasons(run, legacy):
         extra = events - known
         if not known <= events or extra.total() != missing:
             continue
-        if any(reason not in codes and not (tool == 'invest_product_test' and (
+        if any(not allowed_tool_reason(tool, reason) and not (tool == 'invest_product_test' and (
                 reason in _TUNNEL_CODES or re.fullmatch(r'http_[45][0-9]{2}', reason))) for reason in extra):
             continue
         run['refusals'][tool] = events.copy()

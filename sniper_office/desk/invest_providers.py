@@ -193,7 +193,7 @@ def jina_fields(payload, target):
                 text=text[:7800].decode('utf-8', 'ignore'), truncated=len(text) > 7800)
 
 
-def capture(url, timeout):
+def capture(url, timeout, *, permit=None):
     """One GET through the TLS-verifying seat proxy, without cookies or redirects."""
     parts = urlsplit(url)
     if (parts.scheme != 'https' or not parts.hostname or parts.username is not None or parts.password is not None
@@ -205,13 +205,16 @@ def capture(url, timeout):
     connection = HTTPSConnection('127.0.0.1', 3128, timeout=timeout, context=ssl._create_unverified_context())
     try:
         connection.set_tunnel(parts.hostname, 443)
-        connection.request('GET', target, headers={'Host': parts.hostname, 'Accept': 'application/json',
-                                                    'Connection': 'close', 'User-Agent': 'Sniper-Office'})
+        headers = {'Host': parts.hostname, 'Accept': 'application/json', 'Connection': 'close', 'User-Agent': 'Sniper-Office'}
+        if parts.hostname == 'r.jina.ai' and isinstance(permit, bytes) and re.fullmatch(rb'[0-9a-f]{64}', permit):
+            headers['X-Office-Reader'] = permit.decode('ascii')
+        connection.request('GET', target, headers=headers)
         response = connection.getresponse()
         result = dict(state='known', status=response.status, url=url, response_url=url)
         if response.status == 403:
             refusal = response.getheader('X-Office-Refusal')
-            if refusal in ('quote_paced', 'quote_provider_stop', 'quote_pace_unavailable', 'response_too_large'):
+            if refusal in ('quote_paced', 'quote_provider_stop', 'quote_pace_unavailable', 'response_too_large',
+                           'reader_permit_required', 'reader_origin_rate_limited'):
                 result['proxy_refusal'] = refusal
         if response.status == 200:
             raw = response.read(BODY_LIMIT + 1)
@@ -226,4 +229,6 @@ def capture(url, timeout):
 
 
 if __name__ == '__main__':
-    print(json.dumps(capture(sys.argv[1], float(sys.argv[2])), ensure_ascii=False))
+    target = sys.argv[1]
+    permit = sys.stdin.buffer.read(65) if urlsplit(target).hostname == 'r.jina.ai' else None
+    print(json.dumps(capture(target, float(sys.argv[2]), permit=permit), ensure_ascii=False))

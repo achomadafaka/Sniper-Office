@@ -5,6 +5,7 @@ from datetime import datetime
 from decimal import Decimal, ROUND_DOWN, localcontext
 from functools import wraps
 import json
+from pathlib import Path
 import re
 import sqlite3
 import time
@@ -345,6 +346,8 @@ def browse(tools, url, offset=0, subject=None):
     parsed = _https_url(url)
     if parsed is None or type(offset) is not int or offset < 0:
         return _failure('refused', 'https_url_and_offset_required', http_class='status_unknown')
+    if NR.jina_host(parsed.hostname):
+        return _failure('refused', 'direct_reader_refused', http_class='status_unknown')
     parts = _x_parts(url)
     if parts:
         if match := _X_ID_PATH.fullmatch(parts.path):
@@ -363,6 +366,9 @@ def browse(tools, url, offset=0, subject=None):
             return reply
         answer_reason = _PUMP_UNAVAILABLE
     doc, classification = _read_page(tools, url, offset)
+    final_parts = _https_url(doc.get('url'))
+    if final_parts and NR.jina_host(final_parts.hostname):
+        return _failure('refused', 'direct_reader_refused', http_class='status_unknown')
     if offset == 0 and _reader_needed(doc, classification):
         target = NR.reader_url(url)
         if target is not None and target == NR.reader_url(doc.get('url')):
@@ -417,11 +423,19 @@ def _invest_deadline(tools, seconds):
 
 def _read_invest_provider(tools, url, deadline, pace):
     while (remaining := deadline - time.monotonic()) >= .1:
+        parts = urlsplit(url)
+        child_input = {}
+        if parts.hostname == NR.JINA_HOST:
+            directory = Path(tools.db_path).resolve().parent
+            token = NR.gates(directory)[NR.JINA_HOST].store.issue_reader(parts.path.encode('ascii'))
+            if token is None:
+                return None, 'quote_pace_unavailable'
+            child_input['input_bytes'] = token
         tools._browser_visit(url)
         timeout = min(remaining, 30.)
         page, error = _response(tools._run_tool([SANDBOX_PYTHON, '-I', RELEASE+'desk/invest_providers.py',
                                                 url, str(timeout)], timeout_s=max(1, int(timeout)+1),
-                                               output_limit=providers.WIRE_LIMIT))
+                                               output_limit=providers.WIRE_LIMIT, **child_input))
         refusal, status = page.get('proxy_refusal'), page.get('status')
         if status == 429 or refusal == 'quote_provider_stop':
             return None, 'quote_provider_stop'
@@ -438,6 +452,8 @@ def _read_invest_provider(tools, url, deadline, pace):
                 pass
         if 'response_too_large' in (refusal, page.get('reason')):
             return None, 'response_too_large'
+        if refusal == 'reader_origin_rate_limited':
+            return None, refusal
         return None, 'provider_read_unavailable'
     return None, 'quote_local_deadline'
 

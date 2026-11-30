@@ -217,6 +217,9 @@ def record(conn, *, actor_id, kind, source_url, text, now, query, scope, structu
         query = dict(query, **{WAKE_CONTEXT: wake_context})
     network, mint = _scope(scope) or (None, None)
     source = _url(source_url)
+    if kind == 'third_party_render' and (source is None or source[:2] != ('https', 'r.jina.ai')
+            or type(http_status) is not int or not 200 <= http_status < 300 or observed_basis != 'unknown'):
+        raise ValueError('render_receipt_invalid')
     normalized = _evidence_path(source)
     provider = structured.get('provider') if isinstance(structured, dict) else None
     publisher = _publisher((source[0], *normalized) if normalized else source)

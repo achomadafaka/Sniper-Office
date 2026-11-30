@@ -112,9 +112,28 @@ def test_jina_never_retries_a_proxy_refusal_or_accepts_a_changed_target(tmp_path
     assert call(tools, 'browse', url=target)[0]
     del page['proxy_refusal']
     monkeypatch.setattr(research, '_read_invest_provider', lambda *_: (
-        {'code': 200, 'data': {'url': target, 'finalUrl': 'https://elsewhere.example/', 'content':'Unverified page.'}}, None))
+        {'code': 200, 'data': {'url': target, 'finalUrl': 'https://elsewhere.example/', 'httpStatus': 200,
+                               'content':'Unverified page.'}}, None))
     error, reply = call(tools, 'browse', url=target)
     assert error and reply['receipt_id'] is None and reply['result']['status'] == 403
+
+
+@pytest.mark.parametrize('host', ['r.jina.ai', 'jina.ai', 'r.jina.ai.', 'translate.jina.ai'])
+def test_direct_jina_browse_never_reaches_chromium(tmp_path, monkeypatch, host):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(tools, '_browse', lambda *_a, **_kw: pytest.fail('direct renderer reached Chromium'))
+    error, reply = call(tools, 'browse', url=f'https://{host}/https://example.com/')
+    assert error and reply['result']['reason'] == 'direct_reader_refused'
+
+
+@pytest.mark.parametrize('status,redirect', [(404, False), (410, False), (403, True)])
+def test_reader_does_not_follow_redirected_or_missing_origin(tmp_path, monkeypatch, status, redirect):
+    tools, _ = configured(tmp_path, monkeypatch)
+    target = SITE + '/original'
+    monkeypatch.setattr(tools, '_browse', lambda *a, **kw: browser_page(SITE + '/elsewhere' if redirect else target, status=status))
+    monkeypatch.setattr(research, '_read_invest_provider', lambda *_: pytest.fail('origin must not be rendered'))
+    error, reply = call(tools, 'browse', url=target)
+    assert error and reply['result']['status'] == status
 
 
 def test_browse_uses_final_document_url_and_its_status(tmp_path, monkeypatch):

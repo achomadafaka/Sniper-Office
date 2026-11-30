@@ -220,11 +220,11 @@ class SeatTools:
             return self._run_tool(['/bin/bash','-c',command],timeout_s=timeout_s,output_limit=cap,preview_overflow=True)
         return self._run_tool(['/bin/bash','-c',command],timeout_s=timeout_s)
 
-    def _run_tool(self,command,*,timeout_s,output_limit=MAX_OUTPUT,preview_overflow=False):
+    def _run_tool(self,command,*,timeout_s,output_limit=MAX_OUTPUT,preview_overflow=False,input_bytes=b''):
         unit=UNIT_PREFIX+'%s-tool-%s'%(self.actor,uuid.uuid4().hex[:12])
         argv=B.unit_args(unit,runtime_s=timeout_s+10)+B.tool_args(self.actor,self.workspace,bridge=self.bridge)+[
             SANDBOX_PYTHON,'-I',RELEASE+'seat_forward.py',*command]
-        done=run_child(argv,timeout_s=timeout_s+20,cwd='/',env=None,max_output_bytes=output_limit,input_bytes=b'')
+        done=run_child(argv,timeout_s=timeout_s+20,cwd='/',env=None,max_output_bytes=output_limit,input_bytes=input_bytes)
         if done['outcome']=='output_limit' and preview_overflow:
             # Budget for JSON escaping even when every preview byte is a control character.
             stdout,stderr=done.get('stdout',b''),done.get('stderr',b'')

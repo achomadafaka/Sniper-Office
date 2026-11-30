@@ -4,10 +4,13 @@ from contextlib import closing
 from collections.abc import Callable
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
+from hashlib import sha256
 import logging
 import math
 import os
 from pathlib import Path
+import re
+import secrets
 import sqlite3
 import stat
 import time
@@ -18,6 +21,8 @@ PACE_S = 2
 STOP_S = 60
 MAX_STOP_S = 86400
 PENDING_S = 200  # A failed relay leaves its reservation in place through the network timeout and minimum stop.
+READER_TTL_S = 30
+_PERMIT = re.compile(rb'[0-9a-f]{64}')
 LOG = logging.getLogger(__name__)
 
 
@@ -118,6 +123,35 @@ class Gate:
             with closing(self._connect()) as db, db:
                 return db.execute('UPDATE gate SET next_at=last_at,pending_until=0 '
                                   'WHERE id=1 AND last_at=? AND pending_until>0', (slot,)).rowcount == 1
+        except (OSError, sqlite3.Error, ValueError):
+            return False
+
+    def issue_reader(self, path):
+        now = self.clock()
+        if not math.isfinite(now) or now < 0 or not isinstance(path, bytes) or not 0 < len(path) <= 1801:
+            return None
+        token = secrets.token_hex(32).encode()
+        try:
+            with closing(self._connect()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('CREATE TABLE IF NOT EXISTS reader_permits(digest BLOB PRIMARY KEY, path BLOB NOT NULL, '
+                           'issued_at REAL NOT NULL, expires_at REAL NOT NULL)')
+                db.execute('DELETE FROM reader_permits WHERE expires_at<=? OR issued_at>?', (now, now))
+                if db.execute('SELECT count(*) FROM reader_permits').fetchone()[0] >= 16:
+                    return None
+                db.execute('INSERT INTO reader_permits VALUES(?,?,?,?)', (sha256(token).digest(), path, now, now+READER_TTL_S))
+                return token
+        except (OSError, sqlite3.Error, ValueError):
+            return None
+
+    def consume_reader(self, path, token):
+        now = self.clock()
+        if not math.isfinite(now) or now < 0 or not isinstance(token, bytes) or not _PERMIT.fullmatch(token):
+            return False
+        try:
+            with closing(self._connect()) as db, db:
+                return db.execute('DELETE FROM reader_permits WHERE digest=? AND path=? AND issued_at<=? AND expires_at>?',
+                                  (sha256(token).digest(), path, now, now)).rowcount == 1
         except (OSError, sqlite3.Error, ValueError):
             return False
 

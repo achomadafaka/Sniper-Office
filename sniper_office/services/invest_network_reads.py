@@ -26,7 +26,14 @@ _READER_PATH = re.compile(r'/[A-Za-z0-9._~/-]*')
 _SOCIAL = ('x.com', 'twitter.com', 't.co', 'twimg.com', 'fxtwitter.com', 'vxtwitter.com', 'fixupx.com', 'fixvx.com',
            't.me', 'telegram.org', 'telegram.me', 'telegram.dog', 'discord.com', 'discord.gg', 'reddit.com',
            'redd.it', 'facebook.com', 'fb.com', 'instagram.com', 'threads.net', 'tiktok.com', 'youtube.com',
-           'youtu.be', 'linkedin.com', 'bsky.app', 'warpcast.com', 'truthsocial.com', 'pump.fun', JINA_HOST)
+           'youtu.be', 'linkedin.com', 'bsky.app', 'warpcast.com', 'truthsocial.com', 'pump.fun', 'nitter.net', 'xcancel.com',
+           'jina.ai', 'web.archive.org')
+_CAPABILITY_PATH = {'share', 'invite', 's'}
+
+
+def jina_host(host):
+    host = host.rstrip('.')
+    return host == 'jina.ai' or host.endswith('.jina.ai')
 
 
 def _openocean_path(path):
@@ -45,7 +52,8 @@ def reader_url(url):
         return None
     if (parsed.scheme != 'https' or host is None or parsed.netloc.lower() != host or not _READER_HOST.fullmatch(host)
             or any(host == domain or host.endswith('.'+domain) for domain in _SOCIAL)
-            or not _READER_PATH.fullmatch(path) or '//' in path or any(part in ('.', '..') for part in path.split('/'))):
+            or not _READER_PATH.fullmatch(path) or '//' in path
+            or any(part in ('.','..') or part.casefold() in _CAPABILITY_PATH for part in path.split('/'))):
         return None
     return 'https://' + host + path
 

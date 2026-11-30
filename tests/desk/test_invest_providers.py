@@ -277,10 +277,27 @@ def test_successful_jupiter_reads_settle_and_release_on_normal_pace(tmp_path, mo
 
 
 @pytest.mark.parametrize('target', ['https://x.com/user/status/1', 'https://127.0.0.1/', 'https://example.com/?token=a',
-                                    'https://user@example.com/', 'https://example.com/%2fsecret', 'https://example.com/../other'])
+                                    'https://user@example.com/', 'https://example.com/%2fsecret', 'https://example.com/../other',
+                                    'https://example.com:444/', 'https://reader.jina.ai/', 'https://nitter.net/', 'https://xcancel.com/',
+                                    'https://example.com/share/private', 'https://example.com/invite/private',
+                                    'https://example.com/s/private'])
 def test_reader_proxy_rejects_unsafe_embedded_urls(tmp_path, target):
     bound = N.gates(tmp_path)[N.JINA_HOST]
     assert not bound.allow(('/' + target).encode())
+
+
+def test_reader_permit_is_path_bound_expiring_and_consumed_once(tmp_path):
+    now = 100.
+    gate = Q.Gate(tmp_path/'reader.db', clock=lambda: now, bounded=True)
+    allowed = b'/https://example.com/page'
+    permit = gate.issue_reader(allowed)
+    assert permit is not None
+    assert not gate.consume_reader(b'/https://other.example/page', permit)
+    assert gate.consume_reader(allowed, permit)
+    assert not gate.consume_reader(allowed, permit)
+    next_permit = gate.issue_reader(allowed)
+    now += 30
+    assert not gate.consume_reader(allowed, next_permit)
 
 
 def test_reader_proxy_cannot_reach_a_directly_denied_origin(tmp_path, monkeypatch):
@@ -292,6 +309,58 @@ def test_reader_proxy_cannot_reach_a_directly_denied_origin(tmp_path, monkeypatc
     assert bound.store.pace_s == 4
     proxy = egress_proxy.Proxy('/unused', peer_uid=0, deny={denied}, ca=object(), read_gates={host: bound})
     monkeypatch.setattr(netguard, 'connect', lambda *_: pytest.fail('denied target reached the renderer'))
-    stream = Stream(f'GET /https://{denied}/news HTTP/1.1\r\nHost: {host}\r\n\r\n'.encode())
+    path = f'/https://{denied}/news'
+    permit = bound.store.issue_reader(path.encode()).decode()
+    stream = Stream(f'GET {path} HTTP/1.1\r\nHost: {host}\r\nX-Office-Reader: {permit}\r\n\r\n'.encode())
     with pytest.raises(netguard.Denied, match='denied_funded_lane'):
         proxy._request(stream, host, netguard.Target(host, 443, False, '/', 2, ('198.51.100.15', 443)))
+
+
+@pytest.mark.parametrize('origin,reason', [('internal.example', 'address_denied'), ('api.jup.ag','denied_funded_lane'),
+                                            ('api.gopluslabs.io','denied_funded_lane'), ('search.brave.com','denied_funded_lane')])
+def test_reader_rechecks_origin_access_after_permit_before_egress(tmp_path, monkeypatch, origin, reason):
+    from test_public_quote_pace import Stream
+    host = N.JINA_HOST
+    rules = N.gates(tmp_path)
+    proxy = egress_proxy.Proxy('/unused', peer_uid=0, deny=frozenset(), ca=object(), read_gates=rules)
+    path = f'/https://{origin}/page'
+
+    def resolve(url):
+        assert url == f'https://{origin}/page'
+        raise netguard.Denied('address_denied')
+
+    monkeypatch.setattr(netguard, 'resolve', resolve)
+    monkeypatch.setattr(netguard, 'connect', lambda *_: pytest.fail('unsafe destination reached provider'))
+    template = f'GET {path} HTTP/1.1\r\nHost: {host}\r\n'
+    target = netguard.Target(host, 443, False, '/', 2, ('198.51.100.15', 443))
+    with pytest.raises(netguard.Denied, match='reader_permit_required'):
+        proxy._request(Stream((template+'\r\n').encode()), host, target)
+    permit = rules[host].store.issue_reader(path.encode()).decode()
+    with pytest.raises(netguard.Denied, match=reason):
+        proxy._request(Stream((template+f'X-Office-Reader: {permit}\r\n\r\n').encode()), host, target)
+
+
+@pytest.mark.parametrize('relayed', [True, False])
+def test_reader_origin_quota_does_not_stop_jina_and_permit_never_leaves_proxy(tmp_path, monkeypatch, relayed):
+    from test_public_quote_pace import Stream
+
+    host = N.JINA_HOST
+    rules = N.gates(tmp_path)
+    bound = rules[host]
+    bound.store.clock = lambda: clock
+    clock = 100.
+    proxy = egress_proxy.Proxy('/unused', peer_uid=0, deny=frozenset(), ca=object(), read_gates=rules)
+    target = netguard.Target(host, 443, False, '/', 2, ('198.51.100.15', 443))
+    monkeypatch.setattr(netguard, 'resolve', lambda _: target)
+    body = b'{"code":429,"message":"rate limit","data":{"httpStatus":429}}' if relayed else b'{"code":429}'
+    reply = b'HTTP/1.1 429 Too Many Requests\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body
+    upstream = Stream(reply)
+    monkeypatch.setattr(netguard, 'connect', lambda *_: upstream)
+    path = b'/https://example.com/page'
+    permit = bound.store.issue_reader(path)
+    request = b'GET '+path+b' HTTP/1.1\r\nHost: r.jina.ai\r\nX-Office-Reader: '+permit+b'\r\n\r\n'
+    with pytest.raises(netguard.Denied, match='reader_origin_rate_limited' if relayed else 'quote_provider_stop'):
+        proxy._request(Stream(request), host, target)
+    assert b'office-reader' not in b''.join(upstream.sent).lower() and permit not in b''.join(upstream.sent)
+    clock += 4
+    assert bound.store.reserve() == (104. if relayed else 'quote_provider_stop')

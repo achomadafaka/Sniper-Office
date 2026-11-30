@@ -317,6 +317,9 @@ class Proxy:
         if bound is not None and (method!=b'GET' or not bound.allow(path)):
             raise netguard.Denied('denied_read_only_host')
         if bound is not None and bound.destination is not None:
+            permits=[value for name,value in headers if name==b'x-office-reader']
+            if len(permits)!=1 or not bound.store.consume_reader(path,permits[0]):
+                raise netguard.Denied('reader_permit_required')
             destination=bound.destination(path)
             if destination is None:raise netguard.Denied('url_denied')
             origin=urlsplit(destination).hostname
@@ -341,7 +344,7 @@ class Proxy:
             def on_final(status,headers):
                 nonlocal final
                 final=(status,headers)
-                if (bound is None or status==429) and not gate.settle(slot,status,headers):
+                if (bound is None or status==429 and bound.destination is None) and not gate.settle(slot,status,headers):
                     raise netguard.Denied('quote_pace_unavailable')
         try:
             upstream=netguard.connect(replace(target,tls=True),time.monotonic()+10)
@@ -370,7 +373,16 @@ class Proxy:
                 else:buffered.extend(part)
             if buffered is not None:
                 status,headers=final
-                if status!=429:
+                if bound.destination is not None:
+                    document=_json_reply(buffered)
+                    data=document.get('data') if isinstance(document,dict) else None
+                    origin_limited=isinstance(data,dict) and data.get('httpStatus') in (429,'429')
+                    code=document.get('code') if isinstance(document,dict) else None
+                    quota=not origin_limited and (status==429 or code in (429,'429','RateLimitTriggeredError'))
+                    if not gate.settle(slot,429 if quota else 200,headers):raise netguard.Denied('quote_pace_unavailable')
+                    if quota:raise netguard.Denied('quote_provider_stop')
+                    if origin_limited:raise netguard.Denied('reader_origin_rate_limited')
+                elif status!=429:
                     quota=_quota_reply(buffered,bound.expected_code if status==200 else None)
                     if not gate.settle(slot,429 if quota else status,headers):raise netguard.Denied('quote_pace_unavailable')
                     if quota:raise netguard.Denied('quote_provider_stop')
@@ -472,7 +484,7 @@ _QUOTA_MESSAGE=re.compile(r'\b(?:rate limit(?:ed| exceeded)?|quota (?:exceeded|e
                           r'(?:api call|request) limit (?:exceeded|reached))\b',re.I)
 
 
-def _quota_reply(raw,expected_code=None):
+def _json_reply(raw):
     class Buffered:
         def makefile(self,_mode):
             return BytesIO(raw)
@@ -480,9 +492,13 @@ def _quota_reply(raw,expected_code=None):
     try:
         with HTTPResponse(Buffered()) as response:
             response.begin()
-            data=json.loads(response.read(MAX_READ_RESPONSE))
+            return json.loads(response.read(MAX_READ_RESPONSE))
     except (ValueError,HTTPException,RecursionError):
-        return expected_code is not None
+        return None
+
+
+def _quota_reply(raw,expected_code=None):
+    data=_json_reply(raw)
     if expected_code is not None:
         return not isinstance(data,dict) or type(data.get('code')) is not int or data['code']!=expected_code
     if not isinstance(data,dict):return False

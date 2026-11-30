@@ -21,6 +21,9 @@ MINT = 'A' * 32
     ('revision_invalid:milestones', 'milestones'),
     ('revision_invalid:accounts', 'accounts'),
     ('trader_thesis_invalid', 'trader_thesis_invalid'),
+    ('revision_invalid:traders', 'traders'),
+    ('milestone_original_changed:M1', 'milestone_original_changed:M1'),
+    ('milestone_dropped:M1', 'milestone_dropped:M1'),
 ])
 def test_thesis_refusals_are_classified_in_legacy_and_new_audit(tool, raw, reported):
     body = invest_thesis.revision_refusal(raw, invest_thesis.watch_example())
