@@ -75,7 +75,8 @@ def test_saved_video_replay_updates_only_its_own_rule(tmp_path, monkeypatch, own
     tools = SimpleNamespace(actor="researcher-1", epoch="epoch-1", clock=lambda: 360, cfg=cfg,
                             workspace=tmp_path, _names=lambda: {"backtest_run"})
     ledger = C.connect(cfg["markets_ledger_db"], C.LEDGER_SCHEMA)
-    ledger.execute("INSERT INTO bk_video_rules VALUES ('vr_rule',?,NULL,'Video','Rule','BTC','testing',NULL,1)", (owner,))
+    ledger.execute("INSERT INTO bk_video_rules VALUES ('vr_rule',?,NULL,'Video','Rule','BTC','testing',?,1)",
+                   (owner, json.dumps({'source_timeframe':'1m'}) if owner == 'researcher' else None))
     with R.H.writer(cfg["history_db"]) as history:
         history.executemany("INSERT INTO bars VALUES ('hyperliquid','BTC','1m',?,?,100,100,100,100,1,'fixture')",
                             ((at, at + 60) for at in range(0, 360, 60)))
@@ -152,6 +153,63 @@ def replay_ids(tools):
 def explicit_replay(tools, job):
     result = R.backtest_run(tools, **job)
     return json.loads(result["content"][0]["text"])
+
+
+@pytest.mark.parametrize('changes', [dict(source_timeframe='15m'), dict(source_timeframe='1m', deviations=['Changed entry trigger.'])])
+def test_video_adaptation_never_counts_as_running_the_source_rule(duplicate_replay, changes):
+    tools, job, _, _ = duplicate_replay
+    reply = explicit_replay(tools, job | changes)
+    assert reply['state'] == 'known' and reply['tested_timeframe'] == '1m'
+    assert reply['source_timeframe'] == changes['source_timeframe']
+    assert reply['deviations'] == changes.get('deviations', [])
+    assert 'Adaptation, not the source strategy' in reply['verdict']
+    with closing(sqlite3.connect(tools.cfg['markets_ledger_db'])) as ledger:
+        status, raw = ledger.execute("SELECT status,backtest_json FROM bk_video_rules WHERE rule_id='vr_rule'").fetchone()
+        assert status == 'adaptation' and json.loads(raw)['source_timeframe'] == changes['source_timeframe']
+
+
+def test_backtest_cannot_override_recorded_source_or_test_timeframe(duplicate_replay):
+    tools, job, _, launched = duplicate_replay
+    with closing(sqlite3.connect(tools.cfg['markets_ledger_db'])) as ledger, ledger:
+        ledger.execute("UPDATE bk_video_rules SET backtest_json=? WHERE rule_id='vr_rule'",
+                       (json.dumps({'source_timeframe':'15m'}),))
+    refused = explicit_replay(tools, dict(job, source_timeframe='1m'))
+    assert refused['reason'] == 'source_timeframe_mismatch' and refused['source_timeframe'] == '15m'
+    assert explicit_replay(tools, dict(job, tested_timeframe='5m'))['reason'] == 'backtest_input'
+    assert not launched
+    actual = explicit_replay(tools, job)
+    assert actual['source_timeframe'] == '15m' and actual['source_match'] == 'adaptation'
+
+
+def test_legacy_source_timeframe_requires_an_explicit_unambiguous_label():
+    assert R.video_provenance.rule_timeframe(None, 'The signal follows a 15m range.') is None
+    assert R.video_provenance.rule_timeframe(None, 'Source timeframe: 15 minutes.') == '15m'
+    assert R.video_provenance.rule_timeframe(None, 'Source timeframe: 15m or 1h.') == 'multiple'
+
+
+def test_store_rechecks_duplicate_key_under_write_lock(duplicate_replay):
+    tools, job, _, _ = duplicate_replay
+    first = explicit_replay(tools, job)['backtest_id']
+    doc = json.loads((tools.workspace/(first + '.json')).read_bytes())
+    with closing(sqlite3.connect(tools.cfg['markets_ledger_db'], isolation_level=None)) as ledger:
+        identifier, files, reused = R.R.store(ledger, 'researcher', tools.actor, tools.epoch, 901, doc,
+                                               tools.workspace, artifact_io=LocalWorkspace(tools.workspace))
+    assert reused and identifier == first
+    assert replay_ids(tools) == [first]
+    assert files == sorted(path.name for path in tools.workspace.glob('bt_*'))
+
+
+def test_recent_collapses_keys_and_identical_legacy_reports_only():
+    with closing(sqlite3.connect(':memory:')) as ledger:
+        ledger.execute(R.R.REPORT_SCHEMA)
+        base = dict(symbols=['BTC'], code_sha256='0'*64, verdict='Fixture', out_of_sample={'n':1}, equity_curve=[])
+        for identifier, at, doc in [('first', 1, base), ('repeated', 2, base), ('different', 3, base | {'equity_curve':[1]}),
+                                    ('key_first', 4, base | {'replay_key':'a'*64}),
+                                    ('key_repeat', 5, base | {'replay_key':'a'*64,'verdict':'Retested'})]:
+            ledger.execute('INSERT INTO bk_backtests VALUES (?,?,?,?,?,?,?)',
+                           (identifier,'researcher','actor','epoch','perps',at,json.dumps(doc)))
+        result = R.R.recent(ledger, 'epoch')
+    assert {row['id'] for row in result['rows']} == {'first','different','key_first'}
 
 
 def test_equivalent_explicit_windows_match_default_saved_windows(duplicate_replay):

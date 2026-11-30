@@ -9,6 +9,7 @@ import uuid
 
 from ..seat_tools import MAX_OUTPUT, result
 from . import books as B, common as C, gemini_sports as GS, router as R, rule_signals as RS, sports as SP, strategies as ST
+from . import video_provenance
 
 S = {'type': 'string'}
 N = {'type': 'number'}
@@ -763,14 +764,21 @@ def review_add(tools, feed, led, pol, role, now, review, priorities=''):
 
 @guarded
 def video_rule_add(tools, feed, led, pol, role, now, rule_text, source_url=None, title=None, instrument=None,
-                   blocked_reason=None):
+                   blocked_reason=None, source_timeframe=None):
     rid = 'vr_' + uuid.uuid4().hex[:12]
     if not str(rule_text or '').strip() or (source_url and not C.public_url(source_url)):
         return refused('rule_text_required_or_url_not_public_https')
     if blocked_reason is not None and (not isinstance(blocked_reason, str) or not blocked_reason.strip()):
         return refused('blocked_reason_must_be_nonempty_text')
+    try:
+        source_timeframe = video_provenance.timeframe(source_timeframe)
+    except ValueError as exc:
+        return refused('source_timeframe_invalid', detail=str(exc))
     status = 'blocked' if blocked_reason else 'testing'
-    replay = json.dumps({'reason': blocked_reason.strip()[:300]}) if blocked_reason else None
+    provenance = {'source_timeframe': source_timeframe} if source_timeframe is not None else {}
+    if blocked_reason:
+        provenance['reason'] = blocked_reason.strip()[:300]
+    replay = json.dumps(provenance) if provenance else None
     led.execute('INSERT INTO bk_video_rules VALUES(?,?,?,?,?,?,?,?,?)',
                 (rid, role, source_url, str(title or '')[:200], str(rule_text)[:1500], instrument, status, replay, now))
     return out(dict(state='recorded', rule_id=rid, status=status))
@@ -780,7 +788,9 @@ def video_rule_add(tools, feed, led, pol, role, now, rule_text, source_url=None,
 def video_rule_block(tools, feed, led, pol, role, now, rule_id, reason):
     if not isinstance(rule_id, str) or not isinstance(reason, str) or not reason.strip():
         return refused('rule_id_and_reason_required')
-    replay = json.dumps({'reason': reason.strip()[:300]})
+    prior = led.execute('SELECT backtest_json FROM bk_video_rules WHERE rule_id=? AND role=? AND status=\'testing\'',
+                        (rule_id, role)).fetchone()
+    replay = json.dumps({**video_provenance.metadata(prior[0] if prior else None), 'reason': reason.strip()[:300]})
     updated = led.execute(
         "UPDATE bk_video_rules SET status='blocked', backtest_json=? "
         "WHERE rule_id=? AND role=? AND status='testing'",
@@ -853,7 +863,7 @@ TOOLS = (
      ('news', 'skill_save', 'Write or revise a skill (ordered steps) with the reason; every version is kept.', dict(skill=S, steps=S, why=S), ['skill', 'steps', 'why'], skill_save),
      ('news', 'skills_read', 'Current skills (newest version of each).', dict(skill=S), [], skills_read),
      ('news', 'review_add', 'Coach: record a desk review and priorities.', dict(review=S, priorities=S), ['review'], review_add),
-     ('news', 'video_rule_add', 'Record a trading rule from a public video. Supply blocked_reason when exact settings or matching history are missing. Otherwise put its rule_id in the replay job.', dict(rule_text=S, source_url=S, title=S, instrument=S, blocked_reason=S), ['rule_text'], video_rule_add),
+     ('news', 'video_rule_add', 'Record a trading rule from a public video and its original source_timeframe when known. Supply blocked_reason when exact settings or matching history are missing. Otherwise put its rule_id in the replay job.', dict(rule_text=S, source_url=S, title=S, instrument=S, blocked_reason=S, source_timeframe=S), ['rule_text'], video_rule_add),
      ('news', 'video_rule_block', 'Record why your existing pending Video Lab rule cannot be replayed. Keeps its original source and rule text.', dict(rule_id=S, reason=S), ['rule_id', 'reason'], video_rule_block),
      ('news', 'video_rules', 'Recorded video rules.', {}, [], video_rules),
      ('office', 'strategy_results', 'Paper status and results for one exact strategy ID: settled and open counts, net returns in percent of margin, verdict, and any registered test or kill criteria.',

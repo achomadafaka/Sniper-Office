@@ -49,6 +49,8 @@ def test_intrabar_stop_wins_over_target_and_liquidation(side, leverage, high, lo
                  terms=lambda symbol, at: (0, 20))
     [trade] = result["trades"]
     assert trade["exit_reason"] == "stop_loss"
+    assert trade['ambiguous_rail_bar'] is (side == 'long' or low < 90)
+    assert trade['entry_order_type'] == 'market'
     assert trade["exit_at"] == 180
     assert trade["exit_price"] == pytest.approx(trade["entry_price"] * stop_factor)
 
@@ -61,6 +63,7 @@ def test_open_gap_through_stop_and_liquidation_uses_paper_liquidation_price():
     result = run(bars, lambda at, completed, positions: {120: {"BTC": entry}}.get(at, {}),
                  terms=lambda symbol, at: (0, 20))
     [trade] = result["trades"]
+    assert trade['ambiguous_rail_bar'] is False
     assert trade["exit_at"] == 180
     assert trade["exit_reason"] == "liquidated"
     assert trade["exit_price"] == pytest.approx(B.perp_liq_price(trade["entry_price"], "long", 5, 20))

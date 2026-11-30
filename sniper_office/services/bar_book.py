@@ -31,6 +31,7 @@ def run(bars, on_bar, *, terms, policy=None):
             "VALUES (?,'perps','replay','testing',0)", (STRATEGY,),
         )
         curve = []
+        ambiguous_ids = set()
         def positions(symbol):
             return ledger.execute(_OPEN_POSITIONS_SQL + " AND instrument=? ORDER BY rowid",
                                   ("hyperliquid:" + symbol,)).fetchall()
@@ -57,7 +58,7 @@ def run(bars, on_bar, *, terms, policy=None):
         def completed(at, bars):
             for bar in bars:
                 for pos in positions(bar.symbol):
-                    if (trigger := intrabar_price(pos, bar, pol)) is not None:
+                    if (trigger := intrabar_price(pos, bar, pol, ambiguous_ids=ambiguous_ids)) is not None:
                         # The model knows the range now. Use its triggering price
                         # for the rail while accruing funding at the observed close.
                         quote_at(at, bar.symbol, trigger, bar.close)
@@ -96,17 +97,20 @@ def run(bars, on_bar, *, terms, policy=None):
 
         replay(bars, completed, fill, observe_open=mark, on_boundary=sample)
         trades = [dict(row) for row in ledger.execute(
-            "SELECT instrument,side,entry_at,entry_price,entry_fee,exit_at,exit_price,"
+            "SELECT pos_id,instrument,side,entry_at,entry_price,entry_fee,exit_at,exit_price,"
             "exit_fee,exit_reason,margin,qty,funding_paid,realized,proof_json FROM bk_positions "
             "WHERE status='closed' ORDER BY exit_at,rowid"
         )]
         for trade in trades:
+            trade['ambiguous_rail_bar'] = trade.pop('pos_id') in ambiguous_ids
+            trade['entry_order_type'] = 'market'
             mid = json.loads(trade.pop("proof_json"))["mid"]
             entry_cost = abs(mid - trade["entry_price"]) * trade["qty"]
             # Reuse the paper engine inverse to recover the reference mark for a normal exit.
             exit_factor = B.exit_price({"side": trade["side"], "lane": "perps"}, {"price": 1}, pol)
             exit_cost = (abs(trade["exit_price"] / exit_factor - trade["exit_price"]) * trade["qty"]
                          if trade["exit_reason"] != "liquidated" else 0)
+            trade['entry_slippage_cost'] = entry_cost
             trade["slippage_cost"] = entry_cost + exit_cost
         refusals = ledger.execute("SELECT count(*) FROM bk_events WHERE kind='refused'").fetchone()[0]
         # Why entries were refused, so a strategy author can fix its orders (e.g. order_fields: sl_pct/tp_pct out of range).
@@ -117,7 +121,7 @@ def run(bars, on_bar, *, terms, policy=None):
                 "price_model": "bar_open_close", "starting_cash": pol["start_cash"]}
 
 
-def intrabar_price(pos, bar, pol):
+def intrabar_price(pos, bar, pol, *, ambiguous_ids=None):
     """Choose the first modeled observation that can trigger the paper engine."""
     long = pos["side"] == "long"
     adverse, favorable = (bar.low, bar.high) if long else (bar.high, bar.low)
@@ -126,6 +130,9 @@ def intrabar_price(pos, bar, pol):
     mult = B.exit_price(pos, {"price": 1}, pol)
     stop, liquidation = pos["sl_price"], pos["liq_price"]
     stop_touched = adverse_px <= stop if long else adverse_px >= stop
+    target_touched = favorable_px >= pos['tp_price'] if long else favorable_px <= pos['tp_price']
+    if ambiguous_ids is not None and stop_touched and target_touched:
+        ambiguous_ids.add(pos['pos_id'])
     liquidation_touched = adverse_px <= liquidation if long else adverse_px >= liquidation
     entry = pos["entry_price"]
     stop_first = liquidation < stop < entry if long else entry < stop < liquidation
@@ -133,6 +140,6 @@ def intrabar_price(pos, bar, pol):
         return nextafter(stop / mult, -inf if long else inf)
     if liquidation_touched:
         return adverse
-    if (favorable_px >= pos["tp_price"] if long else favorable_px <= pos["tp_price"]):
+    if target_touched:
         return nextafter(pos["tp_price"] / mult, inf if long else -inf)
     return None

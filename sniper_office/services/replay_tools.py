@@ -13,6 +13,7 @@ from threading import Lock
 
 from sniper_office.backtest import Bar
 from sniper_office.markets import books as B, tools as T
+from sniper_office.markets import video_provenance
 from . import replay_history as H, replay_reports as R, replay_sources as A
 from . import bybit_history as BH, bybit_replay as BR, inside_hour as IH
 from .replay_jail import ReplayFailed
@@ -114,10 +115,11 @@ def history_read(tools, _feed, _ledger, _pol, _role, now, symbols, timeframe, st
 
 def backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
                  params=None, sweep=None, train=None, test=None, min_n=10, rule_id=None, venue="hyperliquid", max_hold_s=None,
-                 train_days=None, test_days=None):
+                 train_days=None, test_days=None, source_timeframe=None, tested_timeframe=None, deviations=None):
     return _backtest_run(tools, path_to_strategy_file, symbols, timeframe, start, end,
                          params, sweep, train, test, min_n, rule_id=rule_id, venue=venue, max_hold_s=max_hold_s,
-                         train_days=train_days, test_days=test_days)
+                         train_days=train_days, test_days=test_days, source_timeframe=source_timeframe,
+                         tested_timeframe=tested_timeframe, deviations=deviations)
 
 
 MAX_HOLD_CAP_S = 30 * 86400
@@ -194,6 +196,7 @@ def _replay_reply(doc, identifier, files, *, reused=False, automatic=False):
     reply.update(files=files, out_of_sample=doc["out_of_sample"], last_fold_stats=doc["last_fold_stats"],
                  equity_curve=R.curve_points(doc)[::4], verdict=doc["verdict"], warning=doc["warning"],
                  per_symbol=doc.get("per_symbol", {}), passed=doc["passed"], coverage_complete=doc["coverage_complete"])
+    reply.update({key: doc[key] for key in R.FIDELITY_FIELDS if key in doc})
     if reused:
         # The sampled curve is already in the reply. Keep the full plot in the saved artifact.
         saved = {key: value for key, value in doc.items() if key not in ("replay_key", "equity_curve")}
@@ -215,7 +218,8 @@ def automatic_backtest(tools, previous):
             return None
         job = json.loads(raw)
         required = {"path_to_strategy_file", *REQUIRED}
-        optional = {"params", "sweep", "train", "test", "train_days", "test_days", "min_n", "rule_id", "venue", "max_hold_s"}
+        optional = {"params", "sweep", "train", "test", "train_days", "test_days", "min_n", "rule_id", "venue", "max_hold_s",
+                    'source_timeframe', 'tested_timeframe', 'deviations'}
         if not isinstance(job, dict) or not required <= job.keys() or job.keys() - required - optional:
             return None
         path = job["path_to_strategy_file"]
@@ -243,7 +247,8 @@ def _backtest_run(*args, **kwargs):
 
 def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
                 params=None, sweep=None, train=None, test=None, min_n=10, *, rule_id=None, snapshot=None,
-                venue="hyperliquid", max_hold_s=None, train_days=None, test_days=None):
+                venue="hyperliquid", max_hold_s=None, train_days=None, test_days=None, source_timeframe=None,
+                tested_timeframe=None, deviations=None):
     now = T.now_of(tools)
     try:
         role = T.role_of(tools)
@@ -256,6 +261,8 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
         intervals = BYBIT_INTERVALS if venue == BH.VENUE else H.INTERVALS
         if timeframe not in intervals:
             raise ValueError("unsupported timeframe" + (" (15m and 8h need venue bybit)" if timeframe in BYBIT_INTERVALS else ""))
+        if tested_timeframe is not None and tested_timeframe != timeframe:
+            raise ValueError('tested_timeframe must match the replay timeframe')
         configs = [params if params is not None else {}, *(sweep or [])]
         if len(configs) > 8 or any(not isinstance(x, dict) for x in configs):
             raise ValueError("expected at most eight parameter objects")
@@ -263,6 +270,12 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
             raise ValueError("invalid minimum trade count")
         if rule_id is not None and (not isinstance(rule_id, str) or not 0 < len(rule_id) <= 64):
             raise ValueError("invalid Video Lab rule id")
+        source_timeframe = video_provenance.timeframe(source_timeframe)
+        if deviations is None:
+            deviations = []
+        if (not isinstance(deviations, list) or len(deviations) > 12
+                or any(not isinstance(item, str) or not item.strip() or len(item) > 300 for item in deviations)):
+            raise ValueError('deviations must contain up to 12 non-empty changes, at most 300 characters each')
         if venue not in ("hyperliquid", BH.VENUE) or (venue == BH.VENUE and (not symbols or not set(symbols) <= set(BYBIT_SYMBOLS))):
             raise ValueError(f"venue is hyperliquid, or bybit with symbols from {list(BYBIT_SYMBOLS)}")
         if max_hold_s is not None and (type(max_hold_s) is not int or not 60 <= max_hold_s <= MAX_HOLD_CAP_S):
@@ -289,10 +302,15 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
     try:
         with closing(H.reader(ledger_path)) as ledger:
             ledger.execute("SELECT book_id FROM bk_books LIMIT 1").fetchone()
-            if rule_id is not None and not ledger.execute(
-                "SELECT 1 FROM bk_video_rules WHERE rule_id=? AND role=?", (rule_id, role)
-            ).fetchone():
-                return T.refused("video_rule_not_owned", stage="ledger_read")
+            if rule_id is not None:
+                rule = ledger.execute('SELECT backtest_json,rule_text FROM bk_video_rules WHERE rule_id=? AND role=?',
+                                      (rule_id, role)).fetchone()
+                if rule is None:
+                    return T.refused('video_rule_not_owned', stage='ledger_read')
+                recorded = video_provenance.rule_timeframe(*rule)
+                if recorded is not None and source_timeframe not in (None, recorded):
+                    return T.refused('source_timeframe_mismatch', stage='parameters', source_timeframe=recorded)
+                source_timeframe = recorded or source_timeframe
     except (OSError, TypeError, sqlite3.Error):
         return T.unknown("backtest_ledger_unavailable", stage="ledger_read")
 
@@ -323,7 +341,7 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
                 return T.refused("backtest_input", stage="parameters", detail=str(exc))
             fingerprint = _replay_fingerprint(db, code, bars, symbols=symbols, timeframe=timeframe, start=start,
                                               end=end, venue=venue, configs=configs, plan=plan, min_n=min_n,
-                                              policy=pol, rule_id=rule_id)
+                                              policy=pol, rule_id=rule_id, source_timeframe=source_timeframe, deviations=deviations)
             with closing(H.reader(ledger_path)) as ledger:
                 saved = R.cached(ledger, role, tools.actor, tools.epoch, fingerprint)
             if saved is None:
@@ -345,6 +363,8 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
     doc.update(timeframe=timeframe, start=start, end=end, venue=venue, max_hold_s=pol["perp_max_hold_s"],
                coverage=coverage, configs=configs, replay_key=fingerprint,
                last_fold_stats=doc["folds"][-1]["out_of_sample"]["stats"])
+    R.add_fidelity(doc, source_timeframe=source_timeframe, tested_timeframe=timeframe, deviations=deviations,
+                   intraday=intervals[timeframe] < R.DAY_S, video_rule=rule_id is not None)
     if venue != "hyperliquid":
         for fold in doc["folds"]:
             for trade in fold["out_of_sample"].get("trades", ()):
@@ -355,15 +375,16 @@ def _run_replay(tools, path_to_strategy_file, symbols, timeframe, start, end,
     try:
         uri = Path(ledger_path).resolve().as_uri() + "?mode=rw"
         with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5)) as ledger:
-            identifier, files = R.store(ledger, role, tools.actor, tools.epoch, now, doc, tools.workspace,
-                                         artifact_io=workspace)
+            identifier, files, saved_doc = R.store(ledger, role, tools.actor, tools.epoch, now, doc, tools.workspace,
+                                                    artifact_io=workspace)
     except sqlite3.Error:
         return T.unknown("backtest_ledger_unavailable", stage="ledger_write", coverage=coverage)
     except OSError:
         return T.unknown("workspace_report_unavailable", stage="workspace_report", coverage=coverage)
     except (ValueError, ReplayFailed) as exc:
         return T.refused("backtest_failed", stage="report", detail=str(exc)[:240])
-    return _replay_reply(doc, identifier, files, automatic=snapshot is not None)
+    return _replay_reply(saved_doc if saved_doc is not None else doc, identifier, files,
+                         reused=saved_doc is not None, automatic=snapshot is not None)
 
 
 def bybit_rule_replay(tools, start, end, venue="bybit", fee_bps=5.5, spread_bps=4.0):
@@ -418,9 +439,11 @@ TOOLS = (
      "Use Bybit for BTCUSDT, ETHUSDT, SOLUSDT, DOGEUSDT and HYPEUSDT. One run supports a year at 5m for those five, "
      "or 90 days at 1m for one symbol. Supply train_days and test_days together for UTC-day windows; train and test "
      "are legacy bar counts. Up to eight chronological folds and 24 train/holdout replays fit a parameter sweep. "
-     "max_hold_s (60 to 2592000) replaces the live 4 h perps hold limit for this run when the source rule holds longer.",
+     "max_hold_s (60 to 2592000) replaces the live 4 h perps hold limit for this run when the source rule holds longer. "
+     "Supply source_timeframe and list any deviations from the original rule. Changed rules are labeled adaptations.",
      dict(PROPERTIES, path_to_strategy_file=S, params=O, sweep={"type": "array", "items": O},
           train=I, test=I, train_days=I, test_days=I, min_n=I, rule_id=S,
-          venue=dict(S, enum=["hyperliquid", "bybit"]), max_hold_s=I),
+          venue=dict(S, enum=["hyperliquid", "bybit"]), max_hold_s=I, source_timeframe=S, tested_timeframe=S,
+          deviations={'type':'array','items':S,'maxItems':12}),
      ["path_to_strategy_file", *REQUIRED], backtest_run),
 )

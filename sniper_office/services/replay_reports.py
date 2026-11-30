@@ -5,13 +5,14 @@ from contextlib import closing
 from functools import lru_cache
 import hashlib
 import json
+from math import isfinite
 from operator import itemgetter
 import sqlite3
 import time
 import uuid
 
 from sniper_office.backtest.metrics import eligible, metrics, windows
-from sniper_office.markets import books as B, common as C
+from sniper_office.markets import books as B, common as C, video_provenance
 from . import bar_book, replay_history as H
 from .replay_jail import Jail, ReplayFailed
 from .replay_workspace import REPORT_LIMIT, source
@@ -30,6 +31,7 @@ REPLAY_LIMIT_S = 45    # one replay; long-hold runs keep positions open and take
 FUNDING_WINDOW_S = {"hyperliquid": 7200, "bybit": 9 * 3600}   # hourly settlements vs Bybit's 8-hourly, plus slack
 DAY_S = 86400
 _TRADE_METRICS = ("n", "win_rate", "mean_return", "median_return", "mean_cost_return", "profit_factor", "cost_share_of_gross")
+FIDELITY_FIELDS = ('source_timeframe', 'tested_timeframe', 'deviations', 'source_match', 'maker_sensitivity', 'ambiguous_bars')
 
 
 def term_rows(db, venue, symbol, span=None):
@@ -200,12 +202,49 @@ def one(db, bars, symbols, code, params, span, pol, deadline, venue="hyperliquid
     return result
 
 
+def add_fidelity(doc, *, source_timeframe, tested_timeframe, deviations, intraday, video_rule):
+    source_match = ('adaptation' if deviations or source_timeframe not in (None, tested_timeframe) else
+                    'matched' if source_timeframe else 'unknown' if video_rule else 'not_applicable')
+    if source_match == 'adaptation':
+        doc['verdict'] = 'Adaptation, not the source strategy. ' + doc['verdict']
+    elif source_match == 'unknown':
+        doc['verdict'] = 'Source timeframe unavailable. Source strategy remains unverified. ' + doc['verdict']
+    sampled = [fold['out_of_sample'] for fold in doc['folds']]
+    trades = [trade for run in sampled for trade in run.get('trades', ())]
+    ambiguous = sum(trade.get('ambiguous_rail_bar') is True for trade in trades)
+    share = ambiguous / len(trades) if trades else None
+    doc.update(source_timeframe=source_timeframe, tested_timeframe=tested_timeframe,
+               deviations=deviations, source_match=source_match,
+               maker_sensitivity=maker_sensitivity(trades, sampled[0].get('starting_cash', 1.0)),
+               ambiguous_bars=dict(trade_count=ambiguous, holdout_trades=len(trades), share=share,
+                                   recommendation='Rerun the holdout on 1m bars.' if intraday and tested_timeframe != '1m'
+                                   and share is not None and share > .1 else None))
+
+
+def maker_sensitivity(trades, starting_cash):
+    adjusted = []
+    count = 0
+    for trade in trades:
+        limit = trade.get('entry_limit_price')
+        if trade.get('entry_order_type') == 'limit' and type(limit) in (float, int) and isfinite(limit) and limit > 0:
+            order_cost = limit * trade['qty'] / 10000
+            entry_slip = trade.get('entry_slippage_cost', 0)
+            trade = dict(trade, entry_fee=order_cost, slippage_cost=trade.get('slippage_cost', 0)-entry_slip,
+                         realized=trade['realized'] + trade['entry_fee'] + entry_slip - order_cost)
+            count += 1
+        adjusted.append(trade)
+    values = metrics(adjusted, (), starting_cash)
+    return dict(eligible_entries=count, maker_fee_bps_per_side=1.0, maker_slippage_bps=0,
+                basis='assumption', scope='Explicit limit entries only. Exit fees, exit slippage, and funding are unchanged.',
+                stats={key: values[key] for key in _TRADE_METRICS})
+
+
 def cached(ledger, role, actor, epoch, key):
-    if not ledger.execute("SELECT 1 FROM sqlite_master WHERE name='bk_backtests'").fetchone():
+    if not key or not ledger.execute("SELECT 1 FROM sqlite_master WHERE name='bk_backtests'").fetchone():
         return None
     row = ledger.execute("""SELECT id,report FROM bk_backtests WHERE role=? AND actor=? AND epoch=? AND lane='perps'
                             AND CASE WHEN json_valid(report) THEN json_extract(report,'$.replay_key') END=?
-                            ORDER BY at DESC,id DESC LIMIT 1""", (role, actor, epoch, key)).fetchone()
+                            ORDER BY at,id LIMIT 1""", (role, actor, epoch, key)).fetchone()
     return (row[0], json.loads(row[1])) if row else None
 
 
@@ -218,7 +257,8 @@ def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io):
         "symbols", "code_sha256", "coverage_complete", "out_of_sample", "verdict",
     )}
     for key in ("timeframe", "start", "end", "coverage", "venue", "min_n", "passed", "cost_model", "warning", "configs",
-                "max_hold_s", "per_symbol", "positive_symbols", "majority_positive", "replay_key", "last_fold_stats"):
+                "max_hold_s", "per_symbol", "positive_symbols", "majority_positive", "replay_key", "last_fold_stats",
+                *FIDELITY_FIELDS):
         if key in doc:
             digest[key] = doc[key]
     digest["folds"] = [{key: fold[key] for key in ("train", "holdout", "params", "train_scores") if key in fold}
@@ -233,21 +273,41 @@ def store(ledger, role, actor, epoch, at, doc, workspace, *, artifact_io):
     try:
         with C.txn(ledger):
             ledger.execute(REPORT_SCHEMA)
-            ledger.execute("INSERT INTO bk_backtests VALUES (?,?,?,?,?,?,?)",
-                           (identifier, role, actor, epoch, "perps", at, json.dumps(digest, allow_nan=False)))
-            if rule_id is not None:
-                status = "blocked" if not doc["coverage_complete"] else "passed" if doc["passed"] else "failed"
-                replay = json.dumps({"backtest_id": identifier, "reason": doc["verdict"]})
-                updated = ledger.execute(
-                    "UPDATE bk_video_rules SET status=?, backtest_json=? WHERE rule_id=? AND role=?",
-                    (status, replay, rule_id, role),
-                )
-                if updated.rowcount != 1:
-                    raise ReplayFailed("Video Lab rule no longer belongs to this seat")
+            prior = cached(ledger, role, actor, epoch, doc.get('replay_key'))
+            if prior is None:
+                ledger.execute("INSERT INTO bk_backtests VALUES (?,?,?,?,?,?,?)",
+                               (identifier, role, actor, epoch, "perps", at, json.dumps(digest, allow_nan=False)))
+                if rule_id is not None:
+                    _link_video_replay(ledger, rule_id, role, identifier, doc)
     except BaseException:
         io.remove(created)
         raise
-    return identifier, created
+    if prior is not None:
+        io.remove(created)
+        identifier = prior[0]
+        return identifier, [identifier + '.json', identifier + '.svg'], prior[1]
+    return identifier, created, None
+
+
+def _link_video_replay(ledger, rule_id, role, identifier, doc):
+    existing = ledger.execute('SELECT backtest_json,rule_text FROM bk_video_rules WHERE rule_id=? AND role=?',
+                              (rule_id, role)).fetchone()
+    if existing is None:
+        raise ReplayFailed('Video Lab rule no longer belongs to this seat')
+    match = doc.get('source_match')
+    status = ('adaptation' if match == 'adaptation' else 'blocked' if match == 'unknown' or not doc['coverage_complete']
+              else 'passed' if doc['passed'] else 'failed')
+    old = video_provenance.metadata(existing[0])
+    recorded = video_provenance.rule_timeframe(*existing)
+    if recorded is not None and recorded != doc.get('source_timeframe'):
+        raise ReplayFailed('Video Lab source timeframe changed during the replay')
+    replay = {**old, 'backtest_id': identifier, 'reason': doc['verdict'],
+              **{key: doc.get(key) for key in ('source_timeframe', 'tested_timeframe', 'deviations', 'source_match')}}
+    # Keep a proven source result current when a later adaptation or unverified run is submitted.
+    if match in ('adaptation', 'unknown') and old.get('source_match') == 'matched' and old.get('backtest_id'):
+        return
+    ledger.execute('UPDATE bk_video_rules SET status=?, backtest_json=? WHERE rule_id=? AND role=?',
+                   (status, json.dumps(replay), rule_id, role))
 
 
 def curve_points(doc):
@@ -285,16 +345,23 @@ def recent(ledger, epoch):
         return {"state": "unknown", "reason": "active_epoch_unknown", "rows": []}
     if not exists:
         return {"state": "unknown", "reason": "backtests_table_missing", "rows": []}
-    rows = ledger.execute(
-        "SELECT id,role,lane,at,report FROM bk_backtests WHERE epoch=? ORDER BY at DESC LIMIT 10",
-        (epoch,),
-    )
+    rows = ledger.execute('''WITH ordered AS (
+        SELECT id,role,lane,at,report,row_number() OVER (
+          PARTITION BY role,actor,lane,COALESCE('key:'||CASE WHEN json_valid(report) THEN
+            CASE WHEN json_type(report,'$.replay_key')='text' THEN json_extract(report,'$.replay_key') END END,
+            'report:'||report) ORDER BY at,id) AS occurrence
+        FROM bk_backtests WHERE epoch=?)
+        SELECT id,role,lane,at,report FROM ordered WHERE occurrence=1 ORDER BY at DESC,id DESC LIMIT 10''', (epoch,))
     items = []
     for identifier, role, lane, at, raw in rows:
-        doc = json.loads(raw)
+        try:
+            doc = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
         item = dict(id=identifier, role=role, lane=lane, at=at, symbols=doc["symbols"],
                     verdict=doc["verdict"], stats=doc["out_of_sample"], equity_curve=doc["equity_curve"])
         if "rule_id" in doc:
             item["rule_id"] = doc["rule_id"]
+        item.update({key: doc[key] for key in FIDELITY_FIELDS if key in doc})
         items.append(item)
     return {"state": "known", "rows": items}
