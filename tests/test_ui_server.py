@@ -73,6 +73,16 @@ def test_a_request_under_another_host_name_is_refused(server):
         assert call(server, method, path, headers={'Host': 'evil.example:%d' % server['port']})[0] == 421
 
 
+def test_private_research_data_uses_existing_token_and_shell_is_public(server):
+    root = '/investor/research'
+    assert call(server, 'GET', root)[0] == 200
+    status, headers, _ = call(server, 'GET', '/api' + root + '?token=' + TOKEN)
+    assert status == (401 if server['token'] else 503)
+    assert headers['Cache-Control'] == 'no-store'
+    status, _, raw = call(server, 'GET', '/api' + root, headers={'X-Office-Token':TOKEN})
+    assert status == 503 and b'Research' in raw
+
+
 def test_a_write_needs_token_origin_json_and_a_small_body(server):
     body = json.dumps(dict(to=RESEARCHER, client_id='client-0001', text='Use the 2025 filing.'))
     if server['token'] is None:

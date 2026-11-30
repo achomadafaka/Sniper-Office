@@ -27,6 +27,13 @@ def _finite(v):
     return type(v) in (int, float) and math.isfinite(v)
 
 
+def investor_research(office_db, databases, workspace, query, *, now):
+    from .services import invest_research_views as research
+
+    journal = databases.get('omo_pipeline') or Path(office_db).resolve().with_name('omo_pipeline.db')
+    return research.page(office_db, journal, workspace, query, now)
+
+
 @contextmanager
 def _ro(path):
     """Read-only, short busy wait, and a deadline: a slow read must never hold the store against the seats."""

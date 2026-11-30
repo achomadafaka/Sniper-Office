@@ -1,0 +1,33 @@
+.research { --reach: #0a6379; --reading: #142934; --subtle: #47626d; --rule: #b4cbd3; max-width: 1310px; padding-inline: clamp(14px, 3vw, 38px); }
+@media (prefers-color-scheme: dark) { .research { --reach: #8ad4e9; --reading: #dcecf0; --subtle: #aebfc7; --rule: #3e585f; } }
+.research-bar { align-items: center; padding-block: 15px; }
+.research-bar .office-link { color: var(--reading); font-weight: 700; text-decoration: none; padding: 4px 12px 4px 0; }
+.research main { color: var(--reading); padding-block: 24px; }
+.research h1 { font-size: clamp(1.8rem, 3vw, 2.5rem); line-height: 1.1; letter-spacing: -.025em; overflow-wrap: anywhere; }
+.research h2 { font-size: 1.23rem; margin-top: 0; }
+.research h3 { font-size: 1rem; margin: .8rem 0 .25rem; }
+.research a { color: var(--reach); }
+.research-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-block: 18px; }
+.research-filters[hidden] { display: none; }
+.research-filters label { display: grid; gap: 3px; color: var(--subtle); }
+.research-filters input[type="number"] { width: 8rem; }
+.research table { min-width: 820px; }
+.research td, .research th { padding: 10px 12px; }
+.research td small { display: block; color: var(--subtle); margin-top: 2px; }
+.research td.reason { max-width: 37ch; }
+.research p, .research dd { max-width: 76ch; overflow-wrap: anywhere; }
+.research pre { background: var(--panel); border: 1px solid var(--rule); padding: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.research code { overflow-wrap: anywhere; }
+.research .muted, .research .subtitle, .research #research-status { color: var(--subtle); }
+.research .decision strong { border-block-end: 2px solid var(--reach); padding-bottom: 2px; margin-right: 7px; }
+.research .lead { font-size: 1.18rem; margin-block: 16px 8px; }
+.research .evidence { border-top: 1px solid var(--rule); margin-top: 24px; padding-top: 16px; }
+.research article { margin-bottom: 14px; }
+.research dl { display: grid; grid-template-columns: minmax(10ch, 15ch) 1fr; gap: 5px 12px; margin: 6px 0; }
+.research dt { color: var(--subtle); }
+.research dd { margin: 0; }
+.research ul { margin: 4px 0 12px; padding-left: 22px; }
+.research details { margin-block: 7px; }
+.research summary { cursor: pointer; }
+.research .related { display: flex; flex-wrap: wrap; gap: 12px; }
+@media (max-width: 560px) { .research dl { grid-template-columns: 1fr; } .research dd { margin-bottom: 7px; } }

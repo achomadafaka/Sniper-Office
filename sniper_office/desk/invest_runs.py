@@ -220,17 +220,21 @@ def _result(run, tool, outcome, reason, doc):
         run['done'].add(doc['id'])
 
 
-def _legacy(office, actor, since):
+def _legacy(office, actor, since, until=None):
     active, runs = {}, {}
     for epoch, gen, inc, at, kind, text, raw, truncated in office.execute('''
             SELECT epoch_id,generation,incarnation,corrected_at,kind,text,refs_json,truncated
             FROM office_v2_events WHERE actor_id=? AND corrected_at>=?
-            AND kind IN ('lifecycle','tool_call','tool_result','browser_visit') ORDER BY seq''', (actor, since)):
+            AND (? IS NULL OR corrected_at<?)
+            AND kind IN ('lifecycle','tool_call','tool_result','browser_visit') ORDER BY seq''',
+            (actor, since, until, until+3600 if until is not None else None)):
         seat = (epoch, gen, inc)
         refs = object_prefix(raw)
         wake_id = refs.get('wake_id')
         if kind == 'lifecycle' and isinstance(wake_id, str) and _WAKE.fullmatch(wake_id):
             if text == 'wake_start':
+                if until is not None and at >= until:
+                    continue
                 active[seat] = runs[wake_id] = _run(wake_id, at, trigger_type(refs.get('type')))
             elif text == 'wake_end' and wake_id in runs:
                 runs[wake_id].update(ended_at=at, outcome=code(refs.get('outcome'), 'unknown'), reason=code(refs.get('reason')))
@@ -333,10 +337,10 @@ def _recover_event_reasons(run, legacy):
         run['reasons_recovered_from_events'] = recovered
 
 
-def _with_captures(runs, office_path, actor, since, run_id, details):
+def _with_captures(runs, office_path, actor, since, run_id, details, until=None):
     from ..services.invest_run_audit import read_runs
 
-    for path, start, records in read_runs(office_path, actor=actor, since=since, run_id=run_id):
+    for path, start, records in read_runs(office_path, actor=actor, since=since, run_id=run_id, until=until):
         wake_id = start['run_id']
         legacy = runs.get(wake_id)
         run = _run(wake_id, start['at'], start['trigger'])
@@ -388,10 +392,10 @@ def _with_captures(runs, office_path, actor, since, run_id, details):
     return sorted(runs.values(), key=lambda run: (run['started_at'], run['run_id']))
 
 
-def report(office_path, journal_path, *, actor=ACTOR, since, run_id=None, details=False):
+def report(office_path, journal_path, *, actor=ACTOR, since, run_id=None, details=False, until=None):
     with closing(readonly(office_path)) as office:
-        runs = _legacy(office, actor, since)
-    runs = _with_captures(runs, office_path, actor, since, run_id, details)
+        runs = _legacy(office, actor, since, until)
+    runs = _with_captures(runs, office_path, actor, since, run_id, details, until)
     if run_id is not None:
         runs = [run for run in runs if run['run_id'] == run_id]
     try:

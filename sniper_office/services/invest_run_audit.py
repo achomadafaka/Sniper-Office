@@ -428,7 +428,7 @@ def start(office_path, *, actor, wake_id, at, trigger, leases=(), journal_path=N
     return runs
 
 
-def read_runs(office_path, *, actor, since, run_id=None):
+def read_runs(office_path, *, actor, since, run_id=None, until=None):
     """Read only private regular artifacts, with bounded sizes and no symlink traversal."""
     root = audit_root(office_path)
     try:
@@ -448,7 +448,8 @@ def read_runs(office_path, *, actor, since, run_id=None):
                     first = json.loads(stream.readline(RECORD_BYTES+1))
                     if (not isinstance(first, dict) or first.get('version') != 1 or first.get('kind') != 'start'
                             or first.get('actor') != actor or first.get('run_id') != name[:-6]
-                            or type(first.get('at')) not in (int, float) or first['at'] < since):
+                            or type(first.get('at')) not in (int, float) or first['at'] < since
+                            or until is not None and first['at'] >= until):
                         continue
                     records = []
                     damaged = 0

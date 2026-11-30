@@ -850,6 +850,18 @@ class Seat:
 
     def _publish_workspace(self):
         """The web process cannot read that home, so the workspace reaches the UI as an event. A failed read says unknown."""
+        cfg=getattr(self,'cfg',None) or {}
+        if cfg.get('role')=='omo_investor' and cfg.get('office_db'):
+            from .services import invest_workspace
+
+            try:
+                snap=self._in_sandbox(T.SANDBOX_PYTHON,'-I',T.RELEASE+'services/invest_workspace.py',timeout=10)
+                if snap.returncode==0:
+                    invest_workspace.publish(cfg['office_db'],self.actor,self.clock(),snap.stdout)
+                else:
+                    LOG.warning('research workspace capture failed')
+            except (OSError,ValueError,RecursionError,subprocess.SubprocessError):
+                LOG.warning('research workspace snapshot unavailable')
         try:
             listing=self._in_sandbox('/bin/bash','-c',"set -o pipefail;/usr/bin/find /opt/workspace -maxdepth 3 -type f -printf '%s %P\\n' | /usr/bin/head -c "+str(LISTING_BYTES))   # bounded: the host buffers this
             notebook=self._in_sandbox('/usr/bin/tail','-c','1200','/opt/workspace/NOTEBOOK.md')

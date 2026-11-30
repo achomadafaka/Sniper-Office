@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Investor research</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/research.css">
+</head>
+<body class="research">
+<header class="research-bar">
+  <a class="office-link" href="/operator">Office</a>
+  <nav aria-label="Investor research">
+    <a href="/investor/research" data-tab="list">Theses</a>
+    <a href="/investor/research?view=runs" data-tab="runs">Runs</a>
+    <a href="/investor/research?view=files" data-tab="files">Files</a>
+  </nav>
+</header>
+<form id="research-access" class="research-filters" hidden>
+  <label for="research-token">Office token</label>
+  <input id="research-token" type="password" autocomplete="off" spellcheck="false" required>
+  <button type="submit">Open research</button>
+</form>
+<p id="research-status" role="status" aria-live="polite">Loading research…</p>
+<main id="research-result" tabindex="-1"></main>
+<script src="/research.js" defer></script>
+</body>
+</html>

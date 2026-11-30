@@ -23,6 +23,9 @@ from . import clock as C, plugins, views as V
 
 STATIC = Path(__file__).resolve().parent / 'ui_static'
 FILES = {'/': ('index.html', 'text/html; charset=utf-8'), '/operator': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'), '/app.css': ('app.css', 'text/css; charset=utf-8')}
+FILES.update({'/investor/research': ('research.html', 'text/html; charset=utf-8'),
+              '/research.js': ('research.js', 'text/javascript; charset=utf-8'),
+              '/research.css': ('research.css', 'text/css; charset=utf-8')})
 TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.json': 'application/json'}
 
 
@@ -113,6 +116,10 @@ def make_handler(cfg):
     layout = floor_layout(cfg['floor_dir']) if cfg.get('floor_dir') else V.NO_ROOMS
     paths, gets, posts, newsroom_extra = floor_routes(cfg['floor_dir'], cfg) if cfg.get('floor_dir') else ({}, {}, {}, None)
     queries = floor_queries(cfg['floor_dir'], tuple(paths)) if cfg.get('floor_dir') else {}
+    try:
+        loopback = ipaddress.ip_address(cfg['host']).is_loopback
+    except ValueError:
+        loopback = cfg['host'] == 'localhost'
 
     def now():
         return C.corrected_now(cfg['clock_file'], host_now=time.time()) if cfg.get('clock_file') else time.time()
@@ -123,6 +130,8 @@ def make_handler(cfg):
 
         def log_message(self, fmt, *args):                    # request lines carry seat ids; keep them out of stderr unless asked
             if cfg.get('verbose'):
+                if self.path.startswith(('/investor/research','/api/investor/research')):
+                    return
                 super().log_message(fmt, *args)
 
         def _send(self, status, body, kind='application/json; charset=utf-8'):
@@ -157,6 +166,15 @@ def make_handler(cfg):
             try:
                 if url.path == '/api/overview':
                     return self._api(V.overview(cfg['office_db'], cfg.get('quota_db'), now=at))
+                if url.path == '/api/investor/research':
+                    token = cfg['token']
+                    if token is not None and not hmac.compare_digest(self.headers.get('X-Office-Token','').encode(),token.encode()):
+                        return self._send(401, dict(error='unauthorized'))
+                    if token is None and not loopback:
+                        return self._send(403, dict(error='read_requires_token'))
+                    status, html = V.investor_research(cfg['office_db'], paths or cfg.get('databases') or {},
+                                                       cfg.get('research_workspace'), query, now=at)
+                    return self._send(status, html.encode(), 'text/html; charset=utf-8')
                 if url.path == '/api/seat':
                     before = query.get('before', [None])[0]
                     return self._api(V.seat(cfg['office_db'], cfg.get('quota_db'), query.get('actor', [''])[0], now=at, before=int(before) if before else None))
@@ -244,6 +262,7 @@ def main(argv=None):
         p.add_argument('--%s-db' % name, help='same as --db %s=PATH' % name.replace('-', '_'))
     p.add_argument('--guard-file', help='the host guard file, shown read-only in Control')
     p.add_argument('--creator-dir', help='the creator collector state dir, read only')
+    p.add_argument('--research-workspace', help='trusted directory for the read-only Investor file view')
     p.add_argument('--names-db', help='the floor routes\' name cache (written by this process); default token_names.db beside --office-db; "none" turns lookups off')
     p.add_argument('--floor-dir', help="a project's animated floor (floor.html and its files), shown at /; the operator page stays at /operator")
     p.add_argument('--plugins', default='', help='comma-separated modules whose register(host) adds panels; trusted code, as for a seat')
@@ -267,6 +286,7 @@ def main(argv=None):
         if getattr(args, name + '_db'):
             databases[name] = getattr(args, name + '_db')
     cfg = dict(office_db=args.office_db, databases=databases,
+               research_workspace=args.research_workspace,
                guard_file=args.guard_file, creator_dir=args.creator_dir, names_db=names_db, quota_db=args.quota_db, clock_file=args.clock_file, floor_dir=args.floor_dir, ledgers=args.ledger_db, host=args.host, port=args.port, token=token, verbose=args.verbose, panels=host.panels)
     server = serve(cfg)
     print('office ui on http://%s:%d (%s, %d project panels)' % (args.host, args.port, 'actions enabled' if token else 'read-only', len(host.panels)), flush=True)
