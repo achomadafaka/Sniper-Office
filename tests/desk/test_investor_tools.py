@@ -198,6 +198,43 @@ def test_thesis_read_projects_large_arrays_and_exact_dotted_fields(office):
     assert call(tools, 'invest_thesis_read', **dict(args, fields=['..secret']))[1]['reason'] == 'thesis_fields_invalid'
 
 
+def test_thesis_read_pages_at_reply_cap_and_resumes_without_skipping_rows(office):
+    rig, tools, _ = office
+    doc = T.watch_example()
+    doc['milestones'] = [dict(id=f'M{i}', deliverable='Oversized page fixture ' + 'é' * 1250,
+                              verification='Watch the project release notes.', importance='minor',
+                              original_deadline=rig.now+10, deadline=rig.now+10, status='pending',
+                              history=[], citations=[]) for i in range(1, 21)]
+    saved = write_thesis(tools, 0, doc)[1]
+    assert saved['state'] == 'appended', saved
+    args = dict(network=NETWORK, mint=MINT, fields=['milestones', 'identity.name'], limit=20)
+    seen = []
+    offset = 0
+    while True:
+        error, reply = call(tools, 'invest_thesis_read', offset=offset, **args)
+        assert not error, reply
+        assert len(json.dumps(reply).encode()) <= P.MAX_OUTPUT
+        page = reply['result']
+        assert 'identity.name' in page['doc']
+        seen.extend(row['id'] for row in page['doc']['milestones'])
+        next_offset = page['next_offsets'].get('milestones')
+        if next_offset is None:
+            break
+        assert offset < next_offset < 20 and next_offset == len(seen)
+        offset = next_offset
+    assert offset > 0
+    assert seen == [f'M{i}' for i in range(1, 21)]
+
+
+def test_read_tool_exposes_eight_field_cap_and_rejects_nine(office):
+    _, tools, _ = office
+    spec = tools._specs()['invest_thesis_read']
+    assert 'eight' in spec.description
+    assert write_thesis(tools, 0, T.watch_example())[1]['state'] == 'appended'
+    assert call(tools, 'invest_thesis_read', network=NETWORK, mint=MINT,
+                fields=[f'field{i}' for i in range(9)])[1]['reason'] == 'thesis_fields_invalid'
+
+
 def sell(tools, order_id, *, key='sell-one', thesis_seq=2):
     return call(tools, 'invest_sell', order_id=order_id, thesis_seq=thesis_seq, idempotency_key=key)
 
