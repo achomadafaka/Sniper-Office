@@ -274,3 +274,24 @@ def test_successful_jupiter_reads_settle_and_release_on_normal_pace(tmp_path, mo
     quote_request(gate)
     now += 2
     quote_request(gate)
+
+
+@pytest.mark.parametrize('target', ['https://x.com/user/status/1', 'https://127.0.0.1/', 'https://example.com/?token=a',
+                                    'https://user@example.com/', 'https://example.com/%2fsecret', 'https://example.com/../other'])
+def test_reader_proxy_rejects_unsafe_embedded_urls(tmp_path, target):
+    bound = N.gates(tmp_path)[N.JINA_HOST]
+    assert not bound.allow(('/' + target).encode())
+
+
+def test_reader_proxy_cannot_reach_a_directly_denied_origin(tmp_path, monkeypatch):
+    from test_public_quote_pace import Stream
+
+    host = N.JINA_HOST
+    denied = 'funded.example'
+    bound = N.gates(tmp_path)[host]
+    assert bound.store.pace_s == 4
+    proxy = egress_proxy.Proxy('/unused', peer_uid=0, deny={denied}, ca=object(), read_gates={host: bound})
+    monkeypatch.setattr(netguard, 'connect', lambda *_: pytest.fail('denied target reached the renderer'))
+    stream = Stream(f'GET /https://{denied}/news HTTP/1.1\r\nHost: {host}\r\n\r\n'.encode())
+    with pytest.raises(netguard.Denied, match='denied_funded_lane'):
+        proxy._request(stream, host, netguard.Target(host, 443, False, '/', 2, ('198.51.100.15', 443)))

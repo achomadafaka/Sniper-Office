@@ -177,6 +177,22 @@ def openocean_fields(payload, address, stable, stable_decimals, requested):
                     token_decimals=decimals, expected_usdc=format(Decimal(amount_out).scaleb(-stable_decimals).normalize(), 'f'))
 
 
+def jina_fields(payload, target):
+    payload = _object(payload)
+    if type(payload.get('code')) is not int or payload['code'] != 200:
+        return None
+    data = _object(payload.get('data'))
+    status, content = data.get('httpStatus'), data.get('content')
+    if (data.get('url') != target or data.get('finalUrl') != target or not isinstance(content, str)
+            or type(status) is not int or not 200 <= status < 300 or not content.strip()):
+        return None
+    title = data.get('title')
+    text = content.encode('utf-8', 'replace')
+    return dict(state='known', rendered_url=target, status=status, provider='jina_reader', source_type='third_party_render',
+                title=_CONTROLS.sub('', title[:240]).encode('utf-8', 'replace').decode('utf-8') if isinstance(title, str) else None,
+                text=text[:7800].decode('utf-8', 'ignore'), truncated=len(text) > 7800)
+
+
 def capture(url, timeout):
     """One GET through the TLS-verifying seat proxy, without cookies or redirects."""
     parts = urlsplit(url)

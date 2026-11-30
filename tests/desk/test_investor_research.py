@@ -31,6 +31,7 @@ def configured(tmp_path, monkeypatch, *, role=P.INVEST_ROLE, book=P.INVEST_BOOK)
     host = plugins.Host(cfg)
     research.register(host)
     tools.extra.update(host.tools)
+    monkeypatch.setattr(research, '_read_invest_provider', lambda *_: (None, 'provider_read_unavailable'))
     return tools, host
 
 
@@ -76,6 +77,44 @@ def test_browse_status_classification(tmp_path, monkeypatch, status, classificat
     _, result = call(tools, 'browse', url=SITE + '/deny')
     assert result['receipt_id'] is None and result['http_class'] == classification
     assert not tmp_path.joinpath('journal.sqlite').exists()
+
+
+@pytest.mark.parametrize('status,text', [(403, 'Access forbidden'), (200, 'Please enable JavaScript to continue.')])
+def test_jina_fallback_records_third_party_render_and_strips_query(tmp_path, monkeypatch, status, text):
+    tools, _ = configured(tmp_path, monkeypatch)
+    target = SITE + '/docs'
+    original = target + '?utm_campaign=public&session=private#fragment'
+    monkeypatch.setattr(tools, '_browse', lambda url, offset=0: browser_page(url, status=status, text=text))
+    seen = []
+
+    def capture(_tools, url, _deadline, pace):
+        seen.append((url, pace))
+        return {'code': 200, 'data': {'url': target, 'finalUrl': target, 'httpStatus': 200,
+                                      'title': 'Documentation', 'content': 'The public documentation is available.'}}, None
+
+    monkeypatch.setattr(research, '_read_invest_provider', capture)
+    error, reply = call(tools, 'browse', url=original)
+    reader = 'https://r.jina.ai/' + target
+    assert not error and seen == [(reader, 4)]
+    receipt = load_receipt(tools, reply)
+    assert (receipt['kind'], receipt['source_url'], receipt['requested_url']) == ('third_party_render', reader, target)
+    assert R.source_type(receipt, dict(network='bsc', mint=MINT_B)) == 'secondary'
+    assert receipt['observed_at'] is None and reply['result']['rendered_url'] == target
+    assert 'private' not in json.dumps(receipt)
+
+
+def test_jina_never_retries_a_proxy_refusal_or_accepts_a_changed_target(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    target = SITE + '/docs'
+    page = dict(state='known', status=403, url=target, response_url=target, proxy_refusal='denied_funded_lane')
+    monkeypatch.setattr(tools, '_browse', lambda *_args, **_kw: P.out(page))
+    monkeypatch.setattr(research, '_read_invest_provider', lambda *_: pytest.fail('proxy refusal must not be retried'))
+    assert call(tools, 'browse', url=target)[0]
+    del page['proxy_refusal']
+    monkeypatch.setattr(research, '_read_invest_provider', lambda *_: (
+        {'code': 200, 'data': {'url': target, 'finalUrl': 'https://elsewhere.example/', 'content':'Unverified page.'}}, None))
+    error, reply = call(tools, 'browse', url=target)
+    assert error and reply['receipt_id'] is None and reply['result']['status'] == 403
 
 
 def test_browse_uses_final_document_url_and_its_status(tmp_path, monkeypatch):

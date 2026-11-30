@@ -62,7 +62,7 @@ def test_live_role_keeps_original_proxy_options(tmp_path, proxy_start, role):
     options = proxy_start(cfg, plugins.Host(cfg))
     assert set(options['tool-proxy.sock']) == {'peer_uid','deny','ca','log','search_broker','read_only_hosts','read_gates'}
     assert options['tool-proxy.sock']['read_gates'] == dict.fromkeys((
-        'api.rugcheck.xyz', 'api.gopluslabs.io', 'open-api.openocean.finance'))
+        'api.rugcheck.xyz', 'api.gopluslabs.io', 'open-api.openocean.finance', 'r.jina.ai'))
     assert options['tool-proxy.sock']['deny'] == {'private.example'}
     assert options['tool-proxy.sock']['read_only_hosts'] == frozenset({'docs.issuer.example'})
     model_keys = {'peer_uid','deny','ca','actor','account_alias','quota_db','auth_file','log'}

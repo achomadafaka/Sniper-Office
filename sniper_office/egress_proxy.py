@@ -17,6 +17,7 @@ import ssl
 import tempfile
 import threading
 import time
+from urllib.parse import urlsplit
 
 from sniper_office import netguard,public_quote_pace as Q,search_broker as S
 
@@ -315,6 +316,14 @@ class Proxy:
             raise netguard.Denied('denied_read_only_host')
         if bound is not None and (method!=b'GET' or not bound.allow(path)):
             raise netguard.Denied('denied_read_only_host')
+        if bound is not None and bound.destination is not None:
+            destination=bound.destination(path)
+            if destination is None:raise netguard.Denied('url_denied')
+            origin=urlsplit(destination).hostname
+            if (on_list(origin,self.deny) or self._read_only(origin) or origin in self.read_gates
+                    or Q.applies(origin) or S.provider(origin)):
+                raise netguard.Denied('denied_funded_lane')
+            netguard.resolve(destination)
         if read_only:
             # Naming two credential headers is not enough: a key can ride in any header. Only plain read headers go upstream; the rest are dropped.
             headers=[(n,v) for n,v in headers if n in READ_ONLY_HEADERS]

@@ -1,6 +1,7 @@
 """One host-side pace and provider stop for the public Jupiter gateways."""
 
 from contextlib import closing
+from collections.abc import Callable
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 import logging
@@ -124,5 +125,6 @@ class Gate:
 @dataclass(frozen=True)
 class ReadGate:
     store: Gate
-    allow: object
+    allow: Callable[[bytes], object]
     expected_code: int | None = None
+    destination: Callable[[bytes], str | None] | None = None

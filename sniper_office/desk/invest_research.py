@@ -29,6 +29,7 @@ _X_PROFILE_RESERVED = frozenset(('home', 'explore', 'search', 'settings', 'notif
 _X_HANDLE = r'[a-zA-Z0-9_]{1,15}'
 _X_PATH = re.compile(rf'/({_X_HANDLE})(?:/status/([0-9]{{1,20}}))?/?')
 _X_ID_PATH = re.compile(r'/i/(?:web/)?status/([0-9]{1,20})/?')
+_JS_SHELL = re.compile(r'(?:please\s+)?(?:enable|turn on) javascript(?: (?:to|and) (?:continue|run this app|view this page))?[.!]?', re.I)
 
 
 def _answer(doc, *, receipt_id=None, error=False, **fields):
@@ -318,6 +319,26 @@ def _read_pump(tools, url, offset, subject, mint):
                    evidence_cutoff=observation, api_capture=True)
 
 
+def _reader_needed(doc, classification):
+    if doc.get('proxy_refusal'):
+        return False
+    if classification == 'client_error' and doc.get('status') == 403:
+        return True
+    text = doc.get('text')
+    return classification == 'success' and isinstance(text, str) and (not text.strip() or _JS_SHELL.fullmatch(text.strip()))
+
+
+def _read_jina(tools, target, subject):
+    url = f'https://{NR.JINA_HOST}/' + target
+    payload, reason = _read_invest_provider(tools, url, _invest_deadline(tools, 18), 4)
+    fields = providers.jina_fields(payload, target)
+    if fields is None:
+        return None, reason or 'jina_reader_unavailable'
+    return _record(tools, fields, kind='third_party_render', source_url=url, text=fields['text'], requested_url=target,
+                   scope=dict(entities=_web_entities(fields['text'])), query=dict(url=target), http_status=200,
+                   caller_subject=subject), None
+
+
 @_research_tool
 def browse(tools, url, offset=0, subject=None):
     answer_reason = None
@@ -342,6 +363,14 @@ def browse(tools, url, offset=0, subject=None):
             return reply
         answer_reason = _PUMP_UNAVAILABLE
     doc, classification = _read_page(tools, url, offset)
+    if offset == 0 and _reader_needed(doc, classification):
+        target = NR.reader_url(url)
+        if target is not None and target == NR.reader_url(doc.get('url')):
+            rendered, reason = _read_jina(tools, target, subject)
+            if rendered is not None:
+                return rendered
+            if classification != 'success' or reason != 'provider_read_unavailable':
+                answer_reason = reason
     if classification != 'success':
         reply_fields = {'reason': answer_reason} if answer_reason else {}
         return _answer(doc, error=True, http_class=classification, **reply_fields)
@@ -983,6 +1012,7 @@ def register(host):
     specs = (
         ('browse', 'Read an HTTPS page and record the final document receipt on a verified 2xx response. '
                    'Supported X profiles and posts go directly to the public FxTwitter reader. '
+                   'An eligible public page that returns 403 or an empty JavaScript shell may use a third-party Jina render. '
                    'For FxTwitter and Pump.fun coin receipts, use the recorded creation time and omit date_passage.',
          dict(url=string, offset={'type': 'integer'}, subject=string), ['url'], browse),
         ('web_search', 'Search by project name, site and exact contract. Results have unknown observation time.',

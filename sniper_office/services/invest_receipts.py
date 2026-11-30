@@ -15,7 +15,8 @@ from ..store import canonical_json, write_transaction
 
 FOMO_KINDS = ('fomo_thesis', 'fomo_profile', 'fomo_following', 'fomo_activity')
 TRADER_KINDS = (*FOMO_KINDS, 'trader_signal')
-KINDS = ('web', 'search', 'repo', 'chain', 'market', 'product_test', 'provider_metrics', *TRADER_KINDS, 'fast_omo')
+KINDS = ('web', 'search', 'repo', 'chain', 'market', 'product_test', 'provider_metrics', 'third_party_render',
+         *TRADER_KINDS, 'fast_omo')
 SOURCE_TYPES = ('primary', 'secondary', 'aggregator', 'trader', 'chain')
 OBSERVED_BASIS = ('measured', 'published', 'dated_passage', 'unknown')
 EXTRACT_MAX = 4000
