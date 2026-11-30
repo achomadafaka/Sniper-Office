@@ -31,6 +31,7 @@
   "entity_types": [
     "actor",
     "audit",
+    "book",
     "chain",
     "coin",
     "column",
@@ -40,6 +41,7 @@
     "doctrine",
     "exit_rail",
     "gate",
+    "incident",
     "knob",
     "lane",
     "market",
@@ -54,10 +56,12 @@
     "spec",
     "strategy",
     "stock",
+    "symbol",
     "table",
     "task",
     "tool",
     "venue",
+    "video",
     "wallet"
   ],
   "main_ref": "origin/main",
