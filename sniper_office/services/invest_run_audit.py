@@ -1,6 +1,6 @@
 """Bounded, host-private Investor audit capture. Never store a raw RPC envelope."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import fcntl
 import json
 import logging
@@ -36,6 +36,9 @@ _FIELD = re.compile(r'[A-Za-z0-9_.:-]{1,80}', re.ASCII)
 _PUBLIC_CHAIN_QUERY = {'token', 'address', 'mint', 'pool', 'tx'}
 _PUBLIC_TRANSACTION_QUERY = {'tx', 'hash'}
 _ADDRESS_FIELDS = {'mint', 'pool', 'address', 'contract', 'token_address', 'wallet'}
+_RECEIPT_ID = re.compile(r'[0-9a-f]{32}')
+_SOURCE_DIGEST = re.compile(r'[0-9a-f]{64}')
+_CITATION = ('revision', 'claims', None, 'citations', None)
 _STRUCTURED_ARGS = ('chain_', 'market_', 'signal_', 'invest_thesis_', 'invest_queue_', 'invest_candidate_')
 _FOMO_REASONS = {'rate_limited', 'bad_arguments', 'clock_unavailable', 'fomo_config_unknown',
                  'fomo_redaction_required', 'investor_role_or_book_required', 'investor_roster_unavailable',
@@ -170,7 +173,40 @@ def _text(value, limit=4096, *, inline_urls=True):
     return dict(text=value, omitted='credential_or_control_text') if value != original else value
 
 
-def _value(value, key='', *, depth=0):
+@contextmanager
+def _receipt_lookup(path, tool, actor, at):
+    if path is None or tool != 'invest_thesis_write':
+        yield None
+        return
+    try:
+        conn = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=.1)
+    except (OSError, sqlite3.Error, ValueError):
+        yield None
+        return
+    with closing(conn):
+        seen = {}
+        unavailable = False
+
+        def lookup(receipt):
+            nonlocal unavailable
+            if not isinstance(receipt, str) or not _RECEIPT_ID.fullmatch(receipt):
+                return None
+            if not unavailable and receipt not in seen and len(seen) < 512:
+                try:
+                    seen[receipt] = conn.execute('SELECT sha256 FROM invest_receipts WHERE id=? AND actor_id=? '
+                                                 'AND retrieved_at<=?', (receipt, actor, at)).fetchone()
+                except sqlite3.Error:
+                    unavailable = True
+            return seen.get(receipt)
+
+        yield lookup
+
+
+def _receipt_ref(value, lookup):
+    return value if lookup is not None and lookup(value) is not None else _omitted('unverified_receipt_id')
+
+
+def _value(value, key='', *, depth=0, path=(), receipt_lookup=None):
     if depth > 20:
         return _omitted('depth_limit')
     if key in _ADDRESS_FIELDS:
@@ -182,12 +218,23 @@ def _value(value, key='', *, depth=0):
             if not isinstance(name, str) or not _FIELD.fullmatch(name) or redact_text(name) != name or _SECRET_KEY.search(name):
                 omitted += 1
                 continue
-            out[name] = _value(item, name, depth=depth+1)
+            if path == _CITATION and name == 'receipt':
+                out[name] = _receipt_ref(item, receipt_lookup)
+            elif path == _CITATION and name == 'source_sha256':
+                row = receipt_lookup(value.get('receipt')) if receipt_lookup is not None else None
+                out[name] = (item if row is not None and isinstance(item, str) and _SOURCE_DIGEST.fullmatch(item)
+                             and item == row[0] else _omitted('unverified_source_digest'))
+            else:
+                out[name] = _value(item, name, depth=depth+1, path=(*path, name), receipt_lookup=receipt_lookup)
         if omitted or len(value) > 256:
             out['__omitted_fields'] = dict(omitted='secret_key_or_field_limit', count=omitted + max(0, len(value)-256))
         return out
     if isinstance(value, list):
-        items = [_value(item, key, depth=depth+1) for item in value[:256]]
+        receipt_list = (path == ('revision', 'identity', 'receipts') or
+                        len(path) == 4 and path[:2] == ('revision', 'modules') and path[2] in MODULES and key == 'receipts')
+        items = [(_receipt_ref(item, receipt_lookup) if receipt_list else
+                  _value(item, key, depth=depth+1, path=(*path, None), receipt_lookup=receipt_lookup))
+                 for item in value[:256]]
         return items + ([_omitted('item_limit')] if len(value) > 256 else [])
     if isinstance(value, str):
         if key in ('url', 'final_url', 'source_url', 'original_url'):
@@ -198,11 +245,13 @@ def _value(value, key='', *, depth=0):
     return _omitted('unsupported_value')
 
 
-def _args(tool, args):
+def _args(tool, args, *, receipt_lookup=None):
     if _fomo(tool):
         return _omitted('host_fomo_session')
     if not isinstance(args, dict):
         return _omitted('invalid_arguments')
+    if tool == 'invest_thesis_write':
+        return _value(args, receipt_lookup=receipt_lookup)
     if tool.startswith(_STRUCTURED_ARGS) or tool == 'invest_product_test':
         return _value(args)
     allowed = {'browse': {'url', 'offset'}, 'web_search': {'query'}, 'shell': {'command', 'timeout_s'}}.get(tool, set())
@@ -210,7 +259,7 @@ def _args(tool, args):
     return _value(projected)
 
 
-def _outcome(tool, out):
+def _outcome(tool, out, *, receipt_lookup=None):
     try:
         text, is_error = out['content'][0]['text'], out['isError'] is True
     except (TypeError, KeyError, IndexError):
@@ -243,7 +292,7 @@ def _outcome(tool, out):
     if tool == 'shell' and isinstance(text, str) and text not in R._PLAIN_REASONS:
         summary['stdout'] = _text(text, 512) if len(text.encode('utf-8', 'replace')) < 65536 else _omitted('cut_output')
     if tool == 'invest_thesis_write' and isinstance(doc.get('doc'), dict):
-        summary['doc'] = _value(doc['doc'])
+        summary['doc'] = _value(doc['doc'], path=('revision',), receipt_lookup=receipt_lookup)
     if tool == 'invest_queue_claimed':
         summary['items'] = _claim_rows(doc.get('items', ()), from_host=False)
     for subject in (doc, doc.get('scope'), doc.get('signal')):
@@ -466,7 +515,8 @@ class Run:
             if (scope := R.scope(args)) is not None:
                 self.touched.add(scope)
             try:
-                arguments = _args(tool, args)
+                with _receipt_lookup(self.journal_path, tool, self.actor, at) as lookup:
+                    arguments = _args(tool, args, receipt_lookup=lookup)
             except (ValueError, TypeError, RecursionError):
                 self.omitted += 1
                 arguments = _omitted('argument_redaction_unavailable')
@@ -481,7 +531,9 @@ class Run:
                 return
             self.results += 1
             try:
-                summary, doc = _outcome(tool, out)
+                with _receipt_lookup(self.journal_path, tool, self.actor, at) as lookup:
+                    summary, doc = (_outcome(tool, out) if lookup is None else
+                                    _outcome(tool, out, receipt_lookup=lookup))
             except (ValueError, TypeError, RecursionError):
                 self.omitted += 1
                 summary, doc = dict(outcome='unknown', reason='result_redaction_unavailable'), {}

@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import stat
 from time import monotonic
 
@@ -7,6 +8,38 @@ import pytest
 
 from sniper_office.seat_tools import SeatTools, result
 from sniper_office.services import invest_run_audit as A
+from sniper_office.services import invest_receipts as R
+
+
+def test_thesis_audit_keeps_only_host_verified_receipt_references(tmp_path):
+    journal = tmp_path / 'journal.sqlite'
+    with sqlite3.connect(journal) as conn:
+        ids = [R.record(conn, actor_id=actor, kind='web', source_url='https://example.org/',
+                        text='Host captured this public evidence.', now=at, query={}, scope={})
+               for actor, at in [('fixture', 99), ('foreign', 99), ('fixture', 110)]]
+        digest = conn.execute('SELECT sha256 FROM invest_receipts WHERE id=?', (ids[0],)).fetchone()[0]
+    valid, foreign, future = ids
+    invented, fake_hash = 'a0'*16, 'de'*32
+    doc = dict(identity=dict(receipts=[valid, invented, foreign, future]),
+               modules={'product_test': {'receipts': [valid, invented]}},
+               claims=[{'citations': [{'receipt': valid, 'source_sha256': digest},
+                                      {'receipt': valid, 'source_sha256': fake_hash},
+                                      {'receipt': invented, 'source_sha256': digest}]}],
+               arbitrary=dict(source_sha256=digest, receipt=valid))
+    audit = A.start(tmp_path/'office.db', actor='fixture', wake_id='a'*32, at=100,
+                    trigger='mail', journal_path=journal)
+    call = audit.call('invest_thesis_write', {'revision': doc}, 101)
+    audit.result(call, 'invest_thesis_write', result(json.dumps(dict(state='appended', doc=doc))), 102)
+    audit.finish(103, outcome='ok')
+    _, _, events = next(A.read_runs(tmp_path/'office.db', actor='fixture', since=100))
+    for capture in [events[0]['args']['revision'], events[1]['result']['doc']]:
+        assert capture['identity']['receipts'][0] == capture['modules']['product_test']['receipts'][0] == valid
+        accepted, bad_hash, no_receipt = capture['claims'][0]['citations']
+        assert accepted == {'receipt': valid, 'source_sha256': digest}
+        assert bad_hash['receipt'] == valid and fake_hash not in json.dumps(bad_hash)
+        assert digest not in json.dumps(no_receipt) and invented not in json.dumps(capture)
+        assert foreign not in json.dumps(capture) and future not in json.dumps(capture)
+        assert digest not in json.dumps(capture['arbitrary']) and valid not in json.dumps(capture['arbitrary'])
 
 
 def test_audit_records_useful_fields_without_credentials(tmp_path):
