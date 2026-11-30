@@ -171,7 +171,7 @@ def openocean_fields(payload, address, stable, stable_decimals, requested):
         return None
     with localcontext() as context:
         context.prec = 96
-        if int(requested.scaleb(decimals)) != amount_in:
+        if requested.scaleb(decimals) != amount_in:
             return None
         return dict(input_amount_atomic=str(amount_in), output_amount_atomic=str(amount_out),
                     token_decimals=decimals, expected_usdc=format(Decimal(amount_out).scaleb(-stable_decimals).normalize(), 'f'))

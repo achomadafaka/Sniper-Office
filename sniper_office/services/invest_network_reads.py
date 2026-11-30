@@ -29,7 +29,7 @@ def _openocean_path(path):
 def gates(directory):
     providers = ((RUGCHECK_HOST, 'rugcheck', 2, _RUG_REPORT.fullmatch, None),
                  (GOPLUS_HOST, 'goplus', 3, _GOPLUS_REPORT.fullmatch, 1),
-                 (OPENOCEAN_HOST, 'openocean', 3, _openocean_path, None))
+                 (OPENOCEAN_HOST, 'openocean', 3, _openocean_path, 200))
     if directory is None:
         return dict.fromkeys(host for host, *_ in providers)
     return {host: ReadGate(Gate(directory / f'read_{name}.db', pace_s=pace, bounded=True), path, code)

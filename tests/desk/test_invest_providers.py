@@ -166,6 +166,35 @@ def test_openocean_exact_amount_and_echo(tmp_path, bad):
     assert not policy.allow(path.replace(b'/quote?', b'/swap?'))
     assert not policy.allow(path.replace(stable.encode(), other.encode()))
     assert not policy.allow(path + b'&recipient=' + other.encode())
+    assert not policy.allow(path.replace(b'amount=1.25', b'amount=0.00'))
+    assert not policy.allow(path.replace(b'gasPrice=3', b'gasPrice=5'))
+
+
+@pytest.mark.parametrize('precision,requested,raw_amount', [(2, '1.239', '123'), (0, '1.9', '1')])
+def test_openocean_rejects_fractional_raw_input(precision, requested, raw_amount):
+    from decimal import Decimal
+    address = '0x' + '12'*20
+    stable, decimals = N.OPENOCEAN_CHAINS['bsc'][1:]
+    raw = {'inToken': {'address':address, 'decimals':precision}, 'outToken': {'address':stable, 'decimals':decimals},
+           'inAmount': raw_amount, 'outAmount': '1'}
+    assert P.openocean_fields({'code':200,'data':raw}, address, stable, decimals, Decimal(requested)) is None
+
+
+def test_openocean_non_success_code_stops_the_provider(tmp_path, monkeypatch):
+    from test_public_quote_pace import Stream
+
+    host, address = N.OPENOCEAN_HOST, '0x' + '12'*20
+    stable = N.OPENOCEAN_CHAINS['bsc'][1]
+    rules = N.gates(tmp_path)
+    p = egress_proxy.Proxy('/unused', peer_uid=0, deny=frozenset(), ca=object(), read_gates=rules)
+    body = b'{"code":500,"message":"Wait and check again"}'
+    response = b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body
+    monkeypatch.setattr(netguard, 'connect', lambda *_: Stream(response))
+    path = f'/v4/bsc/quote?inTokenAddress={address}&outTokenAddress={stable}&amount=1.25&gasPrice=3'
+    client = Stream(f'GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n'.encode())
+    with pytest.raises(netguard.Denied, match='quote_provider_stop'):
+        p._request(client, host, netguard.Target(host, 443, False, '/', 2, ('198.51.100.15', 443)))
+    assert rules[host].store.reserve() == 'quote_provider_stop'
 
 
 def test_bound_provider_pace_stops_across_proxy_instances_and_rejects_writes(tmp_path, monkeypatch):

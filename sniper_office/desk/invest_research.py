@@ -563,7 +563,7 @@ def _quote_decimals(tools, mint, now, deadline, fetch):
 
 
 def _recorded_evm_decimals(tools, network, mint, now):
-    """Use any host-recorded chain proof and recent independent provider report for this contract."""
+    """Read exact recent GoPlus reports and accept a host chain proof if supplied by a future EVM producer."""
     chain = reported = None
     try:
         with closing(P.ro(P.path_of(tools, 'omo_pipeline_db'))) as conn:
@@ -609,7 +609,9 @@ def _evm_sell_quote(tools, network, address, values, reference_at, deadline):
             if amount >= 10**36:
                 failures.append(dict(requested_usd=float(size), reason='quote_amount_unavailable'))
                 continue
-            amount = amount.quantize(Decimal(1).scaleb(-min(18, verified if verified is not None else 18)), rounding=ROUND_DOWN)
+            # Six fractional digits cover common ERC-20 precisions before the first exact echo arrives.
+            precision = min(18, verified) if verified is not None else 6
+            amount = amount.quantize(Decimal(1).scaleb(-precision), rounding=ROUND_DOWN)
         if not amount:
             failures.append(dict(requested_usd=float(size), reason='quote_amount_unavailable'))
             continue
@@ -633,7 +635,10 @@ def _evm_sell_quote(tools, network, address, values, reference_at, deadline):
         at = P._now(tools)
         if at is None:
             return _failure('unknown', 'clock_unavailable')
-        quotes.append(dict(quote, requested_usd=float(size), fetched_at=at, source_url=url))
+        reference_value = amount * Decimal(str(price))
+        outside = abs(Decimal(quote['expected_usdc']) - reference_value) > reference_value / 2
+        quotes.append(dict(quote, requested_usd=float(size), fetched_at=at, source_url=url,
+                           reference_input_value_usd=float(reference_value), price_deviation_over_50pct=outside))
     doc = dict(state='known' if len(quotes) == len(values) else 'partial' if quotes else 'unknown',
                reason=reason or ('quote_unavailable' if failures else None), quotes=quotes, failed_sizes=failures,
                reference_source='dexscreener', reference_at=fetched_at, unit_price_reference_usd=price,

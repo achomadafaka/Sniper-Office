@@ -121,6 +121,7 @@ def test_evm_quote_checks_decimal_conflicts(tmp_path, monkeypatch, chain_decimal
     else:
         assert not error and result['result']['token_decimals_source'] == expected
         assert result['result']['quotes'][0]['expected_usdc'] == '24'
+        assert result['result']['quotes'][0]['price_deviation_over_50pct'] is True
         assert load_receipt(tools, result)['mint'] == MINT_B
 
 
@@ -130,11 +131,11 @@ def test_evm_quote_proof_uses_only_exact_scoped_chain_and_recent_goplus(tmp_path
 
     tools, _ = configured(tmp_path, monkeypatch)
     with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as journal:
-        def record(kind, network, address, decimals, at):
+        def record(kind, network, address, decimals, at, provider='goplus'):
             measured = kind == 'chain'
             R.record(journal, actor_id=tools.actor, kind=kind, source_url='https://example.com/report', text='Report',
                      now=at, query={}, scope=dict(network=network, mint=address),
-                     structured={'tool': 'chain_token_decimals', 'provider': 'goplus', 'scope_basis': 'exact_echo',
+                     structured={'tool': 'chain_token_decimals', 'provider': provider, 'scope_basis': 'exact_echo',
                                  'decimals': decimals}, observed_at=at if measured else None,
                      observed_basis='measured' if measured else 'unknown')
 
@@ -142,8 +143,42 @@ def test_evm_quote_proof_uses_only_exact_scoped_chain_and_recent_goplus(tmp_path
         record('provider_metrics', 'bsc', MINT_B, 9, NOW-90)
         record('provider_metrics', 'bsc', '0x'+'ab'*20, 8, NOW-60)
         record('chain', 'base', MINT_B, 6, NOW-60)
+        record('provider_metrics', 'bsc', MINT_B, 1, NOW-50, provider='openocean')
     assert research._recorded_evm_decimals(tools, 'bsc', MINT_B, NOW) == (9, 9)
     assert research._recorded_evm_decimals(tools, 'bsc', MINT_B, NOW+86400) == (9, None)
+    with closing(sqlite3.connect(tools.cfg['omo_pipeline_db'])) as journal:
+        record('provider_metrics', 'bsc', MINT_B, 8, NOW-10)
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **kw: pytest.fail('decimal conflict reached price provider'))
+    error, result = call(tools, 'invest_sell_quote', network='bsc', mint=MINT_B, usd_sizes=[50])
+    assert error and result['result']['reason'] == 'sell_quote_decimals_conflict'
+
+
+@pytest.mark.parametrize('failure', ['stable_input', 'stale', 'future', 'too_many_units'])
+def test_evm_quote_refuses_bad_reference_or_size_before_a_provider_call(tmp_path, monkeypatch, failure):
+    from sniper_office.services import invest_network_reads as networks
+    tools, _ = configured(tmp_path, monkeypatch)
+    token = networks.OPENOCEAN_CHAINS['bsc'][1] if failure == 'stable_input' else MINT_B
+    delta = {'stale': -61, 'future': 2}.get(failure, 0)
+    price = 5e-35 if failure == 'too_many_units' else 1
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **kw: (
+        {'reserves': {'base_token': token}, 'price_usd': price}, NOW+delta, None))
+    monkeypatch.setattr(research, '_read_invest_provider', lambda *args: pytest.fail('invalid request reached provider'))
+    error, result = call(tools, 'invest_sell_quote', network='bsc', mint=token, usd_sizes=[50])
+    assert error
+    assert result['result']['reason'] == {'stable_input':'sell_quote_arguments_invalid', 'stale':'sell_quote_reference_unavailable',
+                                          'future':'sell_quote_reference_unavailable', 'too_many_units':'quote_unavailable'}[failure]
+
+
+def test_evm_quote_rounds_size_down_before_the_request(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(research, '_recorded_evm_decimals', lambda *_: (2, None))
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **kw: (
+        {'reserves': {'base_token': MINT_B}, 'price_usd': 3}, NOW, None))
+    def capture(_tools, url, *_):
+        assert parse_qs(urlsplit(url).query)['amount'] == ['16.66']
+        return None, 'quote_provider_stop'
+    monkeypatch.setattr(research, '_read_invest_provider', capture)
+    assert call(tools, 'invest_sell_quote', network='bsc', mint=MINT_B, usd_sizes=[50])[0]
 
 
 def test_evm_quote_stop_ends_remaining_sizes(tmp_path, monkeypatch):
