@@ -15,6 +15,8 @@ from . import common as C, tools as T, video_provenance
 DAY = 86400
 PAGE = 24
 NAME = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}')
+STOCK_BEFORE_S = 30 * 60
+STOCK_AFTER_S = 5 * 60
 
 
 def _reader(path):
@@ -76,6 +78,85 @@ def _decode(text):
 
 def _small(text):
     return ' '.join(text[:400].split())[:200] if isinstance(text,str) else None
+
+
+def _stock_time(entry, quote_at, fetched_at):
+    return dict(quote_at=quote_at, first_fetched_at=fetched_at,
+                quote_age_s=entry - quote_at, fetch_age_s=entry - fetched_at,
+                available_at_entry=fetched_at <= entry)
+
+
+def _stock_entry_proof(pos, entry):
+    proof = _decode(pos['proof_json'])
+    price, quote_at, fetched_at = (proof.get(key) for key in ('last', 'quote_ts', 'fetched_at'))
+    if (proof.get('model') != 'stock-last-v1' or proof.get('filled_at') != entry
+            or not all(map(_number, (price, quote_at, fetched_at)))
+            or price <= 0 or not 0 < quote_at <= fetched_at <= entry):
+        return None
+    return dict(price=price, source=_small(proof.get('source')), **_stock_time(entry, quote_at, fetched_at))
+
+
+def _stock_price_match(feed, symbol, price, start, end, entry, minute_rows):
+    row = feed.execute('''SELECT id,quote_ts,fetched_at,source FROM mk_stock_quotes
+        WHERE symbol=? AND price=? AND fetched_at BETWEEN ? AND ?
+        AND quote_ts>=? AND quote_ts<=fetched_at
+        ORDER BY quote_ts,fetched_at,id LIMIT 1''', (symbol, price, start, end, start)).fetchone()
+    item = dict(symbol=symbol, price=price)
+    if row is not None:
+        return dict(item, state='known', precision='exact_quote', quote_id=row['id'], source=_small(row['source']),
+                    **_stock_time(entry, row['quote_ts'], row['fetched_at']))
+    if minute_rows:
+        row = feed.execute('''SELECT started_at,fetched_at,open,high,low,close FROM mk_stock_minutes
+            WHERE symbol=? AND started_at>=? AND started_at+60<=? AND fetched_at>=started_at+60
+            AND fetched_at<=? AND ? IN (open,high,low,close)
+            ORDER BY started_at LIMIT 1''', (symbol, start, end, end, price)).fetchone()
+        if row is not None:
+            at, fetched = row['started_at'], row['fetched_at']
+            return dict(item, state='partial', reason='exact_ohlc_minute_only', precision='completed_minute',
+                        quote_at=None, quote_time_bounds=[at, at + 60],
+                        quote_age_range_s=[entry - at - 60, entry - at],
+                        first_fetched_at=fetched, fetch_age_s=entry - fetched, available_at_entry=fetched <= entry,
+                        matched_ohlc_fields=[key for key in ('open', 'high', 'low', 'close') if row[key] == price],
+                        source='yahoo:chart')
+    return dict(item, state='unknown', reason='price_not_observed' if minute_rows else 'minute_store_unavailable',
+                quote_at=None, first_fetched_at=None, available_at_entry=None)
+
+
+@_head_read
+def spy_entry_quote_audit(tools, ledger, now, pos_id, spy_prices=None, qqq_prices=None):
+    groups = (('SPY', 3, spy_prices), ('QQQ', 2, qqq_prices))
+    if (not _valid_name(pos_id) or not (spy_prices or qqq_prices) or any(
+            values is not None and (not isinstance(values, list) or len(values) > cap or
+                                    any(not _number(price) or price <= 0 for price in values))
+            for _, cap, values in groups)):
+        return T.refused('stock_audit_arguments_invalid')
+    pos = ledger.execute('''SELECT lane,book_id,instrument,entry_at,entry_price,proof_json
+                             FROM bk_positions WHERE pos_id=?''', (pos_id,)).fetchone()
+    if pos is None or pos['lane'] != 'stocks':
+        return T.unknown('stock_position_unknown')
+    entry = pos['entry_at']
+    if not _number(entry) or not _number(now) or not 0 < entry <= now:
+        return T.unknown('stock_position_entry_unavailable')
+    start, end = max(0, entry - STOCK_BEFORE_S), min(now, entry + STOCK_AFTER_S)
+    path = tools.cfg.get('markets_db')
+    if not path:
+        return T.unknown('stock_quote_store_unavailable')
+    try:
+        with closing(_reader(path)) as feed:
+            feed.execute('BEGIN')
+            minutes = feed.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mk_stock_minutes'").fetchone()
+            matches = [_stock_price_match(feed, symbol, price, start, end, entry, minutes)
+                       for symbol, _, values in groups for price in dict.fromkeys(values or ())]
+    except (OSError, sqlite3.Error):
+        return T.unknown('stock_quote_store_unavailable')
+    states = {item['state'] for item in matches}
+    state = 'known' if states == {'known'} else 'unknown' if states == {'unknown'} else 'partial'
+    reply = dict(state=state, pos_id=pos_id, book_id=pos['book_id'], instrument=pos['instrument'], entry_at=entry,
+                 fill_price=pos['entry_price'], entry_quote=_stock_entry_proof(pos, entry),
+                 window=dict(start=start, end=end), prices=matches)
+    if state != 'known':
+        reply['reason'] = 'prices_not_observed' if state == 'unknown' else 'stock_quotes_partial'
+    return T.out(reply)
 
 
 @_head_read
@@ -248,6 +329,12 @@ def db_schema(tools,table=None):
 
 
 TOOLS = (
+    ('spy_entry_quote_audit','Head: read recorded SPY and QQQ price observations for one stocks position. '
+     'Ages are relative to entry. The search covers 30 minutes before entry through five minutes after, capped at now. '
+     'An exact completed OHLC value can give a minute range when there is no exact quote.',
+     dict(pos_id=T.S, spy_prices={'type':'array','items':T.N,'maxItems':3},
+          qqq_prices={'type':'array','items':T.N,'maxItems':2}),
+     ['pos_id'],spy_entry_quote_audit),
     ('book_orders','Head: read persisted paper order attempts for an exact book, over [start,end) UTC epoch seconds. Filled/refused counts and receipt rows; checks before the ledger are unavailable.',
      dict(book_id=T.S,start=T.N,end=T.N,limit={'type':'integer'},before_id={'type':'integer'}),
      ['book_id','start','end'],book_orders),

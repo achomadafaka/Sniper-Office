@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from sniper_office.markets import common as C, head_reads as H
+from sniper_office.markets.stocks import MINUTES_SQL
 
 
 @pytest.fixture
@@ -135,3 +136,73 @@ def test_db_schema_uses_the_seats_projection_without_opening_sources(head,tmp_pa
     assert _read(H.db_schema(head,'private_backing_table'))['reason']=='db_schema_table_not_allowed'
     head.actor='other'
     assert _read(H.db_schema(head))['reason']=='head_role_required'
+
+
+def stock_position(head, tmp_path):
+    head.clock = lambda: 4000
+    feed = tmp_path / 'feed.db'
+    head.cfg['markets_db'] = feed
+    with closing(C.connect(feed, C.FEED_SCHEMA)) as db:
+        db.execute(MINUTES_SQL)
+    proof = dict(model='stock-last-v1', last=102.5, quote_ts=3540, fetched_at=3555,
+                 source='yahoo:chart', filled_at=3600)
+    with closing(sqlite3.connect(head.cfg['markets_ledger_db'])) as db, db:
+        db.execute("""INSERT INTO bk_positions(pos_id,book_id,lane,instrument,side,qty,entry_price,
+            entry_at,leverage,margin,notional,status,proof_json)
+            VALUES('pos_spy','stocks-rules','stocks','SPY','long',1,102.52,3600,1,100,100,'open',?)""",
+                   (json.dumps(proof),))
+    return feed
+
+
+def test_spy_quote_audit_distinguishes_market_age_and_first_fetch_age(head, tmp_path):
+    feed = stock_position(head, tmp_path)
+    with closing(C.connect(feed, C.FEED_SCHEMA)) as db:
+        db.executemany('INSERT INTO mk_stock_quotes(symbol,price,quote_ts,fetched_at,source) VALUES(?,?,?,?,?)', [
+            ('SPY', 100, 1600, 3500, 'yahoo:chart'),   # quote outside the window
+            ('SPY', 100, 3300, 3200, 'yahoo:chart'),   # a future-dated trade at fetch
+            ('SPY', 100, 3500, 3570, 'yahoo:chart'),
+            ('SPY', 100, 3500, 3550, 'yahoo:chart'),   # first fetch of same quote
+            ('SPY', 100, 3530, 3540, 'yahoo:chart'),   # later quote even though fetched earlier
+            ('SPY', 100, 3490, 3901, 'yahoo:chart'),   # fetch outside the window
+            ('QQQ', 200, 3560, 3590, 'yahoo:chart'),
+            ('QQQ', 201, 3595, 3620, 'yahoo:chart'),   # did not know this at entry
+            ('QQQ', 100, 3500, 3500, 'yahoo:chart'),
+        ])
+    doc = _read(H.spy_entry_quote_audit(head, 'pos_spy', spy_prices=[100], qqq_prices=[200, 201]))
+    assert doc['state'] == 'known' and doc['entry_at'] == 3600
+    assert doc['window'] == {'start':1800, 'end':3900}
+    assert doc['entry_quote']['quote_at'] == 3540 and doc['entry_quote']['first_fetched_at'] == 3555
+    first, qqq, after = doc['prices']
+    assert (first['symbol'], first['quote_at'], first['first_fetched_at']) == ('SPY', 3500, 3550)
+    assert (first['quote_age_s'], first['fetch_age_s'], first['available_at_entry']) == (100, 50, True)
+    assert qqq['quote_at'] == 3560 and qqq['first_fetched_at'] == 3590
+    assert after['quote_age_s'] == 5 and after['fetch_age_s'] == -20 and after['available_at_entry'] is False
+
+
+def test_spy_quote_audit_minute_bounds_and_unobserved_prices(head, tmp_path):
+    feed = stock_position(head, tmp_path)
+    with closing(sqlite3.connect(feed)) as db, db:
+        db.executemany('INSERT INTO mk_stock_minutes VALUES(?,?,?,?,?,?,?,?,?)', [
+            ('SPY', 3480, 3000, 100., 105., 99., 101., 10., 3530.), # fetched before bar closed
+            ('SPY', 3540, 3000, 100., 105., 99., 101., 10., 3610.),
+            ('SPY', 3900, 3000, 103., 105., 102., 104., 10., 3960.), # outside cut
+        ])
+    doc = _read(H.spy_entry_quote_audit(head, 'pos_spy', spy_prices=[105, 103]))
+    assert doc['state'] == 'partial'
+    bounded, unknown = doc['prices']
+    assert bounded['state'] == 'partial' and bounded['quote_at'] is None
+    assert bounded['quote_time_bounds'] == [3540, 3600] and bounded['matched_ohlc_fields'] == ['high']
+    assert bounded['first_fetched_at'] == 3610 and bounded['available_at_entry'] is False
+    assert unknown['state'] == 'unknown' and unknown['reason'] == 'price_not_observed'
+
+
+def test_spy_quote_audit_keeps_scope_and_never_creates_missing_db(head, tmp_path):
+    feed = stock_position(head, tmp_path)
+    assert any(name == 'spy_entry_quote_audit' for name, *_ in H.TOOLS)
+    assert _read(H.spy_entry_quote_audit(head, 'pos_spy', spy_prices=[1,2,3,4]))['reason'] == 'stock_audit_arguments_invalid'
+    assert _read(H.spy_entry_quote_audit(head, 'pos_other', spy_prices=[1]))['reason'] == 'stock_position_unknown'
+    head.cfg['markets_db'] = tmp_path/'absent.db'
+    assert _read(H.spy_entry_quote_audit(head, 'pos_spy', spy_prices=[1]))['reason'] == 'stock_quote_store_unavailable'
+    assert not head.cfg['markets_db'].exists() and feed.exists()
+    head.actor = 'other'
+    assert _read(H.spy_entry_quote_audit(head, 'pos_spy', spy_prices=[1]))['reason'] == 'head_role_required'
