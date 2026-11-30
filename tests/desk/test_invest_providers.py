@@ -37,7 +37,8 @@ def test_rugcheck_marks_incomplete_pool_lock_coverage_unknown(missing, extra):
         return {'pubkey': 'A' * 31 + 'BCDEFGHJKLMNP'[i], 'lp': {'lpLockedPct': pct}}
 
     rows = [pool(0, 100), pool(1, None if missing else 100)] + [pool(i, 100) for i in range(2, 2 + extra)]
-    fields = P.rugcheck_fields({'mint': MINT, 'markets': rows, 'risks': [{'name': 'Risk\n\x00label'}]}, MINT)
+    fields = P.rugcheck_fields({'mint': MINT, 'markets': rows, 'risks': [
+        {'name': 'Risk\n\x00\u200b\u200f\u2028\u2029\u202e\u2069label'}]}, MINT)
     assert fields['pool_count'] == len(rows)
     assert fields['pools_without_lock_data'] == int(missing)
     assert fields['pools_truncated'] is bool(extra)
@@ -115,14 +116,14 @@ def test_goplus_coverage_and_unknown_values_are_explicit():
     assert P._evm('0x' + 'ab'*19) is None
 
 
-def test_goplus_non_success_code_stops_only_its_own_store(tmp_path, monkeypatch):
+@pytest.mark.parametrize('body', [b'{"code":4029,"message":"Please try again later"}', b'<html>no JSON</html>'])
+def test_goplus_non_success_code_stops_only_its_own_store(tmp_path, monkeypatch, body):
     from test_public_quote_pace import Stream
 
     rules = N.gates(tmp_path)
     host = N.GOPLUS_HOST
     proxy = egress_proxy.Proxy('/unused', peer_uid=0, deny=frozenset(), ca=object(), read_gates=rules)
     assert rules[host].store.path != rules[N.RUGCHECK_HOST].store.path
-    body = b'{"code":4029,"message":"Please try again later"}'
     response = b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body
     monkeypatch.setattr(netguard, 'connect', lambda *_: Stream(response))
     address = '0x' + 'ab'*20

@@ -512,6 +512,13 @@ def test_evm_security_tool_records_an_exact_provider_receipt(tmp_path, monkeypat
     assert R.source_type(receipt, dict(network='bsc', mint=MINT_B)) == 'aggregator'
 
 
+def test_security_refuses_bad_evm_address_before_fetch(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(research, '_read_invest_provider', lambda *_: pytest.fail('malformed address reached provider'))
+    error, reply = call(tools, 'invest_token_security', network='bsc', address=MINT_B + '&other=1')
+    assert error and reply['result']['reason'] == 'bad_arguments' and reply['receipt_id'] is None
+
+
 def test_holder_research_declines_uncovered_network_before_rpc(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     monkeypatch.setattr(research.market, '_chain', lambda *args: pytest.fail('unsupported network reached RPC'))

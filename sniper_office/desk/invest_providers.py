@@ -19,7 +19,7 @@ WIRE_LIMIT = 6 * BODY_LIMIT + 4096  # JSON escaping can expand a captured UTF-8 
 _BASE58 = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')
 _EVM = re.compile(r'0x[0-9a-fA-F]{40}')
 _DATE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})', re.ASCII)
-_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]')
 
 
 def _object(value):
