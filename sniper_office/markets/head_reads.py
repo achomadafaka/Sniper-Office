@@ -38,7 +38,7 @@ def _head_read(fn):
                 return T.unknown('head_read_unavailable')
             with closing(_reader(path)) as ledger:
                 ledger.execute('BEGIN')
-                return fn(ledger,T.now_of(tools),*args,**kwargs)
+                return fn(tools,ledger,T.now_of(tools),*args,**kwargs)
         except (OSError,sqlite3.Error):
             return T.unknown('head_read_unavailable')
     return read
@@ -69,7 +69,7 @@ def _small(text):
 
 
 @_head_read
-def book_orders(ledger,now,book_id,start,end,limit=PAGE,before_id=None):
+def book_orders(tools,ledger,now,book_id,start,end,limit=PAGE,before_id=None):
     if not _valid_name(book_id) or not _window(start,end,now):
         return T.refused('book_order_window_invalid',hint='Use an exact book ID and a past [start,end) UTC epoch range of at most 31 days.')
     if type(limit) is not int or not 1 <= limit <= PAGE or (before_id is not None and
@@ -97,8 +97,80 @@ def book_orders(ledger,now,book_id,start,end,limit=PAGE,before_id=None):
                       next_before_id=rows[-1]['event_id'] if len(page)>limit else None))
 
 
+def _close_tick(path, position, proof):
+    at, source = proof.get('quote_at'), proof.get('source')
+    tick = dict(state='unavailable', at=at if _number(at) else None, source=_small(source))
+    if not path or not _number(at) or not position['entry_at'] <= at <= position['exit_at'] or not tick['source']:
+        return tick
+    venue, _, symbol = position['instrument'].partition(':')
+    try:
+        with closing(_reader(path)) as feed:
+            rows = feed.execute('SELECT id,mid,mark FROM mk_perp_ticks WHERE venue=? AND coin=? AND fetched_at=? AND source=? LIMIT 2',
+                                (venue,symbol,at,source)).fetchall()
+    except (OSError,sqlite3.Error):
+        return tick
+    if len(rows) != 1:
+        return tick
+    row = rows[0]
+    field = 'mid' if row['mid'] else 'mark'
+    if _number(row[field]) and row[field] > 0:
+        tick.update(state='matched',field=field,value=row[field],row_id=row['id'])
+    return tick
+
+
+def _comparison(position, proof, confirmed):
+    reason, side = position['exit_reason'],position['side']
+    if side not in ('long','short'):
+        return None
+    if reason == 'stop_loss':
+        threshold, value = position['sl_price'],position['exit_price']
+    elif reason == 'take_profit':
+        threshold, value = position['tp_price'],position['exit_price']
+    elif reason == 'liquidated':
+        threshold, value = position['exit_price'],proof.get('mark')
+    else:
+        return None
+    if not confirmed or not (_number(threshold) and _number(value)):
+        return None
+    le = (side=='long') != (reason=='take_profit')
+    return dict(operator='<=' if le else '>=',threshold=threshold,value=value)
+
+
+@_head_read
+def perp_exit_receipt(tools,ledger,now,pos_id):
+    if not _valid_name(pos_id):
+        return T.refused('position_id_invalid')
+    if not pos_id.startswith('pos_'):
+        pos_id='pos_'+pos_id
+    pos = ledger.execute("SELECT * FROM bk_positions WHERE pos_id=? AND lane='perps' AND status='closed' AND exit_at<=?",
+                         (pos_id,now)).fetchone()
+    if pos is None:
+        return T.unknown('closed_perp_position_unavailable')
+    events = ledger.execute("SELECT id,detail_json FROM bk_events WHERE pos_id=? AND book_id=? AND at=? AND kind='close' LIMIT 2",
+                            (pos_id,pos['book_id'],pos['exit_at'])).fetchall()
+    event = _decode(events[0]['detail_json']) if len(events)==1 else {}
+    confirmed = bool(event) and event.get('reason')==pos['exit_reason'] and event.get('price')==pos['exit_price']
+    proof = event.get('proof') if confirmed and isinstance(event.get('proof'),dict) else {}
+    entry = _decode(pos['proof_json'])
+    signal = entry.get('rule_signal') if isinstance(entry.get('rule_signal'),dict) else None
+    tick = _close_tick(tools.cfg.get('markets_db'),pos,proof)
+    comparison = _comparison(pos,proof,confirmed)
+    evaluated = comparison['value'] if comparison else pos['exit_price'] if confirmed and pos['exit_reason']!='liquidated' else None
+    slip = evaluated!=tick['value'] if _number(evaluated) and tick['state']=='matched' else None
+    version = _small(proof.get('rule_version'))
+    return T.out(dict(state='known' if tick['state']=='matched' else 'partial',pos_id=pos_id,book_id=pos['book_id'],
+                      instrument=pos['instrument'],side=pos['side'],exit_at=pos['exit_at'],reason=pos['exit_reason'],
+                      close_event_id=events[0]['id'] if confirmed else None,exit_price=pos['exit_price'],
+                      frozen_stop=pos['sl_price'],frozen_target=pos['tp_price'],entry_model=_small(entry.get('model')),
+                      entry_atr=signal.get('atr') if signal else None,entry_signal=signal,tick=tick,comparison=comparison,
+                      slippage_applied=slip,rule_id=pos['strategy_id'],rule_version=version,
+                      null_fields_mean='unavailable_or_not_applicable'))
+
+
 TOOLS = (
     ('book_orders','Head: read persisted paper order attempts for an exact book, over [start,end) UTC epoch seconds. Filled/refused counts and receipt rows; checks before the ledger are unavailable.',
      dict(book_id=T.S,start=T.N,end=T.N,limit={'type':'integer'},before_id={'type':'integer'}),
      ['book_id','start','end'],book_orders),
+    ('perp_exit_receipt','Head: read one closed paper perp position, its frozen levels, saved entry signal and exact close tick where preserved. Null fields are unavailable or inapplicable.',
+     dict(pos_id=T.S),['pos_id'],perp_exit_receipt),
 )
