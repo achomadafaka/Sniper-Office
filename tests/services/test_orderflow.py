@@ -8,6 +8,7 @@ from zipfile import ZipFile
 import pytest
 
 from sniper_office.services import orderflow as O
+from sniper_office.services import orderflow_read as Q
 
 
 DAY = date(2026,11,26)
@@ -36,12 +37,14 @@ def test_archive_aggregates_side_vwap_cvd_levels_and_rollups(tmp_path,monkeypatc
     one,five = (data['bars'][seconds][0] for seconds in (60,300))
     assert one['taker_buy']==2 and one['taker_sell']==1 and one['delta']==one['cvd_day']==1
     assert one['vwap']==pytest.approx(305/3) and one['agg_trades']==2
+    assert (one['open'],one['high'],one['low'],one['close'],one['volume'])==(100,105,100,105,3)
     assert one['footprint']==[[100,2,0]] and one['footprint_omitted_volume']==1
     assert five['taker_buy']==5 and five['taker_sell']==1 and five['vwap']==pytest.approx(635/6)
     assert data['bars'][60][-1]['cvd_day']==1 and len(data['bars'][60])==3
     profiles={row['session']:row for row in data['profiles']}
     assert profiles['utc_day']['poc']==110 and profiles['utc_day']['value_area_high']==115
     assert profiles['new_york']['poc']==115 and profiles['new_york']['volume']==5
+    assert data['prefixes'][0]['ends_at']==START+15*3600+300 and data['prefixes'][0]['poc']==115
     path=tmp_path/'research.db'
     with closing(O.open_writer(path)) as db:
         O.store(db,'BTCUSDT',DAY,data,'a'*64)
@@ -61,6 +64,15 @@ def test_archive_refuses_malformed_or_out_of_day_coverage():
                 rows[:-1]+[f'6,100,1,11,12,{(START+86400)*1000},false']):
         with pytest.raises(O.ArchiveError):
             O.aggregate(archive('BTCUSDT',DAY,bad),'BTCUSDT',DAY)
+
+
+def test_archive_accepts_bounded_scientific_quantity_as_in_doge_archive():
+    stamp=(START+10)*1000
+    row=f'976256527,0.14625,1.0876497E7,3125622726,3125622770,{stamp},true'
+    result=O.aggregate(archive('DOGEUSDT',DAY,[row]),'DOGEUSDT',DAY)
+    assert result['bars'][60][0]['taker_sell']==10_876_497
+    with pytest.raises(O.ArchiveError):
+        O.aggregate(archive('DOGEUSDT',DAY,[row.replace('E7','E99')]),'DOGEUSDT',DAY)
 
 
 @pytest.mark.parametrize('status',[403,429])
@@ -84,3 +96,72 @@ def test_unrelated_database_is_refused(tmp_path):
         db.execute('CREATE TABLE positions(id TEXT)')
     with pytest.raises(O.ArchiveError):
         O.open_writer(path)
+
+
+def test_funding_archive_is_month_and_symbol_bound_and_preserves_milliseconds():
+    path='BTCUSDT-fundingRate-2026-11.csv'
+    stamp=START*1000+1
+    fixture=f'calc_time,funding_interval_hours,last_funding_rate\n{stamp},8,0.00007981\n{stamp+8*3600*1000},8,-0.0001\n'
+    raw=io.BytesIO()
+    with ZipFile(raw,'w') as z:
+        z.writestr(path,fixture)
+    raw.seek(0)
+    assert O.funding_rows(raw,'BTCUSDT',date(2026,11,1))==[(stamp,8,.00007981),(stamp+8*3600*1000,8,-.0001)]
+    with pytest.raises(O.ArchiveError):
+        O.funding_rows(raw,'HYPEUSDT',date(2026,11,1))
+
+
+def test_read_snapshot_tracks_missing_days_and_never_exposes_future_bar_or_profile(tmp_path):
+    from datetime import timedelta
+
+    path=tmp_path/'flow.db'
+    later=DAY+timedelta(days=2)
+    start=START+2*86400
+    original=list(lines())
+    shifted=[original[0]] + [','.join(row.split(',')[:5]+[str(int(row.split(',')[5])+2*86400*1000),row.split(',')[6]])
+                             for row in original[1:]]
+    with closing(O.open_writer(path)) as db:
+        O.store(db,'BTCUSDT',DAY,O.aggregate(archive('BTCUSDT',DAY,original),'BTCUSDT',DAY),'a'*64)
+        O.store(db,'BTCUSDT',later,O.aggregate(archive('BTCUSDT',later,shifted),'BTCUSDT',later),'b'*64)
+    with Q.reader(path) as db:
+        early=Q.window(db,'BTCUSDT','1m',start,start+120,now=start+120,limit=1)
+        [row]=early['rows']
+        assert row['ends_at']==start+60 and row['cvd_day']==1 and row['cvd_observed']==2
+        assert row['cvd_prior_gap_days']==1 and row['cvd_observed_from']==START
+        assert early['next_start']==start+60 and all(p['ends_at']<=start+120 for p in early['profiles'])
+        assert [p['session'] for p in early['profiles']]==['new_york','utc_day']
+        assert all(p['ends_at']<=START+86400 for p in early['profiles'])
+        second=Q.window(db,'BTCUSDT','1m',early['next_start'],start+120,now=start+120)
+        assert second['next_start'] is None and second['rows'][0]['ends_at']==start+120
+        with pytest.raises(sqlite3.OperationalError,match='readonly'):
+            db.execute('DELETE FROM flow_days')
+        assert Q.completed_at(db,'BTCUSDT',60,start+61) is None
+        assert Q.completed_at(db,'BTCUSDT',60,start+60)['ends_at']==start+60
+        with pytest.raises(ValueError,match='window'):
+            Q.window(db,'BTCUSDT','1m',start,start+120,now=start+60)
+
+
+def test_replay_uses_same_trade_bars_and_cuts_funding_and_profiles_at_completion(tmp_path):
+    path=tmp_path/'flow.db'
+    first=START+15*3600
+    sequence=list(lines())+[f'6,125,40,11,12,{(first+301)*1000},false']
+    with closing(O.open_writer(path)) as db:
+        O.store(db,'BTCUSDT',DAY,O.aggregate(archive('BTCUSDT',DAY,sequence),'BTCUSDT',DAY),'a'*64)
+        with db:
+            db.executemany('INSERT INTO flow_funding VALUES (?,?,?,?)',
+                           [('BTCUSDT',(first+300)*1000+1,8,.0008),('BTCUSDT',(first+600)*1000+1,8,-.0016)])
+    with Q.reader(path) as db:
+        bars = list(Q.replay_bars(db,['BTCUSDT'],'5m',first,first+600))
+        assert [(bar.open,bar.close,bar.volume) for bar in bars]==[(115,110,5),(125,125,40)]
+        context=Q.features(db)
+        data=context(first+300,bars[:1])['BTCUSDT']
+        assert data['bar']['ends_at']==first+300 and data['bar']['delta']==-3
+        assert data['developing_ny']['volume']==5 and data['developing_ny']['poc']==115
+        assert data['profiles']==[]
+        assert context(first+600,bars[1:])['BTCUSDT']['developing_ny']['poc']==125
+        with pytest.raises(ValueError,match='cut'):
+            context(first+300,bars[1:])
+        lookup,missing=Q.funding_terms(db,(first,first+600))
+        assert lookup('BTCUSDT',first+300)==(None,None) and missing=={'BTCUSDT'}
+        assert lookup('BTCUSDT',first+301)==(.0001,None)
+        assert lookup('BTCUSDT',first+600)==(.0001,None)
