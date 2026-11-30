@@ -607,6 +607,28 @@ def test_security_audits_unsupported_chain_without_a_provider_call(tmp_path, mon
     assert audit._args('invest_token_security', args)['network'] == 'robinhood'
 
 
+@pytest.mark.parametrize('snapshot, fetched_at, why, expected', [
+    (None, NOW, 'pair_not_found', 'pair_not_found'),
+    (None, NOW, 'rate_limited', 'rate_limited'),
+    (None, NOW, 'http_503', 'http_503'),
+    (dict(reserves=dict(base_token=SOL_B), price_usd=1), NOW, None, 'reference_mint_mismatch'),
+    (dict(reserves=dict(base_token=SOL), price_usd=0), NOW, None, 'reference_price_invalid'),
+    (dict(reserves=dict(base_token=SOL), price_usd=1), NOW-61, None, 'reference_stale'),
+])
+def test_unusable_solana_reference_names_the_cause_without_quoting(
+        tmp_path, monkeypatch, snapshot, fetched_at, why, expected):
+    tools, _ = configured(tmp_path, monkeypatch)
+    monkeypatch.setattr(research, '_quote_decimals', lambda *_: dict(state='known', token_decimals=9))
+    monkeypatch.setattr(research.market.M, 'read_pair', lambda **_: (snapshot, fetched_at, why))
+    monkeypatch.setattr(research.SQ, 'read', lambda *_, **__: pytest.fail('no valid reference for a size quote'))
+    error, reply = call(tools, 'invest_sell_quote', network='solana', mint=SOL, usd_sizes=[200])
+    assert error and reply['receipt_id'] is None
+    assert reply['result']['reason'] == 'sell_quote_reference_unavailable'
+    assert reply['result']['reference_reason'] == expected
+    summary, _ = audit._outcome('invest_sell_quote', P.out(reply, error))
+    assert summary['reference_reason'] == expected
+
+
 def test_search_keeps_unknown_observation_time(tmp_path, monkeypatch):
     tools, _ = configured(tmp_path, monkeypatch)
     results = [dict(url=SITE, title='Harbor Tech', snippet=MINT_B)]

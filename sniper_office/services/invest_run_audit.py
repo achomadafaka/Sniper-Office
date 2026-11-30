@@ -289,6 +289,13 @@ def _outcome(tool, out, *, receipt_lookup=None):
             value = doc.get(key)
             if type(value) is int and 0 <= value <= 255:
                 summary[key] = value
+    if tool == 'invest_sell_quote' and reason == 'sell_quote_reference_unavailable':
+        reference = doc.get('reference_reason')
+        if isinstance(reference, str) and (reference in (
+                'pair_not_found', 'rate_limited', 'unreachable', 'reference_unavailable', 'reference_mint_mismatch',
+                'reference_price_invalid', 'reference_clock_unavailable', 'reference_stale')
+                or re.fullmatch(r'http_[1-5][0-9]{2}', reference)):
+            summary['reference_reason'] = reference
     if tool in R._HOLDER_TOOLS:
         measured = doc.get('measured')
         details = measured if isinstance(measured, dict) else doc

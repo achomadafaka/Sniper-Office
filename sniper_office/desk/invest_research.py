@@ -728,13 +728,26 @@ def invest_sell_quote(tools, network, mint, usd_sizes):
     metadata = _quote_decimals(tools, mint, reference_at, deadline, fetch)
     if metadata['state'] != 'known':
         return _answer(metadata, error=True)
-    snap, fetched_at, _ = market.M.read_pair(mint=mint, chain='solana')
-    reserves = C._dict(C._dict(snap).get('reserves'))
-    price = C._dict(snap).get('price_usd')
+    snap, fetched_at, provider_reason = market.M.read_pair(mint=mint, chain='solana')
+    source = C._dict(snap)
+    price = source.get('price_usd')
     now = P._now(tools)
-    if (reserves.get('base_token') != mint or not finite(price) or price <= 0 or now is None
-            or not finite(fetched_at) or not -1 <= now-fetched_at <= 60):
-        return _failure('unknown', 'sell_quote_reference_unavailable')
+    reference_reason = None
+    if snap is None:
+        reference_reason = provider_reason or 'reference_unavailable'
+    elif C._dict(source.get('reserves')).get('base_token') != mint:
+        reference_reason = 'reference_mint_mismatch'
+    elif not finite(price) or price <= 0:
+        reference_reason = 'reference_price_invalid'
+    elif now is None or not finite(fetched_at):
+        reference_reason = 'reference_clock_unavailable'
+    elif not -1 <= now-fetched_at <= 60:
+        reference_reason = 'reference_stale'
+    if reference_reason:
+        return _answer(dict(state='unknown', reason='sell_quote_reference_unavailable',
+                            reference_reason=reference_reason, network='solana', mint=mint,
+                            hint='Skip this quote until a fresh positive exact-mint DexScreener reference is available.'),
+                       error=True)
     doc = SQ.read(fetch, mint, values, price=price, decimals=metadata['token_decimals'],
                   deadline=deadline, observed_clock=lambda: P._now(tools))
     if not doc['quotes']:
