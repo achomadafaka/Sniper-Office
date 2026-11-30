@@ -1,6 +1,6 @@
 """Investor Omo's paper book and host tools."""
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 import sqlite3
 from sys import float_info
@@ -24,6 +24,7 @@ _POSITION_FIELDS = ('order_id', 'network', 'mint', 'pool', 'filled_at')
 _THESIS_SHAPE_REFUSAL_LIMIT = 12
 _THESIS_REFUSAL_LIMIT = 24
 _THESIS_APPEND_LIMIT = 6
+_THESIS_CHECK_LIMIT = 20
 _THESIS_EXHAUSTED = 'revision_attempts_exhausted'
 
 
@@ -48,7 +49,7 @@ def _refusal(reason, **more):
     return dict(state='refused', reason=reason, **more)
 
 
-def _call(tools, fn, *, write=False):
+def _call(tools, fn, *, write=False, check=False):
     try:
         if P.role_of(tools) != P.INVEST_ROLE or P.book_id(tools) != P.INVEST_BOOK:
             return P.refused('invest_role_required')
@@ -58,7 +59,10 @@ def _call(tools, fn, *, write=False):
         path = P.path_of(tools, 'omo_pipeline_db')
         if path is None:
             return P.unknown('invest_journal_unavailable')
-        conn = sqlite3.connect(path, timeout=2.) if write else P.ro(path)
+        if check and not path.exists():
+            conn = sqlite3.connect(':memory:')
+        else:
+            conn = sqlite3.connect(path, timeout=2.) if write else P.ro(path)
         with closing(conn):
             reply = fn(conn, now)
         if len(json.dumps(reply, default=str)) > P.MAX_OUTPUT:
@@ -406,12 +410,15 @@ def _entry_basis(conn, ledger, tools, row, now, replay_entry=None):
     return proof if stored == proof else None
 
 
-def _thesis_write(tools, conn, now, network, mint, expected_seq, revision, *, replay_entry=None, replay_run_id=None):
+def _thesis_write(tools, conn, now, network, mint, expected_seq, revision, *, replay_entry=None, replay_run_id=None,
+                  check=False):
     if not _token(network, mint):
         return T.revision_refusal('revision_invalid:identity', revision)
     exit_request = revision.get('exit') if isinstance(revision, dict) and revision.get('action') == 'exit' else None
     exit_order = exit_request.get('order_id') if isinstance(exit_request, dict) else None
-    with write_transaction(conn), closing(_ledger(tools)) as ledger:
+    if check and not conn.in_transaction:
+        conn.execute('BEGIN')
+    with (nullcontext() if check else write_transaction(conn)), closing(_ledger(tools)) as ledger:
         positions = _open_positions(ledger, network=network, mint=mint)
         for row in positions:
             row['basis'] = IA.position_basis(conn, row['order_id'])
@@ -425,7 +432,7 @@ def _thesis_write(tools, conn, now, network, mint, expected_seq, revision, *, re
         if any(row['basis'] is None for row in positions if exit_order is None or row['order_id'] == exit_order):
             return dict(state='unknown', reason='position_basis_unavailable')
         response = T.append(conn, network=network, mint=mint, actor_id=tools.actor, expected_seq=expected_seq,
-                            revision=revision, now=now, positions=positions, replay_run_id=replay_run_id)
+                            revision=revision, now=now, positions=positions, replay_run_id=replay_run_id, check=check)
         if response['state'] != 'appended' or response['doc']['action'] == 'exit':
             return response
         doc = response['doc']
@@ -482,14 +489,33 @@ def bounded_thesis_write(tools, write, *, network=None, mint=None, revision=None
         return attempts['final']
 
 
-def invest_thesis_write(tools, network=None, mint=None, expected_seq=None, revision=None, **extra):
-    def write():
-        if extra:
-            return P.out(T.revision_refusal('revision_invalid:arguments', revision), True)
-        return _call(tools, lambda conn, now: _thesis_write(tools, conn, now, network, mint, expected_seq, revision),
-                     write=True)
+def bounded_thesis_check(tools, validate, *, network, mint):
+    coin = _identity(dict(network=network, mint=mint))
+    lock, calls = tools.plugin_state.setdefault('thesis_checks', (Lock(), {}))
+    with lock:
+        count = calls.get(coin, 0)
+        if count >= _THESIS_CHECK_LIMIT:
+            return P.out(_refusal('revision_check_limit', limit=_THESIS_CHECK_LIMIT,
+                                  message='This coin reached the dry-run limit for this wake.'), True)
+        calls[coin] = count + 1
+    return validate()
 
-    return bounded_thesis_write(tools, write, network=network, mint=mint, revision=revision)
+
+def _submit_thesis(tools, network, mint, expected_seq, revision, extra, *, check):
+    if extra:
+        return P.out(T.revision_refusal('revision_invalid:arguments', revision), True)
+    return _call(tools, lambda conn, now: _thesis_write(tools, conn, now, network, mint, expected_seq, revision, check=check),
+                 write=not check, check=check)
+
+
+def invest_thesis_write(tools, network=None, mint=None, expected_seq=None, revision=None, **extra):
+    return bounded_thesis_write(tools, lambda: _submit_thesis(tools, network, mint, expected_seq, revision, extra, check=False),
+                                network=network, mint=mint, revision=revision)
+
+
+def invest_thesis_check(tools, network=None, mint=None, expected_seq=None, revision=None, **extra):
+    return bounded_thesis_check(tools, lambda: _submit_thesis(tools, network, mint, expected_seq, revision, extra, check=True),
+                                network=network, mint=mint)
 
 
 def _read(tools, network, mint, read):
@@ -668,6 +694,8 @@ def register(host):
          'On watch, hold or exit, a rejected claim is recorded only as an unverified note with a repair hint. '
          'Minimal watch revision: ' + json.dumps(T.watch_example(), separators=(',', ':')) +
          '. Use revision field enums from the schema. A full reassessment still needs a fresh contradicting search.',
+         ('network', 'mint', 'expected_seq', 'revision'), ()),
+        (invest_thesis_check, 'Check an exact-coin draft with the save validator. Returns valid, dropped claims, or repair hints without saving.',
          ('network', 'mint', 'expected_seq', 'revision'), ()),
         (invest_thesis_read, 'Read the latest or a specified saved thesis revision.', ('network', 'mint'), ('seq',)),
         (invest_thesis_diff, 'Read the change between two saved thesis revisions.', ('network', 'mint', 'seq_a', 'seq_b'), ()),

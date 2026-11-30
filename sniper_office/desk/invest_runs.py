@@ -38,6 +38,11 @@ _DB_MESSAGE_CODES = {
     'ambiguous column name:': 'db_read_ambiguous_column',
 }
 _HTTP_TOOLS = {'browse', 'invest_product_test'}
+_THESIS_TOOLS = {'invest_thesis_write', 'invest_thesis_check'}
+_THESIS_FIELDS = {'accounts', 'milestones'} | {f'assessment.{dim}' for dim in T.DIMENSIONS}
+_THESIS_REASONS = (set(T._REPAIRS) | (T._SHAPE_REFUSALS - {'revision_invalid', 'module_invalid'}) | _THESIS_FIELDS
+                   | {'trader_thesis_invalid', 'revision_check_limit'}
+                   | {f'dimension_unsupported:{dim}' for dim in T.DIMENSIONS})
 _TOOL_REASONS = {
     'db_read': _DB_READ_CODES | set(_DB_MESSAGE_CODES.values()) | {
         'db_read_not_authorized', 'db_read_syntax_error', 'db_read_database_locked',
@@ -53,9 +58,10 @@ _TOOL_REASONS = {
     'invest_product_test': {'invest_identity_invalid', 'product_test_notes_invalid', 'invest_thesis_unavailable',
                             'product_test_identity_site_required', 'product_page_required', 'product_final_page_required',
                             'https_url_and_offset_required', 'invest_receipts_unavailable', 'redirect', 'status_unknown'},
-    'invest_thesis_write': set(T._REPAIRS) | (T._SHAPE_REFUSALS - {'revision_invalid', 'module_invalid'}),
+    **dict.fromkeys(_THESIS_TOOLS, _THESIS_REASONS),
 }
-_TRUSTED_LONG_CODES = {'investor_role_or_book_required'}.union(*_TOOL_REASONS.values())
+_TRUSTED_LONG_CODES = ({'investor_role_or_book_required'} | {f'revision_invalid:{field}' for field in _THESIS_FIELDS}
+                       ).union(*_TOOL_REASONS.values())
 
 
 def readonly(path):

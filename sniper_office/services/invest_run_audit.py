@@ -45,7 +45,7 @@ _FOMO_REASONS = {'rate_limited', 'bad_arguments', 'clock_unavailable', 'fomo_con
                  'fomo_redaction_required', 'investor_role_or_book_required', 'investor_roster_unavailable',
                  'provider_unavailable', 'provider_limit', 'fomo_unavailable', 'output_truncated',
                  'fomo_read_unavailable', 'fomo_read_interrupted', 'session_unavailable', 'rate_budget_unavailable'}
-_STATES = {'known', 'unknown', 'partial', 'refused', 'appended', 'completed', 'recorded', 'duplicate', 'queued',
+_STATES = {'known', 'unknown', 'partial', 'refused', 'valid', 'appended', 'completed', 'recorded', 'duplicate', 'queued',
            'renewed', 'timeout', 'failed', 'ok', 'unavailable', 'success', 'status_error', 'transport_error',
            'no_text', 'http_error', 'blocked', 'invalid', 'network_error'}
 _REASONS = (R._PLAIN_REASONS | _FOMO_REASONS | R._TUNNEL_CODES | {
@@ -176,7 +176,7 @@ def _text(value, limit=4096, *, inline_urls=True):
 
 @contextmanager
 def _receipt_lookup(path, tool, actor, at):
-    if path is None or tool != 'invest_thesis_write':
+    if path is None or tool not in R._THESIS_TOOLS:
         yield None
         return
     try:
@@ -251,7 +251,7 @@ def _args(tool, args, *, receipt_lookup=None):
         return _omitted('host_fomo_session')
     if not isinstance(args, dict):
         return _omitted('invalid_arguments')
-    if tool == 'invest_thesis_write':
+    if tool in R._THESIS_TOOLS:
         return _value(args, receipt_lookup=receipt_lookup)
     if tool.startswith(_STRUCTURED_ARGS) or tool in ('invest_product_test', 'invest_sell_quote'):
         return _value(args)

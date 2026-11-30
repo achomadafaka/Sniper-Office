@@ -69,6 +69,10 @@ def replay_captured(tmp_path, monkeypatch, captured):
 def test_exact_captured_exit_after_interim_hold_can_simulate_sell(tmp_path, monkeypatch, captured):
     cfg, host, tools = replay_captured(tmp_path, monkeypatch, captured)
     assert call(host, tools, 'invest_thesis_write', **captured['hold_args'])['seq'] == 2
+    check = call(host, tools, 'invest_thesis_check', **captured['args'])
+    assert check['state'] == 'valid', check
+    with connect(cfg) as journal:
+        assert T.latest(journal, captured['args']['network'], captured['args']['mint'])['seq'] == 2
     reply = call(host, tools, 'invest_thesis_write', **captured['args'])
     assert reply['state'] == 'appended', reply
     audit = reply['doc']['exit']
@@ -324,6 +328,18 @@ def test_replay_tools_make_no_network_or_order_calls(tmp_path, monkeypatch):
     with connect(cfg) as journal:
         assert journal.execute('SELECT count(*) FROM invest_replay_requests').fetchone()[0] == 9
         assert journal.execute("SELECT COUNT(*) FROM invest_replay_requests WHERE served=0").fetchone()[0] == 6
+
+
+def test_replay_thesis_check_validates_without_saving(tmp_path):
+    cfg, host, tools = build(tmp_path)
+    identity = E.load_case(fixture())['identity']
+    args = dict(network=identity['network'], mint=identity['mint'], expected_seq=0, revision=T.watch_example())
+    invalid = dict(args, expected_seq=3)
+    assert call(host, tools, 'invest_thesis_check', **invalid) == call(host, tools, 'invest_thesis_write', **invalid)
+    assert call(host, tools, 'invest_thesis_check', **args)['state'] == 'valid'
+    with connect(cfg) as journal:
+        assert T.latest(journal, args['network'], args['mint']) is None
+    assert call(host, tools, 'invest_thesis_write', **args)['state'] == 'appended'
 
 
 def test_actual_host_registry_exposes_only_frozen_tools(tmp_path):

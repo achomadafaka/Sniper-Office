@@ -704,7 +704,10 @@ def test_dilution_adjusted_multiple(db):
     v = doc['valuation']
     v.update(circulating_supply=100, mcap_usd=100, price_usd=1, receipts=[make_receipt(db)])
     v['cases']['bull'].update(future_supply=200, mcap_usd=400, implied_token_price=2, dilution_adjusted_multiple=4)
-    assert append(db, doc).get('reason') == 'valuation_multiple_mismatch'
+    refused = append(db, doc)
+    assert refused['reason'] == 'valuation_multiple_mismatch'
+    assert refused['errors'][0]['field'] == 'valuation.cases.bull.dilution_adjusted_multiple'
+    assert '400 / 200 = 2' in refused['message'] and '2 / 1 = 2' in refused['message']
     v['cases']['bull']['dilution_adjusted_multiple'] = 2
     assert append(db, doc)['state'] == 'appended'
 
@@ -713,10 +716,22 @@ def test_bull_change_needs_reason_and_stays_traceable(db):
     assert append(db, thesis())['state'] == 'appended'
     doc = thesis()
     doc['valuation']['cases']['bull']['horizon_days'] = 180
-    assert append(db, doc, 1).get('reason') == 'bull_change_unexplained'
+    refused = append(db, doc, 1)
+    assert refused['reason'] == 'bull_change_unexplained'
+    assert refused['errors'][0]['field'] == 'valuation.bull_history'
+    assert set(refused['errors'][0]['example']) == {'at', 'reason'}
     doc['valuation']['bull_history'] = [dict(reason='Integration shifted one quarter.', at=NOW)]
     changed = append(db, doc, 1)['doc']['valuation']['bull_history'][-1]
     assert [changed['before']['horizon_days'], changed['after']['horizon_days']] == [90, 180]
+
+
+def test_research_receipt_refusal_identifies_receipt_and_its_coin(db):
+    foreign = make_receipt(db, scope=dict(network='bsc', mint=OTHER))
+    doc = thesis()
+    doc['modules']['technical']['receipts'] = [foreign]
+    refused = append(db, doc)
+    assert refused['reason'] == 'research_receipt_other_subject:modules.technical.receipts'
+    assert foreign in refused['message'] and f'bsc/{OTHER.lower()}' in refused['message']
 
 
 def test_conviction_needs_drivers_deductions_and_cause(db):

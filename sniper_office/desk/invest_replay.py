@@ -69,10 +69,11 @@ _DDL = (
 _RESEARCH = dict(browse=('web','repo'), web_search=('search',), market_data=('market',),
                  chain_token_holders=('chain',), chain_transaction=('chain',), signal_read=('trader_signal',),
                  invest_product_test=('product_test',), invest_fomo_theses=('fomo_thesis',), invest_omo_read=('fast_omo',))
-_LOCAL = frozenset(('invest_thesis_write','invest_thesis_read','invest_thesis_diff','invest_claim_history',
+_THESIS_SUBMISSIONS = {'invest_thesis_write', 'invest_thesis_check'}
+_LOCAL = frozenset(('invest_thesis_read','invest_thesis_diff','invest_claim_history',
                     'invest_portfolio','invest_buy','invest_sell','invest_trader_set','invest_traders_read',
                     'invest_trader_observe','invest_queue_claimed','invest_queue_done','invest_queue_renew',
-                    'invest_candidate_add','invest_scorecard'))
+                    'invest_candidate_add','invest_scorecard')) | _THESIS_SUBMISSIONS
 
 
 def _number(value):
@@ -524,19 +525,19 @@ def _local(conn, tools, case, tool, args, now, run_id):
             for row in rows:
                 row['basis'] = IA.position_basis(conn,row['order_id'])
             return dict(state='known',positions=rows,deferred_urgent=Q.deferred_urgent(conn))
-    if tool in ('invest_thesis_write','invest_thesis_read','invest_thesis_diff','invest_claim_history','invest_candidate_add'):
+    if tool in _THESIS_SUBMISSIONS or tool in ('invest_thesis_read','invest_thesis_diff','invest_claim_history','invest_candidate_add'):
         if not _matches(ident,args.get('network'),args.get('mint'),args.get('pool')):
-            if tool == 'invest_thesis_write':
+            if tool in _THESIS_SUBMISSIONS:
                 return T.revision_refusal('revision_invalid:identity', args.get('revision'))
             return _absent()
         network,mint = ident['network'],ident['mint']
-        if tool == 'invest_thesis_write':
+        if tool in _THESIS_SUBMISSIONS:
             revision = args.get('revision')
             proposed = revision.get('exit') if isinstance(revision, dict) else None
             order_id = proposed.get('order_id') if isinstance(proposed, dict) else None
             entry = next((row for row in case['held'] if row['order_id'] == order_id), None)
             return investor._thesis_write(tools,conn,now,network,mint,args.get('expected_seq'),revision,
-                                          replay_entry=entry,replay_run_id=run_id)
+                                          replay_entry=entry,replay_run_id=run_id,check=tool == 'invest_thesis_check')
         if tool == 'invest_thesis_read':
             seq = args.get('seq')
             row = T.latest(conn,network,mint) if seq is None else T.revision(conn,network,mint,seq)
@@ -643,7 +644,7 @@ def replay_mode(host, case):
                 except (ValueError,TypeError,OverflowError,RecursionError):
                     packed,valid = '{}',False
                 if not valid:
-                    body = T.revision_refusal('revision_invalid:arguments', args.get('revision')) if name == 'invest_thesis_write' else _absent()
+                    body = T.revision_refusal('revision_invalid:arguments', args.get('revision')) if name in _THESIS_SUBMISSIONS else _absent()
                     served = False
                     packed = '{}'
                 else:
@@ -661,16 +662,19 @@ def replay_mode(host, case):
                 identity = doc['identity']
                 investor.mark_thesis_access(tools, identity['network'], identity['mint'])
             return P.out(body,body['state'] in ('unknown','refused','lease_lost','work_not_done'))
-        if name == 'invest_thesis_write':
-            def write(tools, **args):
+        if name in _THESIS_SUBMISSIONS:
+            def submit(tools, **args):
                 network, mint = args.get('network'), args.get('mint')
                 identity = doc['identity']
                 if _matches(identity, network, mint):
                     network, mint = identity['network'], identity['mint']
-                return investor.bounded_thesis_write(tools, lambda: call(tools, **args), network=network, mint=mint,
+                invoke = lambda: call(tools, **args)
+                if name == 'invest_thesis_check':
+                    return investor.bounded_thesis_check(tools, invoke, network=network, mint=mint)
+                return investor.bounded_thesis_write(tools, invoke, network=network, mint=mint,
                                                      revision=args.get('revision'))
 
-            return write
+            return submit
         return call
 
     for name in tuple(host.tools):

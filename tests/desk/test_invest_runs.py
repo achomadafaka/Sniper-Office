@@ -13,6 +13,23 @@ from sniper_office.services import invest_run_audit, invest_thesis
 MINT = 'A' * 32
 
 
+@pytest.mark.parametrize('tool', ['invest_thesis_write', 'invest_thesis_check'])
+@pytest.mark.parametrize(('raw', 'reported'), [
+    ('dimension_unsupported:community_quality_organic_adoption', 'dimension_unsupported:community_quality_organic_adoption'),
+    ('dimension_unsupported:technology', 'dimension_unsupported:technology'),
+    ('revision_invalid:assessment.token_value_capture', 'assessment.token_value_capture'),
+    ('revision_invalid:milestones', 'milestones'),
+    ('revision_invalid:accounts', 'accounts'),
+    ('trader_thesis_invalid', 'trader_thesis_invalid'),
+])
+def test_thesis_refusals_are_classified_in_legacy_and_new_audit(tool, raw, reported):
+    body = invest_thesis.revision_refusal(raw, invest_thesis.watch_example())
+    assert body['errors'][0]['field'] != 'revision'
+    assert A.result_summary(tool, json.dumps(body), True)[:2] == ('refused', reported)
+    response = {'content': [{'text': json.dumps(body)}], 'isError': True}
+    assert invest_run_audit._outcome(tool, response)[0]['reason'] == reported
+
+
 def test_legacy_database_decoder_requires_an_allowed_reason():
     assert A._db_read_reason('statement_invalid') == 'statement_invalid'
     assert A._db_read_reason('fixture_secret') is None

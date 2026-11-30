@@ -19,7 +19,7 @@ from test_rug_rails import PLAN, j
 
 PLUGINS = ['sniper_office.desk', 'sniper_office.desk.investor']
 INVEST_TOOLS = {'invest_buy', 'invest_sell', 'invest_portfolio', 'invest_thesis_write',
-                'invest_thesis_read', 'invest_thesis_diff', 'invest_claim_history'}
+                'invest_thesis_check', 'invest_thesis_read', 'invest_thesis_diff', 'invest_claim_history'}
 RAW_TOOLS = {'paper_order', 'paper_exit', 'book_halt', 'feed_filter_set'}
 NETWORK = 'bsc'
 OTHER_MINT = '0x' + '83' * 20
@@ -153,6 +153,32 @@ def test_live_evm_prefix_alias_shares_the_append_cap_and_limit_replies_are_not_r
     assert not tools.plugin_state.get('refused_thesis_coins')
     with connect(tools) as journal:
         assert T.latest(journal, NETWORK, upper['mint'])['seq'] == 6
+
+
+def test_thesis_check_matches_write_without_mutating_journal_or_write_budgets(office):
+    _, tools, _ = office
+    revision = dict(T.watch_example(), claims=[{'id': 'C1', 'status': 'made_up'}])
+    args = dict(network=NETWORK, mint=MINT, revision=revision, expected_seq=0)
+    missing = dict(args, revision=dict(revision, strategy='made_up'))
+    refused = call(tools, 'invest_thesis_check', **missing)[1]
+    assert refused == call(tools, 'invest_thesis_write', **missing)[1]
+    check = call(tools, 'invest_thesis_check', **args)[1]
+    assert check['state'] == 'valid'
+    assert check['dropped_claims'][0]['claim_id'] == 'C1'
+    for _ in range(18):
+        assert call(tools, 'invest_thesis_check', **args)[1] == check
+    alias = dict(args, mint='0X' + MINT[2:].upper())
+    assert call(tools, 'invest_thesis_check', **alias)[1]['reason'] == 'revision_check_limit'
+    other = dict(args, mint='0x' + 'fe'*20)
+    assert call(tools, 'invest_thesis_check', **other)[1]['state'] == 'valid'
+    with connect(tools) as journal:
+        assert not T.history(journal, NETWORK, MINT)
+    assert tools.plugin_state['thesis_attempts']['total'] == 1
+    assert tools.wake_end_reason is None
+    for seq in range(6):
+        saved = call(tools, 'invest_thesis_write', **dict(args, expected_seq=seq))[1]
+        assert saved['state'] == 'appended'
+        assert saved['dropped_claims'] == check['dropped_claims']
 
 
 def sell(tools, order_id, *, key='sell-one', thesis_seq=2):

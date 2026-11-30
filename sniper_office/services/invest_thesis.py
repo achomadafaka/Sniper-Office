@@ -1,6 +1,7 @@
 """Append-only Investor Omo theses with claim-level evidence and review deadlines."""
 
 from collections import Counter
+from contextlib import nullcontext
 import json
 import math
 import re
@@ -106,7 +107,9 @@ _DDL = (
 
 
 class _Invalid(ValueError):
-    pass
+    def __init__(self, reason, repair=None):
+        super().__init__(reason)
+        self.repair = repair
 
 
 def _require(condition, reason):
@@ -473,7 +476,19 @@ def _receipt_ids(row, reason):
 
 def _research_receipts(row, *, reason, field, evidence, identity):
     refs = _receipt_ids(row, reason)
-    _require(all(R.about(evidence[key], identity) != 'other' for key in refs), 'research_receipt_other_subject:' + field)
+    for key in refs:
+        receipt = evidence[key]
+        if R.about(receipt, identity) == 'other':
+            if scope := R._scope(receipt):
+                detail = f'belongs to {"/".join(scope)}'
+            else:
+                entities = [('/'.join(scope) if (scope := R._scope(item)) else None) if isinstance(item, dict)
+                            else item if isinstance(item, str) and R.chains.valid_address(item) else None
+                            for item in receipt.get('entities') or ()]
+                detail = 'mentions ' + ', '.join([item for item in entities if item][:3])
+            raise _Invalid('research_receipt_other_subject:' + field, _repair(
+                field, f'Receipt {key} {detail}. Use a host receipt for this exact coin here, or use compared_to in a comparative claim.',
+                example=['<same_coin_host_receipt_id>']))
     return refs
 
 
@@ -544,12 +559,22 @@ def _scenario(value, previous_price, name):
     multiple = value['dilution_adjusted_multiple']
     if size_known:
         expected = value['mcap_usd'] / value['future_supply']
-        _require(_positive(implied) and math.isclose(implied, expected, rel_tol=.01), 'valuation_implied_price_mismatch')
-    if _positive(implied) and _positive(previous_price):
-        _require(_positive(multiple) and math.isclose(multiple, implied / previous_price, rel_tol=.01),
-                 'valuation_multiple_mismatch')
-    else:
-        _require(multiple == 'unknown', 'valuation_multiple_mismatch')
+        if not (_positive(implied) and math.isclose(implied, expected, rel_tol=.01)):
+            raise _Invalid('valuation_implied_price_mismatch', _repair(
+                f'valuation.cases.{name}.implied_token_price',
+                f'Set implied_token_price to mcap_usd / future_supply = {value["mcap_usd"]:.12g} / '
+                f'{value["future_supply"]:.12g} = {expected:.12g}. Submitted {implied}.'))
+    known = _positive(implied) and _positive(previous_price)
+    if not (_positive(multiple) and math.isclose(multiple, implied / previous_price, rel_tol=.01)
+            if known else multiple == 'unknown'):
+        price_math = (f'Case price from mcap_usd / future_supply = {value["mcap_usd"]:.12g} / '
+                      f'{value["future_supply"]:.12g} = {expected:.12g}. ' if size_known else
+                      'Case mcap_usd or future_supply is unknown. ')
+        multiple_math = (f'Set the multiple to implied_token_price / current price = {implied:.12g} / '
+                         f'{previous_price:.12g} = {implied / previous_price:.12g}.' if known else
+                         'Use "unknown" because the case price or current price is unknown.')
+        raise _Invalid('valuation_multiple_mismatch', _repair(
+            f'valuation.cases.{name}.dilution_adjusted_multiple', f'{price_math}{multiple_math} Submitted {multiple}.'))
     return {field: value[field] for field in (*quote_fields, 'horizon_days', 'what_must_happen', 'uncertainty',
                                               'key_assumptions', 'comparables') if field in value}
 
@@ -573,14 +598,17 @@ def _valuation(revision, prior, *, evidence, identity, now):
     prior_history = prior.get('bull_history', [])
     trail = _list(value, 'bull_history')
     changed = old_bull is not None and cases['bull'] != old_bull
-    _require(len(trail) == len(prior_history) + int(changed) and trail[:len(prior_history)] == prior_history,
-             'bull_change_unexplained')
+    repair = _repair('valuation.bull_history', 'Copy the saved history exactly. If valuation.cases.bull changed, append one '
+                     'object with a UTC epoch second between the last event and the host clock, and the reason for the change. '
+                     'The host records before and after.', example={'at': now, 'reason': 'The launch timeline changed.'})
+    if len(trail) != len(prior_history) + int(changed) or trail[:len(prior_history)] != prior_history:
+        raise _Invalid('bull_change_unexplained', repair)
     result = list(prior_history)
     if changed:
         event = trail[-1]
-        _require(isinstance(event, dict) and _text(event.get('reason')) and _time(event.get('at'))
-                 and (not prior_history or prior_history[-1]['at'] <= event['at']) and event['at'] <= now,
-                 'bull_change_unexplained')
+        if not (isinstance(event, dict) and _text(event.get('reason')) and _time(event.get('at'))
+                and (not prior_history or prior_history[-1]['at'] <= event['at']) and event['at'] <= now):
+            raise _Invalid('bull_change_unexplained', repair)
         result.append(dict(at=event['at'], reason=event['reason'], before=old_bull, after=cases['bull']))
     return dict(numbers, receipts=refs, cases=cases, bull_history=result)
 
@@ -1034,7 +1062,7 @@ def _validate(revision, identity, previous, previous_at, receipts, now, position
 
 
 def validate(revision, *, identity, previous, receipts, now, positions=(), default_branches=None,
-             archived_claims=None, citation_history=None):
+             archived_claims=None, citation_history=None, detailed=False):
     """Validate host receipts and build a normalized revision suitable for persistence."""
     try:
         previous_at = previous.get('at') if previous and 'doc' in previous else None
@@ -1042,7 +1070,7 @@ def validate(revision, *, identity, previous, receipts, now, positions=(), defau
         return _validate(revision, identity, prior, previous_at, receipts, now, positions, default_branches,
                          archived_claims or {}, citation_history), None
     except _Invalid as err:
-        return None, str(err)
+        return None, err if detailed else str(err)
 
 
 def watch_example():
@@ -1163,13 +1191,21 @@ def _field_repair(field, revision):
                        'and dilution_adjusted_multiple, a positive integer horizon_days, and text in what_must_happen '
                        'and uncertainty. key_assumptions and comparables are optional text arrays.',
                        example={name: _case_example() for name in _CASES} if is_cases else _case_example())
+    if field == 'accounts':
+        return _repair('identity.accounts', 'Pass an array of account URL strings, or an empty array.',
+                       example=['https://x.com/example_project'])
+    if field == 'milestones':
+        return _repair(field, 'Pass an array of milestone objects with unique M1-style IDs and UTC epoch deadlines. '
+                       'Use pending, met or missed. Met and missed require dated evidence.', example=[dict(
+                           id='M1', deliverable='Public release', verification='Check official releases',
+                           importance='material', original_deadline=1798761600, deadline=1798761600,
+                           status='pending', history=[], citations=[])])
     expected = {
         'identity': 'Pass network and contract as the top-level subject and pass identity as an object for that coin.',
         'arguments': 'Pass exactly network, mint, expected_seq and revision as the tool arguments.',
         'doc': f'Pass revision as a JSON object no larger than {DOC_MAX_BYTES} bytes.',
         'conviction': 'Use unknown or an integer from 0 to 100.',
         'claims': 'Pass an array of claims with unique IDs such as C1.',
-        'milestones': 'Pass milestone objects with M1-style IDs, deadlines, status, importance and verification.',
         'changes': 'Pass objects with claim and why fields for the changed claims.',
         'class_claims': 'Pass an array of valid claim IDs.',
         'citations': 'Pass citations as objects with a host receipt ID in receipt.',
@@ -1182,7 +1218,7 @@ def _field_repair(field, revision):
     if field.startswith('assessment.'):
         if field.endswith('.token_value_capture'):
             return _repair(field, 'Supply score (unknown or 0–100), receipts, and state from the allowed values.',
-                           _CAPTURE_STATES)
+                           _CAPTURE_STATES, example={'score': 'unknown', 'state': 'unknown', 'receipts': []})
         return _repair(field + '.score', 'Supply an object with score (unknown or 0–100) and receipt IDs for a score.')
     if field in ('open_questions', 'invalidators', 'strengtheners', 'identity.accounts'):
         return _repair(field, 'Pass an array of non-empty strings.')
@@ -1191,6 +1227,10 @@ def _field_repair(field, revision):
 
 def _reason_repairs(reason, revision, positions):
     code, _, subject = reason.partition(':')
+    if code == 'trader_thesis_invalid':
+        return [_repair('traders[].thesis_state', 'For stored, supply a FOMO thesis or J7 trader-signal receipt for this coin '
+                        'in thesis_receipt. For not_stored or unavailable, omit thesis_receipt or set it to null.',
+                        ('stored', 'not_stored', 'unavailable'), example={'thesis_state': 'not_stored', 'thesis_receipt': None})]
     if code in _REPAIRS:
         return [_repair(*_REPAIRS[code])]
     if code == 'contradicting_search_required':
@@ -1256,7 +1296,9 @@ def _reason_repairs(reason, revision, positions):
 
 def revision_refusal(reason, revision=None, *, positions=()):
     revision = revision if isinstance(revision, dict) else {}
-    errors = _reason_repairs(reason, revision, positions)
+    repair = reason.repair if isinstance(reason, _Invalid) else None
+    reason = str(reason)
+    errors = [repair] if repair else _reason_repairs(reason, revision, positions)
     ready = revision.get('readiness')
     if (reason not in ('revision_invalid:readiness', 'revision_invalid:doc', 'revision_invalid:identity', 'stale_seq')
             and (not isinstance(ready, dict) or ready.get('state') not in READINESS)):
@@ -1346,7 +1388,7 @@ def _position_exit_context(conn, key, row, identity, actor_id, now, replay_run_i
         for receipt, at, sha, extract in receipts])
 
 
-def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positions=(), replay_run_id=None):
+def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positions=(), replay_run_id=None, check=False):
     key = _identity(dict(network=network, mint=mint))
     if key is None or not isinstance(revision, dict):
         return revision_refusal('revision_invalid:identity' if key is None else 'revision_invalid:doc', revision)
@@ -1359,8 +1401,9 @@ def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positi
         _doc_bytes(revision)
     except _Invalid as err:
         return revision_refusal(str(err), revision)
-    with write_transaction(conn):
-        ensure_schema(conn)
+    with nullcontext() if check else write_transaction(conn):
+        if not check:
+            ensure_schema(conn)
         before = latest(conn, *key)
         current = before['seq'] if before else 0
         if type(expected_seq) is not int or expected_seq != current:
@@ -1390,7 +1433,7 @@ def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positi
                 return revision_refusal('exit_history_unverifiable', revision)
         doc, refusal = validate(revision, identity=identity, previous=before,
                                 receipts=receipts, now=now, positions=positions, default_branches=branches,
-                                archived_claims=archived, citation_history=citation_history)
+                                archived_claims=archived, citation_history=citation_history, detailed=True)
         if refusal:
             return revision_refusal(refusal, revision, positions=positions)
         seq = current + 1
@@ -1404,10 +1447,16 @@ def append(conn, *, network, mint, actor_id, expected_seq, revision, now, positi
         dropped = [dict(claim_id=note['claim_id'], index=note['index'], reason=note['reason'],
                         errors=_reason_repairs(note['reason'], revision, positions))
                    for note in doc.get('unverified_notes', [])]
-        conn.execute('INSERT INTO invest_theses VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-                     (*key, seq, now, actor_id, doc['class'], doc['strategy'], doc['action'], doc['readiness']['state'],
-                      conviction, doc['reason'], _doc_bytes(doc).decode('utf-8')))
-        response = dict(state='appended', seq=seq, doc=doc, changed_claims=[change['claim'] for change in doc['changes']])
+        try:
+            packed = _doc_bytes(doc).decode('utf-8')
+        except _Invalid as err:
+            return revision_refusal(err, revision, positions=positions)
+        response = dict(state='valid' if check else 'appended', changed_claims=[change['claim'] for change in doc['changes']])
+        if not check:
+            conn.execute('INSERT INTO invest_theses VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                         (*key, seq, now, actor_id, doc['class'], doc['strategy'], doc['action'], doc['readiness']['state'],
+                          conviction, doc['reason'], packed))
+            response.update(seq=seq, doc=doc)
         if dropped:
             response['dropped_claims'] = dropped
         return response
