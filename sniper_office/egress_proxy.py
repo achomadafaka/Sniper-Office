@@ -220,6 +220,7 @@ class Proxy:
         if on_list(host,self.deny) and not self._read_only(host):return 'denied_funded_lane'
         if self.allow is not None and not on_list(host,self.allow):return 'denied_not_allowed'
         if Q.applies(host) and (self.ca is None or self.quote_gate is None):return 'quote_pace_unavailable'
+        if host in self.read_gates and self.read_gates[host] is None:return 'quote_pace_unavailable'
         if not count:return None
         if S.provider(host):
             refusal=self.search_broker.admit(host) if self.search_broker else 'search_config_unknown'
@@ -361,7 +362,7 @@ class Proxy:
             if buffered is not None:
                 status,headers=final
                 if status!=429:
-                    quota=_quota_reply(buffered)
+                    quota=_quota_reply(buffered,bound.expected_code if status==200 else None)
                     if not gate.settle(slot,429 if quota else status,headers):raise netguard.Denied('quote_pace_unavailable')
                     if quota:raise netguard.Denied('quote_provider_stop')
                 tls.sendall(buffered)
@@ -462,7 +463,7 @@ _QUOTA_MESSAGE=re.compile(r'\b(?:rate limit(?:ed| exceeded)?|quota (?:exceeded|e
                           r'(?:api call|request) limit (?:exceeded|reached))\b',re.I)
 
 
-def _quota_reply(raw):
+def _quota_reply(raw,expected_code=None):
     class Buffered:
         def makefile(self,_mode):
             return BytesIO(raw)
@@ -472,7 +473,9 @@ def _quota_reply(raw):
             response.begin()
             data=json.loads(response.read(MAX_READ_RESPONSE))
     except (ValueError,HTTPException,RecursionError):
-        return False
+        return expected_code is not None
+    if expected_code is not None:
+        return not isinstance(data,dict) or type(data.get('code')) is not int or data['code']!=expected_code
     if not isinstance(data,dict):return False
     error=data.get('error')
     for row in (data,error):

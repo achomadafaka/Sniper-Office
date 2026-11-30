@@ -12,6 +12,8 @@ _GOPLUS_REPORT = re.compile(rb'/api/v1/token_security/(?:1|56|8453)\?contract_ad
 
 
 def gates(directory):
-    providers = ((RUGCHECK_HOST, 'rugcheck', 2, _RUG_REPORT), (GOPLUS_HOST, 'goplus', 3, _GOPLUS_REPORT))
-    return {host: ReadGate(Gate(directory / f'read_{name}.db', pace_s=pace, bounded=True), path.fullmatch)
-            for host, name, pace, path in providers}
+    providers = ((RUGCHECK_HOST, 'rugcheck', 2, _RUG_REPORT, None), (GOPLUS_HOST, 'goplus', 3, _GOPLUS_REPORT, 1))
+    if directory is None:
+        return dict.fromkeys(host for host, *_ in providers)
+    return {host: ReadGate(Gate(directory / f'read_{name}.db', pace_s=pace, bounded=True), path.fullmatch, code)
+            for host, name, pace, path, code in providers}

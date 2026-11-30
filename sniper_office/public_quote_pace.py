@@ -125,3 +125,4 @@ class Gate:
 class ReadGate:
     store: Gate
     allow: object
+    expected_code: int | None = None

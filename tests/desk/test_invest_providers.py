@@ -1,7 +1,11 @@
 import pytest
+from contextlib import closing
+from types import SimpleNamespace
+import time
 
 from sniper_office import egress_proxy, netguard, public_quote_pace as Q
 from sniper_office.desk import invest_providers as P
+from sniper_office.desk import invest_research as research, paper
 from sniper_office.services import invest_network_reads as N
 
 
@@ -25,6 +29,49 @@ def test_rugcheck_requires_exact_mint_and_does_not_treat_missing_lock_metrics_as
     fields = P.rugcheck_fields({'mint': MINT, 'score': 1, 'lpLockedPct': 100}, MINT)
     assert fields['lp_locked_pct_by_pool'] is None and fields['rugged'] is None
     assert fields['provider_as_of'] is None
+
+
+@pytest.mark.parametrize('missing,extra', [(True, 0), (False, 8)])
+def test_rugcheck_marks_incomplete_pool_lock_coverage_unknown(missing, extra):
+    def pool(i, pct):
+        return {'pubkey': 'A' * 31 + 'BCDEFGHJKLMNP'[i], 'lp': {'lpLockedPct': pct}}
+
+    rows = [pool(0, 100), pool(1, None if missing else 100)] + [pool(i, 100) for i in range(2, 2 + extra)]
+    fields = P.rugcheck_fields({'mint': MINT, 'markets': rows, 'risks': [{'name': 'Risk\n\x00label'}]}, MINT)
+    assert fields['pool_count'] == len(rows)
+    assert fields['pools_without_lock_data'] == int(missing)
+    assert fields['pools_truncated'] is bool(extra)
+    assert fields['overall_lp_lock_state'] == 'unknown'
+    assert fields['risks'][0]['name'] == 'Risklabel'
+
+
+def test_bound_reads_have_a_small_sqlite_page_limit_and_missing_stores_fail_closed(tmp_path):
+    rules = N.gates(tmp_path)
+    store = rules[N.RUGCHECK_HOST].store
+    assert type(store.reserve()) is float
+    with closing(store._connect()) as conn:
+        assert conn.execute('PRAGMA max_page_count').fetchone()[0] == 16
+    proxy = egress_proxy.Proxy('/unused', peer_uid=0, deny=frozenset(), ca=object(), read_gates=N.gates(None))
+    assert proxy.decide(N.RUGCHECK_HOST, count=False) == 'quote_pace_unavailable'
+    assert proxy.decide(N.GOPLUS_HOST, count=False) == 'quote_pace_unavailable'
+    assert proxy.decide('unbound.example', count=False) is None
+
+
+@pytest.mark.parametrize('status, refusal, changed, expected', [(200, None, True, 'provider_read_unavailable'),
+                                                                 (429, None, False, 'quote_provider_stop'),
+                                                                 (403, 'quote_provider_stop', False, 'quote_provider_stop')])
+def test_provider_client_refuses_changed_response_or_stops_without_retry(status, refusal, changed, expected):
+    url = f'https://{N.RUGCHECK_HOST}/v1/tokens/{MINT}/report'
+    calls = []
+
+    def run(command, **_):
+        calls.append(command)
+        return paper.out(dict(state='known', url=url, response_url=url + '/other' if changed else url,
+                              status=status, proxy_refusal=refusal, text='{"score":1}'))
+
+    tools = SimpleNamespace(_browser_visit=lambda _url: None, _run_tool=run)
+    assert research._read_invest_provider(tools, url, time.monotonic()+12, 2) == (None, expected)
+    assert len(calls) == 1
 
 
 def test_goplus_only_allows_one_exact_contract_and_preserves_unknown_honeypot(tmp_path):
@@ -51,6 +98,46 @@ def test_goplus_truncates_holder_lists_without_making_up_unknown_percentages():
     assert len(fields['top_holders']) == 10
     assert fields['top_holders'][1]['share_fraction'] is None
     assert fields['is_honeypot'] is False
+
+
+def test_goplus_coverage_and_unknown_values_are_explicit():
+    address = '0x' + 'ab'*20
+    alias = '0x' + 'AB'*20
+    assert P.goplus_fields({'code': 1, 'result': {address: {}, alias: {}}}, address) is None
+    assert P.goplus_fields({'code': 1, 'result': {address: {}}}, address)['state'] == 'unknown'
+    assert P.goplus_fields({'code': 1, 'result': {address: {'holders': []}}}, address)['top_holders'] is None
+    rows = [{'address': address, 'percent': '0.2'}, {'address': 'bad', 'percent': '0.1'},
+            {'address': '0x' + 'c1'*20, 'percent': '1.1'}]
+    fields = P.goplus_fields({'code': 1, 'result': {address: {'holders': rows, 'is_honeypot': '2'}}}, address)
+    assert fields['is_honeypot'] is None and fields['top_holders'][1]['share_fraction'] is None
+    assert fields['holders_dropped'] == 1 and fields['holders_truncated'] is False
+    assert fields['top_holder_concentration'] is None
+    assert P._evm('0x' + 'ab'*19) is None
+
+
+def test_goplus_non_success_code_stops_only_its_own_store(tmp_path, monkeypatch):
+    from test_public_quote_pace import Stream
+
+    rules = N.gates(tmp_path)
+    host = N.GOPLUS_HOST
+    proxy = egress_proxy.Proxy('/unused', peer_uid=0, deny=frozenset(), ca=object(), read_gates=rules)
+    assert rules[host].store.path != rules[N.RUGCHECK_HOST].store.path
+    body = b'{"code":4029,"message":"Please try again later"}'
+    response = b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body
+    monkeypatch.setattr(netguard, 'connect', lambda *_: Stream(response))
+    address = '0x' + 'ab'*20
+    stream = Stream(f'GET /api/v1/token_security/56?contract_addresses={address} HTTP/1.1\r\nHost: {host}\r\n\r\n'.encode())
+    with pytest.raises(netguard.Denied, match='quote_provider_stop'):
+        proxy._request(stream, host, netguard.Target(host, 443, False, '/', 2, ('198.51.100.15', 443)))
+    assert rules[host].store.reserve() == 'quote_provider_stop'
+    assert type(rules[N.RUGCHECK_HOST].store.reserve()) is float
+
+
+@pytest.mark.parametrize('message', ['request limit reached', 'api call limit exceeded'])
+def test_provider_quota_regex_detects_limit_message(message):
+    body = ('{"code":4001,"message":"'+message+'"}').encode()
+    response = b'HTTP/1.1 200 OK\r\nContent-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body
+    assert egress_proxy._quota_reply(response)
 
 
 def test_bound_provider_pace_stops_across_proxy_instances_and_rejects_writes(tmp_path, monkeypatch):
@@ -103,3 +190,30 @@ def test_typed_provider_quota_stops_before_the_reply_is_relayed(tmp_path, monkey
         proxy._request(stream, host, netguard.Target(host, 443, False, '/', 2, ('198.51.100.15', 443)))
     assert not stream.sent
     assert N.gates(tmp_path)[host].store.reserve() == 'quote_provider_stop'
+
+
+def test_bound_proxy_sends_identity_encoding_and_rejects_body_over_limit(tmp_path, monkeypatch):
+    from test_public_quote_pace import Stream
+
+    host = N.RUGCHECK_HOST
+    proxy = egress_proxy.Proxy('/unused', peer_uid=0, deny=frozenset(), ca=object(), read_gates=N.gates(tmp_path))
+    response = b'HTTP/1.1 200 OK\r\nContent-Length: 131073\r\n\r\n' + b'x'*131073
+    upstream = Stream(response)
+    monkeypatch.setattr(netguard, 'connect', lambda *_: upstream)
+    stream = Stream(f'GET /v1/tokens/{MINT}/report HTTP/1.1\r\nHost: {host}\r\nAccept-Encoding: gzip\r\n\r\n'.encode())
+    with pytest.raises(netguard.Denied, match='response_too_large'):
+        proxy._request(stream, host, netguard.Target(host, 443, False, '/', 2, ('198.51.100.15', 443)))
+    request = b''.join(upstream.sent)
+    assert request.count(b'accept-encoding:') == 1 and b'accept-encoding: identity\r\n' in request
+    assert not stream.sent
+
+
+def test_successful_jupiter_reads_settle_and_release_on_normal_pace(tmp_path, monkeypatch):
+    from test_public_quote_pace import Stream, quote_request
+
+    now = 100.
+    gate = Q.Gate(tmp_path/'jupiter.db', clock=lambda: now)
+    monkeypatch.setattr(netguard, 'connect', lambda *_: Stream(b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n'))
+    quote_request(gate)
+    now += 2
+    quote_request(gate)

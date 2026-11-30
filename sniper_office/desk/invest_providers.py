@@ -18,6 +18,7 @@ WIRE_LIMIT = 6 * BODY_LIMIT + 4096  # JSON escaping can expand a captured UTF-8 
 _BASE58 = re.compile(r'[1-9A-HJ-NP-Za-km-z]{32,44}')
 _EVM = re.compile(r'0x[0-9a-fA-F]{40}')
 _DATE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})', re.ASCII)
+_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
 
 
 def _object(value):
@@ -62,17 +63,25 @@ def rugcheck_fields(row, mint):
         return None
     raw_pools, raw_risks = row.get('markets'), row.get('risks')
     pools, risks = [], []
-    for market in (raw_pools[:8] if isinstance(raw_pools, list) else []):
+    pool_count = len(raw_pools) if isinstance(raw_pools, list) else None
+    missing = 0 if pool_count is not None else None
+    for index, market in enumerate(raw_pools if pool_count is not None else []):
         lp = _object(_object(market).get('lp'))
         pool = _object(market).get('pubkey')
-        if isinstance(pool, str) and _BASE58.fullmatch(pool) and (pct := _percent(lp.get('lpLockedPct'))) is not None:
+        pct = _percent(lp.get('lpLockedPct'))
+        if not isinstance(pool, str) or not _BASE58.fullmatch(pool) or pct is None:
+            missing += 1
+        elif index < 8:
             pools.append(dict(pool=pool, lp_locked_pct=pct))
+    truncated = pool_count is not None and pool_count > 8
     for risk in (raw_risks[:8] if isinstance(raw_risks, list) else []):
         if isinstance(risk, dict):
-            risks.append({key: value[:200] for key in ('name', 'level', 'description')
+            risks.append({key: _CONTROLS.sub('', value[:200]) for key in ('name', 'level', 'description')
                           if isinstance(value := risk.get(key), str)})
     return dict(state='known', provider='rugcheck', observed_basis='provider_reported', scope_basis='exact_echo',
                 cached=True, provider_as_of=_timestamp(row.get('updatedAt')),
+                pool_count=pool_count, pools_without_lock_data=missing, pools_truncated=truncated,
+                overall_lp_lock_state='reported' if pool_count and missing == 0 and not truncated else 'unknown',
                 lp_locked_pct_by_pool=pools or None, risks=risks if isinstance(raw_risks, list) else None,
                 risk_count=len(raw_risks) if isinstance(raw_risks, list) else None, rugged=_flag(row.get('rugged')),
                 score=_int(row.get('score')), score_normalised=_int(row.get('score_normalised')))
@@ -100,10 +109,15 @@ def _fraction(value):
 
 def _holder_rows(rows):
     if not isinstance(rows, list):
-        return None
-    return [dict(address=address, share_fraction=_fraction(holder.get('percent')),
-                 locked=_binary(holder.get('is_locked'))) for holder in rows[:10]
-            if isinstance(holder, dict) and (address := _evm(holder.get('address'))) is not None]
+        return None, None, False
+    valid, dropped = [], 0
+    for index, holder in enumerate(rows):
+        if not isinstance(holder, dict) or (address := _evm(holder.get('address'))) is None:
+            dropped += 1
+        elif index < 10:
+            valid.append(dict(address=address, share_fraction=_fraction(holder.get('percent')),
+                              locked=_binary(holder.get('is_locked'))))
+    return valid or None, dropped, len(rows) > 10
 
 
 def goplus_fields(payload, address):
@@ -113,10 +127,21 @@ def goplus_fields(payload, address):
     matches = [row for key, row in _object(payload.get('result')).items() if _evm(key) == address]
     if len(matches) != 1 or not isinstance(row := matches[0], dict):
         return None
+    if not row:
+        return dict(state='unknown', reason='provider_metrics_unavailable')
     decimals = _reported_int(row.get('decimals'))
+    holders, dropped, truncated = _holder_rows(row.get('holders'))
+    lp, lp_dropped, lp_truncated = _holder_rows(row.get('lp_holders'))
+    shares = [item['share_fraction'] for item in holders or []]
+    concentration = None
+    if shares and not dropped and not truncated and None not in shares:
+        total = sum(map(float, shares))
+        concentration = total if total <= 1 else None
     return dict(state='known', provider='goplus', observed_basis='provider_reported', scope_basis='exact_echo',
-                holder_count=_reported_int(row.get('holder_count')), top_holders=_holder_rows(row.get('holders')),
-                lp_holders=_holder_rows(row.get('lp_holders')), is_honeypot=_binary(row.get('is_honeypot')),
+                holder_count=_reported_int(row.get('holder_count')), top_holders=holders,
+                holders_dropped=dropped, holders_truncated=truncated, top_holder_concentration=concentration,
+                lp_holders=lp, lp_holders_dropped=lp_dropped, lp_holders_truncated=lp_truncated,
+                is_honeypot=_binary(row.get('is_honeypot')),
                 is_proxy=_binary(row.get('is_proxy')), is_open_source=_binary(row.get('is_open_source')),
                 buy_tax_fraction=_fraction(row.get('buy_tax')), sell_tax_fraction=_fraction(row.get('sell_tax')),
                 owner_address=_evm(row.get('owner_address')), decimals=decimals if decimals is not None and decimals <= 255 else None)

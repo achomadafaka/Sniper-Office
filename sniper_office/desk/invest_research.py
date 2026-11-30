@@ -436,6 +436,8 @@ def _measured_holders(tools, mint, subject):
 def _provider_report(tools, fields, reason, url, network, mint, subject=None):
     if fields is None:
         return dict(state='unknown', reason=reason or 'provider_identity_unverified')
+    if fields['state'] != 'known':
+        return fields
     if fields.get('provider_as_of') is not None and not 0 < fields['provider_as_of'] <= (P._now(tools) or 0):
         fields = dict(fields, provider_as_of=None)
     reply, error = _response(_record(tools, fields, kind='provider_metrics', source_url=url,

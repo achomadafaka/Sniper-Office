@@ -275,16 +275,22 @@ def test_all_live_tool_proxies_use_the_shared_office_path_and_replay_stays_offli
     shared.mkdir()
     host = SimpleNamespace(deny_host_sources=[])
 
-    def start(actor, replay=False):
+    def start(actor, replay=False, office_db=True):
         seat = tmp_path/actor
         seat.mkdir()
         return seat_main.start_proxies(dict(actor=actor, replay=replay, denylist=policy, ca_dir=ca,
-                                            office_db=shared/'office.sqlite', proxy_log_dir=seat/'logs'), seat, host)
+                                            office_db=shared/'office.sqlite' if office_db else '',
+                                            proxy_log_dir=seat/'logs'), seat, host)
 
     first, model = start('one')
     second, _ = start('two')
     replay, _ = start('offline', replay=True)
+    no_store, _ = start('no-store', office_db=False)
     assert first.quote_gate.path == second.quote_gate.path == shared/'public_quote_pace.db'
     assert first.decide('api.jup.ag', count=False) is None
     assert model.quote_gate is None
     assert replay.quote_gate is None and replay.decide('api.jup.ag') == 'denied_not_allowed'
+    for name in ('api.rugcheck.xyz', 'api.gopluslabs.io'):
+        assert first.read_gates[name].store.path == second.read_gates[name].store.path
+        assert no_store.decide(name, count=False) == 'quote_pace_unavailable'
+        assert replay.decide(name) == 'denied_not_allowed'
