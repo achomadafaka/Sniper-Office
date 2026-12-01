@@ -1,0 +1,14 @@
+# Host-owned browser for OMO. Phase 1: isolated tabs, no logins. Runs from the checkout.
+# Control token: run/browser/token (0600). Loopback only.
+[Unit]
+Description=Sniper Office persistent browser host
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/Desktop/Sniper-Office
+ExecStart=/usr/bin/env python3 -m sniper_office.browser_host run/browser
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

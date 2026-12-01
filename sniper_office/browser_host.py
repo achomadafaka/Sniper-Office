@@ -1,0 +1,357 @@
+"""Host-owned persistent browser for OMO. Phase 1: isolated named tabs, no logins.
+
+One Chromium persistent profile lives under state_dir. Playwright objects stay on one worker thread;
+HTTP handlers only enqueue commands. Control API is loopback-only and needs the token in state_dir/token.
+Seats never get the socket, profile, cookies or CDP endpoint; they reach this only through seat tools.
+
+Health: a tab is `disconnected` when its page is closed or does not answer, `stale` when its last
+successful observation is older than stale_s, else `fresh`. Nothing is reported fresh without a live check.
+Restart: tabs.json names are reopened at their recorded URL in the same profile (cookies survive;
+DOM and scroll do not).
+"""
+import hmac
+import re
+import json
+import re
+import os
+import queue
+import secrets
+import threading
+import time
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+TAB_NAME = re.compile(r'[A-Za-z0-9_.-]{1,64}')
+DEFAULT_PROXY = 'http://127.0.0.1:3128'
+STALE_S = 600
+PROBE_MS = 3000
+CHROME_ARGS = ['--disable-dev-shm-usage', '--disable-quic', '--no-first-run',
+               '--disable-background-networking', '--proxy-bypass-list=<-loopback>']
+
+
+def _local_literal(url):
+    import ipaddress
+    from urllib.parse import urlsplit
+    host=(urlsplit(url).hostname or '').rstrip('.').lower()
+    if host in ('localhost','') or host.endswith('.localhost'):return True
+    try:ip=ipaddress.ip_address(host)
+    except ValueError:return False
+    return ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved
+
+
+class BrowserError(Exception):
+    pass
+
+
+class BrowserHost:
+    def __init__(self, state_dir, *, proxy=DEFAULT_PROXY, headless=True, stale_s=STALE_S, clock=time.time, ca_pem=None, allow_http=False, allow_local=False):
+        self.dir = Path(state_dir)
+        self.allow_http = allow_http
+        self.allow_local = allow_local
+        self.ca_pem = Path(ca_pem) if ca_pem else None
+        (self.dir / 'shots').mkdir(parents=True, exist_ok=True)
+        self.profile = self.dir / 'profile'
+        self.tabs_path = self.dir / 'tabs.json'
+        self.receipts_path = self.dir / 'receipts.jsonl'
+        self.proxy = proxy
+        self.headless = headless
+        self.stale_s = stale_s
+        self.clock = clock
+        self.tabs = {}
+        self._q = queue.Queue()
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True, name='browser-host')
+        self._thread.start()
+        self._ready.wait(60)
+        if not self._ready.is_set():
+            raise BrowserError('browser_start_timeout')
+        if self._start_error:
+            raise BrowserError(self._start_error)
+
+    # ---- worker thread -------------------------------------------------
+    def _run(self):
+        self._start_error = None
+        from playwright.sync_api import sync_playwright
+        try:
+            self._pw = sync_playwright().start()
+            kw = dict(headless=self.headless, args=CHROME_ARGS, accept_downloads=False)  # TLS validation stays on
+            if self.ca_pem:
+                kw['env'] = dict(os.environ, HOME=str(self._trust_home()))  # Chrome on Linux reads $HOME/.pki/nssdb
+            if self.proxy:
+                kw['proxy'] = {'server': self.proxy}
+            self._ctx = self._pw.chromium.launch_persistent_context(str(self.profile), **kw)
+        except Exception as exc:  # surface to the constructor
+            self._start_error = f'browser_launch_failed:{type(exc).__name__}'
+            self._ready.set()
+            return
+        self._reattach()
+        self._ready.set()
+        while True:
+            item = self._q.get()
+            if item is None:
+                break
+            fn, args, box = item
+            try:
+                box['ok'] = fn(*args)
+            except Exception as exc:
+                box['err'] = exc
+            box['done'].set()
+        try:
+            self._ctx.close()
+            self._pw.stop()
+        except Exception:
+            pass
+
+    def _trust_home(self):
+        """A private HOME whose NSS database trusts only the egress proxy CA. Fails closed if certutil is missing."""
+        home = self.dir / 'home'
+        db = home / '.pki' / 'nssdb'
+        db.mkdir(parents=True, exist_ok=True)
+        if not (db / 'cert9.db').exists():
+            import subprocess
+            try:
+                subprocess.run(['certutil', '-N', '-d', f'sql:{db}', '--empty-password'], check=True, timeout=30)
+                subprocess.run(['certutil', '-A', '-d', f'sql:{db}', '-t', 'C,,', '-n', 'office-egress-ca',
+                                '-i', str(self.ca_pem)], check=True, timeout=30)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise BrowserError(f'proxy_ca_trust_failed:{type(exc).__name__}')
+        return home
+
+    def _call(self, fn, *args):
+        box = {'done': threading.Event()}
+        self._q.put((fn, args, box))
+        if not box['done'].wait(120):
+            raise BrowserError('browser_call_timeout')
+        if 'err' in box:
+            e = box['err']
+            if isinstance(e, BrowserError):
+                raise e
+            raise BrowserError(f'browser_op_failed:{type(e).__name__}')
+        return box['ok']
+
+    def close(self):
+        self._q.put(None)
+        self._thread.join(30)
+
+    # ---- state -----------------------------------------------------------
+    def _load_tabs(self):
+        if self.tabs_path.exists():
+            return json.loads(self.tabs_path.read_text())
+        return {}
+
+    def _receipt(self, op, name, **fields):
+        rec = dict(op=op, tab=name, at=self.clock(), **fields)
+        with self.receipts_path.open('a') as f:
+            f.write(json.dumps(rec, sort_keys=True) + '\n')
+        return rec
+
+    def _reattach(self):
+        self.tabs = self._load_tabs()
+        for name, meta in self.tabs.items():
+            page = self._ctx.new_page()
+            meta['page'] = page
+            url = meta.get('url') or 'about:blank'
+            if url != 'about:blank':
+                try:
+                    page.goto(url, wait_until='domcontentloaded', timeout=30000)
+                    meta['last_seen'] = self.clock()
+                except Exception:
+                    meta['last_seen'] = meta.get('last_seen', 0)  # left as stale, not trusted
+        self._save_tabs_plain()
+
+    def _save_tabs_plain(self):
+        data = {k: {kk: vv for kk, vv in v.items() if kk != 'page'} for k, v in self.tabs.items()}
+        tmp = self.tabs_path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+        os.replace(tmp, self.tabs_path)
+
+    def _page(self, name):
+        meta = self.tabs.get(name)
+        if not meta:
+            raise BrowserError('tab_unknown')
+        return meta['page']
+
+    # ---- operations (worker thread only) -----------------------------------
+    def _open_or_reuse(self, name, purpose):
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', name) or name in ('.', '..'):
+            raise BrowserError('tab_name_invalid')
+        if name not in self.tabs:
+            self.tabs[name] = dict(url='about:blank', purpose=str(purpose)[:200], last_seen=self.clock(), page=self._ctx.new_page())
+        self._save_tabs_plain()
+        return self._status(name)
+
+    def _navigate(self, name, url):
+        if not url.startswith(('https://', 'http://')):
+            raise BrowserError('url_scheme_denied')  # file:// and chrome:// would read host files; web schemes only
+        if not self.allow_local and _local_literal(url):
+            raise BrowserError('address_denied')  # literal loopback/private hosts; names resolve through the egress proxy
+        page = self._page(name)
+        resp = page.goto(url, wait_until='domcontentloaded', timeout=30000)
+        meta = self.tabs[name]
+        meta['url'] = page.url
+        meta['last_seen'] = self.clock()
+        self._save_tabs_plain()
+        self._receipt('navigate', name, url=page.url, status=resp.status if resp else None)
+        return self._status(name)
+
+    def _screenshot(self, name):
+        page = self._page(name)
+        data = page.screenshot(full_page=False, timeout=30000)
+        digest = hashlib.sha256(data).hexdigest()
+        shots = (self.dir / 'shots').resolve()
+        path = (shots / f'{name}-{digest[:16]}.png').resolve()
+        if path.parent != shots:
+            raise BrowserError('tab_name_invalid')
+        path.write_bytes(data)
+        self.tabs[name]['last_seen'] = self.clock()
+        self._save_tabs_plain()
+        self._receipt('screenshot', name, path=str(path), sha256=digest)
+        return dict(self._status(name), screenshot=str(path), sha256=digest)
+
+    def _act(self, name, kind, selector=None, x=None, y=None, text=None, key=None, dy=None):
+        page = self._page(name)
+        if kind == 'click':
+            if selector:
+                page.click(selector, timeout=10000)
+            else:
+                page.mouse.click(float(x), float(y))
+        elif kind == 'type':
+            if selector:
+                page.fill(selector, text or '', timeout=10000)
+            else:
+                page.keyboard.type(text or '')
+        elif kind == 'press':
+            page.keyboard.press(key or 'Enter')
+        elif kind == 'evaluate':
+            value = page.evaluate(str(text or '1'))
+            self._receipt('evaluate', name, url=page.url, sha256=hashlib.sha256(json.dumps(value, default=str).encode()).hexdigest())
+            return dict(self._status(name), value=json.dumps(value, default=str)[:12000])
+        elif kind == 'scroll':
+            page.mouse.wheel(0, float(dy or 0))
+        else:
+            raise BrowserError('action_unknown')
+        self.tabs[name]['url'] = page.url
+        self.tabs[name]['last_seen'] = self.clock()
+        self._save_tabs_plain()
+        self._receipt(kind, name, selector=selector, url=page.url)
+        return self._status(name)
+
+    def _text(self, name, max_chars=12000):
+        page = self._page(name)
+        text = page.inner_text('body', timeout=10000)
+        self.tabs[name]['last_seen'] = self.clock()
+        self._save_tabs_plain()
+        return dict(self._status(name), text=text[:max_chars], text_length=len(text))
+
+    def _status(self, name):
+        meta = self.tabs[name]
+        page = meta['page']
+        state = 'fresh'
+        try:
+            if page.is_closed():
+                state = 'disconnected'
+            else:
+                # ponytail: no evaluate timeout in Playwright; a hung page blocks the worker. Upgrade: probe in a child thread.
+                page.evaluate('() => document.readyState')
+        except Exception:
+            state = 'disconnected'
+        if state == 'fresh' and self.clock() - meta.get('last_seen', 0) > self.stale_s:
+            state = 'stale'
+        return dict(tab=name, purpose=meta.get('purpose', ''), url=meta.get('url'), state=state,
+                    last_seen=meta.get('last_seen', 0))
+
+    def _list(self):
+        return [self._status(n) for n in sorted(self.tabs)]
+
+    # ---- public (thread-safe) ------------------------------------------------
+    def open_or_reuse(self, name, purpose=''):
+        return self._call(self._open_or_reuse, name, purpose)
+
+    def navigate(self, name, url):
+        return self._call(self._navigate, name, url)
+
+    def screenshot(self, name):
+        return self._call(self._screenshot, name)
+
+    def act(self, name, kind, **kw):
+        return self._call(lambda: self._act(name, kind, **kw))
+
+    def text(self, name):
+        return self._call(self._text, name)
+
+    def list_tabs(self):
+        return self._call(self._list)
+
+    def status(self, name):
+        return self._call(self._status, name)
+
+
+# ---- loopback control API ------------------------------------------------
+def serve(host, token_path, port=0):
+    token = secrets.token_urlsafe(32)
+    Path(token_path).write_text(token)
+    os.chmod(token_path, 0o600)
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, code, doc):
+            body = json.dumps(doc).encode()
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if not hmac.compare_digest(self.headers.get('X-Browser-Token', ''), token):
+                return self._send(403, dict(error='forbidden'))
+            n = int(self.headers.get('Content-Length', 0) or 0)
+            if n > 65536:
+                return self._send(413, dict(error='too_large'))
+            try:
+                req = json.loads(self.rfile.read(n) or b'{}')
+                op = req.pop('op')
+                name = req.pop('tab', None)
+                if op == 'list':
+                    out = host.list_tabs()
+                elif op == 'open':
+                    out = host.open_or_reuse(name, req.get('purpose', ''))
+                elif op == 'navigate':
+                    out = host.navigate(name, req['url'])
+                elif op == 'screenshot':
+                    out = host.screenshot(name)
+                elif op == 'text':
+                    out = host.text(name)
+                elif op in ('click', 'type', 'press', 'scroll', 'evaluate'):
+                    out = host.act(name, op, **{k: req[k] for k in ('selector', 'x', 'y', 'text', 'key', 'dy') if k in req})
+                else:
+                    return self._send(400, dict(error='op_unknown'))
+                return self._send(200, out)
+            except BrowserError as exc:
+                return self._send(409, dict(error=str(exc)))
+            except Exception as exc:
+                return self._send(400, dict(error=f'bad_request:{type(exc).__name__}'))
+
+    srv = ThreadingHTTPServer(('127.0.0.1', port), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def main(argv=None):
+    import sys
+    state = Path((argv or sys.argv[1:] or ['run/browser'])[0])
+    host = BrowserHost(state, ca_pem=os.environ.get('OFFICE_BROWSER_CA'))
+    srv = serve(host, state / 'token', port=int(os.environ.get('OFFICE_BROWSER_PORT', '8766')))
+    print(json.dumps(dict(event='browser_host_up', port=srv.server_address[1], tabs=len(host.tabs))), flush=True)
+    try:
+        threading.Event().wait()
+    finally:
+        srv.shutdown()
+        host.close()
+
+
+if __name__ == '__main__':
+    main()
