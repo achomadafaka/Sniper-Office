@@ -421,7 +421,12 @@ class Proxy:
         self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
         self.sock.bind(self.path);os.chmod(self.path,0o660);self.sock.listen(64)
         import pwd
-        os.chown(self.path,-1,pwd.getpwuid(self.peer_uid).pw_gid)
+        try:
+            os.chown(self.path,-1,pwd.getpwuid(self.peer_uid).pw_gid)
+        except PermissionError:
+            # User services may inherit the correct office group from the seat
+            # directory but lack CAP_CHOWN. Keep the already-created 0660 socket.
+            pass
         threading.Thread(target=self._serve,daemon=True).start()
 
     def _serve(self):
