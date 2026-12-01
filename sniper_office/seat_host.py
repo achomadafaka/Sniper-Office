@@ -16,6 +16,7 @@ import uuid
 
 from . import claude_seat_auth as A,model_proxy as M,plugins as P,seat_retention as R,quota_measurement as Q,search_broker as S,seat_events as E,seat_sandbox as B,seat_tools as T,skills as K
 from .supervisor import run_child
+from .wake_checkpoint import WakeCheckpoint
 
 LOG=logging.getLogger(__name__)
 
@@ -282,7 +283,21 @@ class Seat:
         if rostered is not None and rostered!=self.state['incarnation']:
             self.state.update(incarnation=rostered,session_id=None,note_pending=True,post_swap=True)   # a swap died between roster and host state; the session it left is not this incarnation's
         self.guard=HeartbeatGuard(cfg.get('heartbeat'),ok_key=cfg.get('heartbeat_ok_key','ok'))
+        self.checkpoint_dir=Path(cfg.get('state_dir',Path(cfg['host_state']).parent))/'wake-checkpoints'
+        self._reconcile_checkpoints()
         self.parked=None;self.undrained=None;self.extra_park=extra_park;self.cap_state=None;self.cap_checked=float('-inf')
+
+    def _reconcile_checkpoints(self):
+        """Mark actions interrupted by a host restart unknown; never replay them automatically."""
+        try:
+            paths=sorted(self.checkpoint_dir.glob('*.json'))
+        except OSError:
+            return
+        for path in paths[-64:]:
+            try:
+                WakeCheckpoint.load(path,clock=self.clock).reconcile_interrupted()
+            except ValueError:
+                LOG.warning('wake_checkpoint_unreadable actor=%s path=%s',self.actor,path)
 
     def _load(self):
         fresh=dict(session_id=None,incarnation=1,sleep_until=0,wake_types=[],last_standup=0)
@@ -641,13 +656,16 @@ class Seat:
         if self.state.pop('note_pending',None) and note is None:note=self._read_note()
         calibration=self.state.get('per_wake_max') is None and not self.cfg.get('uncapped')
         wake_id=uuid.uuid4().hex;started=self.clock();unit=T.UNIT_PREFIX+'%s-%s'%(self.actor,wake_id[:12])
+        checkpoint_dir=getattr(self,'checkpoint_dir',Path(self.cfg.get('state_dir',self.seat))/'wake-checkpoints')
+        checkpoint=WakeCheckpoint(checkpoint_dir/(wake_id+'.json'),wake_id=wake_id,session_id=self.state.get('session_id'),incarnation=str(self.state['incarnation']),clock=self.clock)
+        checkpoint._save()
         tools=T.SeatTools(max_sleep_s=self.cfg.get('max_sleep_s'),actor=self.actor,epoch=self.cfg['epoch'],generation=self.cfg['generation'],incarnation=self.state['incarnation'],
                           workspace=self.cfg['workspace'],path=str(self.seat/'host.sock'),db_path=self.cfg['office_db'],clock=self.clock,
                           office_uid=B.office_uid(),bridge=self.bridge,data_sources=self.cfg.get('data_sources'),plugins=self.plugins,groups=self.cfg.get('tool_groups',()),cfg=self.cfg,
                           # A hosted model's own web search never passes the tool proxy, so its web exposure cannot be seen: such a seat reads tainted on every wake.
                           tainted=bool(self.state.get('tainted_by_web')) or self.cfg.get('family')=='codex',on_taint=self._save_taint,
                           wake_labels=dict(model=self.cfg.get('model'),incarnation=self.state['incarnation'],post_swap_first_wake=bool(self.state.get('post_swap')),workspace_manifest_hash=self.state.get('workspace_hash','unknown')),
-                          search_broker=S.from_config(self.cfg))
+                          search_broker=S.from_config(self.cfg),checkpoint=checkpoint)
         if invest:
             tools.plugin_state['receipt_wake'] = dict(wake_id=wake_id, leases=list(receipt_leases))
         tools.denied=frozenset(self.cfg.get('denied_tools',()))

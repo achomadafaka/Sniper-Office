@@ -74,6 +74,8 @@ class WakeCheckpoint:
         old = self.doc['actions'].get(key)
         if old and old.get('state') == 'completed':
             return dict(old, replay=False, already_completed=True)
+        if old and old.get('state') in ('started', 'unknown'):
+            return dict(old, replay=False, already_completed=False, reconciliation_required=True)
         record = {'key': key, 'tool': str(tool), 'state': 'started', 'started_at': self.clock()}
         if args_digest is not None:
             record['args_digest'] = str(args_digest)

@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import seat_db,seat_events as E,seat_sandbox as B,search_broker as S
+from .wake_checkpoint import WakeCheckpoint
 from .plugins import Tool
 from .supervisor import run_child
 
@@ -102,7 +103,7 @@ def stop_unit(unit,office_uid):
 
 class SeatTools:
     def __init__(self,*,actor,epoch,generation,incarnation,workspace,path,db_path,clock,office_uid,bridge=None,data_sources=None,tainted=False,on_taint=None,wake_labels=None,
-                 search_broker=None,max_sleep_s=None,plugins=None,groups=(),cfg=None):
+                 search_broker=None,max_sleep_s=None,plugins=None,groups=(),cfg=None,checkpoint=None):
         self.max_sleep_s=max_sleep_s
         self.wake_labels=dict(wake_labels or {})
         self.search_broker=search_broker
@@ -125,6 +126,7 @@ class SeatTools:
         self.workspace,self.path,self.db_path,self.clock,self.office_uid,self.bridge=workspace,path,db_path,clock,office_uid,bridge
         self.sleep_until=None;self.sock=None;self.clients=set()
         self.closed=False;self.clean=False;self.inflight=0;self.lock=threading.Lock();self.idle=threading.Event();self.idle.set()
+        self.checkpoint=checkpoint
 
     def _conn(self):
         conn=sqlite3.connect(self.db_path,timeout=5)
@@ -136,14 +138,23 @@ class SeatTools:
                            at=self.clock(),kind=kind,state=state,text=text,refs=refs,web_tainted=web_tainted)
         finally:conn.close()
 
-    def call(self,name,args):
+    def call(self,name,args,*,request_id=None):
         with self.lock:
             if self.closed:return result('incarnation_closed',True)   # a stale harness cannot act after its wake ended
             if self.wake_end_reason:return result(self.wake_end_reason,True)
             self.inflight+=1;self.idle.clear()
         try:
+            action_key = str(request_id) if request_id is not None else uuid.uuid4().hex
+            if self.checkpoint is not None:
+                digest = hashlib.sha256(json.dumps(args, sort_keys=True, default=str).encode()).hexdigest()
+                decision = self.checkpoint.start(action_key, tool=str(name), args_digest=digest)
+                if decision.get('already_completed') or decision.get('reconciliation_required'):
+                    return result('checkpoint_action_already_completed', True)
             audit=getattr(self,'tool_audit',None)
-            if audit is None:return self._call(name,args)
+            if audit is None:
+                reply = self._call(name,args)
+                if self.checkpoint is not None:self.checkpoint.complete(action_key, result_digest=hashlib.sha256(json.dumps(reply, sort_keys=True, default=str).encode()).hexdigest())
+                return reply
             audited_name=name if isinstance(name,str) and name in self._names() else 'unknown_tool'
             call_id=None
             try:call_id=audit.call(audited_name,args,self.clock())
@@ -151,6 +162,7 @@ class SeatTools:
             reply=None
             try:
                 reply=self._call(name,args)
+                if self.checkpoint is not None:self.checkpoint.complete(action_key, result_digest=hashlib.sha256(json.dumps(reply, sort_keys=True, default=str).encode()).hexdigest())
                 return reply
             finally:
                 try:audit.result(call_id,audited_name,reply,self.clock())
@@ -385,7 +397,7 @@ class SeatTools:
             result=dict(tools=[dict(name=n,description=t.description,inputSchema=dict(type='object',properties=t.properties,required=t.required)) for n,t in self._specs().items()])
         elif method=='tools/call':
             params=msg.get('params') or {}
-            result=self.call(params.get('name'),params.get('arguments') or {})
+            result=self.call(params.get('name'),params.get('arguments') or {},request_id=rid)
         elif rid is None:return None
         else:return dict(jsonrpc='2.0',id=rid,error=dict(code=-32601,message='method_not_found'))
         return dict(jsonrpc='2.0',id=rid,result=result)
