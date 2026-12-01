@@ -433,6 +433,43 @@ class BrowserHost:
     def open_or_reuse(self, name, purpose='', task_id=None):
         return self._call(self._open_or_reuse, name, purpose, task_id)
 
+    def open_child_tab(self, child_id, parent, purpose=''):
+        """Allocate a research tab whose owner is durable and host-controlled."""
+        if not isinstance(child_id, str) or not child_id or not isinstance(parent, str) or not parent:
+            raise BrowserError('child_owner_invalid')
+        name = 'omo-child-' + child_id
+        result = self.open_or_reuse(name, purpose, child_id)
+        self._call(lambda: self._set_child_owner(name, child_id, parent))
+        return result
+
+    def _set_child_owner(self, name, child_id, parent):
+        meta = self.tabs.get(name)
+        if not meta:
+            raise BrowserError('tab_unknown')
+        owner = meta.get('child_owner')
+        if owner and owner.get('child_id') != child_id:
+            raise BrowserError('child_tab_owner_mismatch')
+        meta['child_owner'] = {'child_id': child_id, 'parent': parent}
+        self._save_tabs_plain()
+        self._receipt('child_open', name, child_id=child_id, parent=parent)
+        return self._status(name)
+
+    def release_child_tab(self, child_id):
+        name = 'omo-child-' + str(child_id)
+        def release():
+            meta = self.tabs.get(name)
+            if not meta:
+                return {'state': 'absent', 'tab': name}
+            owner = meta.get('child_owner', {})
+            if owner.get('child_id') != child_id:
+                raise BrowserError('child_tab_owner_mismatch')
+            meta['released'] = True
+            meta['state'] = 'stale'
+            self._save_tabs_plain()
+            self._receipt('child_release', name, child_id=child_id, state='stale')
+            return dict(self._status(name), state='stale', released=True)
+        return self._call(release)
+
     def navigate(self, name, url):
         return self._call(self._navigate, name, url)
 

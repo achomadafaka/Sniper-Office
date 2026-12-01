@@ -177,7 +177,7 @@ def child_request(item):
     }
 
 
-def launch_claimed(conn, *, worker, now, state_dir, argv, run, browser=None):
+def launch_claimed(conn, *, worker, now, state_dir, argv, run, browser=None, request_fields=None):
     """Launch one claimed child using an injected host runner.
 
     Production passes the existing `run_child` plus an argv assembled with
@@ -191,27 +191,45 @@ def launch_claimed(conn, *, worker, now, state_dir, argv, run, browser=None):
     item = claimed[0]
     root = Path(state_dir); root.mkdir(parents=True, exist_ok=True)
     request = child_request(item)
+    if request_fields:
+        request.update({key: value for key, value in request_fields.items()
+                        if key not in {'child_id', 'parent', 'permissions', 'tool_groups'}})
     request_path = root / (item['id'] + '.request.json')
     request_path.write_text(json.dumps(request, sort_keys=True))
+    def release_tab():
+        if browser is not None:
+            releaser = getattr(browser, 'release_child_tab', None)
+            if releaser is not None:
+                releaser(item['id'])
     try:
         if browser is not None:
-            browser.open_or_reuse('omo-child-' + item['id'], item['objective'], item['id'])
+            opener = getattr(browser, 'open_child_tab', None)
+            if opener is not None:
+                opener(item['id'], item['parent'], item['objective'])
+            else:
+                browser.open_or_reuse('omo-child-' + item['id'], item['objective'], item['id'])
         done = run(argv, input_bytes=(json.dumps(request) + '\n').encode())
         if not isinstance(done, dict) or done.get('outcome') != 'success':
             with write_transaction(conn):
                 conn.execute("UPDATE omo_subagents SET state='failed',error=?,lease_until=NULL,updated_at=? WHERE id=? AND state='running'", (str((done or {}).get('outcome', 'launch_failed')), now, item['id']))
+            release_tab()
             return {'state': 'failed', 'id': item['id']}
         raw = done.get('stdout', '').splitlines()[-1]
         reply = json.loads(raw)
         if not isinstance(reply, dict) or reply.get('reason'):
             with write_transaction(conn):
                 conn.execute("UPDATE omo_subagents SET state='failed',error=?,lease_until=NULL,updated_at=? WHERE id=? AND state='running'", (str(reply.get('reason', 'child_result_invalid')), now, item['id']))
+            release_tab()
             return {'state': 'failed', 'id': item['id']}
-        return finish(conn, child_id=item['id'], worker=worker, result=reply.get('findings'), now=now)
+        result = finish(conn, child_id=item['id'], worker=worker, result=reply.get('findings'), now=now)
+        if result.get('state') in ('completed', 'failed'):
+            release_tab()
+        return result
     except (OSError, ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
         with write_transaction(conn):
             conn.execute("UPDATE omo_subagents SET state='unknown',error=?,lease_until=NULL,updated_at=? WHERE id=? AND state='running'", (type(exc).__name__, now, item['id']))
             _event(conn, item['id'], now, 'launch_unknown', {'error': type(exc).__name__})
+        release_tab()
         return {'state': 'unknown', 'id': item['id']}
 
 

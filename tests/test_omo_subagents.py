@@ -70,3 +70,20 @@ def test_launch_persists_scoped_request_and_never_completes_transport_failure(tm
     assert result['state'] == 'failed'
     assert seen['child_id'] == child['id'] and seen['tool_groups'] == ['research', 'browser']
     assert S.read(conn, child['id'])['state'] == 'failed'
+
+
+def test_launch_uses_child_owned_browser_tab_and_releases_on_completion(tmp_path):
+    conn = db()
+    child = S.create(conn, parent='omo:i', objective='inspect a source', now=1)
+    calls = []
+    class Browser:
+        def open_child_tab(self, child_id, parent, purpose):
+            calls.append(('open', child_id, parent, purpose))
+        def release_child_tab(self, child_id):
+            calls.append(('release', child_id))
+    result = {key: [] for key in S.FINDING_KEYS}
+    def runner(argv, input_bytes):
+        return {'outcome': 'success', 'stdout': json.dumps({'findings': result}) + '\n'}
+    assert S.launch_claimed(conn, worker='host', now=2, state_dir=tmp_path,
+                            argv=['fixture'], run=runner, browser=Browser())['state'] == 'completed'
+    assert calls[0][0] == 'open' and calls[-1] == ('release', child['id'])

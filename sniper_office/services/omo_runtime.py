@@ -18,7 +18,7 @@ from ..desk import chains as CH, copydesk, gt_shared as GS, market, omo as OMO, 
 from ..ledger_voids import active_orders
 from ..markets import common as C
 from ..supervisor import run_child
-from . import omo_close_reviews, omo_events, omo_hold_reviews, omo_misses, omo_pool_trades, omo_screen, omo_stalks, omo_summary, omo_theses
+from . import omo_close_reviews, omo_events, omo_hold_reviews, omo_misses, omo_pool_trades, omo_screen, omo_stalks, omo_summary, omo_theses, omo_subagents
 from .omo_pipeline import BOOK, MODEL, shadow_candidate, shadow_triggers
 from .omo_prefetch import EvidencePrefetch, WAIT_S as EVIDENCE_WAIT_S, identity as evidence_key
 
@@ -462,6 +462,38 @@ class Runtime:
         self._warming = False
         self.prefetch.stop()
         seat_main.stop_seat_units(self.model_cfg)
+
+    def dispatch_subagents(self, now: float, limit: int = 1) -> list[dict]:
+        """Run bounded research children using the same sandbox as the model seat.
+
+        This is deliberately opt-in. The child receives a model prompt and the
+        durable child contract, but no host socket, order tools, or seat config.
+        """
+        if not self.model_cfg.get('subagents', {}).get('enabled', False):
+            return []
+        path = self.cfg.get('omo_pipeline_db') or self.paper.get('omo_pipeline_db')
+        if not path:
+            return [{'state': 'unknown', 'reason': 'omo_pipeline_db_unconfigured'}]
+        import sqlite3
+        out = []
+        with closing(sqlite3.connect(path, timeout=5)) as conn:
+            omo_subagents.ensure_schema(conn)
+            for _ in range(max(0, min(int(limit), 8))):
+                unit = T.UNIT_PREFIX + f'{self.actor}-child-{uuid.uuid4().hex[:12]}'
+                argv = B.unit_args(unit, runtime_s=self.ceiling_s + MODEL_CLEANUP_S) + B.harness_args(
+                    self.actor, self.model_cfg['state_dir'], bridge=self.bridge, host_sock=False)
+                argv += ['--setenv', 'CLAUDE_CODE_STREAM_CLOSE_TIMEOUT', str(self.ceiling_s * 1000),
+                         '/opt/runtime/bin/python3', T.RELEASE + 'services/omo_model_child.py']
+                def run_child_request(args, input_bytes):
+                    return run_child(args, input_bytes=input_bytes, timeout_s=self.ceiling_s + MODEL_CLEANUP_S,
+                                     cwd='/', env=None, max_output_bytes=100000)
+                result = omo_subagents.launch_claimed(
+                    conn, worker=self.actor, now=now, state_dir=self.model_cfg['state_dir'],
+                    argv=argv, run=run_child_request,
+                    request_fields={'model': MODEL, 'system': 'Research only. Return the required findings object.',
+                                    'prompt': 'Investigate this objective and return structured findings.'})
+                out.append(result)
+        return out
 
     def start(self):
         self.seat = seat_main.prepare(self.model_cfg)
