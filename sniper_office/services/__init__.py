@@ -7,6 +7,7 @@ Config keys per seat (all optional; a missing key or unreadable file answers {"s
 wallet_db, creator_state (dict: collect / venue -> state directory), narrative_db, x_db, clock_file. docs/SERVICES.md lists the host processes that write these files.
 Read-only on the host except wallet_db (analysis results) and narrative_db (the seat's own guesses). Paper only: no key, no signing, no order."""
 import json
+import subprocess
 from pathlib import Path
 import sqlite3
 import time
@@ -196,7 +197,7 @@ def _historical_path(tools):
 
 
 def historical_sources(tools):
-    paths = {k: tools.cfg.get(k + '_db') for k in ('fomo', 'j7', 'omo_pipeline')}
+    paths = {'fomo': tools.cfg.get('fomo_db') or tools.cfg.get('desk_db'), 'j7': tools.cfg.get('j7_db'), 'omo_pipeline': tools.cfg.get('omo_pipeline_db')}
     paths = {k: v for k, v in paths.items() if isinstance(v, str) and v}
     try:
         return out(dict(state='known', sources=HR.audit_sources(paths)))
@@ -208,7 +209,7 @@ def historical_refresh(tools):
     path = _historical_path(tools)
     if path is None:
         return unknown('historical_research_db_unconfigured')
-    sources = {k: tools.cfg.get(k + '_db') for k in ('fomo', 'j7', 'omo_pipeline')}
+    sources = {'fomo': tools.cfg.get('fomo_db') or tools.cfg.get('desk_db'), 'j7': tools.cfg.get('j7_db'), 'omo_pipeline': tools.cfg.get('omo_pipeline_db')}
     try:
         now = _now(tools)
         if now is None:
@@ -241,6 +242,35 @@ def historical_dossier(tools, identity):
             return out(HR.dossier(conn, identity))
     except (OSError, sqlite3.Error, ValueError):
         return unknown('historical_dossier_unavailable')
+
+
+def historical_claims(tools, identity):
+    doc = historical_dossier(tools, identity)
+    if doc.get('isError'): return doc
+    return out(dict(state=doc.get('state'), identity=identity, claims=doc.get('claims', [])))
+
+
+def historical_evidence(tools, identity):
+    doc = historical_dossier(tools, identity)
+    if doc.get('isError'): return doc
+    return out(dict(state=doc.get('state'), identity=identity, evidence=doc.get('evidence', [])))
+
+
+def historical_hypotheses(tools, identity):
+    doc = historical_dossier(tools, identity)
+    if doc.get('isError'): return doc
+    return out(dict(state=doc.get('state'), identity=identity, hypotheses=doc.get('hypotheses', [])))
+
+
+def historical_brain_links(tools, identity):
+    if not tools.cfg.get('brain_dir') or not tools.cfg.get('brain_package'):
+        return unknown('brain_config_unknown')
+    from ..desk import brain as BR
+    try:
+        done = BR.run(tools.cfg, 'ask', '--', identity)
+    except (OSError, subprocess.SubprocessError):
+        return unknown('brain_unavailable')
+    return out(dict(state='known' if done.returncode == 0 else 'unknown', identity=identity, raw=done.stdout[-MAX_OUTPUT:]))
 
 
 def historical_compare(tools, tags, limit=12):
@@ -281,12 +311,20 @@ TOOLS = [
     ('historical', 'historical_refresh', 'Refresh the OMO historical queue from local FOMO, J7 and OMO archives. Source archives are read-only.', {}, [], historical_refresh),
     ('historical', 'historical_queue', 'Read queued historical projects ordered by research priority.', {'status': S, 'limit': {'type': 'integer'}}, [], historical_queue),
     ('historical', 'historical_dossier', 'Read one historical project dossier, including evidence references and competing hypotheses.', {'identity': S}, ['identity'], historical_dossier),
+    ('historical', 'historical_claims', 'Read structured historical claims with claim state and provenance.', {'identity': S}, ['identity'], historical_claims),
+    ('historical', 'historical_evidence', 'Read exact source references for a historical project.', {'identity': S}, ['identity'], historical_evidence),
+    ('historical', 'historical_hypotheses', 'Read competing historical explanations and what was knowable early.', {'identity': S}, ['identity'], historical_hypotheses),
+    ('historical', 'historical_brain_links', 'Read supplemental Brain findings for a historical project.', {'identity': S}, ['identity'], historical_brain_links),
     ('historical', 'historical_compare', 'Retrieve comparable historical winners and failures by tags, with supplemental Brain search.', {'tags': {'type': 'array', 'items': S}, 'limit': {'type': 'integer'}}, ['tags'], historical_compare),
 ]
 
 
 def register(host):
     for group, name, description, properties, required, handler in TOOLS:
+        # Keep plugin registration lazy by seat group; services tests and legacy
+        # seats must not see historical tools until they opt in explicitly.
+        if group == 'historical' and group not in set(host.cfg.get('tool_groups') or []):
+            continue
         host.add_tool(name, description, properties, required, handler, group=group)
     from . import story_watch
     from . import omo_continuity

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
+import re
 from pathlib import Path
 from typing import Iterable, Mapping
 
@@ -27,6 +29,15 @@ CREATE TABLE IF NOT EXISTS historical_hypotheses(
  id INTEGER PRIMARY KEY, identity TEXT NOT NULL, hypothesis TEXT NOT NULL,
  supports TEXT NOT NULL, contradicts TEXT NOT NULL, knowable_early TEXT NOT NULL,
  state TEXT NOT NULL DEFAULT 'open', UNIQUE(identity, hypothesis)
+);
+CREATE TABLE IF NOT EXISTS historical_claims(
+ id INTEGER PRIMARY KEY, identity TEXT NOT NULL, field TEXT NOT NULL,
+ value_json TEXT NOT NULL, claim_state TEXT NOT NULL, evidence_ref TEXT,
+ observed_at REAL, UNIQUE(identity, field, evidence_ref)
+);
+CREATE TABLE IF NOT EXISTS historical_refresh_state(
+ source TEXT PRIMARY KEY, last_started REAL, last_completed REAL,
+ last_status TEXT, last_error TEXT
 );
 CREATE INDEX IF NOT EXISTS historical_queue_priority ON historical_queue(status, priority DESC);
 CREATE INDEX IF NOT EXISTS historical_evidence_identity ON historical_evidence(identity);
@@ -58,6 +69,27 @@ def open_queue(path: str | Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=2.0)
     ensure(conn)
     return conn
+
+
+def record_claim(conn: sqlite3.Connection, identity: str, field: str, value,
+                 *, claim_state: str = "observation", evidence_ref: str | None = None,
+                 observed_at: float | None = None) -> None:
+    if field not in DOSSIER_FIELDS:
+        raise ValueError("invalid dossier field")
+    if not evidence_ref:
+        raise ValueError("evidence_ref required")
+    if claim_state not in CLAIM_STATES:
+        raise ValueError("invalid claim state")
+    conn.execute("""INSERT OR REPLACE INTO historical_claims
+        (identity,field,value_json,claim_state,evidence_ref,observed_at)
+        VALUES(?,?,?,?,?,?)""", (identity, field, json.dumps(value, ensure_ascii=False,
+        sort_keys=True), claim_state, evidence_ref, observed_at))
+
+
+def claims(conn: sqlite3.Connection, identity: str) -> list[dict]:
+    return [dict(field=f, value=json.loads(v), claim_state=s, evidence_ref=e, observed_at=o)
+            for f, v, s, e, o in conn.execute(
+                "SELECT field,value_json,claim_state,evidence_ref,observed_at FROM historical_claims WHERE identity=? ORDER BY id", (identity,))]
 
 
 def enqueue(conn: sqlite3.Connection, *, identity: str, name: str,
@@ -136,7 +168,7 @@ def dossier(conn: sqlite3.Connection, identity: str) -> dict:
         return {"state": "unknown", "reason": "historical_project_not_queued", "identity": identity}
     evidence = [dict(kind=k, ref=r, observed_at=a, claim_state=s) for k, r, a, s in conn.execute("SELECT kind,ref,observed_at,claim_state FROM historical_evidence WHERE identity=? ORDER BY id", (identity,))]
     hypotheses = [dict(hypothesis=h, supports=json.loads(s), contradicts=json.loads(c), knowable_early=json.loads(e), state=st) for h, s, c, e, st in conn.execute("SELECT hypothesis,supports,contradicts,knowable_early,state FROM historical_hypotheses WHERE identity=? ORDER BY id", (identity,))]
-    return dict(state="known", identity=row[0], name=row[1], chain=row[2], status=row[3], priority=row[4], reasons=json.loads(row[5]), tags=json.loads(row[6]), evidence=evidence, hypotheses=hypotheses, fields=list(DOSSIER_FIELDS))
+    return dict(state="known", identity=row[0], name=row[1], chain=row[2], status=row[3], priority=row[4], reasons=json.loads(row[5]), tags=json.loads(row[6]), claims=claims(conn, identity), evidence=evidence, hypotheses=hypotheses, fields=list(DOSSIER_FIELDS))
 
 
 def _tables(db: sqlite3.Connection) -> set[str]:
@@ -167,18 +199,36 @@ def _add_candidate(conn, *, identity, name, chain, tags, reasons, source, ref, n
 
 
 def _fomo(conn, path, now):
-    # FOMO schemas have changed; only use stable identity columns when present.
-    rows = _source_rows(path, "tokens", ("network", "mint", "symbol", "name", "market_cap_usd", "liquidity_usd", "first_seen", "last_seen"))
-    if rows is None:
-        return "unavailable", 0
+    """Consume actual FOMO-side Office archives: desk feed and narrative launches."""
     result = ["skipped", 0]
-    for row in rows:
-        network, mint, symbol, name, mcap, liq, first, last = (list(row) + [None] * 8)[:8]
-        if not network or not mint:
-            result[1] += 1; continue
-        reasons = ["appreciation"] if mcap and float(mcap or 0) >= 100_000_000 else ["comparator"]
-        result[0] = _add_candidate(conn, identity=f"{network}:{mint}", name=name or symbol or mint, chain=network, tags=["fomo", network, symbol or "unknown"], reasons=reasons, source="fomo", ref=f"{Path(path).name}:tokens:{network}:{mint}", now=now, observed_at=last or first)
+    found = False
+    for table, cols in (("feed_seen", ("mint", "first_seen", "source", "claim_json")),
+                        ("early_watch", ("mint", "created_at", "first_cap_at", "first_cap_usd")),
+                        ("bsc_launches", ("mint", "first_at", "event_id", "raw"))):
+        rows = _source_rows(path, table, cols)
+        if rows is None:
+            continue
+        found = True
+        for row in rows:
+            vals = list(row) + [None] * 4
+            mint, at = vals[0], vals[1]
+            if not mint:
+                result[1] += 1; continue
+            identity = f"unknown:{mint}"
+            ref = f"{Path(path).name}:{table}:{mint}"
+            result[0] = _add_candidate(conn, identity=identity, name=mint, chain="unknown",
+                tags=["fomo", "launch-discovery"], reasons=["early_discovery", "comparator"],
+                source="fomo", ref=ref, now=now, observed_at=at)
+            record_claim(conn, identity, "initial_valuation", {"value": vals[3]},
+                         claim_state="observation" if vals[3] is not None else "uncertain",
+                         evidence_ref=ref, observed_at=at)
+    if not found:
+        return "unavailable", result[1]
     return result[0], result[1]
+
+
+def adapt_fomo(conn, path, now):
+    return _fomo(conn, path, now)
 
 
 def _j7(conn, path, now):
@@ -190,8 +240,24 @@ def _j7(conn, path, now):
         chain, token, symbol, trader, handle, mcap, at, tx = (list(row) + [None] * 8)[:8]
         if not chain or not token:
             result[1] += 1; continue
-        result[0] = _add_candidate(conn, identity=f"{chain}:{token}", name=symbol or token, chain=chain, tags=["j7", chain, "trader-discovered"], reasons=["early_discovery", "influential_trader"], source="j7", ref=f"{Path(path).name}:j7_signals:{tx or trader or token}", now=now, observed_at=at)
+        identity = f"{chain}:{token}"
+        ref = f"{Path(path).name}:j7_signals:{tx or trader or token}"
+        result[0] = _add_candidate(conn, identity=identity, name=symbol or token, chain=chain, tags=["j7", chain, "trader-discovered"], reasons=["early_discovery", "influential_trader"], source="j7", ref=ref, now=now, observed_at=at)
+        record_claim(conn, identity, "trader_participation", {"trader_id": trader, "handle": handle, "signal_ref": ref}, evidence_ref=ref, observed_at=at)
+        if mcap is not None:
+            record_claim(conn, identity, "initial_valuation", {"market_cap_usd": mcap}, evidence_ref=ref, observed_at=at)
+    ticks = _source_rows(path, "ticks", ("chain", "token", "at", "price_usd", "liquidity_usd", "source"))
+    if ticks:
+        for chain, token, at, price, liquidity, source in ticks:
+            identity = f"{chain}:{token}"
+            ref = f"{Path(path).name}:ticks:{chain}:{token}:{at}"
+            add_evidence(conn, identity, kind="j7_tick", ref=ref, observed_at=at)
+            record_claim(conn, identity, "executable_valuation", {"price_usd": price, "liquidity_usd": liquidity}, evidence_ref=ref, observed_at=at)
     return result[0], result[1]
+
+
+def adapt_j7(conn, path, now):
+    return _j7(conn, path, now)
 
 
 def _omo(conn, path, now):
@@ -202,8 +268,94 @@ def _omo(conn, path, now):
     for network, mint, cycle, at in rows:
         if not network or not mint:
             result[1] += 1; continue
-        result[0] = _add_candidate(conn, identity=f"{network}:{mint}", name=mint, chain=network, tags=["omo", network, "prior-decision"], reasons=["comparator"], source="omo_dossier", ref=f"{Path(path).name}:omo_dossiers:{network}:{mint}:{cycle}", now=now, observed_at=at)
+        identity = f"{network}:{mint}"
+        ref = f"{Path(path).name}:omo_dossiers:{network}:{mint}:{cycle}"
+        result[0] = _add_candidate(conn, identity=identity, name=mint, chain=network, tags=["omo", network, "prior-decision"], reasons=["comparator"], source="omo_dossier", ref=ref, now=now, observed_at=at)
+        try:
+            payload = conn.execute("SELECT payload FROM historical_evidence WHERE 0").fetchone()  # keep source connection isolated
+        except sqlite3.Error:
+            payload = None
+        record_claim(conn, identity, "knowable_early", {"source": ref}, evidence_ref=ref, observed_at=at)
+    # These are observations, never objective project outcomes.
+    for table, cols, kind in (("invest_theses", ("network", "mint", "seq", "at", "doc"), "thesis"),
+                              ("invest_trader_observations", ("network", "mint", "id", "kind", "at", "source_ref"), "trader_observation"),
+                              ("cycles", ("id", "at", "payload"), "cycle")):
+        more = _source_rows(path, table, cols)
+        if not more: continue
+        for row in more:
+            vals = list(row) + [None] * 6
+            network, mint = vals[0], vals[1]
+            if not network or not mint: continue
+            identity = f"{network}:{mint}"
+            ref = f"{Path(path).name}:{table}:{vals[2]}"
+            add_evidence(conn, identity, kind=kind, ref=ref, observed_at=vals[3] if isinstance(vals[3], (int,float)) else None, claim_state="observation")
+            record_claim(conn, identity, "explanations", {"source": ref, "kind": kind}, evidence_ref=ref, observed_at=vals[3] if isinstance(vals[3], (int,float)) else None)
     return result[0], result[1]
+
+
+def adapt_omo(conn, path, now):
+    return _omo(conn, path, now)
+
+
+def adapt_notebook(conn, path: str | Path, now: float, *, max_bytes: int = 1_000_000) -> tuple[str, int]:
+    path = Path(path)
+    if not path.exists(): return "unavailable", 0
+    if path.stat().st_size > max_bytes: return "refused", 0
+    n = 0
+    for line_no, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+        if not line.strip(): continue
+        identity = f"notebook:{path.name}:{line_no}"
+        enqueue(conn, identity=identity, name=line[:120], chain=None, tags=["lesson-book"], reasons=["comparator"], now=now)
+        ref = f"{path}:{line_no}"
+        add_evidence(conn, identity, kind="notebook", ref=ref, observed_at=path.stat().st_mtime)
+        record_claim(conn, identity, "uncertainty", {"text": line[:1000]}, evidence_ref=ref, observed_at=path.stat().st_mtime)
+        n += 1
+    return "updated" if n else "skipped", n
+
+
+def adapt_archives(conn, paths: Iterable[str | Path], now: float, *, max_bytes: int = 2_000_000) -> tuple[str, int]:
+    total = 0
+    for raw in paths:
+        state, count = adapt_notebook(conn, raw, now, max_bytes=max_bytes)
+        if state == "refused": return state, total
+        total += count
+    return ("updated" if total else "skipped"), total
+
+
+def adapt_brain(conn, search_text: str, brain_cfg: Mapping[str, str], now: float) -> tuple[str, int]:
+    if not brain_cfg.get("brain_dir") or not brain_cfg.get("brain_package"):
+        return "unavailable", 0
+    env = dict(__import__("os").environ, PYTHONPATH=str(brain_cfg["brain_package"]))
+    try:
+        done = subprocess.run([brain_cfg.get("brain_python") or "python3", "-m", "brain", "ask", "--", search_text], cwd=brain_cfg["brain_dir"], env=env, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable", 0
+    if done.returncode: return "unavailable", 0
+    identity = "brain-search:" + re.sub(r"[^A-Za-z0-9_.-]+", "_", search_text)[:80]
+    enqueue(conn, identity=identity, name=search_text[:120], chain=None, tags=["brain", "comparative"], reasons=["comparator"], now=now)
+    ref = f"brain:ask:{search_text}"
+    add_evidence(conn, identity, kind="brain", ref=ref, claim_state="observation")
+    record_claim(conn, identity, "uncertainty", {"result": done.stdout[-6000:]}, evidence_ref=ref, observed_at=now)
+    return "updated", 1
+
+
+STATE_MAP = {"observation": "observation", "verified": "verified", "hypothesis": "hypothesis", "inference": "inference", "uncertain": "uncertain", "lesson": "lesson"}
+
+
+def brain_write_claim(conn, identity: str, field: str, brain_cfg: Mapping[str, str], *, role: str = "omo") -> dict:
+    row = conn.execute("SELECT value_json,claim_state,evidence_ref,observed_at FROM historical_claims WHERE identity=? AND field=? ORDER BY id DESC LIMIT 1", (identity, field)).fetchone()
+    if not row or not row[2]:
+        return {"state": "refused", "reason": "evidence_required"}
+    if not brain_cfg.get("brain_dir") or not brain_cfg.get("brain_package"):
+        return {"state": "unknown", "reason": "brain_unconfigured"}
+    env = dict(__import__("os").environ, PYTHONPATH=str(brain_cfg["brain_package"]))
+    args = [brain_cfg.get("brain_python") or "python3", "-m", "brain", "dossier", "write", "--role", role, "--type", "project", "--name", identity, "--field", field, "--value", row[0], "--state", STATE_MAP[row[1]], "--evidence", row[2]]
+    if row[3] is not None: args += ["--observed-at", str(row[3])]
+    try:
+        done = subprocess.run(args, cwd=brain_cfg["brain_dir"], env=env, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"state": "unknown", "reason": "brain_unavailable", "error": type(exc).__name__}
+    return {"state": "known" if done.returncode in (0, 3) else "unknown", "returncode": done.returncode, "output": done.stdout[-1000:]}
 
 
 def refresh(conn: sqlite3.Connection, sources: Mapping[str, str | Path], now: float) -> dict:
@@ -212,14 +364,25 @@ def refresh(conn: sqlite3.Connection, sources: Mapping[str, str | Path], now: fl
     for label, fn in (("fomo", _fomo), ("j7", _j7), ("omo", _omo)):
         path = sources.get(label)
         if not path or not Path(path).exists():
+            conn.execute("INSERT OR REPLACE INTO historical_refresh_state(source,last_started,last_completed,last_status,last_error) VALUES(?,?,?,?,?)", (label, now, now, "unavailable", "source_missing"))
             report["unavailable"] += 1; report["sources"][label] = "unavailable"; continue
+        conn.execute("INSERT OR REPLACE INTO historical_refresh_state(source,last_started,last_status,last_error) VALUES(?,?,?,?)", (label, now, "running", None))
         try:
             state, skipped = fn(conn, path, now)
         except (OSError, sqlite3.Error):
             state, skipped = "unavailable", 0
+        conn.execute("UPDATE historical_refresh_state SET last_completed=?,last_status=?,last_error=? WHERE source=?", (now, state, None if state != "unavailable" else "source_unavailable", label))
         report["sources"][label] = state
         report[state] = report.get(state, 0) + (0 if state == "unavailable" else 1)
         report["skipped"] += skipped
         if state == "unavailable": report["unavailable"] += 1
     conn.commit()
     return report
+
+
+def historical_refresh_if_due(conn: sqlite3.Connection, sources: Mapping[str, str | Path], now: float, *, interval_s: float = 1800) -> dict:
+    ensure(conn)
+    row = conn.execute("SELECT MAX(last_completed) FROM historical_refresh_state").fetchone()
+    if row and row[0] is not None and now - row[0] < interval_s:
+        return {"state": "skipped", "reason": "refresh_not_due", "last_completed": row[0]}
+    return refresh(conn, sources, now)

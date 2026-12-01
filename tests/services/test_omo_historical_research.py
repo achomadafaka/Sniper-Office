@@ -53,3 +53,21 @@ def test_refresh_adapts_j7_and_omo_with_exact_refs_and_unavailable_fomo(tmp_path
     refs = [r[0] for r in conn.execute("SELECT ref FROM historical_evidence ORDER BY id")]
     assert any("j7.db:j7_signals:SIG" in ref for ref in refs)
     assert any("omo.db:omo_dossiers:solana:MINT:7" in ref for ref in refs)
+
+
+def test_claim_requires_evidence_and_dossier_returns_provenance():
+    conn = db()
+    H.enqueue(conn, identity="x", name="X", tags=["n"], reasons=["comparator"], now=1)
+    try:
+        H.record_claim(conn, "x", "outcome", "bad")
+        assert False
+    except ValueError:
+        pass
+    H.record_claim(conn, "x", "outcome", "unknown", claim_state="uncertain", evidence_ref="fixture://x", observed_at=2)
+    assert H.dossier(conn, "x")["claims"][0]["evidence_ref"] == "fixture://x"
+
+
+def test_refresh_if_due_is_idempotent(tmp_path):
+    conn = db()
+    assert H.historical_refresh_if_due(conn, {}, 100)["unavailable"] >= 1
+    assert H.historical_refresh_if_due(conn, {}, 101, interval_s=1000)["state"] == "skipped"
