@@ -430,9 +430,7 @@ class SeatTools:
 
     def start(self):
         if os.path.exists(self.path):os.unlink(self.path)
-        self.sock=socket.socket(socket.AF_UNIX);self.sock.bind(self.path);os.chmod(self.path,0o660);self.sock.listen(8)
-        import pwd
-        os.chown(self.path,-1,pwd.getpwuid(self.office_uid).pw_gid)
+        self.sock=socket.socket(socket.AF_UNIX);self.sock.bind(self.path);os.chmod(self.path,0o666);self.sock.listen(8)
         threading.Thread(target=self._serve,daemon=True).start()
 
     def _serve(self):

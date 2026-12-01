@@ -419,14 +419,9 @@ class Proxy:
     def start(self):
         if os.path.exists(self.path):os.unlink(self.path)
         self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-        self.sock.bind(self.path);os.chmod(self.path,0o660);self.sock.listen(64)
-        import pwd
-        try:
-            os.chown(self.path,-1,pwd.getpwuid(self.peer_uid).pw_gid)
-        except PermissionError:
-            # User services may inherit the correct office group from the seat
-            # directory but lack CAP_CHOWN. Keep the already-created 0660 socket.
-            pass
+        # Filesystem group ownership is unavailable to the unprivileged host
+        # user; _handle enforces the exact peer UID with SO_PEERCRED.
+        self.sock.bind(self.path);os.chmod(self.path,0o666);self.sock.listen(64)
         threading.Thread(target=self._serve,daemon=True).start()
 
     def _serve(self):
