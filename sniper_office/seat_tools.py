@@ -102,7 +102,7 @@ def stop_unit(unit,office_uid):
 
 
 class SeatTools:
-    def __init__(self,*,actor,epoch,generation,incarnation,workspace,path,db_path,clock,office_uid,bridge=None,data_sources=None,tainted=False,on_taint=None,wake_labels=None,
+    def __init__(self,*,actor,epoch,generation,incarnation,workspace,path,db_path,clock,office_uid,bridge=None,browser_state=None,data_sources=None,tainted=False,on_taint=None,wake_labels=None,
                  search_broker=None,max_sleep_s=None,plugins=None,groups=(),cfg=None,checkpoint=None):
         self.max_sleep_s=max_sleep_s
         self.wake_labels=dict(wake_labels or {})
@@ -124,6 +124,7 @@ class SeatTools:
         self.db_hashes=[]
         self.actor,self.epoch,self.generation,self.incarnation=actor,epoch,generation,incarnation
         self.workspace,self.path,self.db_path,self.clock,self.office_uid,self.bridge=workspace,path,db_path,clock,office_uid,bridge
+        self.browser_state=Path(browser_state) if browser_state else BROWSER_STATE
         self.sleep_until=None;self.sock=None;self.clients=set()
         self.closed=False;self.clean=False;self.inflight=0;self.lock=threading.Lock();self.idle=threading.Event();self.idle.set()
         self.checkpoint=checkpoint
@@ -269,7 +270,7 @@ class SeatTools:
         if context not in ('omo-research', 'fomo-auth', 'j7-auth'):raise ValueError('context_invalid')
         body=dict(op=({'open':'open','list':'list'}.get(op,op)),context=context,tab=name,purpose=purpose or '',url=url,selector=selector,text=text,key=key,x=x,y=y,dy=dy,max_chars=24000)
         body={k:v for k,v in body.items() if v is not None}
-        reply=_browser_call(body)
+        reply=_browser_call(body,state=getattr(self,'browser_state',BROWSER_STATE))
         out=dict(reply)
         if 'screenshot' in out:out['screenshot']=os.path.basename(out['screenshot'])   # host path stays on the host
         return out
@@ -465,12 +466,12 @@ class SeatTools:
 BROWSER_STATE=Path(__file__).resolve().parents[1]/'run'/'browser'
 
 
-def _browser_call(body):
+def _browser_call(body,*,state=BROWSER_STATE):
     """Talks to the loopback browser host with its token. Errors are typed, never raw."""
     import urllib.request,urllib.error
     try:
         port=int(os.environ.get('OFFICE_BROWSER_PORT','8766'))
-        token=(BROWSER_STATE/'token').read_text().strip()
+        token=(Path(state)/'token').read_text().strip()
         req=urllib.request.Request('http://127.0.0.1:%d/'%port,data=json.dumps(body).encode(),method='POST',headers={'X-Browser-Token':token,'Content-Type':'application/json'})
         with urllib.request.urlopen(req,timeout=150) as r:return json.loads(r.read())
     except urllib.error.HTTPError as exc:

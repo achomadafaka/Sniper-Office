@@ -681,6 +681,7 @@ class Seat:
         checkpoint._save()
         tools=T.SeatTools(max_sleep_s=self.cfg.get('max_sleep_s'),actor=self.actor,epoch=self.cfg['epoch'],generation=self.cfg['generation'],incarnation=self.state['incarnation'],
                           workspace=self.cfg['workspace'],path=str(self.seat/'host.sock'),db_path=self.cfg['office_db'],clock=self.clock,
+                          browser_state=self.cfg.get('browser_state'),
                           office_uid=B.office_uid(),bridge=self.bridge,data_sources=self.cfg.get('data_sources'),plugins=self.plugins,groups=self.cfg.get('tool_groups',()),cfg=self.cfg,
                           # A hosted model's own web search never passes the tool proxy, so its web exposure cannot be seen: such a seat reads tainted on every wake.
                           tainted=bool(self.state.get('tainted_by_web')) or self.cfg.get('family')=='codex',on_taint=self._save_taint,
