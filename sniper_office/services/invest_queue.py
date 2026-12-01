@@ -590,21 +590,53 @@ def release(conn, item_id, lease, *, now, exhausted=False):
         return dict(state='failed' if failed else 'released', id=item_id, exhaustion_releases=releases)
 
 
+CHECK_CONCLUSIONS = ('no_material_change', 'escalate')
+MAX_CHECKED = 20
+MAX_CHECKED_TEXT = 128
+
+
 def _work(conn, item, now, thesis_seq, check):
+    def missing(field, issue, message):
+        return None, dict(state='work_not_done', field=field, issue=issue, message=message,
+                          required_tier=item['claimed_tier'], baseline_seq=item['baseline_seq'])
+
     if item['claimed_tier'] == 'health_check':
-        if not isinstance(check, dict) or check.get('conclusion') not in ('no_material_change', 'escalate'):
-            return None
+        if not isinstance(check, dict):
+            return missing('check', 'check_required',
+                           'Pass check={"conclusion":"no_material_change","checked":["positions reviewed"]}; '
+                           'use "escalate" when deeper review is needed.')
+        if check.get('conclusion') not in CHECK_CONCLUSIONS:
+            return missing('check.conclusion', 'check_conclusion_invalid',
+                           'Use "no_material_change" or "escalate".')
         checked = check.get('checked')
-        if not isinstance(checked, list) or not 1 <= len(checked) <= 20 or not all(_text(ref, 128) for ref in checked):
-            return None
-        return dict(thesis_seq=None, conclusion=check['conclusion'], checked=checked)
-    if not _integer(thesis_seq, 1) or thesis_seq <= item['baseline_seq']:
-        return None
+        if not isinstance(checked, list) or not 1 <= len(checked) <= MAX_CHECKED:
+            return missing('check.checked', 'checked_list_invalid',
+                           f'Pass a list of 1 to {MAX_CHECKED} short strings naming what you checked.')
+        for index, entry in enumerate(checked):
+            if not _text(entry, MAX_CHECKED_TEXT):
+                return missing(f'check.checked[{index}]', 'checked_entry_invalid',
+                               f'Each entry must be a non-blank string of at most {MAX_CHECKED_TEXT} characters.')
+        return dict(thesis_seq=None, conclusion=check['conclusion'], checked=checked), None
+    if not _integer(thesis_seq, 1):
+        return missing('thesis_seq', 'revision_required',
+                       'Save the matching-tier thesis with invest_thesis_write, then pass the returned integer seq.')
+    if thesis_seq <= item['baseline_seq']:
+        return missing('thesis_seq', 'revision_at_or_below_baseline',
+                       'Pass a saved thesis sequence above baseline_seq for this lease.')
     revision = T.revision(conn, item['network'], item['mint'], thesis_seq)
-    if (revision is None or not item['claimed_at'] < revision['at'] <= now
-            or revision['doc'].get('review_tier') != item['claimed_tier']):
-        return None
-    return dict(thesis_seq=thesis_seq, conclusion='revised')
+    if revision is None:
+        return missing('thesis_seq', 'revision_missing_for_coin',
+                       'Pass the saved sequence for the exact network and mint in this lease.')
+    if not item['claimed_at'] < revision['at']:
+        return missing('thesis_seq', 'revision_before_claim',
+                       'Save the matching-tier revision after this claim, then pass its sequence.')
+    if not revision['at'] <= now:
+        return missing('thesis_seq', 'revision_after_now',
+                       'The revision timestamp is after the current tool time. Read the saved thesis and retry when current.')
+    if revision['doc'].get('review_tier') != item['claimed_tier']:
+        return missing('thesis_seq', 'revision_wrong_tier',
+                       'Save a revision with review_tier equal to required_tier and pass its sequence.')
+    return dict(thesis_seq=thesis_seq, conclusion='revised'), None
 
 
 def complete(conn, item_id, lease, *, now, thesis_seq=None, check=None):
@@ -618,9 +650,9 @@ def complete(conn, item_id, lease, *, now, thesis_seq=None, check=None):
         item = _item(conn.execute(_ITEMS + ' WHERE ' + _OWNED, authority).fetchone())
         if item is None:
             return dict(state='lease_lost')
-        checked = _work(conn, item, now, thesis_seq, check)
-        if checked is None:
-            return dict(state='work_not_done')
+        checked, refusal = _work(conn, item, now, thesis_seq, check)
+        if refusal is not None:
+            return refusal
         superseded = item['version'] > item['claimed_version']
         escalated = checked['conclusion'] == 'escalate'
         pending = superseded or escalated

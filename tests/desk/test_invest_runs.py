@@ -145,6 +145,39 @@ def test_event_recovery_rejects_legacy_reasons_that_disagree_with_known_labels()
     assert 'reasons_recovered_from_events' not in run
 
 
+@pytest.mark.parametrize('old_audit', [False, True])
+def test_queue_done_work_not_done_is_preserved_in_rollup(tmp_path, monkeypatch, old_audit):
+    office_path, journal_path = tmp_path / 'office.db', tmp_path / 'journal.db'
+    wake_id = 'd' * 32
+    raw = '{"state":"refused","reason":"work_not_done","field":"check.checked[0]"}'
+    with closing(sqlite3.connect(office_path)) as office, closing(sqlite3.connect(journal_path)) as journal:
+        seat_events.ensure_schema(office)
+        invest_thesis.ensure_schema(journal)
+        for at, kind, text, refs in (
+                (100, 'lifecycle', 'wake_start', dict(wake_id=wake_id, type='mail')),
+                (101, 'tool_call', 'invest_queue_done', dict(tool='invest_queue_done')),
+                (102, 'tool_result', raw, dict(tool='invest_queue_done', is_error=True)),
+                (103, 'lifecycle', 'wake_end', dict(wake_id=wake_id, outcome='ok'))):
+            seat_events.record_event(office, epoch_id='epoch', actor_id=A.ACTOR, generation=1, incarnation=1,
+                                     at=at, kind=kind, text=text, refs=refs)
+        office.commit()
+        journal.commit()
+    audit = invest_run_audit.start(office_path, actor=A.ACTOR, wake_id=wake_id, at=100,
+                                   trigger='mail', journal_path=journal_path)
+    if old_audit:
+        monkeypatch.setattr(invest_run_audit, '_outcome', lambda *_: (dict(outcome='refused', reason='unclassified_error'), {}))
+    call = audit.call('invest_queue_done', {}, 101)
+    audit.result(call, 'invest_queue_done', {'content': [{'text': raw}], 'isError': True}, 102)
+    audit.finish(103, outcome='ok')
+    report = A.report(office_path, journal_path, since=99, details=True)
+    [run] = report['runs']
+    assert run['refusals']['invest_queue_done'] == {'work_not_done': 1}
+    if old_audit:
+        assert run['reasons_recovered_from_events'] == {'invest_queue_done': 1}
+    else:
+        assert run['capture'][-1]['result']['reason'] == 'work_not_done'
+
+
 @pytest.mark.parametrize('missing_table_count', [1, 2, 3])
 def test_event_recovery_requires_an_exact_mixed_reason_count(missing_table_count):
     totals = {'db_read': Counter(calls=4, unknown=4)}

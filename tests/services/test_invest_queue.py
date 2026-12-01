@@ -512,9 +512,14 @@ def test_work_needs_revision_after_baseline(journal):
     thesis(journal, 3, NOW + 1., tier='targeted_investigation')
     thesis(journal, 4, NOW + 2., mint=OTHER)
     thesis(journal, 5, NOW + 4.)
-    for unusable in (None, 1, 2, 3, 4, 5):
+    for unusable, issue in ((None, 'revision_required'), (1, 'revision_at_or_below_baseline'),
+                            (2, 'revision_before_claim'), (3, 'revision_wrong_tier'),
+                            (4, 'revision_missing_for_coin'), (5, 'revision_after_now')):
         result = Q.complete(journal, leased['id'], leased['lease'], now=NOW + 3., thesis_seq=unusable)
         assert result['state'] == 'work_not_done', (unusable, result)
+        assert (result['field'], result['issue'], result['required_tier'], result['baseline_seq']) == (
+            'thesis_seq', issue, 'full_reassessment', 1)
+    assert journal.execute('SELECT COUNT(*) FROM invest_reviews').fetchone() == (0,)
     result = Q.complete(journal, leased['id'], leased['lease'], now=NOW + 4., thesis_seq=5)
     assert result['state'] == 'completed'
     assert journal.execute('SELECT thesis_seq,tier FROM invest_reviews').fetchall() == [(5, 'full_reassessment')]
@@ -529,6 +534,24 @@ def test_health_check_updates_review_age_without_a_thesis_revision(journal):
     assert result['state'] == 'completed'
     assert Q.last_review_at(journal, 'bsc', MINT) == NOW + 2.
     assert journal.execute('SELECT thesis_seq,conclusion FROM invest_reviews').fetchall() == [(None, 'no_material_change')]
+
+
+@pytest.mark.parametrize(('check', 'field', 'hint'), [
+    (None, 'check', 'no_material_change'),
+    ({'conclusion': 'done', 'checked': ['positions']}, 'check.conclusion', 'escalate'),
+    (health() | {'checked': []}, 'check.checked', '1 to 20'),
+    (health() | {'checked': ['ok', 'x' * 195]}, 'check.checked[1]', '128'),
+    (health() | {'checked': ['ok', {'source': 'quote'}]}, 'check.checked[1]', '128'),
+    (health() | {'checked': [' ']}, 'check.checked[0]', '128'),
+])
+def test_health_check_refusal_names_the_invalid_field(journal, check, field, hint):
+    enqueue(journal)
+    [leased] = claim(journal)
+    result = Q.complete(journal, leased['id'], leased['lease'], now=NOW + 1, thesis_seq=2, check=check)
+    assert (result['state'], result['field'], result['required_tier']) == ('work_not_done', field, 'health_check')
+    assert hint in result['message']
+    assert Q.claimed(journal, owner=OWNER, now=NOW + 1)[0]['state'] == 'processing'
+    assert journal.execute('SELECT COUNT(*) FROM invest_reviews').fetchone() == (0,)
 
 
 def test_health_escalation_requeues_the_same_item_for_an_investigation(journal):

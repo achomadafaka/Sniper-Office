@@ -180,6 +180,20 @@ def test_claimed_tool_keeps_review_refs_and_version_frozen_on_new_alert(bridge):
     assert result['state'] == 'pending' and result['result']['superseded'] is True
 
 
+def test_queue_done_reports_frozen_review_requirements_to_the_seat(bridge):
+    wake_source, host, tools, journal = bridge
+    enqueue(journal, tier='health_check')
+    assert wake_source(host, True)['prepare'](host)
+    row, = call(tools, 'invest_queue_claimed')[1]['items']
+    args = dict(item_id=row['id'], lease=row['lease'],
+                check=dict(conclusion='no_material_change', checked=['x' * 195]))
+    error, result = call(tools, 'invest_queue_done', **args)
+    assert error and result['state'] == 'refused' and result['reason'] == 'work_not_done'
+    assert result['field'] == 'check.checked[0]' and '128' in result['message']
+    args['check']['checked'] = ['positions and price coverage']
+    assert call(tools, 'invest_queue_done', **args)[1]['state'] == 'completed'
+
+
 def test_oversized_ref_keeps_every_lease_and_reports_truncation(bridge):
     wake_source, host, tools, journal = bridge
     large = queue.enqueue(journal, source_key='local:large', kind='held_review', priority=0, tier='health_check',

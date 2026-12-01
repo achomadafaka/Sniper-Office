@@ -63,6 +63,7 @@ _TOOL_REASONS = {
     'cluster_check': {'role_cannot_read_cluster', 'desk_config_unknown', 'network_cluster_not_observed'},
     **dict.fromkeys(_HOLDER_TOOLS, _HOLDER_REASONS),
     'chain_transaction': {'provider_off'},
+    'invest_queue_done': {'work_not_done'},
     'browse': _BROWSE_REASONS,
     'invest_thesis_read': {'thesis_fields_invalid', 'thesis_projection_too_large', 'invest_store_unavailable',
                            'invest_journal_unavailable', 'identity'},

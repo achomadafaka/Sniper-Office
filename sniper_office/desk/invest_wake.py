@@ -197,7 +197,7 @@ def _update_lease(conn, item_id, lease, owner, apply):
         return dict(state='refused', reason='lease_lost')
     result = apply(conn, item_id, lease)
     if result['state'] in ('lease_lost', 'work_not_done'):
-        return dict(state='refused', reason=result['state'])
+        return dict(result, state='refused', reason=result['state'])
     return result
 
 
@@ -278,15 +278,20 @@ def register(host, call):
     integer = {'type': 'integer'}
     lease = {'type': 'object', 'properties': dict(owner=string, epoch=integer, token=string),
              'required': ['owner', 'epoch', 'token'], 'additionalProperties': False}
-    check = {'type': 'object', 'properties': dict(checked={'type': 'array', 'items': string},
-              conclusion={'type': 'string', 'enum': ['no_material_change', 'escalate']}),
+    check = {'type': 'object', 'properties': dict(
+              checked={'type': 'array', 'minItems': 1, 'maxItems': Q.MAX_CHECKED,
+                       'items': dict(string, minLength=1, maxLength=Q.MAX_CHECKED_TEXT)},
+              conclusion=dict(string, enum=list(Q.CHECK_CONCLUSIONS))),
              'required': ['checked', 'conclusion'], 'additionalProperties': False}
     definitions = (
         (invest_queue_claimed, 'Read the current incarnation’s live queue leases and their frozen review references.',
          {}, []),
         (invest_queue_renew, 'Renew work using the exact item ID and lease from invest_queue_claimed.',
          dict(item_id=integer, lease=lease), ['item_id', 'lease']),
-        (invest_queue_done, 'Complete the leased item with a health check or a matching-tier thesis written after the current claim.',
+        (invest_queue_done, 'Complete work for the tier shown in invest_queue_claimed. For health_check, pass check '
+         f'with conclusion no_material_change or escalate and 1 to {Q.MAX_CHECKED} non-blank checked strings '
+         f'of at most {Q.MAX_CHECKED_TEXT} characters each. For targeted_investigation or full_reassessment, pass '
+         'the seq returned by invest_thesis_write for this exact coin, after the current claim, at the same review tier.',
          dict(item_id=integer, lease=lease, thesis_seq=integer, check=check), ['item_id', 'lease']),
         (invest_candidate_add, 'Queue research for an exact coin and pool within the daily candidate cap.',
          dict(network=string, mint=string, pool=string, why=string), ['network', 'mint', 'pool', 'why']),
