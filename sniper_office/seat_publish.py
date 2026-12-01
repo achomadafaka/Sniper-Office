@@ -24,7 +24,7 @@ PRIVATE=re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/]{32}')
 # Latest at 2026-10-30. A new SDK resets usage scope, so a bump restarts calibration: move these with the seat configs' sdk_version.
 # Browser packages share the Playwright 1.64 protocol/browser line.  Keep the
 # fork and the upstream client aligned; crawl4ai imports both clients.
-SEAT_PINS={'claude-agent-sdk':'0.2.189','playwright':'1.64.4','playwright-stealth':'2.0.3','patchright':'1.64.4','crawl4ai':'0.9.6'}
+SEAT_PINS={'claude-agent-sdk':'0.2.189','playwright':'1.65.2','playwright-stealth':'2.0.3','patchright':'1.64.4','crawl4ai':'0.9.6'}
 SEAT_CLI_SHA256='a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026'   # the CLI 2.1.332 in that wheel
 NODE_VERSION='24.13.0'
 NODE_SHA256='e798599612f4bb71333a3397ab0d095fd62214e115aea45aa858a145fc72d67e'

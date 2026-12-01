@@ -93,7 +93,7 @@ def test_stale_pins_reports_behind_and_unknown(monkeypatch):
 
 
 def test_browser_runtime_pins_share_playwright_protocol_line():
-    assert P.SEAT_PINS['playwright']=='1.64.4'
+    assert P.SEAT_PINS['playwright']=='1.65.2'
     assert P.SEAT_PINS['patchright']=='1.64.4'
     assert P.SEAT_PINS['playwright-stealth']=='2.0.3'
     assert P.SEAT_PINS['crawl4ai']=='0.9.6'
