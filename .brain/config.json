@@ -74,6 +74,18 @@
   ],
   "main_ref": "origin/main",
   "embeddings": false,
+  "episode_kinds": [
+    "handoff_line",
+    "operator_order",
+    "report",
+    "command_output",
+    "commit",
+    "doc",
+    "transcript_excerpt",
+    "handover",
+    "note",
+    "dossier"
+  ],
   "name": "Sniper-Office",
   "rest_port": 56341
 }
