@@ -106,6 +106,20 @@ def park_reason(conn,*,actor_id,family,account_alias,now,max_age_s,wakes_per_hou
     return None
 
 
+def total_wake_cap_reason(conn, *, actor_id, epoch_id, limit):
+    """A bounded test seat may cap total wakes independently of hourly/provider limits."""
+    if limit is None:
+        return None
+    if type(limit) is not int or limit < 1:
+        return 'total_wake_cap_unknown'
+    try:
+        row = conn.execute("SELECT count(*) FROM quota_wakes WHERE actor_id=? AND json_extract(payload_json,'$.epoch_id')=?",
+                           (actor_id, epoch_id)).fetchone()
+    except sqlite3.Error:
+        return 'total_wake_cap_unknown'
+    return 'total_wake_cap_reached' if row[0] >= limit else None
+
+
 TOKEN_PARK_S=3600
 TOKEN_PAGE_S=86400
 
@@ -468,6 +482,8 @@ class Seat:
         reason = (reason or self._claude_auth_reason() or self._cap_reason() or
                   park_reason(self.quota,actor_id=self.actor,family=self.cfg['family'],account_alias=self.cfg['account_alias'],now=self.clock(),
                               max_age_s=self.cfg['account_max_age_s'],wakes_per_hour=self.cfg['wakes_per_hour'],daily_limit=self.cfg.get('daily_limit'),uncapped=bool(self.cfg.get('uncapped'))))
+        reason = reason or total_wake_cap_reason(self.quota, actor_id=self.actor, epoch_id=self.cfg['epoch'],
+                                                 limit=self.cfg.get('total_wake_cap'))
         if invest:
             reason = reason or self._host_guard_reason(operator_mail_id=operator_mail_id, require_selected=require_selected)
             if self.cfg['family'] == 'codex':
@@ -625,7 +641,10 @@ class Seat:
         self._rotate_notebook()
         if not self._cleanup_proven():raise ValueError('tool_cleanup_unknown')   # every path to a wake, not only tick
         codex=self.cfg.get('family')=='codex'
-        cold_codex = invest and codex
+        # Investor Codex used to be cold-started on every wake. Keep that as the
+        # compatibility default; explicitly persistent seats retain the native
+        # thread in their host-owned state directory.
+        cold_codex = invest and codex and not self.cfg.get('persistent_session', False)
         credential_mark=None
         if not codex:
             try:credential_mark=self._snapshot_credential()
@@ -770,6 +789,10 @@ class Seat:
             self._save()
         thoughts,result=parse_child(lines)
         for text in thoughts:self._event('thought',text)
+        for receipt in (result or {}).get('compactions',()):
+            if isinstance(receipt,dict):
+                self._event('compaction','completed' if receipt.get('state')=='completed' else 'failed',
+                            refs={k:receipt.get(k) for k in ('request_id','session_id','pre_usage','post_usage','state')})
         if wake_type=='standup' and thoughts:self._event('standup',thoughts[-1])
         if result is None:self._event('thought',None,state='unknown')
         session=result.get('session_id') if result else early_session(lines)

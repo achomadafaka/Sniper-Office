@@ -69,6 +69,8 @@ def write_home(doc,HOME=HOME):
     if _cold(doc):
         provider.extend(f'{key}={value}' for key, value in _NO_RETRIES.items())
     lines=['model=%s'%json.dumps(doc['model']),'model_provider="office_openai"','model_reasoning_effort=%s'%json.dumps(doc.get('effort','medium')),'developer_instructions=%s'%json.dumps(doc['system'])]
+    if type(doc.get('auto_compact_token_limit')) is int and doc['auto_compact_token_limit'] > 0:
+        lines.append('auto_compact_token_limit=%d' % doc['auto_compact_token_limit'])
     if doc.get('offline_replay') is True:
         lines.append('web_search="disabled"')
     lines.extend(feature_lines)
@@ -102,8 +104,9 @@ def lines(stream,idle_s=IDLE_S,tool_s=TOOL_S,busy=lambda:False):
 
 
 def relay(doc,stream,*,on_provider_limit=None,**limits):
-    """Prints events as they arrive, so a killed wake can still resume. Returns (session, usage, failed, stalled)."""
+    """Print events as they arrive, retaining native compaction receipts."""
     session,usage,failed,stalled,open_items=doc.get('session_id'),None,False,False,set()
+    compactions=[]
     for raw in lines(stream,busy=lambda:bool(open_items),**limits):
         if raw=='stalled':stalled=True;break
         try:event=json.loads(raw)
@@ -118,11 +121,19 @@ def relay(doc,stream,*,on_provider_limit=None,**limits):
         elif kind=='item.completed':open_items.discard(item.get('id'))
         if kind=='thread.started':
             session=event.get('thread_id');emit('session',session_id=session)
+        elif 'compact' in str(kind).lower() or 'compact' in str(item.get('type','')).lower():
+            # Keep identifiers and measured usage only; never forward raw provider payloads.
+            receipt=dict(request_id=event.get('request_id') or event.get('compaction_request_id') or item.get('id'),
+                         session_id=event.get('thread_id') or session,
+                         pre_usage=usage_of(event['pre_usage']) if isinstance(event.get('pre_usage'),dict) else usage,
+                         post_usage=usage_of(event['post_usage']) if isinstance(event.get('post_usage'),dict) else None,
+                         state='failed' if 'fail' in str(kind).lower() else 'completed')
+            compactions.append(receipt);emit('compaction',**receipt)
         elif kind=='item.completed' and item.get('type') in ('agent_message','reasoning') and isinstance(item.get('text'),str):
             emit('thought',text=item['text'][:4000])
         elif kind=='turn.completed' and isinstance(event.get('usage'),dict):usage=usage_of(event['usage'])
         elif kind=='turn.failed':failed=True
-    return session,usage,failed,stalled
+    return session,usage,failed,stalled,compactions
 
 
 PROVIDER_LOCK="Cannot change this thread's model provider"
@@ -150,6 +161,8 @@ def _require_launch_config(home,doc,*,quota_only=False):
             model_providers=dict(office_openai=dict(name='OpenAI',base_url='https://chatgpt.com/backend-api/codex',
                                                    wire_api='responses',requires_openai_auth=True,supports_websockets=False)),
         )
+        if type(doc.get('auto_compact_token_limit')) is int and doc['auto_compact_token_limit'] > 0:
+            expected['auto_compact_token_limit'] = doc['auto_compact_token_limit']
         if _cold(doc):
             expected['model_providers']['office_openai'].update(_NO_RETRIES)
         if doc.get('offline_replay') is True:
@@ -207,7 +220,7 @@ def _run(doc):
     os.makedirs('/opt/workspace/tmp',exist_ok=True)
     session_id=None if _cold(doc) else doc.get('session_id')
     try:
-        session,usage,failed,code=attempt(doc,env,session_id)
+        session,usage,failed,code,compactions=attempt(doc,env,session_id)
     except _ProviderUsageLimit as exc:
         session,usage=exc.args
         emit('result',sdk_version=version,session_id=session,result_id=uuid.uuid4().hex,usage=usage,
@@ -221,8 +234,9 @@ def _run(doc):
                 error['error_reason'] = 'session_provider_locked'
         else:
             emit('thought',text='session could not resume after the provider change; started a fresh session')
-            session,usage,failed,code=attempt(doc,env,None)
-    emit('result',sdk_version=version,session_id=session,result_id=uuid.uuid4().hex,usage=usage,is_error=failed or code!=0,**error)
+            session,usage,failed,code,compactions=attempt(doc,env,None)
+    emit('result',sdk_version=version,session_id=session,result_id=uuid.uuid4().hex,usage=usage,
+         compactions=compactions,is_error=failed or code!=0,**error)
     return code
 
 
@@ -254,14 +268,14 @@ def _attempt(doc,env,session_id,*,cwd='/opt/workspace'):
             limited=True
             child.kill()
 
-        session,usage,failed,stalled=relay(dict(doc,session_id=session_id),child.stdout,
-                                          on_provider_limit=stop_for_provider_limit if _cold(doc) else None)
+        session,usage,failed,stalled,compactions=relay(dict(doc,session_id=session_id),child.stdout,
+                                                       on_provider_limit=stop_for_provider_limit if _cold(doc) else None)
         if stalled:
             child.kill();emit('error',reason='cli_stalled')
         code=child.wait()
     if limited:
         raise _ProviderUsageLimit(session,usage)
-    return session,usage,failed,code
+    return session,usage,failed,code,compactions
 
 
 def poll(doc):

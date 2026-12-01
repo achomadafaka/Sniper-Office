@@ -75,6 +75,15 @@ def test_swap_replaces_fake_malformed_and_duplicate_credentials(seat):
     assert rows(db)==[('/backend-api/codex/responses',1,'status_200')]
 
 
+def test_compact_route_is_counted_and_auth_is_swapped(seat):
+    make,db,_=seat;proxy,up=make()
+    error,out=run(proxy,post('/backend-api/codex/responses/compact',extra=b'Authorization: fake\r\n'))
+    up.thread.join()
+    assert error is None and b'data: ok' in out
+    assert up.got.count(b'Bearer '+SECRET.encode())==1 and b'fake' not in up.got
+    assert rows(db)==[('/backend-api/codex/responses/compact',1,'status_200')]
+
+
 @pytest.mark.parametrize('request_bytes',[
     b'POST /backend-api/codex/analytics-events/events HTTP/1.1\r\nHost: chatgpt.com\r\nContent-Length: 0\r\n\r\n',
     b'POST /backend-api/ps/mcp HTTP/1.1\r\nHost: chatgpt.com\r\nContent-Length: 0\r\n\r\n',

@@ -412,6 +412,21 @@ def test_every_investor_codex_wake_is_cold_without_rotating_the_incarnation(inve
     assert [json.loads(row[0])['session_id'] for row in s.quota.execute('SELECT payload_json FROM quota_wakes ORDER BY rowid')] == child_sessions
 
 
+def test_persistent_investor_codex_wake_resumes_native_session(invest_admission_seat, monkeypatch):
+    s, _, launches = invest_admission_seat
+    s.cfg.update(family='codex', persistent_session=True)
+    s._snapshot_credential = lambda: None
+    monkeypatch.setattr(H.R, 'session_exists', lambda *args, **kwargs: True)
+    monkeypatch.setattr(H, 'run_child', lambda argv, *, input_bytes, **kwargs: (
+        launches.append(json.loads(input_bytes)) or
+        dict(outcome='success', stdout=(json.dumps(dict(kind='result', result_id='r', session_id='00000000-0000-0000-0000-000000000001', usage=COUNTS,
+                                                        sdk_version='test', is_error=False))+'\n').encode(), returncode=0)))
+    assert s.wake('standup')['outcome'] == 'ok'
+    assert s.wake('standup')['outcome'] == 'ok'
+    assert 'fresh_codex_home' not in launches[0]
+    assert launches[1]['session_id'] == '00000000-0000-0000-0000-000000000001'
+
+
 @pytest.mark.parametrize('family, role', [('claude', 'head'), ('codex', 'perps_trader'), ('codex', 'researcher')])
 def test_non_investor_seats_keep_their_resumable_host_request(invest_admission_seat, monkeypatch, family, role):
     s, _, launches = invest_admission_seat

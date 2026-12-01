@@ -114,3 +114,12 @@ def test_host_guard_blocks_new_wakes_but_the_in_wake_watcher_never_reads_it(tmp_
     assert ready is None or ready.startswith('host_guard:')
     import inspect
     assert '_host_guard_reason' not in inspect.getsource(H.Seat._park_now)     # the watcher that stops running wakes uses _park_now only
+
+
+def test_total_wake_cap_is_independent_and_fails_closed():
+    db=sqlite3.connect(':memory:',isolation_level=None);Q.ensure_schema(db)
+    assert H.total_wake_cap_reason(db, actor_id='a', epoch_id='e', limit=2) is None
+    for n in (1,2):
+        Q.record_wake(db,epoch_id='e',actor_id='a',generation=1,incarnation='1',session_id='s',wake_id='w%d'%n,account_alias='a',outcome='ok',counters=USAGE,result_id='r%d'%n,started_at=float(n),ended_at=float(n+1),per_wake_max=None,usage_scope='unknown',absolute_ceiling=200000,calibration=False,uncapped=True,sdk_version='t')
+    assert H.total_wake_cap_reason(db, actor_id='a', epoch_id='e', limit=2)=='total_wake_cap_reached'
+    assert H.total_wake_cap_reason(db, actor_id='a', epoch_id='e', limit=0)=='total_wake_cap_unknown'
