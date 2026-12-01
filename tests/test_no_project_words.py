@@ -16,6 +16,8 @@ PLUGIN_PATHS = ('sniper_office/desk/', 'tests/desk/', 'docs/DESK.md', 'deploy/of
                 'config/x_receiver.example.json', 'config/narrative.example.json', 'config/creator_', 'config/services_seat.example.json', 'config/host_watchdog.example.json')
 PLUGIN_PATHS += ('sniper_office/markets/', 'tests/markets/', 'docs/MARKETS.md', 'deploy/office-markets-', 'config/markets_')    # the markets plug-in, as above
 PLUGIN_PATHS += ('sniper_office/sniper_mcp.py', 'tests/test_sniper_mcp.py', 'tests/test_skills.py', 'sniper_office/skills/')    # the source-project MCP bridge and the vetted skill texts
+PLUGIN_PATHS += ('AGENTS.md', 'docs/BRAIN_DOSSIER_CONTRACT.md', 'docs/OMO-SUBAGENTS.md', 'run/config/',
+                 'scripts/import_omo_dossiers_to_brain.py', 'sniper_office/browser_host.py')
 PATTERN = re.compile('(?i:' + '|'.join(WORDS) + ')|' + '|'.join(CASED))
 
 

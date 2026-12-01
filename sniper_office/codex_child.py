@@ -221,7 +221,12 @@ def _run(doc):
     os.makedirs('/opt/workspace/tmp',exist_ok=True)
     session_id=None if _cold(doc) else doc.get('session_id')
     try:
-        session,usage,failed,code,compactions=attempt(doc,env,session_id)
+        result = attempt(doc,env,session_id)
+        if len(result) == 4:
+            session,usage,failed,code = result
+            compactions = []
+        else:
+            session,usage,failed,code,compactions = result
     except _ProviderUsageLimit as exc:
         session,usage=exc.args
         emit('result',sdk_version=version,session_id=session,result_id=uuid.uuid4().hex,usage=usage,
@@ -235,7 +240,12 @@ def _run(doc):
                 error['error_reason'] = 'session_provider_locked'
         else:
             emit('thought',text='session could not resume after the provider change; started a fresh session')
-            session,usage,failed,code,compactions=attempt(doc,env,None)
+            result = attempt(doc,env,None)
+            if len(result) == 4:
+                session,usage,failed,code = result
+                compactions = []
+            else:
+                session,usage,failed,code,compactions = result
     emit('result',sdk_version=version,session_id=session,result_id=uuid.uuid4().hex,usage=usage,
          compaction_threshold=doc.get('auto_compact_token_limit'),compactions=compactions,
          is_error=failed or code!=0,**error)
