@@ -3,15 +3,14 @@
 [Unit]
 Description=Sniper Office persistent browser host
 After=network-online.target
-Requires=office-omo-chrome-fomo.service office-omo-chrome-j7.service office-omo-chrome-research.service
-After=office-omo-chrome-fomo.service office-omo-chrome-j7.service office-omo-chrome-research.service
+Requires=office-omo-chrome-authenticated.service office-omo-chrome-research-v2.service
+After=office-omo-chrome-authenticated.service office-omo-chrome-research-v2.service
 
 [Service]
 WorkingDirectory=%h/Desktop/Sniper-Office
 ExecStart=/usr/bin/env python3 -m sniper_office.browser_host run/browser
-Environment=OFFICE_BROWSER_CDP_FOMO=http://127.0.0.1:9231
-Environment=OFFICE_BROWSER_CDP_J7=http://127.0.0.1:9232
-Environment=OFFICE_BROWSER_CDP_RESEARCH=
+Environment=OFFICE_BROWSER_CDP_AUTH=http://127.0.0.1:9241
+Environment=OFFICE_BROWSER_CDP_RESEARCH=http://127.0.0.1:9242
 Restart=on-failure
 RestartSec=5
 

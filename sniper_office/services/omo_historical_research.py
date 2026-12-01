@@ -355,6 +355,7 @@ def _brain_evidence_ref(ref: str) -> str:
 
 
 def brain_write_claim(conn, identity: str, field: str, brain_cfg: Mapping[str, str], *, role: str = "omo") -> dict:
+    ensure(conn)
     row = conn.execute("SELECT value_json,claim_state,evidence_ref,observed_at FROM historical_claims WHERE identity=? AND field=? ORDER BY id DESC LIMIT 1", (identity, field)).fetchone()
     if not row or not row[2]:
         return {"state": "refused", "reason": "evidence_required"}
