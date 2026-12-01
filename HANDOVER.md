@@ -38,3 +38,14 @@ The current wrapper intentionally does not mirror the authoritative thesis journ
 - `brain_dossier_read` currently returns Brain CLI text rather than a parsed typed object because the existing CLI output is the stable project interface.
 - Relationship identifiers are recorded for retrieval context; graph traversal remains the existing Brain/network subsystem's responsibility.
 - No provider, order rail, sizing, gate, or `run/config` files were changed.
+
+## Codex follow-up — durable wake checkpoint seam
+
+Date: 2026-12-01
+
+- Added `sniper_office/wake_checkpoint.py` and `tests/test_wake_checkpoint.py` in commit `186da81`.
+- `WakeCheckpoint` atomically records wake metadata, pending investigations, action start/completion, and result digests.
+- Completed idempotency keys are not replayed; started actions without completion reconcile to `unknown` after restart.
+- `handover()` emits pending work and an explicit host-ledger verification instruction.
+- Focused verification: `python3 -m pytest -q tests/test_wake_checkpoint.py` — **3 passed**.
+- Integration limitation: this commit does not yet wire checkpoint calls into `seat_host.py` or the test seat. Alpha must own that lifecycle integration and verify action reconciliation against the office ledger before enabling it.
