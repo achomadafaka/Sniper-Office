@@ -8,6 +8,7 @@ import re
 import sqlite3
 
 from ..services import invest_queue as Q
+from ..services import omo_agenda as A
 from ..services.omo_prefetch import identity
 from ..store import write_transaction
 from . import chains as CH, market as M, paper as P
@@ -147,6 +148,52 @@ def wake_source(seat, urgent):
     return dict(type='invest_queue', urgent=urgent, prepare=prepare)
 
 
+def agenda_wake_source(seat, urgent):
+    """Wake on durable non-coin research objectives, including after restart."""
+    if not _admitted(seat.cfg):
+        return None
+    path = P.path_of(seat, 'omo_pipeline_db')
+    now = P._now(seat)
+    if path is None or now is None:
+        return None
+    try:
+        with closing(P.ro(path)) as conn:
+            installed = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='omo_agenda'").fetchone()
+            pending = (conn.execute("SELECT 1 FROM omo_agenda WHERE due_at<=? AND (status='pending' OR (status='claimed' AND lease_until<=?)) LIMIT 1", (now, now)).fetchone()
+                       if installed else None)
+    except (OSError, sqlite3.Error):
+        return None
+    if pending is None:
+        return None
+    scope = _wake_scope(seat)
+
+    def prepare(current):
+        if _wake_scope(current) != scope or P.path_of(current, 'omo_pipeline_db') != path:
+            return None
+        current_now = P._now(current)
+        if current_now is None:
+            return None
+        try:
+            with closing(_rw(path)) as conn:
+                items = A.claim(conn, owner=f'{current.actor}:{current.state.get("incarnation")}', now=current_now,
+                                limit=_positive(current.cfg, 'invest_batch_max', 10))
+        except (OSError, sqlite3.Error, ValueError):
+            return None
+        if not items:
+            return None
+        prompt = json.dumps({'agenda': [dict((k, item[k]) for k in ('id','question','why_now','expected_value','evidence_plan','attempts')) for item in items]}, separators=(',', ':'))
+        owner = f'{current.actor}:{current.state.get("incarnation")}'
+        def release():
+            try:
+                with closing(_rw(path)) as conn, write_transaction(conn):
+                    conn.execute("UPDATE omo_agenda SET status='pending',owner=NULL,lease_until=NULL WHERE status='claimed' AND owner=?", (owner,))
+            except (OSError, sqlite3.Error):
+                LOG.warning('omo_agenda_release_unavailable actor=%s', current.actor)
+        return {'prompt': prompt, 'release': release}
+
+    return dict(type='omo_agenda', urgent=urgent, prepare=prepare)
+
+
 def _tool_call(call, tools, run, *, write=False):
     def bound(journal, now):
         if not _investor(tools.cfg):
@@ -252,6 +299,7 @@ def register(host, call):
         return
     if _admitted(host.cfg):
         host.add_wake_source(wake_source)
+        host.add_wake_source(agenda_wake_source)
 
     def invest_queue_claimed(tools):
         return _tool_call(call, tools, lambda conn, now, owner: _claimed(conn, owner, now))

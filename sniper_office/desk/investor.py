@@ -723,6 +723,9 @@ def register(host):
     if host.cfg.get('role') != P.INVEST_ROLE or host.cfg.get('ledger_epoch') != P.INVEST_BOOK:
         return
     from . import invest_research, invest_wake
+    from ..services import omo_continuity, omo_agenda
+    omo_continuity.register(host)
+    omo_agenda.register(host)
 
     for name in _RAW_TOOLS:
         host.tools.pop(name, None)
