@@ -48,4 +48,13 @@ Date: 2026-12-01
 - Completed idempotency keys are not replayed; started actions without completion reconcile to `unknown` after restart.
 - `handover()` emits pending work and an explicit host-ledger verification instruction.
 - Focused verification: `python3 -m pytest -q tests/test_wake_checkpoint.py` — **3 passed**.
-- Integration limitation: this commit does not yet wire checkpoint calls into `seat_host.py` or the test seat. Alpha must own that lifecycle integration and verify action reconciliation against the office ledger before enabling it.
+
+## Integration completed
+
+- Commit `2bdda18` wires checkpoints into `Seat` and `SeatTools`.
+- Each wake creates `state_dir/wake-checkpoints/<wake_id>.json` before the model starts.
+- `Seat` startup reconciles up to the newest 64 checkpoint files; started actions become `unknown`.
+- JSON-RPC request IDs are the action idempotency keys. Completed, started, or unknown keys cannot run again automatically.
+- Checkpoint completion is written only after the host tool result is available; a crash between start and completion remains unknown.
+- Verification: `python3 -m pytest -q tests/test_wake_checkpoint.py tests/test_seat_tools.py tests/test_seat_host.py tests/test_standing_session.py tests/desk/test_investor_wake_recovery.py tests/desk/test_investor_seat.py tests/desk/test_omo_wiring.py` — **246 passed**.
+- No live seat was restarted or published. No financial execution, provider, sizing, gate, or `run/config` path changed.
