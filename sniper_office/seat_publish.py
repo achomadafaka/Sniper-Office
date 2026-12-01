@@ -18,7 +18,8 @@ import urllib.request
 
 FORBIDDEN=re.compile(r'(^|/)(\.env(\..*)?|.*keypair.*|.*\.(key|pem|p12|pfx)|\.credentials\.json|credentials\.json|runtime\.json|.*\.db(-wal|-shm)?)$',re.I)
 # certifi's public CA bundle is the only .pem allowed: it holds no private key.
-ALLOWED=re.compile(r'(^|/)(\.env\.example|certifi/cacert\.pem|.*/test[^/]*\.pem)$')
+# litellm's bundled public key (a PUBLIC KEY block, no private key); only this exact path. _has_key still reads its contents.
+ALLOWED=re.compile(r'(^|/)(\.env\.example|certifi/cacert\.pem|.*/test[^/]*\.pem)$|^lib/python3\.13/site-packages/litellm/proxy/auth/public_key\.pem$')
 # Header plus key body: source that only names the marker (log redaction, this file) is not a key.
 PRIVATE=re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/]{32}')
 # Latest at 2026-10-30. A new SDK resets usage scope, so a bump restarts calibration: move these with the seat configs' sdk_version.
