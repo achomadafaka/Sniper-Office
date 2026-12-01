@@ -96,6 +96,11 @@ def _release_leases(path, seat, leases, *, refused_coins=()):
 
 def wake_source(seat, urgent):
     """Choose work without mutating it. Claim that selection after session recovery."""
+    # Autonomous questions are durable obligations, not optional background
+    # work. Give a due agenda item first refusal so a hot coin queue cannot
+    # starve OMO's broader research agenda.
+    if (agenda := agenda_wake_source(seat, urgent)) is not None:
+        return agenda
     if not _admitted(seat.cfg):
         return None
     path = P.path_of(seat, 'omo_pipeline_db')
