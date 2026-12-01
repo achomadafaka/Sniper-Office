@@ -271,7 +271,8 @@ def _attempt(doc,env,session_id,*,cwd='/opt/workspace'):
             child.kill()
 
         session,usage,failed,stalled,compactions=relay(dict(doc,session_id=session_id),child.stdout,
-                                                       on_provider_limit=stop_for_provider_limit if _cold(doc) else None)
+                                                       on_provider_limit=stop_for_provider_limit if _cold(doc) else None,
+                                                       include_compactions=True)
         if stalled:
             child.kill();emit('error',reason='cli_stalled')
         code=child.wait()
