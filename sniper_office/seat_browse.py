@@ -34,8 +34,13 @@ def wire_json(doc):
     return text
 
 
-def browse(url,offset=0):
-    from playwright.sync_api import sync_playwright
+def browse(url,offset=0,backend='playwright'):
+    if backend=='patchright':
+        from patchright.sync_api import sync_playwright
+    elif backend=='puppeteer':
+        raise ValueError('node_backend_requires_launcher')
+    else:
+        from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
         browser=p.chromium.launch(headless=True,proxy={'server':PROXY},
                                   args=['--ignore-certificate-errors','--no-sandbox','--disable-dev-shm-usage','--disable-quic','--no-first-run','--disable-background-networking'])
@@ -80,7 +85,8 @@ def capture_json(url):
 if __name__=='__main__':
     from playwright.sync_api import Error,TimeoutError as PageTimeout
     offset=int(sys.argv[2]) if len(sys.argv)>2 and sys.argv[2].isdigit() else 0
-    raw=len(sys.argv)>3 and sys.argv[3]=='--capture-json'
+    raw='--capture-json' in sys.argv[3:]
+    backend=next((x.split('=',1)[1] for x in sys.argv[3:] if x.startswith('--backend=')),'playwright')
     try:out=capture_json(sys.argv[1]) if raw else browse(sys.argv[1],offset=offset)
     except (Error,PageTimeout,UnicodeError) as exc:out=dict(state='unknown',reason=type(exc).__name__,detail=str(exc)[:300])
     rendered=json.dumps(out,ensure_ascii=False) if raw else wire_json(out)

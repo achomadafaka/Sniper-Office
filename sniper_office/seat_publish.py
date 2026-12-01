@@ -14,6 +14,7 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
+import urllib.request
 
 FORBIDDEN=re.compile(r'(^|/)(\.env(\..*)?|.*keypair.*|.*\.(key|pem|p12|pfx)|\.credentials\.json|credentials\.json|runtime\.json|.*\.db(-wal|-shm)?)$',re.I)
 # certifi's public CA bundle is the only .pem allowed: it holds no private key.
@@ -25,6 +26,8 @@ PRIVATE=re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/]{32}')
 # fork and the upstream client aligned; crawl4ai imports both clients.
 SEAT_PINS={'claude-agent-sdk':'0.2.189','playwright':'1.64.4','playwright-stealth':'2.0.3','patchright':'1.64.4','crawl4ai':'0.9.6'}
 SEAT_CLI_SHA256='a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026'   # the CLI 2.1.332 in that wheel
+NODE_VERSION='24.13.0'
+NODE_SHA256='e798599612f4bb71333a3397ab0d095fd62214e115aea45aa858a145fc72d67e'
 
 
 def _verify_browser_runtime(env, browsers):
@@ -48,6 +51,22 @@ asyncio.run(check())
     subprocess.run([sys.executable,'-c',code],check=True,capture_output=True,timeout=120,env=env)
     if not any(p.is_file() and os.access(p,os.X_OK) for p in Path(browsers).rglob('*')):
         raise ValueError('publish_chromium_missing')
+
+
+def _stage_node_runtime(root, package_root):
+    """Stage a checksum-pinned Node distribution and install only package-lock dependencies."""
+    archive=Path(tempfile.mkstemp(prefix='office-node-',suffix='.tar.xz')[1])
+    try:
+        urllib.request.urlretrieve('https://nodejs.org/dist/v%s/node-v%s-linux-x64.tar.xz'%(NODE_VERSION,NODE_VERSION),archive)
+        if hashlib.sha256(archive.read_bytes()).hexdigest()!=NODE_SHA256:raise ValueError('publish_node_hash')
+        unpack=Path(tempfile.mkdtemp(prefix='office-node-unpack-'))
+        with tarfile.open(archive,'r:xz') as tar:tar.extractall(unpack,filter='data')
+        source=unpack/('node-v%s-linux-x64'%NODE_VERSION)
+        node=root/'node';shutil.copytree(source,node)
+        for name in ('package.json','package-lock.json'):shutil.copy2(Path(package_root)/name,node/name)
+        subprocess.run(['npm','ci','--ignore-scripts','--omit=dev','--prefix',str(node)],check=True,capture_output=True,timeout=600)
+    finally:
+        archive.unlink(missing_ok=True)
 
 
 def _has_key(path):
@@ -194,6 +213,7 @@ def publish_runtime(bridge,*,running=seats_running):
         env=dict(os.environ,PYTHONPATH=str(site),PLAYWRIGHT_BROWSERS_PATH=str(new/'browsers'))
         subprocess.run([sys.executable,'-m','playwright','install','chromium-headless-shell'],check=True,capture_output=True,timeout=600,env=env)
         _verify_browser_runtime(env,new/'browsers')
+        _stage_node_runtime(new,Path(__file__).resolve().parents[1])
     except (OSError,subprocess.SubprocessError,ValueError):
         shutil.rmtree(new);raise
     _swap(new,bridge/'runtime')
