@@ -2,7 +2,7 @@
 
 Scope: OMO's own wallet monitoring over J7 signals. Library, tests and demo only. Not wired into any live service, seat or the J7 listener. Nothing published.
 
-## Built (uncommitted, own files only)
+## Built (local commits 5685210, f786a4f; not pushed; own files only)
 - `sniper_office/services/wallet_watch.py`: hash-chained append-only journal (`ww_journal`, triggers block UPDATE/DELETE), list state replayed from it, discover / evaluate / add / categorize / arm / disarm / remove / research, `ingest` from `j7_signals`, `pending`, `resolve`, `explain`, `verify`.
 - `tests/services/test_wallet_watch.py`: 7 tests, all pass.
 - `tests/services/test_wallet_watch_recovery.py`: kill mid-ingest (os._exit inside the transaction) → restart recovers exactly 50 events, no partial state, no dupes. `profile()` concentration test.
