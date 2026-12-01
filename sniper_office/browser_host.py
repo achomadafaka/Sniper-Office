@@ -58,7 +58,7 @@ class BrowserError(Exception):
 
 
 class BrowserHost:
-    def __init__(self, state_dir, *, proxy=DEFAULT_PROXY, headless=True, executable_path=None, stale_s=STALE_S, clock=time.time, ca_pem=None, allow_local=False):
+    def __init__(self, state_dir, *, proxy=DEFAULT_PROXY, headless=True, executable_path=None, cdp_url=None, stale_s=STALE_S, clock=time.time, ca_pem=None, allow_local=False):
         self.dir = Path(state_dir)
         self.allow_local = allow_local
         self.ca_pem = Path(ca_pem) if ca_pem else None
@@ -70,6 +70,7 @@ class BrowserHost:
         self.proxy = proxy
         self.headless = headless
         self.executable_path = executable_path
+        self.cdp_url = cdp_url
         self.stale_s = stale_s
         self.clock = clock
         self.tabs = {}
@@ -92,14 +93,20 @@ class BrowserHost:
         from playwright.sync_api import sync_playwright
         try:
             self._pw = sync_playwright().start()
-            kw = dict(headless=self.headless, args=CHROME_ARGS, accept_downloads=True)  # TLS validation stays on
-            if self.executable_path:
-                kw['executable_path'] = self.executable_path
-            if self.ca_pem:
-                kw['env'] = dict(os.environ, HOME=str(self._trust_home()))  # Chrome on Linux reads $HOME/.pki/nssdb
-            if self.proxy:
-                kw['proxy'] = {'server': self.proxy}
-            self._ctx = self._pw.chromium.launch_persistent_context(str(self.profile), **kw)
+            if self.cdp_url:
+                self._browser = self._pw.chromium.connect_over_cdp(self.cdp_url)
+                if not self._browser.contexts:
+                    raise BrowserError('cdp_context_missing')
+                self._ctx = self._browser.contexts[0]
+            else:
+                kw = dict(headless=self.headless, args=CHROME_ARGS, accept_downloads=True)  # TLS validation stays on
+                if self.executable_path:
+                    kw['executable_path'] = self.executable_path
+                if self.ca_pem:
+                    kw['env'] = dict(os.environ, HOME=str(self._trust_home()))
+                if self.proxy:
+                    kw['proxy'] = {'server': self.proxy}
+                self._ctx = self._pw.chromium.launch_persistent_context(str(self.profile), **kw)
         except Exception as exc:  # surface to the constructor
             self._start_error = f'browser_launch_failed:{type(exc).__name__}'
             self._ready.set()
@@ -119,7 +126,8 @@ class BrowserHost:
                 box['err'] = exc
             box['done'].set()
         try:
-            self._ctx.close()
+            if not self.cdp_url:
+                self._ctx.close()
             self._pw.stop()
         except Exception:
             pass
@@ -406,7 +414,9 @@ class BrowserWorkstation:
 
     def __init__(self, state_dir, **kwargs):
         self.dir = Path(state_dir)
-        self.contexts = {name: BrowserHost(self.dir / 'contexts' / name, **kwargs)
+        cdp_urls = kwargs.pop('cdp_urls', {})
+        self.contexts = {name: BrowserHost(self.dir / 'contexts' / name,
+                                           cdp_url=cdp_urls.get(name), **kwargs)
                          for name in self.CONTEXTS}
 
     def _host(self, context='omo-research'):
@@ -477,6 +487,11 @@ class BrowserWorkstation:
     def restore(self):
         return {'contexts': self.list_contexts(),
                 'tabs': {n: h.restore()['tabs'] for n, h in self.contexts.items()}}
+    def browser_reconnect(self):
+        return {'state': 'reconnected', 'contexts': self.list_contexts()}
+    def browser_lifecycle(self):
+        return {'state': 'host_owned', 'contexts': self.list_contexts(),
+                'profiles': {n: 'host-owned' for n in self.contexts}}
     def close(self):
         for host in self.contexts.values(): host.close()
 
@@ -525,6 +540,10 @@ def serve(host, token_path, port=0):
                     out = host.auth_start(req.get('provider'))
                 elif op == 'auth_status':
                     out = host.auth_status(req.get('provider'))
+                elif op == 'browser_reconnect':
+                    out = host.browser_reconnect()
+                elif op == 'browser_lifecycle':
+                    out = host.browser_lifecycle()
                 elif op == 'open':
                     out = host.open_or_reuse(name, req.get('purpose', ''), context) if multi else host.open_or_reuse(name, req.get('purpose', ''))
                 elif op == 'navigate':
@@ -555,7 +574,10 @@ def main(argv=None):
     import sys
     state = Path((argv or sys.argv[1:] or ['run/browser'])[0])
     host = BrowserWorkstation(state, ca_pem=os.environ.get('OFFICE_BROWSER_CA'), headless=False,
-                              executable_path=os.environ.get('OFFICE_BROWSER_CHROME', '/opt/google/chrome/chrome'))
+                              executable_path=os.environ.get('OFFICE_BROWSER_CHROME', '/opt/google/chrome/chrome'),
+                              cdp_urls={'fomo-auth': os.environ.get('OFFICE_BROWSER_CDP_FOMO'),
+                                        'j7-auth': os.environ.get('OFFICE_BROWSER_CDP_J7'),
+                                        'omo-research': os.environ.get('OFFICE_BROWSER_CDP_RESEARCH')})
     srv = serve(host, state / 'token', port=int(os.environ.get('OFFICE_BROWSER_PORT', '8766')))
     print(json.dumps(dict(event='browser_host_up', port=srv.server_address[1],
                           contexts=len(host.contexts))), flush=True)

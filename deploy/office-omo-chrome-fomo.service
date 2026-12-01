@@ -1,0 +1,11 @@
+[Unit]
+Description=OMO host Chrome FOMO profile
+After=graphical-session.target network-online.target
+
+[Service]
+ExecStart=/opt/google/chrome/chrome --disable-gpu --no-sandbox --disable-dev-shm-usage --remote-debugging-port=9231 --user-data-dir=%h/Desktop/Sniper-Office/run/browser/contexts/fomo-auth/profile --proxy-server=http://127.0.0.1:3128 --ozone-platform=wayland --new-window https://fomo.family/
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

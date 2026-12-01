@@ -1,0 +1,11 @@
+[Unit]
+Description=OMO host Chrome J7 profile
+After=graphical-session.target network-online.target
+
+[Service]
+ExecStart=/opt/google/chrome/chrome --disable-gpu --no-sandbox --disable-dev-shm-usage --remote-debugging-port=9232 --user-data-dir=%h/Desktop/Sniper-Office/run/browser/contexts/j7-auth/profile --proxy-server=http://127.0.0.1:3128 --ozone-platform=wayland --new-window https://j7tracker.io/
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
