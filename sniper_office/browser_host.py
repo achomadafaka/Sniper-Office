@@ -415,7 +415,27 @@ class BrowserWorkstation:
         return [{'context': name, 'owner': 'omo',
                  'kind': 'authenticated' if name.endswith('-auth') else 'research',
                  'auth': 'host-managed' if name.endswith('-auth') else 'none',
-                 'state': 'unconfigured' if name.endswith('-auth') else 'ready'} for name in self.CONTEXTS]
+                 'state': self._auth_state(name) if name.endswith('-auth') else 'ready'} for name in self.CONTEXTS]
+
+    def _auth_state(self, context):
+        """Conservative provider-state check; freshness or HTTP 200 is never enough."""
+        host = self._host(context)
+        tab = 'fomo-home' if context == 'fomo-auth' else 'j7-home'
+        try:
+            text = host.text(tab).get('text', '').lower()
+        except BrowserError:
+            return 'auth_unknown'
+        if context == 'fomo-auth':
+            if 'login' in text and not any(x in text for x in ('log out', 'logout', 'portfolio', 'wallet')):
+                return 'auth_required'
+            if any(x in text for x in ('log out', 'logout', 'portfolio', 'wallet', 'account')):
+                return 'authenticated'
+        else:
+            if 'login' in text and 'password' in text:
+                return 'auth_required'
+            if any(x in text for x in ('log out', 'logout', 'dashboard', 'wallets', 'account')):
+                return 'authenticated'
+        return 'auth_unknown'
 
     def list_tabs(self, context='omo-research'): return self._host(context).list_tabs()
     def open_or_reuse(self, name, purpose='', context='omo-research'): return self._host(context).open_or_reuse(name, purpose)
