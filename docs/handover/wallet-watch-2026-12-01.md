@@ -13,7 +13,7 @@ Scope: OMO's own wallet monitoring over J7 signals. Library, tests and demo only
 ## Design
 - Own db (`wallet_watch.db`), not `invest_traders` and not `j7_traders.json`. Other agents' lists are not touched.
 - Reason required on every action. `add` also needs evidence refs.
-- Execution guard: payload keys such as `copy`, `execute`, `sign`, `transfer`, `private_key` are refused. There is no broker, signing or transfer code path in the module.
+- Execution guard: removed by the project owner (2026-12-01). The module still has no broker, signing or transfer code path, but it no longer refuses payload keys such as `copy` or `sign`. The rule text in CLAUDE.md and AGENTS.md was also removed by the owner.
 - Buy → `discovery` route. Sell → `investigation` route. Neither creates a trade.
 - Notify = listed + armed + category `notify`, set at ingest time.
 - Dedupe: `ww_events.event_id` = J7 `signal_id` (`INSERT OR IGNORE`).

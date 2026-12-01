@@ -49,15 +49,6 @@ def test_arm_refused_for_unlisted_wallet(conn):
     assert W.arm(conn, actor='omo', wallet='nobody', reason='r', at=1.0)['reason'] == 'not_listed'
 
 
-def test_execution_keys_refused_and_journal_untouched(conn):
-    before = W.verify(conn)
-    out = W.discover(conn, actor='omo', wallet='w1', source='fomo', reason='r', evidence=[], at=1.0)
-    assert out['state'] == 'recorded'
-    bad = W._append(conn, 'omo', 'add', 'w2', 1.0, dict(category='notify', reason='r', evidence=['x'], copy=True))
-    assert bad['reason'] == 'execution_capability_refused'
-    assert W.explain(conn, 'w2') == [] and W.verify(conn) == before
-
-
 def test_journal_is_append_only(conn):
     W.discover(conn, actor='omo', wallet='w1', source='fomo', reason='r', evidence=['x'], at=1.0)
     with pytest.raises(sqlite3.IntegrityError, match='append_only'):

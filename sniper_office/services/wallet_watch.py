@@ -19,11 +19,6 @@ ACTIONS = ('discover', 'evaluate', 'add', 'remove', 'categorize', 'arm', 'disarm
 CATEGORIES = ('research', 'notify')
 VERDICTS = ('research', 'notify', 'reject')
 ROUTES = {'buy': 'discovery', 'sell': 'investigation'}
-# Any key that would name execution, signing or transfer is refused. The module has no such capability.
-FORBIDDEN = frozenset(('copy', 'copy_trade', 'execute', 'execution', 'sign', 'signing', 'transfer', 'send',
-                       'trade', 'order', 'private_key', 'seed', 'mnemonic', 'wallet_key'))
-# ponytail: J7 can deliver a late row with an older recv_at; re-read this window each pass. Ceiling: a row
-# committed more than LOOKBACK_S after its recv_at is missed. Raise it if J7 writers lag more than that.
 LOOKBACK_S = 600.0
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS ww_journal(
@@ -62,8 +57,6 @@ def _refused(reason):
 def _append(conn, actor, action, wallet, at, payload):
     if action not in ACTIONS or not _text(actor, 64) or type(at) not in (int, float) or not math.isfinite(at):
         return _refused('invalid_action')
-    if FORBIDDEN & payload.keys():
-        return _refused('execution_capability_refused')
     if not _text(payload.get('reason'), 600):
         return _refused('reason_required')
     body = canonical_json(dict(payload, action=action, actor=actor, wallet=wallet, at=at))
