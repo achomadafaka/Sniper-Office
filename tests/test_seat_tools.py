@@ -232,6 +232,14 @@ def test_browse_starts_both_helpers_as_isolated_direct_argv(tools, monkeypatch):
     assert options == dict(timeout_s=110, cwd='/', env=None, max_output_bytes=T.MAX_OUTPUT, input_bytes=b'')
 
 
+@pytest.mark.parametrize('backend', ['patchright', 'puppeteer'])
+def test_browse_selects_only_explicit_alternate_backend(tools, monkeypatch, backend):
+    seen=[]
+    monkeypatch.setattr(tools, '_run_tool', lambda command, timeout_s: seen.append(command) or T.result('{}'))
+    assert not _call(tools, 'browse', url='https://a.test/page', backend=backend)['isError']
+    assert seen[0][-1] == '--backend='+backend
+
+
 def test_browse_trusted_helpers_ignore_modules_in_the_seat_home(tools, monkeypatch, tmp_path):
     import shlex
     import subprocess

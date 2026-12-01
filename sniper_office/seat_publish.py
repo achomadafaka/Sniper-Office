@@ -30,7 +30,7 @@ NODE_VERSION='24.13.0'
 NODE_SHA256='e798599612f4bb71333a3397ab0d095fd62214e115aea45aa858a145fc72d67e'
 
 
-def _verify_browser_runtime(env, browsers):
+def _verify_browser_runtime(env, browsers, node_root=None):
     """Check the staged clients and Chromium, not merely pip resolution."""
     code = """
 import asyncio
@@ -49,8 +49,14 @@ async def check():
 asyncio.run(check())
 """
     subprocess.run([sys.executable,'-c',code],check=True,capture_output=True,timeout=120,env=env)
-    if not any(p.is_file() and os.access(p,os.X_OK) for p in Path(browsers).rglob('*')):
+    executables=[p for p in Path(browsers).rglob('*') if p.is_file() and os.access(p,os.X_OK)]
+    if not executables:
         raise ValueError('publish_chromium_missing')
+    if node_root is not None:
+        node=node_root/'bin/node';puppeteer=node_root/'node_modules/puppeteer-core'
+        js="""const p=require('puppeteer-core'); (async()=>{const b=await p.launch({headless:true,executablePath:process.env.OFFICE_CHROMIUM,args:['--no-sandbox']});await b.close()})().catch(e=>{console.error(e);process.exit(1)})"""
+        node_env=dict(env,OFFICE_CHROMIUM=str(executables[0]),NODE_PATH=str(node_root/'node_modules'))
+        subprocess.run([str(node),'-e',js],check=True,capture_output=True,timeout=120,env=node_env,cwd=str(node_root))
 
 
 def _stage_node_runtime(root, package_root):
@@ -212,8 +218,8 @@ def publish_runtime(bridge,*,running=seats_running):
         if hashlib.sha256(cli.read_bytes()).hexdigest()!=SEAT_CLI_SHA256:raise ValueError('publish_cli_hash')
         env=dict(os.environ,PYTHONPATH=str(site),PLAYWRIGHT_BROWSERS_PATH=str(new/'browsers'))
         subprocess.run([sys.executable,'-m','playwright','install','chromium-headless-shell'],check=True,capture_output=True,timeout=600,env=env)
-        _verify_browser_runtime(env,new/'browsers')
         _stage_node_runtime(new,Path(__file__).resolve().parents[1])
+        _verify_browser_runtime(env,new/'browsers',new/'node')
     except (OSError,subprocess.SubprocessError,ValueError):
         shutil.rmtree(new);raise
     _swap(new,bridge/'runtime')

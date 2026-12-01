@@ -2,6 +2,8 @@
 
 The proxy ends TLS and verifies the origin itself, so Chromium's own check of the proxy's certificate is off. No profile survives the call."""
 import json
+import os
+import subprocess
 import sys
 
 PROXY='http://127.0.0.1:3128'
@@ -10,6 +12,8 @@ MAX_LINKS=40
 MAX_WIRE=16384  # the host shell output limit
 SKIP_TYPES=frozenset(("image","media","font"))
 SETTLE_MS=8000   # wait for a client-rendered page to fetch its data
+RELEASE='/opt/release/sniper_office/'
+NODE='/opt/runtime/node/bin/node'
 PROXY_REFUSALS=frozenset((
     'request_denied','request_framing','denied_host_mismatch','denied_non_http','denied_funded_lane',
     'denied_not_allowed','denied_rate','denied_ip_literal','denied_sni_mismatch','denied_read_only_host',
@@ -82,12 +86,20 @@ def capture_json(url):
         finally:request.dispose()
 
 
+def browse_puppeteer(url,offset=0):
+    chromium=next((str(p) for p in __import__('pathlib').Path('/opt/runtime/browsers').rglob('*') if p.is_file() and os.access(p,os.X_OK)),None)
+    if chromium is None:raise ValueError('chromium_missing')
+    done=subprocess.run([NODE,RELEASE+'browser_node.cjs',url,str(offset)],capture_output=True,text=True,timeout=45,check=True,
+                        env=dict(os.environ,NODE_EXTRA_CA_CERTS='/opt/ca.pem',OFFICE_CHROMIUM=chromium,NODE_PATH='/opt/runtime/node/node_modules'))
+    return json.loads(done.stdout)
+
+
 if __name__=='__main__':
     from playwright.sync_api import Error,TimeoutError as PageTimeout
     offset=int(sys.argv[2]) if len(sys.argv)>2 and sys.argv[2].isdigit() else 0
     raw='--capture-json' in sys.argv[3:]
     backend=next((x.split('=',1)[1] for x in sys.argv[3:] if x.startswith('--backend=')),'playwright')
-    try:out=capture_json(sys.argv[1]) if raw else browse(sys.argv[1],offset=offset)
+    try:out=capture_json(sys.argv[1]) if raw else (browse_puppeteer(sys.argv[1],offset) if backend=='puppeteer' else browse(sys.argv[1],offset,backend))
     except (Error,PageTimeout,UnicodeError) as exc:out=dict(state='unknown',reason=type(exc).__name__,detail=str(exc)[:300])
     rendered=json.dumps(out,ensure_ascii=False) if raw else wire_json(out)
     if raw and len(rendered.encode('utf-8'))+1>MAX_WIRE:

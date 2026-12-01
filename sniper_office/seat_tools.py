@@ -246,7 +246,8 @@ class SeatTools:
     def _browse_capture(self,url,offset,*,capture_json,backend='playwright'):
         self._browser_visit(url)
         if type(offset) is not int or offset<0 or backend not in ('playwright','patchright','puppeteer'):raise ValueError('bad_arguments')
-        command=[SANDBOX_PYTHON,'-I',RELEASE+'seat_browse.py',url,str(offset),'--backend='+backend]
+        command=[SANDBOX_PYTHON,'-I',RELEASE+'seat_browse.py',url,str(offset)]
+        if backend!='playwright':command.append('--backend='+backend)
         if capture_json:command.append('--capture-json')
         return self._run_tool(command,timeout_s=90)
 

@@ -26,7 +26,7 @@ def _base(workspace):
     for path in MASKS:args+=['--tmpfs',path]
     args+=['--ro-bind',str(BRIDGE/'runtime'),'/opt/runtime','--ro-bind',str(BRIDGE/'release'),'/opt/release']
     args+=['--bind',str(workspace),'/opt/workspace','--chdir','/opt/workspace','--cap-drop','ALL','--clearenv',
-           '--setenv','HOME','/opt/workspace','--setenv','PATH','/opt/runtime/bin:/usr/bin:/bin','--setenv','TMPDIR','/opt/workspace/tmp',
+           '--setenv','HOME','/opt/workspace','--setenv','PATH','/opt/runtime/node/bin:/opt/runtime/bin:/usr/bin:/bin','--setenv','TMPDIR','/opt/workspace/tmp',
            '--setenv','PYTHONHOME','/opt/runtime','--setenv','LD_LIBRARY_PATH','/opt/runtime/lib']
     return args
 
