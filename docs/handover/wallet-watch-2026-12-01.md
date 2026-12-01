@@ -5,6 +5,8 @@ Scope: OMO's own wallet monitoring over J7 signals. Library, tests and demo only
 ## Built (uncommitted, own files only)
 - `sniper_office/services/wallet_watch.py`: hash-chained append-only journal (`ww_journal`, triggers block UPDATE/DELETE), list state replayed from it, discover / evaluate / add / categorize / arm / disarm / remove / research, `ingest` from `j7_signals`, `pending`, `resolve`, `explain`, `verify`.
 - `tests/services/test_wallet_watch.py`: 7 tests, all pass.
+- `tests/services/test_wallet_watch_recovery.py`: kill mid-ingest (os._exit inside the transaction) → restart recovers exactly 50 events, no partial state, no dupes. `profile()` concentration test.
+- `profile(j7_conn, trader_id)`: read-only history (buys/sells, median buy, top chain and token share). Checked on live `run/data/j7.db` in read-only mode; not written anywhere.
 - `scripts/wallet_watch_demo.py`: end-to-end run (discover → evaluate → add → arm → J7 event → ingest → research → remove → audit). Passes; chain verifies.
 - This file.
 
@@ -24,9 +26,8 @@ Scope: OMO's own wallet monitoring over J7 signals. Library, tests and demo only
 - **Notification delivery:** `pending()` is a pull queue. No push channel exists. OMO or the UI must poll it.
 - **Notify timing:** arming a wallet does not retro-flag events already ingested as notify=0.
 - **Lookback ceiling:** a row committed more than 600 s after its `recv_at` is missed. Check J7 writer lag before relying on it.
-- **Recovery:** replay from cursor is covered by tests. No test yet for a crash mid-ingest with a real process kill.
 - **Scheduler / Brain / security coordination:** not done. Brain write-back of wallet decisions and the security review of the new db are open.
-- **Backfill from history:** historical trading analysis (specialisation, win rates) is not built.
+- **Win rates:** `profile()` counts only. No outcome or win-rate is computed; J7 outcomes are not stored per trade yet.
 
 ## How to run
 ```bash

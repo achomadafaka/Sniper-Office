@@ -207,3 +207,25 @@ def verify(conn):
             return False, seq
         prev = digest
     return True, None
+
+
+def profile(j7_conn, trader_id, *, limit=5000):
+    """Read-only history for one trader from j7_signals: volume, chains, and how concentrated the trading is.
+    Specialisation is the share of buys on the top chain and the top token. Counts only; no outcome is inferred."""
+    rows = j7_conn.execute('SELECT side,chain,token,usd FROM j7_signals WHERE trader_id=? ORDER BY recv_at DESC LIMIT ?',
+                           (trader_id, limit)).fetchall()
+    buys = [r for r in rows if r[0] == 'buy']
+    sells = len(rows) - len(buys)
+    chains, tokens = {}, {}
+    for _, chain, token, _ in buys:
+        chains[chain] = chains.get(chain, 0) + 1
+        tokens[token] = tokens.get(token, 0) + 1
+    top = lambda d: max(d.items(), key=lambda kv: kv[1]) if d else (None, 0)
+    chain, chain_n = top(chains)
+    token, token_n = top(tokens)
+    usd = sorted(r[3] for r in buys if r[3] is not None)
+    return dict(trader_id=trader_id, buys=len(buys), sells=sells,
+                median_buy_usd=usd[len(usd) // 2] if usd else None,
+                top_chain=chain, top_chain_share=round(chain_n / len(buys), 3) if buys else None,
+                top_token=token, top_token_share=round(token_n / len(buys), 3) if buys else None,
+                distinct_tokens=len(tokens))
