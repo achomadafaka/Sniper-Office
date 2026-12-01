@@ -62,7 +62,15 @@
     "tool",
     "venue",
     "video",
-    "wallet"
+    "wallet",
+    "trader",
+    "holder",
+    "project",
+    "token",
+    "team",
+    "developer",
+    "technology",
+    "narrative"
   ],
   "main_ref": "origin/main",
   "embeddings": false,
