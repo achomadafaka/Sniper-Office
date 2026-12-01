@@ -103,7 +103,7 @@ def lines(stream,idle_s=IDLE_S,tool_s=TOOL_S,busy=lambda:False):
         yield raw
 
 
-def relay(doc,stream,*,on_provider_limit=None,**limits):
+def relay(doc,stream,*,on_provider_limit=None,include_compactions=False,**limits):
     """Print events as they arrive, retaining native compaction receipts."""
     session,usage,failed,stalled,open_items=doc.get('session_id'),None,False,False,set()
     compactions=[]
@@ -133,7 +133,8 @@ def relay(doc,stream,*,on_provider_limit=None,**limits):
             emit('thought',text=item['text'][:4000])
         elif kind=='turn.completed' and isinstance(event.get('usage'),dict):usage=usage_of(event['usage'])
         elif kind=='turn.failed':failed=True
-    return session,usage,failed,stalled,compactions
+    result = session,usage,failed,stalled,compactions
+    return result if include_compactions else result[:4]
 
 
 PROVIDER_LOCK="Cannot change this thread's model provider"
@@ -236,7 +237,8 @@ def _run(doc):
             emit('thought',text='session could not resume after the provider change; started a fresh session')
             session,usage,failed,code,compactions=attempt(doc,env,None)
     emit('result',sdk_version=version,session_id=session,result_id=uuid.uuid4().hex,usage=usage,
-         compactions=compactions,is_error=failed or code!=0,**error)
+         compaction_threshold=doc.get('auto_compact_token_limit'),compactions=compactions,
+         is_error=failed or code!=0,**error)
     return code
 
 
