@@ -16,7 +16,8 @@ JSON POST requests with `X-Browser-Token`:
 | `list` | list stable named tab handles and health state |
 | `open` | create or reuse a named tab (`tab`, optional `purpose`) |
 | `navigate` | navigate an existing tab (`tab`, `url`) |
-| `text`, `screenshot`, `click`, `type`, `press`, `scroll`, `evaluate` | operate on an authorized tab |
+| `text`, `screenshot`, `dom`, `accessibility`, `links`, `find` | inspect the rendered page; output is bounded and hashed in the host receipt |
+| `click`, `type`, `press`, `scroll`, `hover`, `back`, `forward`, `reload`, `evaluate` | operate on an authorized tab |
 | `health` | return host, context, and tab health |
 | `reconnect` | reattach recorded tabs after browser/process loss |
 | `restore` | return durable context and tab state without secrets |

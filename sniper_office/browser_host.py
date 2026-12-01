@@ -29,6 +29,7 @@ STALE_S = 600
 PROBE_MS = 3000
 CHROME_ARGS = ['--disable-dev-shm-usage', '--disable-quic', '--no-first-run',
                '--disable-background-networking', '--proxy-bypass-list=<-loopback>']
+MUTATION_WORDS = re.compile(r'\b(send|sign(?:transaction)?|swap|buy|sell|trade|withdraw|deposit|transfer|approve|connect wallet|place order|confirm purchase)\b', re.I)
 
 
 def _local_target(url):
@@ -90,7 +91,7 @@ class BrowserHost:
         from playwright.sync_api import sync_playwright
         try:
             self._pw = sync_playwright().start()
-            kw = dict(headless=self.headless, args=CHROME_ARGS, accept_downloads=False)  # TLS validation stays on
+            kw = dict(headless=self.headless, args=CHROME_ARGS, accept_downloads=True)  # TLS validation stays on
             if self.ca_pem:
                 kw['env'] = dict(os.environ, HOME=str(self._trust_home()))  # Chrome on Linux reads $HOME/.pki/nssdb
             if self.proxy:
@@ -269,6 +270,8 @@ class BrowserHost:
         page = self._page(name)
         if kind == 'click':
             if selector:
+                label = page.locator(selector).first.evaluate("el => [el.innerText,el.getAttribute('aria-label'),el.getAttribute('name'),el.getAttribute('type')].filter(Boolean).join(' ')")
+                if MUTATION_WORDS.search(label or ''): raise BrowserError('financial_action_denied')
                 page.click(selector, timeout=10000)
             else:
                 page.mouse.click(float(x), float(y))
@@ -280,11 +283,22 @@ class BrowserHost:
         elif kind == 'press':
             page.keyboard.press(key or 'Enter')
         elif kind == 'evaluate':
-            value = page.evaluate(str(text or '1'))
+            expression = str(text or '1')
+            if MUTATION_WORDS.search(expression): raise BrowserError('financial_action_denied')
+            value = page.evaluate(expression)
             self._receipt('evaluate', name, url=page.url, sha256=hashlib.sha256(json.dumps(value, default=str).encode()).hexdigest())
             return dict(self._status(name), value=json.dumps(value, default=str)[:12000])
         elif kind == 'scroll':
             page.mouse.wheel(0, float(dy or 0))
+        elif kind == 'hover':
+            if not selector: raise BrowserError('selector_required')
+            page.hover(selector, timeout=10000)
+        elif kind == 'back':
+            page.go_back(wait_until='domcontentloaded', timeout=30000)
+        elif kind == 'forward':
+            page.go_forward(wait_until='domcontentloaded', timeout=30000)
+        elif kind == 'reload':
+            page.reload(wait_until='domcontentloaded', timeout=30000)
         else:
             raise BrowserError('action_unknown')
         self.tabs[name]['url'] = page.url
@@ -299,6 +313,26 @@ class BrowserHost:
         self.tabs[name]['last_seen'] = self.clock()
         self._save_tabs_plain()
         return dict(self._status(name), text=text[:max_chars], text_length=len(text))
+
+    def _inspect(self, name, kind, selector=None, max_chars=24000):
+        page = self._page(name)
+        if kind == 'dom':
+            value = page.locator('body').evaluate('el => el.outerHTML')
+        elif kind == 'accessibility':
+            try: value = page.locator('body').aria_snapshot(timeout=10000)
+            except Exception: value = page.locator('body').evaluate("el => ({role:el.getAttribute('role'),name:document.title,text:el.innerText})")
+        elif kind == 'links':
+            value = page.locator('a').evaluate_all("els => els.slice(0,500).map(a => ({text:(a.innerText||'').trim().slice(0,300),href:a.href}))")
+        elif kind == 'find':
+            if not selector: raise BrowserError('selector_required')
+            value = page.get_by_text(selector, exact=False).all_inner_texts()
+        else: raise BrowserError('inspect_unknown')
+        raw = json.dumps(value, ensure_ascii=False, default=str) if not isinstance(value, str) else value
+        raw = raw[:max_chars]
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        self.tabs[name]['last_seen'] = self.clock(); self._save_tabs_plain()
+        self._receipt('inspect', name, kind=kind, selector=selector, url=page.url, sha256=digest, content_length=len(raw))
+        return dict(self._status(name), kind=kind, value=raw, sha256=digest)
 
     def _status(self, name):
         meta = self.tabs[name]
@@ -335,6 +369,9 @@ class BrowserHost:
 
     def text(self, name):
         return self._call(self._text, name)
+
+    def inspect(self, name, kind, selector=None, max_chars=24000):
+        return self._call(self._inspect, name, kind, selector, max_chars)
 
     def list_tabs(self):
         return self._call(self._list)
@@ -385,6 +422,7 @@ class BrowserWorkstation:
     def navigate(self, name, url, context='omo-research'): return self._host(context).navigate(name, url)
     def screenshot(self, name, context='omo-research'): return self._host(context).screenshot(name)
     def text(self, name, context='omo-research'): return self._host(context).text(name)
+    def inspect(self, name, kind, selector=None, max_chars=24000, context='omo-research'): return self._host(context).inspect(name, kind, selector, max_chars)
     def status(self, name, context='omo-research'): return self._host(context).status(name)
     def act(self, name, kind, context='omo-research', **kw): return self._host(context).act(name, kind, **kw)
     def health(self): return {'state': 'ready', 'contexts': self.list_contexts(),
@@ -447,9 +485,11 @@ def serve(host, token_path, port=0):
                     out = host.screenshot(name, context) if multi else host.screenshot(name)
                 elif op == 'text':
                     out = host.text(name, context) if multi else host.text(name)
-                elif op in ('click', 'type', 'press', 'scroll', 'evaluate'):
+                elif op in ('click', 'type', 'press', 'scroll', 'hover', 'back', 'forward', 'reload', 'evaluate'):
                     args = {k: req[k] for k in ('selector', 'x', 'y', 'text', 'key', 'dy') if k in req}
                     out = host.act(name, op, context=context, **args) if multi else host.act(name, op, **args)
+                elif op in ('dom', 'accessibility', 'links', 'find'):
+                    out = host.inspect(name, op, req.get('selector'), int(req.get('max_chars', 24000)), context) if multi else host.inspect(name, op, req.get('selector'), int(req.get('max_chars', 24000)))
                 else:
                     return self._send(400, dict(error='op_unknown'))
                 return self._send(200, out)

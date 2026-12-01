@@ -156,3 +156,31 @@ def test_literal_local_hosts_refused_by_default(tmp_path):
                 host.navigate('x', bad)
     finally:
         host.close()
+
+
+def test_visual_inspection_and_recovery_actions_are_receipted(tmp_path, site):
+    host = BrowserHost(tmp_path / 'b', proxy=None, allow_local=True)
+    try:
+        host.open_or_reuse('x')
+        host.navigate('x', site)
+        assert 'id="app"' in host.inspect('x', 'dom')['value']
+        assert 'textbox' in host.inspect('x', 'accessibility')['value']
+        assert host.inspect('x', 'links')['value'] == '[]'
+        assert host.inspect('x', 'find', selector='loading')['value']
+        host.act('x', 'hover', selector='#q')
+        host.act('x', 'reload')
+        receipts = [json.loads(line) for line in (tmp_path / 'b' / 'receipts.jsonl').read_text().splitlines()]
+        assert sum(row['op'] == 'inspect' for row in receipts) == 4
+        assert all(row.get('sha256') for row in receipts if row['op'] == 'inspect')
+    finally:
+        host.close()
+
+
+def test_financial_page_actions_are_denied(tmp_path, site):
+    host = BrowserHost(tmp_path / 'b', proxy=None, allow_local=True)
+    try:
+        host.open_or_reuse('x'); host.navigate('x', site)
+        with pytest.raises(BrowserError, match='financial_action_denied'):
+            host.act('x', 'evaluate', text="window.signTransaction()")
+    finally:
+        host.close()
