@@ -1053,3 +1053,123 @@ def test_archive_rows_stay_historical_after_fast_omo_retirement(tmp_path, monkey
     receipt = load_receipt(tools, result)
     assert receipt['kind'] == 'fast_omo' and not receipt['independent']
     assert [row['reason'] for row in receipt['structured']['calls']] == ['archived']
+
+
+def test_fomo_holders_receipt_binds_returned_coin(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tools.cfg.update(fomo_env=str(tmp_path / 'unused-path'), desk_db=str(tmp_path / 'missing-desk.sqlite'))
+
+    def holders(mint, network, now, **_):
+        return dict(state='known', network='bsc', network_id=56, mint=MINT_B, fetched_at=NOW - 7, total_holders=3,
+                    holders=[dict(user_id=None, handle='example', is_dev=False, value_usd=12.5, observed_at=NOW)])
+
+    monkeypatch.setattr(research.FR, '_reader', lambda secret, seals: SimpleNamespace(holders_for_investor=holders))
+    error, result = call(tools, 'invest_fomo_holders', network='bsc', mint=MINT_B)
+    assert not error
+    receipt = load_receipt(tools, result)
+    assert receipt['kind'] == 'fomo_holders' and receipt['mint'] == MINT_B
+    assert receipt['observed_at'] == NOW
+
+
+def test_fomo_trades_receipt_binds_trader_and_coin(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tools.cfg.update(fomo_env=str(tmp_path / 'unused-path'), desk_db=str(tmp_path / 'missing-desk.sqlite'))
+    uid = '290f3fcc-5b4c-55b3-aa1d-c8fc320a9138'
+
+    def trades(user_id, mint, now, **_):
+        return dict(state='known', user_id=user_id, mint=mint, closed_count=0, active=[], closed=[], has_more=False)
+
+    monkeypatch.setattr(research.FR, '_reader', lambda secret, seals: SimpleNamespace(trades_for_investor=trades))
+    error, result = call(tools, 'invest_fomo_trades', user_id=uid, network='bsc', mint=MINT_B)
+    assert not error
+    receipt = load_receipt(tools, result)
+    assert receipt['kind'] == 'fomo_trades' and receipt['mint'] == MINT_B
+    assert receipt['observed_at'] == NOW
+
+
+def test_fomo_holders_writes_brain_observation_citing_receipt(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tools.cfg.update(fomo_env=str(tmp_path / 'unused-path'), desk_db=str(tmp_path / 'missing-desk.sqlite'))
+    notes = []
+    monkeypatch.setattr(research.market, '_note', lambda t, text, kind, topics: notes.append((text, kind, topics)) or {})
+
+    def holders(mint, network, now, **_):
+        return dict(state='known', network='bsc', network_id=56, mint=MINT_B, fetched_at=NOW - 7, total_holders=3,
+                    holders=[dict(user_id=None, handle='example', is_dev=True, value_usd=12.5, observed_at=NOW)])
+
+    monkeypatch.setattr(research.FR, '_reader', lambda secret, seals: SimpleNamespace(holders_for_investor=holders))
+    error, result = call(tools, 'invest_fomo_holders', network='bsc', mint=MINT_B)
+    receipt = load_receipt(tools, result)
+    assert len(notes) == 1
+    text, kind, topics = notes[0]
+    assert kind == 'observation' and topics == [f'mint:{MINT_B}']
+    assert receipt['id'] in text and 'holders' in text
+
+
+def test_fomo_relationships_derive_from_stored_receipts(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    now = NOW
+    with closing(sqlite3.connect(P.path_of(tools, 'omo_pipeline_db'))) as conn:
+        for uid in ('u1', 'u2'):
+            R.record(conn, actor_id=tools.actor, kind='fomo_trades', source_url=None, text='', now=now,
+                     query=dict(user_id=uid), scope=dict(network='bsc', mint=MINT_B), observed_at=now, observed_basis='measured',
+                     structured=dict(state='known', user_id=uid, mint=MINT_B,
+                                     active=[dict(opened_at=now - 500)], closed=[]))
+    error, output = call(tools, 'invest_fomo_relationships')
+    assert not error
+    body = output['result']
+    assert body['state'] == 'known' and body['traders'] == 2
+    assert body['pairs'][0]['shared'] == [MINT_B]
+
+
+def test_fomo_discover_lists_unknown_winner_from_stored_holders(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    winner, other = '290f3fcc-5b4c-55b3-aa1d-c8fc320a9138', '11111111-2222-4333-8444-555555555555'
+    with closing(sqlite3.connect(P.path_of(tools, 'omo_pipeline_db'))) as conn:
+        for mint, uid, pnl in ((MINT_A, winner, 40.0), (MINT_B, winner, 15.0), (MINT_A, other, -9.0)):
+            R.record(conn, actor_id=tools.actor, kind='fomo_holders', source_url=None, text='', now=NOW, query=dict(mint=mint),
+                     scope=dict(network='bsc', mint=mint), observed_at=NOW, observed_basis='measured',
+                     structured=dict(state='known', network='bsc', mint=mint,
+                                     holders=[dict(user_id=uid, handle='w', realized_pnl_usd=pnl, value_usd=1.0)]))
+    error, output = call(tools, 'invest_fomo_discover', exclude=[])
+    assert not error
+    body = output['result']
+    assert body['state'] == 'known' and [c['user_id'] for c in body['candidates']] == [winner]
+    assert body['candidates'][0]['realized_pnl_usd'] == 55.0
+
+
+def test_fomo_watch_reports_changes_against_last_stored_sample(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tools.cfg.update(fomo_env=str(tmp_path / 'unused-path'), desk_db=str(tmp_path / 'missing-desk.sqlite'))
+    samples = [[dict(user_id='a', handle='a', is_dev=False, value_usd=10.0)],
+               [dict(user_id='a', handle='a', is_dev=False, value_usd=30.0), dict(user_id='c', handle='c', is_dev=True, value_usd=1.0)]]
+
+    def holders(mint, network, now, **_):
+        return dict(state='known', network='bsc', network_id=56, mint=MINT_B, fetched_at=NOW, total_holders=2,
+                    holders=samples.pop(0))
+
+    monkeypatch.setattr(research.FR, '_reader', lambda secret, seals: SimpleNamespace(holders_for_investor=holders))
+    _, first = call(tools, 'invest_fomo_watch', network='bsc', mint=MINT_B)
+    assert first['result']['state'] == 'baseline'
+    _, second = call(tools, 'invest_fomo_watch', network='bsc', mint=MINT_B)
+    body = second['result']
+    assert body['state'] == 'changed' and body['new_dev_holders'] == ['c'] and second['receipt_id']
+
+
+def test_fomo_thesis_board_carries_claim_summary_into_receipt(tmp_path, monkeypatch):
+    tools, _ = configured(tmp_path, monkeypatch)
+    tools.cfg.update(fomo_env=str(tmp_path / 'unused-path'), desk_db=str(tmp_path / 'missing-desk.sqlite'))
+    same = 'Accumulating before the listing goes live with locked liquidity and building volume now'
+    board = [dict(author='a', text=same, time='2026-11-27T05:01:00+00:00'),
+             dict(author='b', text=same, time='2026-11-27T05:02:00+00:00')]
+
+    def get_board(mint, now, *, network, fresh=None):
+        return dict(state='known', network='bsc', mint=MINT_B, fetched_at=NOW - 7, theses=board)
+
+    monkeypatch.setattr(research.FR, '_reader', lambda secret, seals: SimpleNamespace(theses_for_evidence=get_board))
+    error, result = call(tools, 'invest_fomo_theses', network='bsc', mint=MINT_B)
+    assert not error
+    receipt = load_receipt(tools, result)
+    assert receipt['kind'] == 'fomo_thesis'
+    assert receipt['structured']['claim_summary']['copied_claims'] == 1
+    assert receipt['structured']['theses'] == board

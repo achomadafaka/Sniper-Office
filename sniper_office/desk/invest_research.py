@@ -18,7 +18,7 @@ from ..seat_tools import MAX_OUTPUT, RELEASE, SANDBOX_PYTHON, result
 from ..services import invest_receipts as R, invest_thesis as T, omo_dossiers
 from ..services import invest_network_reads as NR
 from ..store import canonical_json, write_transaction
-from . import chain_data as C, chains as CH, cluster_watch as CW, copydesk as CD, fomo_reader as FR, invest_holders as IH
+from . import chain_data as C, chains as CH, cluster_watch as CW, copydesk as CD, fomo_claims as FC, fomo_discovery as FD, fomo_graph as FG, fomo_reader as FR, invest_holders as IH
 from . import invest_blockscout as BS
 from . import invest_providers as providers, invest_sell_quotes as SQ, j7_roster_audit, paper as P, pump_page, seals
 from .feed import finite
@@ -1065,8 +1065,151 @@ def invest_fomo_theses(tools, network, mint):
     if not CH.valid_chain(chain) or not CH.valid_address(token) or chain != FR.network_slug(network) or not CH.same_address(token, mint):
         return _answer(doc, error=True, receipt_reason='fomo_scope_unverified')
     # Each post carries its own date; the board's fetch cannot date all of its posts.
+    # Repeated wording counts once; the summary is stored with the receipt, and the post text is unchanged.
+    doc = dict(doc, claim_summary=FC.summarize(doc['theses']))
     return _record(tools, doc, kind='fomo_thesis', query=dict(network=network, mint=mint),
                    scope=dict(network=chain, mint=token), source_url=CH.fomo_url(chain, token))
+
+
+def _dossier_note(tools, reply, text_for, topics):
+    """Save a FOMO aggregate to the Office brain as an observation that cites its receipt. Raw thesis text stays out.
+    Best effort: a brain outage or refusal never changes the read's answer."""
+    try:
+        envelope = json.loads(reply['content'][0]['text'])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return
+    receipt = envelope.get('receipt_id') if isinstance(envelope, dict) else None
+    if reply.get('isError') or not receipt:
+        return
+    try:
+        market._note(tools, text_for(receipt), 'observation', topics)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+        return
+
+
+@_research_tool
+def invest_fomo_holders(tools, network, mint):
+    if not CH.valid_chain(network) or not CH.valid_address(mint):
+        return _failure('refused', 'invest_identity_invalid')
+    reader = _fomo_reader(tools)
+    if reader is None:
+        return _failure('unknown', 'fomo_config_unknown')
+    doc = reader.holders_for_investor(mint, network, P._now(tools), **_fomo_pace(tools))
+    if doc.get('state') != 'known':
+        return _answer(doc, error=True)
+    chain, token = doc.get('network'), doc.get('mint')
+    if not CH.valid_chain(chain) or not CH.valid_address(token) or not CH.same_address(token, mint):
+        return _answer(doc, error=True, receipt_reason='fomo_scope_unverified')
+    reply = _record(tools, doc, kind='fomo_holders', query=dict(network=network, mint=mint),
+                    scope=dict(network=chain, mint=token), source_url=CH.fomo_url(chain, token),
+                    measured_at_retrieval=True)
+    holders = doc.get('holders') or []
+    _dossier_note(tools, reply, lambda rid: (f'FOMO holder sample for {chain} mint {token}: {doc.get("total_holders")} holders, '
+                                            f'{len(holders)} listed; {sum(1 for h in holders if h.get("is_dev"))} flagged dev. Receipt {rid}.'),
+                  [f'mint:{token}'])
+    return reply
+
+
+@_research_tool
+def invest_fomo_trades(tools, user_id, network, mint):
+    if not CH.valid_chain(network) or not CH.valid_address(mint):
+        return _failure('refused', 'invest_identity_invalid')
+    reader = _fomo_reader(tools)
+    if reader is None:
+        return _failure('unknown', 'fomo_config_unknown')
+    doc = reader.trades_for_investor(user_id, mint, P._now(tools), **_fomo_pace(tools))
+    if doc.get('state') != 'known':
+        return _answer(doc, error=True)
+    chain = FR.network_slug(network)
+    if not CH.same_address(doc.get('mint'), mint):
+        return _answer(doc, error=True, receipt_reason='fomo_scope_unverified')
+    reply = _record(tools, doc, kind='fomo_trades', query=dict(user_id=user_id, network=network, mint=mint),
+                    scope=dict(network=chain, mint=mint), source_url=CH.fomo_url(chain, mint),
+                    measured_at_retrieval=True)
+    _dossier_note(tools, reply, lambda rid: (f'FOMO trader {user_id} in {chain} mint {mint}: {doc.get("closed_count")} closed, '
+                                            f'{len(doc.get("active") or [])} open trades in sample. Receipt {rid}.'),
+                  [f'mint:{mint}', f'concept:fomo-trader-{user_id}'])
+    return reply
+
+
+@_research_tool
+def invest_fomo_relationships(tools, limit=200):
+    """Trader-coin links and entry-timing patterns from this host's own stored FOMO receipts. No provider call."""
+    if type(limit) is not int or not 1 <= limit <= 500:
+        return _failure('refused', 'fomo_limit_invalid')
+    try:
+        with closing(sqlite3.connect(f'file:{P.path_of(tools, "omo_pipeline_db")}?mode=ro', uri=True, timeout=2.)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("SELECT id, kind, structured FROM invest_receipts WHERE actor_id=? "
+                                "AND kind IN ('fomo_holders','fomo_trades') ORDER BY retrieved_at DESC LIMIT ?",
+                                (tools.actor, limit)).fetchall()
+    except (OSError, sqlite3.Error):
+        return _failure('unknown', 'invest_receipts_unavailable')
+    observations, used, skipped = [], [], 0
+    for row in rows:
+        try:
+            doc = json.loads(row['structured']) if row['structured'] else None
+        except ValueError:
+            doc = None
+        if not isinstance(doc, dict):
+            skipped += 1
+            continue
+        found = FG.observations_from_holders(doc) if row['kind'] == 'fomo_holders' else FG.observations_from_trades(doc)
+        if found:
+            observations.extend(found)
+            used.append(row['id'])
+    if not used:
+        return _answer(dict(state='unknown', reason='no_fomo_receipts', skipped=skipped))
+    return _answer(dict(state='known', receipts=used, skipped=skipped, **FG.relationships(observations)))
+
+
+@_research_tool
+def invest_fomo_discover(tools, limit=200, exclude=()):
+    """Unknown traders with realized gains in at least two stored holder samples. Leads only; verify before any use."""
+    if type(limit) is not int or not 1 <= limit <= 500:
+        return _failure('refused', 'fomo_limit_invalid')
+    if not isinstance(exclude, list) or len(exclude) > 50 or not all(isinstance(x, str) and FR._USER_ID.fullmatch(x) for x in exclude):
+        return _failure('refused', 'fomo_exclude_invalid')
+    try:
+        with closing(sqlite3.connect(f'file:{P.path_of(tools, "omo_pipeline_db")}?mode=ro', uri=True, timeout=2.)) as conn:
+            rows = conn.execute("SELECT id, structured FROM invest_receipts WHERE actor_id=? AND kind='fomo_holders' "
+                                "ORDER BY retrieved_at DESC LIMIT ?", (tools.actor, limit)).fetchall()
+    except (OSError, sqlite3.Error):
+        return _failure('unknown', 'invest_receipts_unavailable')
+    docs, used = [], []
+    for rid, structured in rows:
+        try:
+            doc = json.loads(structured) if structured else None
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict):
+            docs.append(doc)
+            used.append(rid)
+    if not used:
+        return _answer(dict(state='unknown', reason='no_fomo_receipts'))
+    return _answer(dict(state='known', receipts=used, **FD.candidates(docs, exclude=exclude)))
+
+
+@_research_tool
+def invest_fomo_watch(tools, network, mint):
+    """One holder read for this coin, compared with this desk's last stored holder sample for it."""
+    if not CH.valid_chain(network) or not CH.valid_address(mint):
+        return _failure('refused', 'invest_identity_invalid')
+    prev = None
+    try:
+        with closing(sqlite3.connect(f'file:{P.path_of(tools, "omo_pipeline_db")}?mode=ro', uri=True, timeout=2.)) as conn:
+            row = conn.execute("SELECT structured FROM invest_receipts WHERE actor_id=? AND kind='fomo_holders' "
+                               "AND lower(mint)=lower(?) ORDER BY retrieved_at DESC LIMIT 1", (tools.actor, mint)).fetchone()
+        prev = json.loads(row[0]) if row and row[0] else None
+    except (OSError, sqlite3.Error, ValueError):
+        prev = None
+    reply = invest_fomo_holders(tools, network, mint)
+    if reply.get('isError'):
+        return reply
+    envelope = json.loads(reply['content'][0]['text'])
+    current = envelope.get('result')
+    changes = FD.holder_changes(prev, current)
+    return _answer(dict(changes, state=changes['state']), receipt_id=envelope.get('receipt_id'))
 
 
 def _record_fomo(tools, doc, kind, query, source_url, sections=()):
@@ -1237,6 +1380,16 @@ def register(host):
          ['network', 'mint', 'url', 'objective', 'steps', 'observed', 'result', 'limitations'], invest_product_test),
         ('invest_fomo_theses', 'Read the budgeted FOMO thesis board for this exact coin. Each available post keeps its own date.',
          dict(network=string, mint=string), ['network', 'mint'], invest_fomo_theses),
+        ('invest_fomo_holders', 'Read the FOMO top-holder sample for this exact coin, with each holder linked to a FOMO account when verifiable.',
+         dict(network=string, mint=string), ['network', 'mint'], invest_fomo_holders),
+        ('invest_fomo_trades', 'Read one FOMO trader\'s open and closed trades in this exact coin, with P&L and thesis text kept as untrusted provider text.',
+         dict(user_id=string, network=string, mint=string), ['user_id', 'network', 'mint'], invest_fomo_trades),
+        ('invest_fomo_relationships', 'Trader-coin links and entry-timing patterns from this desk\'s stored FOMO holder and trader receipts. Derived from receipts, no provider call; each lead still needs checking.',
+         dict(limit={'type': 'integer', 'minimum': 1, 'maximum': 500}), [], invest_fomo_relationships),
+        ('invest_fomo_discover', 'Unknown FOMO traders with realized gains in at least two stored holder samples. Leads only: verify each with a profile and trade reads before use.',
+         dict(limit={'type': 'integer', 'minimum': 1, 'maximum': 500}, exclude={'type': 'array', 'items': string}), [], invest_fomo_discover),
+        ('invest_fomo_watch', 'Re-read the FOMO holder sample for this exact coin and report new, dropped and moved holders since the last stored sample. Run it on wakes, not in a loop.',
+         dict(network=string, mint=string), ['network', 'mint'], invest_fomo_watch),
         ('invest_fomo_profile', 'Read a FOMO profile, sampled holdings, spotlight and recent trades and theses by handle.',
          dict(handle=string), ['handle'], invest_fomo_profile),
         ('invest_fomo_following', 'Read who the FOMO account follows and link exact IDs to available J7 records.',

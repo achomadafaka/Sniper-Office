@@ -13,7 +13,7 @@ from ..desk import chains
 from ..store import canonical_json, write_transaction
 
 
-FOMO_KINDS = ('fomo_thesis', 'fomo_profile', 'fomo_following', 'fomo_activity')
+FOMO_KINDS = ('fomo_thesis', 'fomo_profile', 'fomo_following', 'fomo_activity', 'fomo_holders', 'fomo_trades')
 TRADER_KINDS = (*FOMO_KINDS, 'trader_signal')
 KINDS = ('web', 'search', 'repo', 'chain', 'market', 'product_test', 'provider_metrics', 'third_party_render',
          *TRADER_KINDS, 'fast_omo')

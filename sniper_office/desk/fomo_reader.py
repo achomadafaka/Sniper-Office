@@ -56,6 +56,8 @@ FOLLOWING = '/v2/users/current/followingIds'
 USERS = '/v2/users'
 ACTIVITY = '/feed/tradingActivity'
 PROFILE_ACTIVITY = '/feed/profileActivity'
+HODLERS_TOP = '/hodlers/top'
+TRADES = '/trades'
 PROFILE_FEED_TYPES = ('swap_buy', 'perp_trade', 'swap_sell', 'thesis', 'perp_thesis')
 ACTIVITY_MAX, FOLLOW_MAX, HANDLE_LOOKUPS = 20, 50, 5
 PACE_S, BACKOFF_S = 10, 60
@@ -122,7 +124,36 @@ def _allowed_request(url, body):
         return (chain_id in networks and token_key(address, networks[chain_id]) == address
                 and limit == '10' and threshold == '0'
                 and url == THESES+'?'+urlencode(dict(zip(keys, (address, chain_id, limit, threshold)))))
+    if path == TRADES:
+        user, mint = query.get('userId', []), query.get('tokenAddress', [])
+        if set(query) != {'userId', 'orderBy', 'tokenAddress'} or len(user) != 1 or len(mint) != 1 or query['orderBy'] != ['closedAt']:
+            return False
+        return (bool(_USER_ID.fullmatch(user[0])) and bool(MINT.fullmatch(mint[0]) or EVM_ADDRESS.fullmatch(mint[0]))
+                and url == _trades_url(user[0], mint[0]))
+    if path == HODLERS_TOP:
+        networks = {str(value): key for key, value in NETWORKS.items()}
+        if set(query) != {'tokens'} or len(query['tokens']) != 1:
+            return False
+        try:
+            tokens = json.loads(query['tokens'][0])
+        except ValueError:
+            return False
+        if not (isinstance(tokens, list) and len(tokens) == 1 and isinstance(tokens[0], dict)):
+            return False
+        address, chain_id = tokens[0].get('address'), tokens[0].get('networkId')
+        return (type(chain_id) is int and str(chain_id) in networks
+                and token_key(address, networks[str(chain_id)]) == address
+                and url == _holders_url(address, chain_id))
     return False
+
+
+def _trades_url(user_id, mint):
+    return API + TRADES + '?' + urlencode(dict(userId=user_id, orderBy='closedAt', tokenAddress=mint))
+
+
+def _holders_url(mint, chain_id):
+    return API + HODLERS_TOP + '?' + urlencode(dict(tokens=json.dumps([dict(address=mint, networkId=chain_id)],
+                                                                     separators=(',', ':'))))
 
 
 def fetch(url, headers, body=None):
@@ -413,6 +444,62 @@ def _spotlight(row, user_id, handle, now, private):
                 comment_at=_stamp(now, _object(comment).get('createdAt')))
 
 
+def _holder(row, now, private):
+    row = _object(row)
+    user = _object(row.get('user'))
+    return dict(user_id=_opaque(user.get('id'), _USER_ID, private),
+                handle=_opaque(user.get('userHandle'), _HANDLE, private),
+                is_dev=row.get('isDev') is True, external_receive=row.get('isExternallyReceived') is True,
+                amount=_amount(row.get('humanAmount')), value_usd=numeric(row.get('value')),
+                price_usd=numeric(row.get('price')), cost_basis_usd=numeric(row.get('costBasis')),
+                pnl_usd=numeric(row.get('pnl')), realized_pnl_usd=numeric(row.get('realizedPnl')),
+                unrealized_pnl_usd=numeric(row.get('unrealizedPnl')),
+                avg_entry_price_usd=numeric(row.get('averageEntryPrice')),
+                avg_hold_s=numeric(row.get('averageHoldTimeSeconds')), observed_at=now)
+
+
+def holders_from_doc(entry, mint, network, now, private):
+    """Parse one hodlers/top entry. Holders with no verifiable user id stay, marked unlinked."""
+    if not isinstance(entry, dict) or token_key(entry.get('tokenAddress'), network) != mint:
+        return dict(state='unknown', reason='mint_unverified')
+    holders = _sample(entry.get('topHolders'), lambda row: _holder(row, now, private), 20)
+    if holders is None:
+        return dict(state='unknown', reason='fomo_holders_unavailable')
+    return dict(state='known', mint=mint, network=network, network_id=NETWORKS[network],
+                total_holders=numeric(entry.get('totalHolders')), holders=holders,
+                limited=len(entry.get('topHolders') or []) > len(holders))
+
+
+def trader_trades_from_doc(page, uid, mint, now, private):
+    """Parse one trader's trades in one coin. Thesis text is provider content, kept as untrusted text."""
+    if not isinstance(page, dict):
+        return dict(state='unknown', reason='fomo_trades_unavailable')
+
+    def project(row):
+        row = _object(row)
+        trade, comment = _object(row.get('trade')), _object(row.get('comment'))
+        if trade.get('userAddress') is not None and not isinstance(trade.get('userAddress'), str):
+            return None
+        closed = _stamp(now, trade.get('closedAt'))
+        return dict(id=_opaque(trade.get('id'), _EVENT_ID, private), state='closed' if closed else 'open',
+                    avg_entry_price_usd=numeric(trade.get('avgEntryPrice')), avg_exit_price_usd=numeric(trade.get('avgExitPrice')),
+                    cost_basis_usd=numeric(trade.get('totalCostBasis')), realized_pnl_usd=numeric(trade.get('realizedPnlUsd')),
+                    unrealized_pnl_usd=numeric(trade.get('unrealizedPnlUsd')), opened_at=_stamp(now, trade.get('createdAt')),
+                    closed_at=closed, updated_at=_stamp(now, trade.get('updatedAt')),
+                    swaps=len(row['swaps']) if isinstance(row.get('swaps'), list) else None,
+                    transfers=len(row['transfers']) if isinstance(row.get('transfers'), list) else None,
+                    verified=row.get('verified') is True,
+                    thesis_untrusted=_public_text(comment.get('comment'), 240, private),
+                    thesis_at=_stamp(now, comment.get('createdAt')))
+
+    active = _sample(page.get('activeTrades'), project, 20)
+    closed = _sample(page.get('closedTrades'), project, 20)
+    if active is None or closed is None:
+        return dict(state='unknown', reason='fomo_trades_unavailable')
+    return dict(state='known', user_id=uid, mint=mint, closed_count=numeric(page.get('closedCount')),
+                active=active, closed=closed, has_more=page.get('hasNextPage') is True)
+
+
 def _sample(rows, project, limit, *, scan=200):
     if not isinstance(rows, list):
         return None
@@ -516,7 +603,7 @@ class Reader:
                            'origin': 'https://fomo.family', 'x-supported-chains': '1,56,143,4663,8453,1399811149'}
                 first = True
 
-                def get(url):
+                def get(url, raw=False):
                     nonlocal first
                     if not _allowed_request(url, None):
                         raise _ReadStopped('fomo_route_refused')
@@ -538,8 +625,8 @@ class Reader:
                             self.access_token = None
                         raise _ReadStopped('session_unavailable')
                     if status != 200 or not isinstance(doc, dict) or doc.get('success') is False:
-                        return {}
-                    return _object(doc.get('responseObject'))
+                        return [] if raw else {}
+                    return doc.get('responseObject') if raw else _object(doc.get('responseObject'))
 
                 private = (access, refresh, rotated)
                 result = build(get, private)
@@ -633,6 +720,39 @@ class Reader:
                 return dict(state='unknown', reason='fomo_activity_unavailable')
             return dict(state='known', activity=items,
                         limited=page.get('hasNextPage') is True or len(page['items']) != len(items))
+
+        return self._with_slot(lambda hint: self._invest_reads(now, build, local_hint=hint, pace_deadline=pace_deadline),
+                               pace_deadline)
+
+    def trades_for_investor(self, user_id, mint, now, *, pace_deadline=None):
+        """One trader's trades in one coin. Solana mints or EVM addresses; network is not sent by the provider route."""
+        uid = _opaque(user_id, _USER_ID, ())
+        if uid is None:
+            return dict(state='refused', reason='fomo_user_invalid')
+        if not (MINT.fullmatch(mint) if isinstance(mint, str) else None) and not (
+                isinstance(mint, str) and EVM_ADDRESS.fullmatch(mint)):
+            return dict(state='refused', reason='invalid_network_mint')
+        mint = mint if MINT.fullmatch(mint) else mint.lower()
+
+        def build(get, private):
+            return trader_trades_from_doc(get(_trades_url(uid, mint)), uid, mint, now, private)
+
+        return self._with_slot(lambda hint: self._invest_reads(now, build, local_hint=hint, pace_deadline=pace_deadline),
+                               pace_deadline)
+
+    def holders_for_investor(self, mint, network, now, *, pace_deadline=None):
+        network = network_slug(network)
+        if network not in NETWORKS:
+            return dict(state='refused', reason='unsupported_network')
+        mint = token_key(mint, network)
+        if mint is None:
+            return dict(state='refused', reason='invalid_network_mint')
+
+        def build(get, private):
+            rows = get(_holders_url(mint, NETWORKS[network]), raw=True)
+            if not isinstance(rows, list) or len(rows) != 1:
+                return dict(state='unknown', reason='fomo_holders_unavailable')
+            return holders_from_doc(rows[0], mint, network, now, private)
 
         return self._with_slot(lambda hint: self._invest_reads(now, build, local_hint=hint, pace_deadline=pace_deadline),
                                pace_deadline)
