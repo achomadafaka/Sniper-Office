@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS historical_refresh_state(
  source TEXT PRIMARY KEY, last_started REAL, last_completed REAL,
  last_status TEXT, last_error TEXT
 );
+CREATE TABLE IF NOT EXISTS historical_brain_writes(
+ identity TEXT NOT NULL, field TEXT NOT NULL, evidence_ref TEXT NOT NULL,
+ fact_id TEXT, state TEXT NOT NULL, written_at REAL NOT NULL,
+ PRIMARY KEY(identity, field, evidence_ref)
+);
 CREATE INDEX IF NOT EXISTS historical_queue_priority ON historical_queue(status, priority DESC);
 CREATE INDEX IF NOT EXISTS historical_evidence_identity ON historical_evidence(identity);
 """
@@ -342,6 +347,13 @@ def adapt_brain(conn, search_text: str, brain_cfg: Mapping[str, str], now: float
 STATE_MAP = {"observation": "observation", "verified": "verified", "hypothesis": "hypothesis", "inference": "inference", "uncertain": "uncertain", "lesson": "lesson"}
 
 
+def _brain_evidence_ref(ref: str) -> str:
+    """Brain requires typed evidence; preserve the original ref after the type."""
+    if re.match(r"^(sha|path|knob|column|doc|query|episode):", ref):
+        return ref
+    return "doc:" + ref
+
+
 def brain_write_claim(conn, identity: str, field: str, brain_cfg: Mapping[str, str], *, role: str = "omo") -> dict:
     row = conn.execute("SELECT value_json,claim_state,evidence_ref,observed_at FROM historical_claims WHERE identity=? AND field=? ORDER BY id DESC LIMIT 1", (identity, field)).fetchone()
     if not row or not row[2]:
@@ -349,13 +361,22 @@ def brain_write_claim(conn, identity: str, field: str, brain_cfg: Mapping[str, s
     if not brain_cfg.get("brain_dir") or not brain_cfg.get("brain_package"):
         return {"state": "unknown", "reason": "brain_unconfigured"}
     env = dict(__import__("os").environ, PYTHONPATH=str(brain_cfg["brain_package"]))
-    args = [brain_cfg.get("brain_python") or "python3", "-m", "brain", "dossier", "write", "--role", role, "--type", "project", "--name", identity, "--field", field, "--value", row[0], "--state", STATE_MAP[row[1]], "--evidence", row[2]]
+    args = [brain_cfg.get("brain_python") or "python3", "-m", "brain", "dossier", "write", "--role", role, "--type", "project", "--name", identity, "--field", field, "--value", row[0], "--state", STATE_MAP[row[1]], "--evidence", _brain_evidence_ref(row[2])]
     if row[3] is not None: args += ["--observed-at", str(row[3])]
     try:
         done = subprocess.run(args, cwd=brain_cfg["brain_dir"], env=env, capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as exc:
         return {"state": "unknown", "reason": "brain_unavailable", "error": type(exc).__name__}
-    return {"state": "known" if done.returncode in (0, 3) else "unknown", "returncode": done.returncode, "output": done.stdout[-1000:]}
+    fact_id = None
+    try:
+        match = re.search(r'"fact":\s*\{[^}]*"id":\s*"([^"]+)"', done.stdout)
+        fact_id = match.group(1) if match else None
+    except (TypeError, ValueError):
+        pass
+    if done.returncode in (0, 3):
+        conn.execute("INSERT OR REPLACE INTO historical_brain_writes(identity,field,evidence_ref,fact_id,state,written_at) VALUES(?,?,?,?,?,strftime('%s','now'))", (identity, field, row[2], fact_id, STATE_MAP[row[1]]))
+        conn.commit()
+    return {"state": "known" if done.returncode in (0, 3) else "unknown", "returncode": done.returncode, "fact_id": fact_id, "output": done.stdout[-1000:]}
 
 
 def refresh(conn: sqlite3.Connection, sources: Mapping[str, str | Path], now: float) -> dict:

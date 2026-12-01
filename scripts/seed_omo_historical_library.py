@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Idempotently import an evidence-backed historical library JSON file."""
-import argparse, json, sqlite3
+import argparse, json, sqlite3, sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sniper_office.services import omo_historical_research as H
 
 
