@@ -456,7 +456,7 @@ def web_search(tools, query, subject=None):
 
 @_research_tool
 def market_data(tools, mint=None, pool=None, chain='solana', subject=None):
-    doc, error = _response(market.market_data(tools, mint=mint, pool=pool, chain=chain))
+    doc, error = _response(market._market_data(tools, mint, pool, chain, clock=lambda: P._now(tools)))
     claim = doc.get('provider_claim')
     if error or doc.get('state') != 'known' or not isinstance(claim, dict):
         return _answer(doc, error=True)
@@ -467,7 +467,8 @@ def market_data(tools, mint=None, pool=None, chain='solana', subject=None):
         return _answer(doc, error=True, receipt_reason='market_scope_unverified')
     return _record(tools, doc, kind='market', scope=dict(network=chain, mint=base),
                    query=dict(mint=mint, pool=pool, chain=chain), structured=dict(doc, provider='dexscreener', pool=pair),
-                   observed_at=doc['fetched_at'], observed_basis='measured', caller_subject=subject)
+                   observed_at=doc['fetched_at'], observed_basis='measured', evidence_cutoff=doc['fetched_at'],
+                   caller_subject=subject)
 
 
 def _invest_deadline(tools, seconds):

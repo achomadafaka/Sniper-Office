@@ -88,9 +88,16 @@ def cluster_check(tools, mint, pool, network='solana'):
 
 def market_data(tools, mint=None, pool=None, chain='solana'):
     """The provider's current pool numbers (DexScreener, public, no key), read by the host. A claim with its fetch time, never a fill price."""
+    return _market_data(tools, mint, pool, chain)
+
+
+def _market_data(tools, mint, pool, chain, *, clock=None):
     if P.role_of(tools) is None:
         return P.refused('seat_not_in_epoch')
-    snap, at, why = M.read_pair(mint=mint, pool=pool, chain=chain)
+    request = dict(mint=mint, pool=pool, chain=chain)
+    if clock is not None:
+        request['clock'] = clock
+    snap, at, why = M.read_pair(**request)
     if snap is None:
         return P.unknown(why, source='dexscreener:pairs', fetched_at=at)
     return P.out(dict(state='known', source='dexscreener:pairs', provider_claim=snap, fetched_at=at, note='not a fill price: a provider claim at fetched_at; the desk fills at its own quote lookup'))

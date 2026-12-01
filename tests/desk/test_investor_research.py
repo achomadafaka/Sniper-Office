@@ -49,7 +49,7 @@ def test_market_scope_from_returned_pair_not_caller_subject(tmp_path, monkeypatc
     tools, _ = configured(tmp_path, monkeypatch)
     seen = []
 
-    def provider(**request):
+    def provider(*, clock, **request):
         seen.append(request)
         return dict(pair=POOL_B, reserves=dict(base_token=MINT_B, quote_token=MINT_A), price_usd=.014,
                     listed_links=[dict(kind='website', url='https://public.example/token-b')]), NOW - 11, None
@@ -66,6 +66,56 @@ def test_market_scope_from_returned_pair_not_caller_subject(tmp_path, monkeypatc
     assert R.about(receipt, dict(network='bsc', mint=MINT_B)) == 'coin'
     assert R.market_link_paths(receipt, dict(network='bsc', mint=MINT_A)) == set()
     assert R.market_link_paths(receipt, dict(network='bsc', mint=MINT_B)) == {('public.example', '/token-b')}
+
+
+@pytest.mark.parametrize('request_pool', [False, True])
+def test_market_receipt_uses_corrected_post_fetch_time(tmp_path, monkeypatch, request_pool):
+    tools, _ = configured(tmp_path, monkeypatch)
+    (tmp_path / 'clock.json').write_text(json.dumps(dict(offset_s=.375, at=NOW - 1)))
+    host_now = NOW - 1
+
+    def get(_url):
+        nonlocal host_now
+        host_now = NOW
+        return dict(pairs=[dict(chainId='bsc', pairAddress=POOL_B, baseToken=dict(address=MINT_B))]), None
+
+    monkeypatch.setattr(tools, 'clock', lambda: host_now)
+    monkeypatch.setattr(research.market.M, 'net', lambda: SimpleNamespace(get=get))
+    monkeypatch.setattr(research.market.M, 'time', SimpleNamespace(time=lambda: host_now))
+    args = dict(mint=MINT_B, pool=POOL_B if request_pool else None, chain='bsc')
+
+    public, error = research._response(research.market.market_data(tools, **args))
+    assert not error
+    assert public['fetched_at'] == NOW
+
+    host_now = NOW - 1
+    error, result = call(tools, 'market_data', **args)
+    assert not error
+    receipt = load_receipt(tools, result)
+    corrected = NOW - .375
+    assert result['result']['fetched_at'] == receipt['observed_at'] == receipt['retrieved_at'] == corrected
+    assert R._current_market_anchor(receipt, corrected + 86400)
+    assert not R._current_market_anchor(receipt, corrected + 86400.001)
+
+
+@pytest.mark.parametrize('after_fetch, reason', [(NOW - .125, 'clock_regressed'), (None, 'clock_unavailable')])
+def test_market_receipt_refuses_bad_clock_after_fetch(tmp_path, monkeypatch, after_fetch, reason):
+    tools, _ = configured(tmp_path, monkeypatch)
+    (tmp_path / 'clock.json').write_text(json.dumps(dict(offset_s=0., at=NOW - 1)))
+    readings = None
+
+    def get(_url):
+        nonlocal readings
+        readings = iter([NOW if after_fetch is not None else None])
+        return dict(pairs=[dict(chainId='bsc', pairAddress=POOL_B, baseToken=dict(address=MINT_B))]), None
+
+    monkeypatch.setattr(tools, 'clock', lambda: NOW if readings is None else next(readings, after_fetch))
+    monkeypatch.setattr(research.market.M, 'net', lambda: SimpleNamespace(get=get))
+    monkeypatch.setattr(research.market.M, 'time', SimpleNamespace(time=lambda: NOW))
+    error, result = call(tools, 'market_data', mint=MINT_B, chain='bsc')
+    assert error and result['receipt_id'] is None
+    assert result['result']['reason'] == reason
+    assert not (tmp_path / 'journal.sqlite').exists()
 
 
 @pytest.mark.parametrize('status, classification', [

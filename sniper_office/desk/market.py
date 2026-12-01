@@ -78,7 +78,7 @@ def read_pairs(keys, *, get, clock=time.time):
     return out
 
 
-def read_pair(mint=None, pool=None, chain='solana'):
+def read_pair(mint=None, pool=None, chain='solana', *, clock=None):
     """(snapshot-or-None, fetched_at, why). By pool when given, else the deepest pool of the mint, on `chain` (a DexScreener chainId). The provider's claim at fetched_at."""
     if not CH.valid_chain(chain):
         return None, None, 'bad_chain'
@@ -87,17 +87,18 @@ def read_pair(mint=None, pool=None, chain='solana'):
             return None, None, 'bad_address'
     if mint is None and pool is None:
         return None, None, 'mint_or_pool_required'
-    n = net()
+    url = ('https://api.dexscreener.com/latest/dex/pairs/%s/%s' % (chain, pool) if pool
+           else 'https://api.dexscreener.com/latest/dex/tokens/' + mint)
+    doc, why = net().get(url)
+    at = time.time() if clock is None else clock()
+    if not F.finite(at):
+        return None, None, 'clock_unavailable'
     if pool:
-        doc, why = n.get('https://api.dexscreener.com/latest/dex/pairs/%s/%s' % (chain, pool))
-        at = time.time()
         pairs = [p for p in (doc or {}).get('pairs') or [] if isinstance(p, dict) and p.get('chainId') == chain and CH.same_address(p.get('pairAddress'), pool)] if isinstance(doc, dict) else []
         pair = pairs[0] if pairs else None
         if pair is not None and mint and not CH.same_address((pair.get('baseToken') or {}).get('address'), mint):
             return None, at, 'mint_pool_mismatch'
     else:
-        doc, why = n.get('https://api.dexscreener.com/latest/dex/tokens/' + mint)
-        at = time.time()
         pair = F.best_pair(doc, mint, chain) if doc else None
     if pair is None:
         return None, at, why or 'pair_not_found'
