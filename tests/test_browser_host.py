@@ -96,9 +96,27 @@ def test_control_api_requires_token(tmp_path, site):
         req = urllib.request.Request(url, data=b'{"op":"list"}', method='POST',
                                      headers={'X-Browser-Token': token})
         assert json.loads(urllib.request.urlopen(req).read()) == []
+        for op in ('contexts', 'health', 'restore', 'reconnect'):
+            req = urllib.request.Request(url, data=json.dumps({'op': op}).encode(), method='POST',
+                                         headers={'X-Browser-Token': token})
+            body = json.loads(urllib.request.urlopen(req).read())
+            assert body is not None
+        assert all('token' not in json.dumps(x).lower() for x in body if isinstance(body, list))
     finally:
         srv.shutdown()
         host.close()
+
+
+def test_context_registry_is_durable_and_redacts_auth_material(tmp_path):
+    state = tmp_path / 'browser'
+    host = BrowserHost(state, proxy=None, allow_local=True)
+    try:
+        assert {row['context'] for row in host.list_contexts()} >= {'fomo-auth', 'j7-auth', 'omo-research'}
+        assert all('profile' not in json.dumps(row) for row in host.list_contexts())
+        assert host.health()['state'] == 'ready'
+    finally:
+        host.close()
+    assert json.loads((state / 'contexts.json').read_text())['fomo-auth']['auth'] == 'host-managed'
 
 
 def test_seat_tool_is_role_gated_and_host_mediated(tmp_path, site, monkeypatch):

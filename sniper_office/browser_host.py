@@ -1,4 +1,4 @@
-"""Host-owned persistent browser for OMO. Phase 1: isolated named tabs, no logins.
+"""Host-owned persistent browser for OMO.
 
 One Chromium persistent profile lives under state_dir. Playwright objects stay on one worker thread;
 HTTP handlers only enqueue commands. Control API is loopback-only and needs the token in state_dir/token.
@@ -7,7 +7,8 @@ Seats never get the socket, profile, cookies or CDP endpoint; they reach this on
 Health: a tab is `disconnected` when its page is closed or does not answer, `stale` when its last
 successful observation is older than stale_s, else `fresh`. Nothing is reported fresh without a live check.
 Restart: tabs.json names are reopened at their recorded URL in the same profile (cookies survive;
-DOM and scroll do not).
+DOM and scroll do not). Context declarations are host-owned metadata: credentials are never
+returned by this module.
 """
 import hmac
 import re
@@ -63,15 +64,19 @@ class BrowserHost:
         (self.dir / 'shots').mkdir(parents=True, exist_ok=True)
         self.profile = self.dir / 'profile'
         self.tabs_path = self.dir / 'tabs.json'
+        self.contexts_path = self.dir / 'contexts.json'
         self.receipts_path = self.dir / 'receipts.jsonl'
         self.proxy = proxy
         self.headless = headless
         self.stale_s = stale_s
         self.clock = clock
         self.tabs = {}
+        self.contexts = self._load_contexts()
+        self._last_error = None
         self._q = queue.Queue()
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name='browser-host')
+        self._save_contexts()
         self._thread.start()
         self._ready.wait(60)
         if not self._ready.is_set():
@@ -154,6 +159,38 @@ class BrowserHost:
         self._thread.join(30)
 
     # ---- state -----------------------------------------------------------
+    def _load_contexts(self):
+        """Load non-secret context metadata; missing auth is explicit, never inferred."""
+        if self.contexts_path.exists():
+            try:
+                value = json.loads(self.contexts_path.read_text())
+                if isinstance(value, dict):
+                    return value
+            except (OSError, ValueError):
+                self._last_error = 'contexts_state_invalid'
+        return {
+            'omo-research': {'owner': 'omo', 'kind': 'research', 'auth': 'none', 'state': 'ready'},
+            'fomo-auth': {'owner': 'omo', 'kind': 'authenticated', 'auth': 'host-managed', 'state': 'unconfigured'},
+            'j7-auth': {'owner': 'omo', 'kind': 'authenticated', 'auth': 'host-managed', 'state': 'unconfigured'},
+        }
+
+    def _save_contexts(self):
+        tmp = self.contexts_path.with_suffix('.tmp')
+        safe = {k: {f: v for f, v in m.items() if f not in {'token', 'cookie', 'secret', 'credential_file'}}
+                for k, m in self.contexts.items()}
+        tmp.write_text(json.dumps(safe, indent=1, sort_keys=True))
+        os.replace(tmp, self.contexts_path)
+
+    def _health(self):
+        tabs = self._list()
+        return {'state': 'ready' if self._ctx else 'down', 'contexts': self._safe_contexts(),
+                'tabs': tabs, 'last_error': self._last_error}
+
+    def _safe_contexts(self):
+        return [{**{'context': name}, **{k: v for k, v in meta.items()
+                if k not in {'token', 'cookie', 'secret', 'credential_file'}}}
+                for name, meta in sorted(self.contexts.items())]
+
     def _load_tabs(self):
         if self.tabs_path.exists():
             return json.loads(self.tabs_path.read_text())
@@ -305,6 +342,23 @@ class BrowserHost:
     def status(self, name):
         return self._call(self._status, name)
 
+    def list_contexts(self):
+        return self._call(self._safe_contexts)
+
+    def health(self):
+        return self._call(self._health)
+
+    def reconnect(self):
+        """Reopen recorded tabs after a browser process loss, retaining the profile."""
+        def do_reconnect():
+            self._reattach()
+            return self._health()
+        return self._call(do_reconnect)
+
+    def restore(self):
+        """Return durable state without exposing profile paths or authentication material."""
+        return self._call(lambda: {'contexts': self._safe_contexts(), 'tabs': self._list()})
+
 
 # ---- loopback control API ------------------------------------------------
 def serve(host, token_path, port=0):
@@ -336,6 +390,14 @@ def serve(host, token_path, port=0):
                 name = req.pop('tab', None)
                 if op == 'list':
                     out = host.list_tabs()
+                elif op == 'contexts':
+                    out = host.list_contexts()
+                elif op == 'health':
+                    out = host.health()
+                elif op == 'reconnect':
+                    out = host.reconnect()
+                elif op == 'restore':
+                    out = host.restore()
                 elif op == 'open':
                     out = host.open_or_reuse(name, req.get('purpose', ''))
                 elif op == 'navigate':
