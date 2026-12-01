@@ -538,6 +538,10 @@ def admission(cfg, quota_ro, office_ro, now):
                                                        max_age_s=cfg.get('account_max_age_s'))
     if not account['allowed']:
         return _paused(account['reason'], now)
+    # uncapped is the operator's choice: seat_host already skips its wake cap for it.
+    # Honour it here too, or the ingest pauses the seat the host would run.
+    if cfg.get('uncapped') is True:
+        return dict(state='ready', reason=None, at=now)
     cap, actor = cfg.get('wakes_per_hour', 6), cfg.get('actor')
     if type(cap) is not int or cap <= 0 or not _id(actor):
         return _paused('invest_hourly_cap_unavailable', now)

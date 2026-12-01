@@ -201,6 +201,21 @@ def test_urgent_buys_merge_in_one_queue_item_and_hourly_admission_still_caps(dat
         assert I.admission(cfg, quota, None, NOW)['reason'] == 'invest_hourly_cap'
 
 
+def test_uncapped_investor_ignores_hourly_cap_but_keeps_provider_stop(tmp_path):
+    cfg = dict(_config(tmp_path), uncapped=True)
+    _guard(cfg)
+    with closing(sqlite3.connect(':memory:', isolation_level=None)) as quota:
+        _quota(quota)
+        for number in range(50):
+            quota.execute('INSERT INTO quota_wakes VALUES(?,?,?,?,?,?,?,?,?)',
+                          (f'w{number}', ACTOR, 'codex-main', 'session', None, NOW-number, 1, 'known', '{}'))
+        assert I.admission(cfg, quota, None, NOW) == {'state': 'ready', 'reason': None, 'at': NOW}
+        quota_measurement.record_account_snapshot(
+            quota, snapshot_id='quota-stop', account_alias='codex-main', provider='codex', observed_at=NOW+1,
+            raw={'ordinaryUsageAllowed': False})
+        assert I.admission(cfg, quota, None, NOW+1)['reason'] == 'usage_exhausted'
+
+
 def test_add_backfill_keeps_old_large_buys_routine(databases):
     journal, sources = databases
     _signal(sources['j7'], 'old-buy', side='buy', trader='incoming', usd=500, at=NOW-1800)
