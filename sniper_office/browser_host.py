@@ -437,6 +437,27 @@ class BrowserWorkstation:
                 return 'authenticated'
         return 'auth_unknown'
 
+    def auth_start(self, provider):
+        """Start an allowlisted provider login without returning secrets."""
+        if provider not in ('fomo', 'j7'):
+            raise BrowserError('provider_unknown')
+        context, tab = provider + '-auth', provider + '-home'
+        host = self._host(context)
+        host.open_or_reuse(tab, 'host-mediated authenticated platform')
+        host.navigate(tab, 'https://fomo.family/' if provider == 'fomo' else 'https://j7tracker.io/')
+        try:
+            host.act(tab, 'click', selector='button:has-text("Login")')
+        except BrowserError:
+            return {'provider': provider, 'state': 'auth_unknown'}
+        state = self._auth_state(context)
+        return {'provider': provider, 'state': 'authenticated' if state == 'authenticated' else 'user_action_required',
+                **({'reason': 'mfa_or_provider_challenge'} if state != 'authenticated' else {})}
+
+    def auth_status(self, provider):
+        if provider not in ('fomo', 'j7'):
+            raise BrowserError('provider_unknown')
+        return {'provider': provider, 'state': self._auth_state(provider + '-auth')}
+
     def list_tabs(self, context='omo-research'): return self._host(context).list_tabs()
     def open_or_reuse(self, name, purpose='', context='omo-research'): return self._host(context).open_or_reuse(name, purpose)
     def navigate(self, name, url, context='omo-research'): return self._host(context).navigate(name, url)
@@ -497,6 +518,10 @@ def serve(host, token_path, port=0):
                     out = host.reconnect(context if multi and context != 'omo-research' else None) if multi else host.reconnect()
                 elif op == 'restore':
                     out = host.restore()
+                elif op == 'auth_start':
+                    out = host.auth_start(req.get('provider'))
+                elif op == 'auth_status':
+                    out = host.auth_status(req.get('provider'))
                 elif op == 'open':
                     out = host.open_or_reuse(name, req.get('purpose', ''), context) if multi else host.open_or_reuse(name, req.get('purpose', ''))
                 elif op == 'navigate':

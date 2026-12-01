@@ -254,6 +254,9 @@ class SeatTools:
     def _browser(self,op,tab=None,url=None,purpose=None,selector=None,text=None,key=None,x=None,y=None,dy=None,context='omo-research'):
         """Host-mediated: the seat never sees the browser socket, profile or token. Tab names are prefixed with the role."""
         if self.cfg.get('role')!='omo_investor':raise ValueError('browser_not_enabled')
+        if op in ('auth_start','auth_status'):
+            if context not in ('fomo-auth', 'j7-auth'):raise ValueError('context_invalid')
+            return _browser_call(dict(op=op, provider=context.removesuffix('-auth')))
         if op not in ('open','navigate','screenshot','click','type','press','scroll','hover','back','forward','reload','text','list','evaluate','dom','accessibility','links','find'):raise ValueError('bad_arguments')
         name=None
         if op!='list':
