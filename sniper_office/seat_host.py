@@ -731,6 +731,7 @@ class Seat:
             if audit is not None:
                 tools.tool_audit = audit
                 audit_cleanup.callback(audit.close)
+        wake_refs['compaction_threshold']=self.cfg.get('auto_compact_token_limit')
         self._event('lifecycle','wake_start',refs=wake_refs)
         stop=threading.Event()
         wake_signal=threading.Event() if invest else stop
