@@ -49,7 +49,8 @@ async def check():
 asyncio.run(check())
 """
     subprocess.run([sys.executable,'-c',code],check=True,capture_output=True,timeout=120,env=env)
-    executables=[p for p in Path(browsers).rglob('*') if p.is_file() and os.access(p,os.X_OK)]
+    # Chromium only: the first executable under browsers/ is often ffmpeg, which cannot launch a browser.
+    executables=[p for p in Path(browsers).rglob('*') if p.is_file() and os.access(p,os.X_OK) and p.name in ('chrome-headless-shell','chrome')]
     if not executables:
         raise ValueError('publish_chromium_missing')
     if node_root is not None:
