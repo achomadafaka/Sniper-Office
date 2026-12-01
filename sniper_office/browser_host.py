@@ -401,6 +401,9 @@ class BrowserHost:
         meta['interruption'] = diagnosis
         meta['last_seen'] = self.clock()
         self._save_tabs_plain()
+        if diagnosis['state'] == 'blocked':
+            shot = self._screenshot(name)
+            diagnosis['screenshot'] = shot.get('screenshot')
         self._receipt('diagnose', name, kind=diagnosis['kind'], state=diagnosis['state'], signals=diagnosis.get('evidence', {}).get('signals', 0))
         return dict(self._status(name), diagnosis=diagnosis)
 
@@ -486,7 +489,7 @@ class BrowserWorkstation:
         if context == 'fomo-auth':
             if 'login' in text and not any(x in text for x in ('log out', 'logout', 'portfolio', 'wallet')):
                 return 'auth_required'
-            if any(x in text for x in ('log out', 'logout', 'portfolio', 'wallet', 'account')):
+            if any(x in text for x in ('log out', 'logout', 'portfolio', 'wallet', 'account', 'deposit more', 'discover', 'trending tokens')):
                 return 'authenticated'
         else:
             if 'login' in text and 'password' in text:
@@ -517,11 +520,12 @@ class BrowserWorkstation:
         return {'provider': provider, 'state': self._auth_state(provider + '-auth')}
 
     def list_tabs(self, context='omo-research'): return self._host(context).list_tabs()
-    def open_or_reuse(self, name, purpose='', context='omo-research'): return self._host(context).open_or_reuse(name, purpose)
+    def open_or_reuse(self, name, purpose='', task_id=None, context='omo-research'): return self._host(context).open_or_reuse(name, purpose, task_id)
     def navigate(self, name, url, context='omo-research'): return self._host(context).navigate(name, url)
     def screenshot(self, name, context='omo-research'): return self._host(context).screenshot(name)
     def text(self, name, context='omo-research'): return self._host(context).text(name)
     def inspect(self, name, kind, selector=None, max_chars=24000, context='omo-research'): return self._host(context).inspect(name, kind, selector, max_chars)
+    def diagnose(self, name, context='omo-research'): return self._host(context).diagnose(name)
     def status(self, name, context='omo-research'): return self._host(context).status(name)
     def act(self, name, kind, context='omo-research', **kw): return self._host(context).act(name, kind, **kw)
     def health(self): return {'state': 'ready', 'contexts': self.list_contexts(),
@@ -585,12 +589,14 @@ def serve(host, token_path, port=0):
                     out = host.auth_start(req.get('provider'))
                 elif op == 'auth_status':
                     out = host.auth_status(req.get('provider'))
+                elif op == 'diagnose':
+                    out = host.diagnose(name, context) if multi else host.diagnose(name)
                 elif op == 'browser_reconnect':
                     out = host.browser_reconnect()
                 elif op == 'browser_lifecycle':
                     out = host.browser_lifecycle()
                 elif op == 'open':
-                    out = host.open_or_reuse(name, req.get('purpose', ''), context) if multi else host.open_or_reuse(name, req.get('purpose', ''))
+                    out = host.open_or_reuse(name, req.get('purpose', ''), req.get('task_id'), context) if multi else host.open_or_reuse(name, req.get('purpose', ''), req.get('task_id'))
                 elif op == 'navigate':
                     out = host.navigate(name, req['url'], context) if multi else host.navigate(name, req['url'])
                 elif op == 'screenshot':
