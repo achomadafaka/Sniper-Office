@@ -83,6 +83,7 @@ class BrowserHost:
         self.tabs = {}
         self.contexts = self._load_contexts()
         self._last_error = None
+        self.cdp_state = 'cdp_unreachable' if self.cdp_url else 'local_launch'
         self._q = queue.Queue()
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name='browser-host')
@@ -101,10 +102,25 @@ class BrowserHost:
         try:
             self._pw = sync_playwright().start()
             if self.cdp_url:
-                self._browser = self._pw.chromium.connect_over_cdp(self.cdp_url)
-                if not self._browser.contexts:
-                    raise BrowserError('cdp_context_missing')
-                self._ctx = self._browser.contexts[0]
+                delays = [0.5, 1, 2, 4, 8] + [1] * 44
+                last = 'cdp_unreachable'
+                for attempt, delay in enumerate(delays, 1):
+                    try:
+                        self._browser = self._pw.chromium.connect_over_cdp(self.cdp_url, timeout=10000)
+                        self.cdp_state = 'cdp_browser_ready'
+                        if not self._browser.contexts:
+                            raise BrowserError('cdp_context_missing')
+                        self._ctx = self._browser.contexts[0]
+                        if not self._ctx.pages:
+                            self._ctx.new_page()
+                        self.cdp_state = 'cdp_attached'
+                        break
+                    except Exception as exc:
+                        last = 'cdp_context_missing' if 'context' in type(exc).__name__.lower() else 'cdp_attach_failed'
+                        self.cdp_state = last
+                        if attempt == len(delays):
+                            raise BrowserError(last)
+                        time.sleep(delay)
             else:
                 kw = dict(headless=self.headless, args=CHROME_ARGS, accept_downloads=True)  # TLS validation stays on
                 if self.executable_path:
@@ -115,13 +131,16 @@ class BrowserHost:
                     kw['proxy'] = {'server': self.proxy}
                 self._ctx = self._pw.chromium.launch_persistent_context(str(self.profile), **kw)
         except Exception as exc:  # surface to the constructor
-            self._start_error = f'browser_launch_failed:{type(exc).__name__}'
+            self._start_error = (self.cdp_state if self.cdp_url else
+                                 f'browser_launch_failed:{type(exc).__name__}')
             self._ready.set()
             return
         if not self.allow_local:
             self._ctx.route('**/*', self._guard_route)
-        self._reattach()
         self._ready.set()
+        # Startup readiness is independent of tab restoration. Reattach through
+        # the worker queue after the control plane is available.
+        self._q.put((self._reattach, (), {'done': threading.Event()}))
         while True:
             item = self._q.get()
             if item is None:
