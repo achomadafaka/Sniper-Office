@@ -1038,6 +1038,66 @@ def invest_product_test(tools, network, mint, url, objective, steps, observed, r
                    requested_url=url if url != final else None, http_status=doc['status'])
 
 
+@_research_tool
+def invest_product_interact(tools, network, mint, url, objective, actions, limitations):
+    """Run bounded, read-only actions against an official product page.
+
+    ``browse`` establishes page evidence; this tool is the separate proof that
+    Omo actually exercised a public interface.  It deliberately excludes typing,
+    uploads, downloads and authenticated contexts.
+    """
+    if not CH.valid_chain(network) or not CH.valid_address(mint):
+        return _failure('refused', 'invest_identity_invalid')
+    if not isinstance(objective, str) or not 1 <= len(objective.strip()) <= 600:
+        return _failure('refused', 'product_test_notes_invalid')
+    if not isinstance(limitations, str) or not 1 <= len(limitations.strip()) <= 600:
+        return _failure('refused', 'product_test_notes_invalid')
+    if (not isinstance(actions, list) or not 1 <= len(actions) <= 12
+            or any(not isinstance(item, dict) for item in actions)):
+        return _failure('refused', 'product_actions_invalid')
+    allowed = {'click', 'hover', 'scroll', 'press', 'reload', 'text', 'screenshot'}
+    if any(item.get('op') not in allowed for item in actions):
+        return _failure('refused', 'product_action_not_read_only')
+    path = P.path_of(tools, 'omo_pipeline_db')
+    try:
+        with closing(P.ro(path)) as conn:
+            thesis = T.latest(conn, network, mint) if path.is_file() else None
+    except (OSError, sqlite3.Error, ValueError):
+        return _failure('unknown', 'invest_thesis_unavailable')
+    identity = dict((thesis or {}).get('doc', {}).get('identity', {}), network=network, mint=mint)
+    site = _https_url(identity.get('site'))
+    target = _https_url(url)
+    if site is None:
+        return _product_refusal('product_test_identity_site_required', 'Save and verify identity.site first.')
+    if target is None or not _product_url(url, site):
+        return _product_refusal('product_page_required', 'Use an HTTPS feature or demo path on the saved project site.')
+    tab = 'product-' + mint[-8:].lower()
+    try:
+        observations = [tools._browser('open', tab=tab, purpose='omo-product-test')]
+        observations.append(tools._browser('navigate', tab=tab, url=url))
+        for item in actions:
+            args = {key: item[key] for key in ('selector', 'text', 'key', 'x', 'y', 'dy') if key in item}
+            observations.append(tools._browser(item['op'], tab=tab, **args))
+        observations.append(tools._browser('text', tab=tab))
+        observations.append(tools._browser('screenshot', tab=tab))
+    except (OSError, ValueError, TypeError):
+        return _failure('unknown', 'browser_observation_unavailable')
+    cutoff = P._now(tools)
+    if cutoff is None:
+        return _failure('unknown', 'clock_unavailable')
+    text = next((row.get('text', '') for row in reversed(observations) if isinstance(row, dict) and isinstance(row.get('text'), str)), '')
+    final = next((row.get('url') for row in reversed(observations) if isinstance(row, dict) and isinstance(row.get('url'), str)), url)
+    if not _product_url(final, site):
+        return _product_refusal('product_final_page_required', 'The browser ended outside the official product path.')
+    structured = dict(state='known', interaction=True, objective=objective, actions=actions,
+                      observations=observations, limitations=limitations, url=final)
+    return _record(tools, dict(state='known', url=final, status=200, text=text), kind='product_test',
+                   source_url=final, text=text, query=dict(url=url, interaction=True, objective=objective),
+                   scope=dict(network=network, mint=mint), structured=structured,
+                   measured_at_retrieval=True, evidence_cutoff=cutoff,
+                   requested_url=url if url != final else None, http_status=200)
+
+
 def _fomo_reader(tools):
     secret, desk_path = P.path_of(tools, 'fomo_env'), P.path_of(tools, 'desk_db')
     if secret is None:
@@ -1378,6 +1438,12 @@ def register(host):
          dict(network=string, mint=string, url=string, objective=string, observed=string, result=string,
               limitations=string, steps={'anyOf': [string, {'type': 'array', 'items': string}]}),
          ['network', 'mint', 'url', 'objective', 'steps', 'observed', 'result', 'limitations'], invest_product_test),
+        ('invest_product_interact', 'Exercise a public official product interface with bounded read-only browser actions. '
+                                   'Actions are click, hover, scroll, press, reload, text or screenshot; no typing, uploads, downloads, '
+                                   'signing or authenticated contexts. The host observation and action trace are stored as a product-test receipt.',
+         dict(network=string, mint=string, url=string, objective=string,
+              actions={'type': 'array', 'minItems': 1, 'maxItems': 12, 'items': {'type': 'object'}}, limitations=string),
+         ['network', 'mint', 'url', 'objective', 'actions', 'limitations'], invest_product_interact),
         ('invest_fomo_theses', 'Read the budgeted FOMO thesis board for this exact coin. Each available post keeps its own date.',
          dict(network=string, mint=string), ['network', 'mint'], invest_fomo_theses),
         ('invest_fomo_holders', 'Read the FOMO top-holder sample for this exact coin, with each holder linked to a FOMO account when verifiable.',
