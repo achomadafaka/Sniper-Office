@@ -75,7 +75,7 @@ def fake_brain(tmp, down=False, **replies):
     pkg.mkdir(parents=True)
     log = tmp / 'calls.jsonl'
     (pkg / '__init__.py').write_text('')
-    table = dict(dict(episode=(0, EP), write=(0, 'written 1'), ask=(0, ''), entity=(0, ''), boot=(0, 'b')), **replies)
+    table = dict(dict(episode=(0, EP), write=(0, 'written 1'), dossier=(0, '{"state":"known"}'), ask=(0, ''), entity=(0, ''), boot=(0, 'b')), **replies)
     if down:
         table = {op: (4, '') for op in table}
     (pkg / '__main__.py').write_text('import json,sys\nopen(%r,"a").write(json.dumps(sys.argv[1:])+"\\n")\nrc,out=json.loads(%r)[sys.argv[1]]\nprint(out)\nsys.exit(rc)\n' % (str(log), json.dumps(table)))

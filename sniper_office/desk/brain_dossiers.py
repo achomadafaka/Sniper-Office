@@ -52,19 +52,33 @@ def dossier_write(tools, kind, identity, statement, epistemic="observation", evi
             return P.refused('brain_refused', detail=(ep.stdout + ep.stderr).strip()[-300:])
         if ep.returncode or not match:
             return P.unknown('brain_unavailable', rc=ep.returncode)
-        args = ['write', '--role', role, '--kind', 'finding', '--entity', entity, '--entity', 'actor:' + role, '--episode', match.group(1), '--section', tools.cfg.get('brain_section', 'general')]
+        state = {'fact': 'verified', 'hypothesis': 'hypothesis', 'lesson': 'lesson'}.get(epistemic, epistemic)
+        args = ['dossier', 'write', '--role', role, '--type', kind, '--name', identity,
+                '--field', 'statement', '--value', json.dumps(statement.strip()), '--state', state,
+                '--episode', match.group(1), '--section', tools.cfg.get('brain_section', 'general')]
         for ref in evidence or []:
             args += ['--evidence', ref]
         if not evidence:
             args += ['--evidence', 'episode:' + match.group(1)]
-        done = BR.run(tools.cfg, *args, '--', text)
+        done = BR.run(tools.cfg, *args)
     except (OSError, subprocess.SubprocessError) as exc:
         return P.unknown('brain_unavailable', error=type(exc).__name__)
     if done.returncode == 2:
         return P.refused('brain_refused', detail=(done.stdout + done.stderr).strip()[-300:])
     if done.returncode not in (0, 3):
         return P.unknown('brain_unavailable', rc=done.returncode)
-    return result(done.stdout[-MAX_OUTPUT:] or 'dossier episode stored')
+    if relates_to:
+        for target in dict.fromkeys(relates_to):
+            parts = target.split(':', 2)
+            if len(parts) != 3 or parts[0] != 'concept' or parts[1] not in KINDS:
+                return P.refused('relationships_invalid')
+            linked = BR.run(tools.cfg, 'dossier', 'relate', '--role', role,
+                            '--from-type', kind, '--from-name', identity,
+                            '--to-type', parts[1], '--to-name', parts[2], '--rel', 'candidate',
+                            '--section', tools.cfg.get('brain_section', 'general'))
+            if linked.returncode:
+                return P.unknown('brain_unavailable', rc=linked.returncode)
+    return result(done.stdout[-MAX_OUTPUT:] or 'dossier stored')
 
 
 def dossier_read(tools, kind, identity=None, query=None, limit=10):

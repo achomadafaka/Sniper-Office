@@ -11,9 +11,9 @@ def test_dossier_write_uses_brain_entity_episode_and_evidence(tmp_path, monkeypa
     assert not err
     got = brain_calls(log)
     assert got[0][0:4] == ['episode', '--role', 'omo', '--kind']
-    assert got[1][0:8] == ['write', '--role', 'omo', '--kind', 'finding', '--entity', 'concept:trader:alice', '--entity']
+    assert got[1][0:8] == ['dossier', 'write', '--role', 'omo', '--type', 'trader', '--name', 'alice']
     assert '--evidence' in got[1] and 'url:https://example.test/post/1' in got[1]
-    assert 'epistemic' in got[1][-1] and 'relationships' in got[1][-1]
+    assert got[2][0:4] == ['dossier', 'relate', '--role', 'omo']
 
 
 def test_dossier_rejects_unknown_epistemic_before_brain(tmp_path, monkeypatch):
