@@ -1,0 +1,154 @@
+"""Durable, primary-OMO-owned temporary research instances.
+
+This is an orchestration ledger, not a second seat roster.  A child may read
+scoped context and produce findings; it never receives execution authority.
+The model/host runner can claim queued records and report results later.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+
+from ..store import write_transaction
+
+MAX_TEXT = 4000
+MAX_CONTEXT = 64
+LEASE_S = 1800.0
+STATES = "('queued','running','paused','completed','failed','terminated','unknown')"
+
+SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS omo_subagents (
+ id TEXT PRIMARY KEY, parent TEXT NOT NULL, objective TEXT NOT NULL,
+ context_json TEXT NOT NULL, independent INTEGER NOT NULL, permissions_json TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN {STATES}), created_at REAL NOT NULL,
+ updated_at REAL NOT NULL, lease_until REAL, attempts INTEGER NOT NULL DEFAULT 0,
+ result_json TEXT, error TEXT
+);
+CREATE INDEX IF NOT EXISTS omo_subagents_parent_state ON omo_subagents(parent,state,updated_at);
+CREATE TABLE IF NOT EXISTS omo_subagent_events (
+ id INTEGER PRIMARY KEY, child_id TEXT NOT NULL, at REAL NOT NULL,
+ event TEXT NOT NULL, detail_json TEXT NOT NULL
+);
+"""
+
+
+def ensure_schema(conn):
+    for statement in SCHEMA.split(';'):
+        if statement.strip():
+            conn.execute(statement)
+
+
+def _text(value, field):
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > MAX_TEXT:
+        raise ValueError('subagent_' + field + '_invalid')
+    return value.strip()
+
+
+def _event(conn, child_id, at, event, detail):
+    conn.execute('INSERT INTO omo_subagent_events(child_id,at,event,detail_json) VALUES(?,?,?,?)',
+                 (child_id, at, event, json.dumps(detail, sort_keys=True)))
+
+
+def create(conn, *, parent, objective, context=(), independent=False, permissions=(), now):
+    parent = _text(parent, 'parent'); objective = _text(objective, 'objective')
+    if not isinstance(context, (list, tuple)) or len(context) > MAX_CONTEXT:
+        raise ValueError('subagent_context_invalid')
+    if not all(isinstance(x, dict) and set(x) <= {'kind','ref','summary'} for x in context):
+        raise ValueError('subagent_context_invalid')
+    if not isinstance(permissions, (list, tuple)) or not all(isinstance(x, str) for x in permissions):
+        raise ValueError('subagent_permissions_invalid')
+    # Execution, policy, credentials and infrastructure are never child permissions.
+    forbidden = {'execute_orders','sign','write_config','read_credentials','admin'}
+    if forbidden.intersection(permissions):
+        raise ValueError('subagent_permission_forbidden')
+    ensure_schema(conn)
+    child_id = uuid.uuid4().hex
+    with write_transaction(conn):
+        conn.execute('''INSERT INTO omo_subagents
+            (id,parent,objective,context_json,independent,permissions_json,state,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,'queued',?,?)''',
+                     (child_id, parent, objective, json.dumps(list(context), sort_keys=True),
+                      int(independent is True), json.dumps(sorted(set(permissions))), now, now))
+        _event(conn, child_id, now, 'created', {'parent': parent, 'independent': independent is True})
+    return read(conn, child_id)
+
+
+def read(conn, child_id):
+    ensure_schema(conn)
+    row = conn.execute('''SELECT id,parent,objective,context_json,independent,permissions_json,state,
+                          created_at,updated_at,lease_until,attempts,result_json,error
+                          FROM omo_subagents WHERE id=?''', (child_id,)).fetchone()
+    if row is None:
+        return None
+    keys = ('id','parent','objective','context','independent','permissions','state','created_at',
+            'updated_at','lease_until','attempts','result','error')
+    doc = dict(zip(keys, row))
+    doc['independent'] = bool(doc['independent'])
+    for key in ('context','permissions','result'):
+        doc[key] = json.loads(doc[key]) if doc[key] else ([] if key != 'result' else None)
+    return doc
+
+
+def claim(conn, *, worker, now, limit=1, lease_s=LEASE_S):
+    if not isinstance(worker, str) or not worker or type(limit) is not int or not 0 < limit <= 8:
+        raise ValueError('subagent_claim_invalid')
+    ensure_schema(conn); claimed = []
+    with write_transaction(conn):
+        rows = conn.execute('''SELECT id FROM omo_subagents WHERE state='queued' OR
+            (state='running' AND lease_until<=?) ORDER BY created_at,id LIMIT ?''', (now, limit)).fetchall()
+        for (child_id,) in rows:
+            conn.execute('''UPDATE omo_subagents SET state='running',lease_until=?,updated_at=?,attempts=attempts+1
+                            WHERE id=? AND (state='queued' OR (state='running' AND lease_until<=?))''',
+                         (now + lease_s, now, child_id, now))
+            if conn.execute('SELECT changes()').fetchone()[0]:
+                _event(conn, child_id, now, 'claimed', {'worker': worker})
+                claimed.append(read(conn, child_id))
+    return claimed
+
+
+def finish(conn, *, child_id, worker, result=None, error=None, now):
+    if result is not None and not isinstance(result, dict):
+        raise ValueError('subagent_result_invalid')
+    state = 'failed' if error else 'completed'
+    with write_transaction(conn):
+        changed = conn.execute('''UPDATE omo_subagents SET state=?,result_json=?,error=?,lease_until=NULL,updated_at=?
+                                  WHERE id=? AND state='running' ''',
+                               (state, json.dumps(result, sort_keys=True) if result is not None else None,
+                                _text(error, 'error') if error else None, now, child_id)).rowcount
+        if not changed:
+            return {'state': 'lease_lost'}
+        _event(conn, child_id, now, state, {'worker': worker})
+    return {'state': state, 'id': child_id}
+
+
+def transition(conn, *, child_id, state, now):
+    if state not in ('paused','terminated'):
+        raise ValueError('subagent_transition_invalid')
+    with write_transaction(conn):
+        changed = conn.execute("UPDATE omo_subagents SET state=?,lease_until=NULL,updated_at=? WHERE id=? AND state IN ('queued','running','paused')", (state, now, child_id)).rowcount
+        if not changed: return {'state': 'not_active'}
+        _event(conn, child_id, now, state, {})
+    return {'state': state, 'id': child_id}
+
+
+def register(host):
+    if host.cfg.get('role') != 'omo_investor':
+        return
+    def path(tools):
+        from ..desk import paper as P
+        return P.path_of(tools, 'omo_pipeline_db')
+    def invoke(tools, fn):
+        import sqlite3
+        from contextlib import closing
+        db = path(tools)
+        if db is None: return {'state':'unknown','reason':'invest_journal_unavailable'}
+        with closing(sqlite3.connect(db)) as conn:
+            value = fn(conn); conn.commit(); return value
+    def spawn(tools, objective, context=(), independent=False, permissions=()):
+        return invoke(tools, lambda c: create(c, parent=f'{tools.actor}:{tools.incarnation}', objective=objective, context=context, independent=independent, permissions=permissions, now=tools.clock()))
+    def status(tools, child_id): return invoke(tools, lambda c: read(c, child_id) or {'state':'unknown','reason':'subagent_not_found'})
+    def stop(tools, child_id, action='pause'):
+        return invoke(tools, lambda c: transition(c, child_id=child_id, state='paused' if action == 'pause' else 'terminated', now=tools.clock()))
+    host.add_tool('omo_subagent_spawn','Create a temporary research instance owned by primary OMO; research only.', {'objective':{'type':'string','maxLength':MAX_TEXT},'context':{'type':'array','maxItems':MAX_CONTEXT},'independent':{'type':'boolean'},'permissions':{'type':'array','items':{'type':'string'}}}, ['objective'], spawn, group='invest')
+    host.add_tool('omo_subagent_status','Read one child lifecycle record and findings.', {'child_id':{'type':'string'}}, ['child_id'], status, group='invest')
+    host.add_tool('omo_subagent_stop','Pause or terminate a temporary child.', {'child_id':{'type':'string'},'action':{'type':'string','enum':['pause','terminate']}}, ['child_id'], stop, group='invest')
