@@ -218,6 +218,8 @@ def publish_runtime(bridge,*,running=seats_running):
         if hashlib.sha256(cli.read_bytes()).hexdigest()!=SEAT_CLI_SHA256:raise ValueError('publish_cli_hash')
         env=dict(os.environ,PYTHONPATH=str(site),PLAYWRIGHT_BROWSERS_PATH=str(new/'browsers'))
         subprocess.run([sys.executable,'-m','playwright','install','chromium-headless-shell'],check=True,capture_output=True,timeout=600,env=env)
+        # Patchright pins its own Chromium revision; the Playwright install above does not provide it.
+        subprocess.run([sys.executable,'-m','patchright','install','chromium-headless-shell'],check=True,capture_output=True,timeout=600,env=env)
         _stage_node_runtime(new,Path(__file__).resolve().parents[1])
         _verify_browser_runtime(env,new/'browsers',new/'node')
     except (OSError,subprocess.SubprocessError,ValueError):
