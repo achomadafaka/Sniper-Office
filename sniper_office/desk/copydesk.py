@@ -21,7 +21,7 @@ def _row(cols, r, now):
     return dict(d, age_s=round(now - d['recv_at']), relay_lag_s=None if d['trade_at'] is None else round(d['recv_at'] - d['trade_at'], 2), outcome=out)
 
 
-SIGNAL_WAKE_ROLES = ('copy_desk', 'scout', 'omo')   # scout took over the copy lane in the slim office; omo takes it over from scout (2026-11-26)
+SIGNAL_WAKE_ROLES = ('copy_desk', 'scout', 'omo', 'omo_investor')
 
 
 def j7_path(tools):

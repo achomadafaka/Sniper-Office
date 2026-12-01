@@ -99,5 +99,6 @@
   "usage_scope": "unknown",
   "wake_deadline_s": 300,
   "wakes_per_hour": 60,
-  "workspace": "/tmp/omo-investor-test/workspace"
+  "workspace": "/tmp/omo-investor-test/workspace",
+  "signal_wakes": true
 }
