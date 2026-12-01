@@ -701,7 +701,8 @@ class Seat:
         prompt = self._prompt(wake_type,note,new_session) if replay or not extra else extra
         request=dict(model=self.cfg['model'],system=K.system_prompt(self.cfg),session_id=None if cold_codex else self.state.get('session_id'),
                      prompt=prompt,deadline_s=self.cfg['wake_deadline_s'],max_turns=self.cfg['max_turns'],effort=self.cfg.get('effort','medium'),
-                     auto_compact_token_limit=self.cfg.get('auto_compact_token_limit'))
+                     auto_compact_token_limit=self.cfg.get('auto_compact_token_limit'),
+                     remote_compaction_v2=self.cfg.get('remote_compaction_v2'))
         if prepared_prompt:
             request['prompt'] += '\n\n' + prepared_prompt
         if operator_notes:

@@ -6,6 +6,7 @@
   "account_poller": false,
   "actor": "ag_omo_test",
   "auto_compact_token_limit": 1000,
+  "remote_compaction_v2": true,
   "book_policy": "/home/bigpapi/Desktop/Sniper-Office/run/config/book_policy_omo_invest.json",
   "brain_dir": "/tmp/omo-investor-test/brain",
   "brain_package": "/home/bigpapi/Desktop/project-brain",

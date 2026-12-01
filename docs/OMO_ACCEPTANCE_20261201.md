@@ -1,6 +1,6 @@
 # OMO isolated continuity acceptance
 
-Status: partial, with typed provider and host-browser gaps.
+Status: partial, with a provider execution gap and a host-browser gap.
 
 ## Verified
 
@@ -16,11 +16,14 @@ Status: partial, with typed provider and host-browser gaps.
   - provider request ID: `aa36725d-c670-4a36-909b-76337ff288bb`
   - response: `{"detail":"Not Found"}`
   - no retry occurred; the existing HANDOVER/rotation path was used.
+- The isolated Codex config now accepts `remote_compaction_v2=true` under `--strict-config`.
+- The bounded app-server compact probe produced no compact response or new compact accounting row before timeout.
+- Browser continuity has a durable checkpoint in `OMO_CONTINUITY.json` and `HANDOVER.md` with `tab_handle: unavailable`, objective, and reconciliation action.
 
 ## Not verified
 
-- Successful provider compaction and same-session continuation: the provider rejected the legacy endpoint with 404.
-- Browser broker tab handle: browser access host was unavailable, so no tab was fabricated or persisted.
+- Successful v2 provider compaction and same-session continuation: no `compaction_trigger` request or returned thread ID was observed.
+- Browser broker tab handle: browser access host was unavailable, so no live handle was fabricated. The unavailable checkpoint is durable.
 
 ## Cleanup and live-seat boundary
 

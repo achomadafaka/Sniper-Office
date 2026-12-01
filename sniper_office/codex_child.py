@@ -69,6 +69,8 @@ def write_home(doc,HOME=HOME):
     if _cold(doc):
         provider.extend(f'{key}={value}' for key, value in _NO_RETRIES.items())
     lines=['model=%s'%json.dumps(doc['model']),'model_provider="office_openai"','model_reasoning_effort=%s'%json.dumps(doc.get('effort','medium')),'developer_instructions=%s'%json.dumps(doc['system'])]
+    if doc.get('remote_compaction_v2') is True:
+        lines.append('remote_compaction_v2=true')
     if type(doc.get('auto_compact_token_limit')) is int and doc['auto_compact_token_limit'] > 0:
         lines.append('auto_compact_token_limit=%d' % doc['auto_compact_token_limit'])
     if doc.get('offline_replay') is True:
@@ -162,6 +164,8 @@ def _require_launch_config(home,doc,*,quota_only=False):
             model_providers=dict(office_openai=dict(name='OpenAI',base_url='https://chatgpt.com/backend-api/codex',
                                                    wire_api='responses',requires_openai_auth=True,supports_websockets=False)),
         )
+        if doc.get('remote_compaction_v2') is True:
+            expected['remote_compaction_v2'] = True
         if type(doc.get('auto_compact_token_limit')) is int and doc['auto_compact_token_limit'] > 0:
             expected['auto_compact_token_limit'] = doc['auto_compact_token_limit']
         if _cold(doc):
