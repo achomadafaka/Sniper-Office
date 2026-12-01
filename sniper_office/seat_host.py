@@ -631,7 +631,7 @@ class Seat:
         receipt_leases = ()
         release_exhausted = None
         if invest:
-            if wake_type == 'swap':
+            if wake_type == 'swap' and not self.cfg.get('persistent_session', False):
                 raise ValueError('swap_disabled:invest_admission')
             mail_id = getattr(self, '_invest_mail_id', None) if wake_type == 'mail' else None
             prepare = getattr(self, '_invest_wake_prepare', None)
