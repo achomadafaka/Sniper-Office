@@ -296,6 +296,25 @@ def historical_compare(tools, tags, limit=12):
         return unknown('historical_compare_unavailable')
 
 
+def historical_tick(seat):
+    """Cheap host maintenance hook; never wakes or touches order rails."""
+    if seat.cfg.get('role') not in ('omo', 'omo_investor'):
+        return
+    path = seat.cfg.get('historical_research_db')
+    if not path:
+        return
+    sources = {'fomo': seat.cfg.get('fomo_db') or seat.cfg.get('desk_db'),
+               'j7': seat.cfg.get('j7_db'), 'omo': seat.cfg.get('omo_pipeline_db')}
+    try:
+        now = common.clock_now(seat.cfg.get('clock_file'), host_now=seat.clock())
+        if now is None:
+            return
+        with HR.open_queue(path) as conn:
+            HR.historical_refresh_if_due(conn, sources, now, interval_s=float(seat.cfg.get('historical_refresh_interval_s', 1800)))
+    except (OSError, sqlite3.Error, ValueError):
+        return
+
+
 TOOLS = [
     ('wallets', 'wallet_analyze', 'Screen a prediction-market (Polymarket, Polygon) wallet from its public record: held or flipper mode, per-branch ROI interval, verdict, tag grain. Cached for wallet_cache_s unless refresh. A screen, not the full protocol.',
      {'address': S, 'chain': S, 'refresh': {'type': 'boolean'}}, ['address'], wallet_analyze),
@@ -329,4 +348,5 @@ def register(host):
     from . import story_watch
     from . import omo_continuity
     omo_continuity.register(host)
+    host.add_tick_hook(historical_tick)
     host.add_wake_source(story_watch.wake_source)   # answers only seats with story_watch_wakes true
