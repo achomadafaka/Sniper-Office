@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 import sqlite3
 from threading import Lock
+import time
 
 from sniper_office.backtest import Bar
 from sniper_office.markets import books as B, tools as T
@@ -17,6 +18,7 @@ from sniper_office.markets import video_provenance
 from . import replay_history as H, replay_reports as R, replay_sources as A
 from . import bybit_history as BH, bybit_replay as BR, hourly_setup as HS, inside_hour as IH
 from . import orderflow_read as F
+from . import replay_coverage as RC
 from .replay_jail import ReplayFailed
 from .replay_workspace import SandboxWorkspace
 
@@ -171,6 +173,96 @@ def _archived_bars(db, venue, symbols, timeframe, start, end):
 
 def _bybit_bars(db, symbols, timeframe, start, end):
     return _archived_bars(db, BH.VENUE, symbols, timeframe, start, end)
+
+
+_COVERAGE_INTERVALS = {"hyperliquid": H.INTERVALS, BH.VENUE: BYBIT_INTERVALS, F.VENUE: F.PERIODS}
+_COVERAGE_READ_S = 10
+
+
+def _coverage_archive(tools, venue, until):
+    if venue == F.VENUE:
+        return F.reader(_orderflow_path(tools), deadline=max(0, until - time.monotonic()))
+    db = bybit_archive(tools) if venue == BH.VENUE else archive(tools)
+    db.set_progress_handler(lambda: int(time.monotonic() > until), 2000)
+    return closing(db)
+
+
+def _coverage_catalog(tools, until):
+    catalog = {}
+    for venue in _COVERAGE_INTERVALS:
+        try:
+            with _coverage_archive(tools, venue, until) as db:
+                catalog[venue] = RC.archived_symbols(db, venue)
+        except (OSError, KeyError, ValueError, sqlite3.Error):
+            catalog[venue] = dict(state="unavailable")
+    return catalog
+
+
+def replay_coverage_preflight(tools, venue, contract, timeframe, warmup_start, holdout_end,
+                              train=None, test=None, train_days=None, test_days=None, parameter_sets=1):
+    """Read candle and previous-settlement funding coverage using replay's exact fold planner."""
+    try:
+        role = T.role_of(tools)
+    except (OSError, sqlite3.Error):
+        return T.unknown("seat_identity_unavailable")
+    if role != "researcher":
+        return T.refused("replay_coverage_researcher_required")
+    until = time.monotonic() + _COVERAGE_READ_S
+    if not isinstance(venue, str) or venue not in _COVERAGE_INTERVALS:
+        return T.refused("replay_coverage_venue_unsupported", archives=_coverage_catalog(tools, until))
+    intervals = _COVERAGE_INTERVALS[venue]
+    if not isinstance(timeframe, str) or timeframe not in intervals:
+        return T.refused("replay_coverage_timeframe_unsupported", timeframes=list(intervals))
+    start, end, step = warmup_start, holdout_end, intervals[timeframe]
+    try:
+        checked([contract], start, end, T.now_of(tools))
+        if start % step or end % step:
+            raise ValueError("Align warmup_start and holdout_end to the timeframe in UTC epoch seconds.")
+        limit = _bar_budget([contract], start, end, step, timeframe, bybit=venue == BH.VENUE)
+        if type(parameter_sets) is not int or not 1 <= parameter_sets <= 8:
+            raise ValueError("parameter_sets must be a whole number from 1 to 8.")
+        calendar = None
+        if train_days is not None or test_days is not None:
+            if train is not None or test is not None:
+                raise ValueError("Choose either train_days/test_days or train/test bar counts.")
+            train, test = train_days, test_days
+            calendar = start, end, step
+        if ((train is not None or test is not None) and
+                not all(type(value) is int and 0 < value <= 2**31 for value in (train, test))):
+            raise ValueError("Supply both fold counts as positive integers.")
+    except ValueError as exc:
+        return T.refused("replay_coverage_input", detail=str(exc))
+
+    try:
+        with _coverage_archive(tools, venue, until) as db:
+            if venue != F.VENUE:
+                db.execute("BEGIN")
+            allowed = {BH.VENUE: BYBIT_SYMBOLS, F.VENUE: F.SYMBOLS}.get(venue)
+            if (allowed is not None and contract not in allowed) or not RC.has_contract(db, venue, contract):
+                return T.refused("replay_coverage_contract_unsupported", archives={venue: RC.archived_symbols(db, venue)})
+            if venue == F.VENUE:
+                bars = list(islice(F.replay_bars(db, [contract], timeframe, start, end), limit + 1))
+                if len(bars) > limit:
+                    raise ValueError("archive exceeds replay bar budget")
+            else:
+                bars = _archived_bars(db, venue, [contract], timeframe, start, end)
+            counts = RC.candles(bars, start, end, step, gap_limit=RC.GAP_LIMIT)
+            reply = dict(state="partial", venue=venue, contract=contract, timeframe=timeframe,
+                         warmup_start=start, holdout_end=end, candles=counts, folds=[],
+                         funding_basis="previous settlement at each expected candle boundary, including the final close")
+            try:
+                plan = R.window_plan(bars, [{}] * parameter_sets, train, test, calendar=calendar)
+            except ValueError as exc:
+                return T.out(dict(reply, reason="replay_coverage_fold_plan_unavailable", fold_plan_detail=str(exc)))
+            for train_span, holdout_span in plan:
+                reply["folds"].append(dict(train=RC.period(db, venue, contract, train_span, step, bars),
+                                           holdout=RC.period(db, venue, contract, holdout_span, step, bars)))
+            if not counts["missing"] and not counts.get("invalid") and all(
+                    not period["funding"]["missing"] for fold in reply["folds"] for period in fold.values()):
+                reply["state"] = "known"
+            return T.out(reply)
+    except (OSError, KeyError, ValueError, sqlite3.Error):
+        return T.unknown("replay_coverage_archive_unavailable", venue=venue)
 
 
 class RollingCoverageError(ValueError):
@@ -560,6 +652,14 @@ TOOLS = (
     ('orderflow_read','Researcher: read completed same-venue Binance USD-M OHLCV, taker delta, observed CVD, bounded footprint and finished profiles. Use aligned UTC epoch bounds; continue with next_start.',
      dict(symbol=dict(S,enum=list(F.SYMBOLS)),timeframe=dict(S,enum=list(F.PERIODS)),start=I,end=I,limit=I),
      ['symbol','timeframe','start','end'],orderflow_read),
+    ("replay_coverage_preflight", "Researcher: inspect historical replay coverage without running strategy code. "
+     "Pass one exact contract and the same aligned UTC epoch start/end bounds as backtest_run. End is exclusive for candles. "
+     "Supply the same train/test bar counts or train_days/test_days and total parameter_sets (base plus sweep) to match the folds. "
+     "Returns expected and available candles, up to 12 missing ranges, and previous-settlement funding on each fold's boundaries.",
+     dict(venue=dict(S, enum=list(_COVERAGE_INTERVALS)), contract=S, timeframe=dict(S, enum=list(BYBIT_INTERVALS)),
+          warmup_start=I, holdout_end=I, train=I, test=I, train_days=I, test_days=I,
+          parameter_sets=dict(I, minimum=1, maximum=8)),
+     ["venue", "contract", "timeframe", "warmup_start", "holdout_end"], replay_coverage_preflight),
     ("backtest_run", "Replay a workspace Python Strategy(params). on_bar(ctx) receives only completed bars. "
      "Execution is perps only, using native perpetual candles. Files and verdict are host-scored. "
      "Use Bybit for BTCUSDT, ETHUSDT, SOLUSDT, DOGEUSDT and HYPEUSDT, including 30m bars. "
@@ -568,6 +668,10 @@ TOOLS = (
      "are legacy bar counts. Up to eight chronological folds and 24 train/holdout replays fit a parameter sweep. "
      "max_hold_s (60 to 2592000) replaces the live 4 h perps hold limit for this run when the source rule holds longer. "
      "Researcher can opt into venue binance_vision for same-venue bars and ctx.orderflow. Full bar coverage is required. "
+     "ctx.orderflow[symbol] has bar (OHLCV, taker_buy, taker_sell, delta, cvd_observed, "
+     "cvd_prior_gap_days, vwap, agg_trades, footprint as [price, buy, sell] rows), profiles (completed UTC and New York "
+     "profiles), and developing_ny (latest profile prefix or null). Profiles give starts_at, ends_at, poc, "
+     "value_area_low, value_area_high and volume. "
      "For a Bybit replay, Researcher can enable rolling_session_low={} for longs. The stop is the low of the previous "
      "two completed UTC days by default. Set sessions from 1 to 7. Execution uses 1m bars and requires all warm-up "
      "and execution minutes. Same-minute stop and target touches take the stop. "
