@@ -58,6 +58,9 @@ python3 -m pytest
 
 Seat runtime: long-running agent sessions in a sandbox. `docs/SETUP.md` is the host setup guide.
 
+Investor Omo’s product direction is defined in [`docs/OMO-CHARTER.md`](docs/OMO-CHARTER.md): a continuous autonomous
+research and paper-investing entity whose knowledge compounds through FOMO, J7, Brain, research receipts and handovers.
+
 | Module | What it holds |
 |---|---|
 | `seat_main` | Entry point for one seat's host process: `python3 -m sniper_office.seat_main --config seat.json`. |

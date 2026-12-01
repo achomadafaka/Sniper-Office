@@ -1,5 +1,8 @@
 # Omo paper cycle
 
+Omo is a continuous autonomous researcher and paper investor, not only a cycle producer. The long-term objective and
+the boundaries on that autonomy are in `docs/OMO-CHARTER.md`. The pipeline is one input to that standing entity.
+
 
 
 

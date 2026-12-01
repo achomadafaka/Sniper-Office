@@ -4,6 +4,8 @@ This note describes the private source repository this package was extracted fro
 trading domain on purpose, so it is the one file the project-word test skips. Remove it before this repository is made public.
 
 Status: scoping only. No code moved or copied. Written 2026-11-25 against Sniper `main` at `f07f79614`.
+Investor Omo’s intended operating model is defined in [`docs/OMO-CHARTER.md`](OMO-CHARTER.md). This design note
+describes the runtime boundaries that must support it; “autonomous” never removes paper-only or sandbox controls.
 All paths are relative to the root of the Sniper repository unless they start with `/`.
 Every `file:line` below comes from a file read or a grep run for this note.
 
