@@ -30,6 +30,13 @@ PROBE_MS = 3000
 CHROME_ARGS = ['--disable-dev-shm-usage', '--disable-quic', '--no-first-run',
                '--disable-background-networking', '--proxy-bypass-list=<-loopback>']
 MUTATION_WORDS = re.compile(r'\b(send|sign(?:transaction)?|swap|buy|sell|trade|withdraw|deposit|transfer|approve|connect wallet|place order|confirm purchase)\b', re.I)
+CHALLENGE_PATTERNS = {
+    'captcha': re.compile(r'\b(captcha|recaptcha|hcaptcha|turnstile|i.am.human|verify you are human)\b', re.I),
+    'authentication': re.compile(r'\b(sign in|log in|login|password|one[- ]time code|verification code|mfa|multi[- ]factor|authenticator)\b', re.I),
+    'expired_session': re.compile(r'\b(session (has )?expired|session timeout|please sign in again|logged out|token expired)\b', re.I),
+    'rate_limit': re.compile(r'\b(rate limit|too many requests|try again later|slow down|429|temporarily blocked)\b', re.I),
+    'verification': re.compile(r'\b(verify your identity|identity verification|verification required|security check|unusual activity)\b', re.I),
+}
 
 
 def _local_target(url):
@@ -217,10 +224,14 @@ class BrowserHost:
     def _reattach(self):
         self.tabs = self._load_tabs()
         for name, meta in self.tabs.items():
-            page = self._ctx.new_page()
-            meta['page'] = page
             url = meta.get('url') or 'about:blank'
-            if url != 'about:blank':
+            # CDP reconnect keeps Chrome's real pages alive. Reuse a matching
+            # page first; only create a page when the browser did not retain it.
+            page = next((p for p in self._ctx.pages
+                         if not p.is_closed() and (p.url == url or url == 'about:blank')), None)
+            page = page or self._ctx.new_page()
+            meta['page'] = page
+            if url != 'about:blank' and page.url != url:
                 try:
                     page.goto(url, wait_until='domcontentloaded', timeout=30000)
                     meta['last_seen'] = self.clock()
@@ -241,11 +252,14 @@ class BrowserHost:
         return meta['page']
 
     # ---- operations (worker thread only) -----------------------------------
-    def _open_or_reuse(self, name, purpose):
+    def _open_or_reuse(self, name, purpose, task_id=None):
         if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', name) or name in ('.', '..'):
             raise BrowserError('tab_name_invalid')
         if name not in self.tabs:
-            self.tabs[name] = dict(url='about:blank', purpose=str(purpose)[:200], last_seen=self.clock(), page=self._ctx.new_page())
+            self.tabs[name] = dict(url='about:blank', purpose=str(purpose)[:200], task_id=str(task_id)[:128] if task_id else '',
+                                   last_seen=self.clock(), page=self._ctx.new_page(), recovery_attempts=0)
+        elif task_id:
+            self.tabs[name]['task_id'] = str(task_id)[:128]
         self._save_tabs_plain()
         return self._status(name)
 
@@ -359,15 +373,43 @@ class BrowserHost:
             state = 'disconnected'
         if state == 'fresh' and self.clock() - meta.get('last_seen', 0) > self.stale_s:
             state = 'stale'
-        return dict(tab=name, purpose=meta.get('purpose', ''), url=meta.get('url'), state=state,
-                    last_seen=meta.get('last_seen', 0))
+        return dict(tab=name, purpose=meta.get('purpose', ''), task_id=meta.get('task_id', ''), url=meta.get('url'), state=state,
+                    last_seen=meta.get('last_seen', 0), interruption=meta.get('interruption'))
+
+    def _diagnose(self, name):
+        """Classify an interruption from page-visible signals; never returns page secrets."""
+        page = self._page(name)
+        meta = self.tabs[name]
+        try:
+            text = page.locator('body').inner_text(timeout=10000)[:24000]
+            title = page.title()[:300]
+            url = page.url[:1000]
+            dom = page.locator('body').evaluate("el => el.outerHTML")[0:24000]
+        except Exception:
+            meta['interruption'] = {'kind': 'browser_unavailable', 'state': 'blocked', 'retryable': False}
+            self._save_tabs_plain()
+            return dict(self._status(name), diagnosis=meta['interruption'])
+        haystack = '\n'.join((title, url, text, dom))
+        matches = [(kind, len(pattern.findall(haystack))) for kind, pattern in CHALLENGE_PATTERNS.items()]
+        kind, score = max(matches, key=lambda pair: pair[1])
+        if not score:
+            diagnosis = {'kind': 'none', 'state': 'clear', 'retryable': True}
+        else:
+            human = kind == 'captcha' or kind == 'verification'
+            diagnosis = {'kind': kind, 'state': 'blocked', 'retryable': kind in ('authentication', 'expired_session', 'rate_limit'),
+                         'human_intervention_required': human, 'evidence': {'title': title, 'url': url, 'signals': score}}
+        meta['interruption'] = diagnosis
+        meta['last_seen'] = self.clock()
+        self._save_tabs_plain()
+        self._receipt('diagnose', name, kind=diagnosis['kind'], state=diagnosis['state'], signals=diagnosis.get('evidence', {}).get('signals', 0))
+        return dict(self._status(name), diagnosis=diagnosis)
 
     def _list(self):
         return [self._status(n) for n in sorted(self.tabs)]
 
     # ---- public (thread-safe) ------------------------------------------------
-    def open_or_reuse(self, name, purpose=''):
-        return self._call(self._open_or_reuse, name, purpose)
+    def open_or_reuse(self, name, purpose='', task_id=None):
+        return self._call(self._open_or_reuse, name, purpose, task_id)
 
     def navigate(self, name, url):
         return self._call(self._navigate, name, url)
@@ -383,6 +425,9 @@ class BrowserHost:
 
     def inspect(self, name, kind, selector=None, max_chars=24000):
         return self._call(self._inspect, name, kind, selector, max_chars)
+
+    def diagnose(self, name):
+        return self._call(self._diagnose, name)
 
     def list_tabs(self):
         return self._call(self._list)
