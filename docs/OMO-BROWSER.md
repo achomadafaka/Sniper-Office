@@ -22,7 +22,7 @@ JSON POST requests with `X-Browser-Token`:
 | `restore` | return durable context and tab state without secrets |
 
 `contexts.json` contains only non-secret metadata. `fomo-auth` and `j7-auth`
-are declared host-owned contexts, but remain `unconfigured` until their
+are separate host-owned profiles, but remain `unconfigured` until their
 authorized authenticated browser sessions are provisioned. That state must
 not be treated as authenticated availability.
 

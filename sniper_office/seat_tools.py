@@ -251,7 +251,7 @@ class SeatTools:
         text=(done['stdout']+done['stderr'])[-output_limit:].decode('utf-8','replace')
         return result(text or '(no output)',done['outcome']!='success')
 
-    def _browser(self,op,tab=None,url=None,purpose=None,selector=None,text=None,key=None,x=None,y=None,dy=None):
+    def _browser(self,op,tab=None,url=None,purpose=None,selector=None,text=None,key=None,x=None,y=None,dy=None,context='omo-research'):
         """Host-mediated: the seat never sees the browser socket, profile or token. Tab names are prefixed with the role."""
         if self.cfg.get('role')!='omo_investor':raise ValueError('browser_not_enabled')
         if op not in ('open','navigate','screenshot','click','type','press','scroll','text','list','evaluate'):raise ValueError('bad_arguments')
@@ -263,7 +263,8 @@ class SeatTools:
         if url is not None:
             if op!='navigate':raise ValueError('bad_arguments')
             self._event('browser_visit',str(url)[:200],refs=dict(url=str(url)[:200]),web_tainted=1)
-        body=dict(op=({'open':'open','list':'list'}.get(op,op)),tab=name,purpose=purpose or '',url=url,selector=selector,text=text,key=key,x=x,y=y,dy=dy)
+        if context not in ('omo-research', 'fomo-auth', 'j7-auth'):raise ValueError('context_invalid')
+        body=dict(op=({'open':'open','list':'list'}.get(op,op)),context=context,tab=name,purpose=purpose or '',url=url,selector=selector,text=text,key=key,x=x,y=y,dy=dy)
         body={k:v for k,v in body.items() if v is not None}
         reply=_browser_call(body)
         out=dict(reply)

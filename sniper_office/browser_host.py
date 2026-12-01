@@ -360,6 +360,45 @@ class BrowserHost:
         return self._call(lambda: {'contexts': self._safe_contexts(), 'tabs': self._list()})
 
 
+class BrowserWorkstation:
+    """One host service owning several isolated persistent Chromium profiles."""
+    CONTEXTS = ('omo-research', 'fomo-auth', 'j7-auth')
+
+    def __init__(self, state_dir, **kwargs):
+        self.dir = Path(state_dir)
+        self.contexts = {name: BrowserHost(self.dir / 'contexts' / name, **kwargs)
+                         for name in self.CONTEXTS}
+
+    def _host(self, context='omo-research'):
+        if context not in self.contexts:
+            raise BrowserError('context_unknown')
+        return self.contexts[context]
+
+    def list_contexts(self):
+        return [{'context': name, 'owner': 'omo',
+                 'kind': 'authenticated' if name.endswith('-auth') else 'research',
+                 'auth': 'host-managed' if name.endswith('-auth') else 'none',
+                 'state': 'unconfigured' if name.endswith('-auth') else 'ready'} for name in self.CONTEXTS]
+
+    def list_tabs(self, context='omo-research'): return self._host(context).list_tabs()
+    def open_or_reuse(self, name, purpose='', context='omo-research'): return self._host(context).open_or_reuse(name, purpose)
+    def navigate(self, name, url, context='omo-research'): return self._host(context).navigate(name, url)
+    def screenshot(self, name, context='omo-research'): return self._host(context).screenshot(name)
+    def text(self, name, context='omo-research'): return self._host(context).text(name)
+    def status(self, name, context='omo-research'): return self._host(context).status(name)
+    def act(self, name, kind, context='omo-research', **kw): return self._host(context).act(name, kind, **kw)
+    def health(self): return {'state': 'ready', 'contexts': self.list_contexts(),
+                              'tabs': {n: h.list_tabs() for n, h in self.contexts.items()}}
+    def reconnect(self, context=None):
+        selected = self.contexts if context is None else {context: self._host(context)}
+        return {'state': 'ready', 'contexts': {n: h.reconnect() for n, h in selected.items()}}
+    def restore(self):
+        return {'contexts': self.list_contexts(),
+                'tabs': {n: h.restore()['tabs'] for n, h in self.contexts.items()}}
+    def close(self):
+        for host in self.contexts.values(): host.close()
+
+
 # ---- loopback control API ------------------------------------------------
 def serve(host, token_path, port=0):
     token = secrets.token_urlsafe(32)
@@ -387,27 +426,30 @@ def serve(host, token_path, port=0):
             try:
                 req = json.loads(self.rfile.read(n) or b'{}')
                 op = req.pop('op')
+                context = req.pop('context', 'omo-research')
                 name = req.pop('tab', None)
+                multi = isinstance(host, BrowserWorkstation)
                 if op == 'list':
-                    out = host.list_tabs()
+                    out = host.list_tabs(context) if multi else host.list_tabs()
                 elif op == 'contexts':
                     out = host.list_contexts()
                 elif op == 'health':
                     out = host.health()
                 elif op == 'reconnect':
-                    out = host.reconnect()
+                    out = host.reconnect(context if multi and context != 'omo-research' else None) if multi else host.reconnect()
                 elif op == 'restore':
                     out = host.restore()
                 elif op == 'open':
-                    out = host.open_or_reuse(name, req.get('purpose', ''))
+                    out = host.open_or_reuse(name, req.get('purpose', ''), context) if multi else host.open_or_reuse(name, req.get('purpose', ''))
                 elif op == 'navigate':
-                    out = host.navigate(name, req['url'])
+                    out = host.navigate(name, req['url'], context) if multi else host.navigate(name, req['url'])
                 elif op == 'screenshot':
-                    out = host.screenshot(name)
+                    out = host.screenshot(name, context) if multi else host.screenshot(name)
                 elif op == 'text':
-                    out = host.text(name)
+                    out = host.text(name, context) if multi else host.text(name)
                 elif op in ('click', 'type', 'press', 'scroll', 'evaluate'):
-                    out = host.act(name, op, **{k: req[k] for k in ('selector', 'x', 'y', 'text', 'key', 'dy') if k in req})
+                    args = {k: req[k] for k in ('selector', 'x', 'y', 'text', 'key', 'dy') if k in req}
+                    out = host.act(name, op, context=context, **args) if multi else host.act(name, op, **args)
                 else:
                     return self._send(400, dict(error='op_unknown'))
                 return self._send(200, out)
@@ -424,9 +466,10 @@ def serve(host, token_path, port=0):
 def main(argv=None):
     import sys
     state = Path((argv or sys.argv[1:] or ['run/browser'])[0])
-    host = BrowserHost(state, ca_pem=os.environ.get('OFFICE_BROWSER_CA'))
+    host = BrowserWorkstation(state, ca_pem=os.environ.get('OFFICE_BROWSER_CA'))
     srv = serve(host, state / 'token', port=int(os.environ.get('OFFICE_BROWSER_PORT', '8766')))
-    print(json.dumps(dict(event='browser_host_up', port=srv.server_address[1], tabs=len(host.tabs))), flush=True)
+    print(json.dumps(dict(event='browser_host_up', port=srv.server_address[1],
+                          contexts=len(host.contexts))), flush=True)
     try:
         threading.Event().wait()
     finally:
