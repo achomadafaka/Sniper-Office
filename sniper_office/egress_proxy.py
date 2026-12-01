@@ -420,7 +420,8 @@ class Proxy:
         if os.path.exists(self.path):os.unlink(self.path)
         self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
         self.sock.bind(self.path);os.chmod(self.path,0o660);self.sock.listen(64)
-        os.chown(self.path,-1,self.peer_uid)
+        import pwd
+        os.chown(self.path,-1,pwd.getpwuid(self.peer_uid).pw_gid)
         threading.Thread(target=self._serve,daemon=True).start()
 
     def _serve(self):
