@@ -27,6 +27,10 @@ def configured(cfg):
     return bool(cfg.get('brain_dir') and cfg.get('brain_package') and cfg.get('role'))
 
 
+def _brain_role(cfg):
+    return 'omo' if cfg.get('role') == 'omo_investor' else cfg['role']
+
+
 def run(cfg, *args):
     """The project-brain CLI in `brain_dir`, the folder holding `.brain/`."""
     env = dict(os.environ, PYTHONPATH=str(cfg['brain_package']))
@@ -45,7 +49,7 @@ def on_handover(seat, note):
     cfg = seat.cfg
     if not configured(cfg) or not isinstance(note, str) or not note.strip():
         return
-    role = cfg['role']
+    role = _brain_role(cfg)
     try:
         ep = episode(cfg, role, 'handover', note)
         if ep is None:
@@ -59,7 +63,7 @@ def boot(seat):
     if not configured(cfg):
         return None
     try:
-        done = run(cfg, 'boot', cfg['role'])
+        done = run(cfg, 'boot', _brain_role(cfg))
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode or not done.stdout.strip():
@@ -80,7 +84,7 @@ def _lesson(conn, seat, row):
 
 def lesson_fact(cfg, ep, text, entities):
     """A `finding` on the given entities (plus the author's actor) citing the lesson episode, so `ask` finds it. The statement is the first 600 chars; the episode holds the rest. Best effort: the episode is the record."""
-    role = cfg['role']
+    role = _brain_role(cfg)
     args = ['write', '--role', role, '--kind', 'finding']
     for e in [*entities, 'actor:' + role]:
         args += ['--entity', e]
