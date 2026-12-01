@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 import pytest
@@ -20,8 +21,9 @@ def test_child_is_durable_scoped_and_recoverable():
     claimed = S.claim(conn, worker='host-1', now=11)[0]
     assert claimed['state'] == 'running' and claimed['attempts'] == 1
     assert S.claim(conn, worker='host-2', now=12) == []
-    assert S.finish(conn, child_id=child['id'], worker='host-1',
-                    result={'observations':['x'], 'inferences':[], 'unknowns':['y']}, now=13)['state'] == 'completed'
+    result = {key: [] for key in S.FINDING_KEYS}
+    result['observations'] = ['x']; result['unknowns'] = ['y']
+    assert S.finish(conn, child_id=child['id'], worker='host-1', result=result, now=13)['state'] == 'completed'
     assert S.read(conn, child['id'])['result']['unknowns'] == ['y']
 
 
@@ -33,4 +35,38 @@ def test_expired_lease_can_be_reclaimed_but_execution_is_forbidden():
     assert S.claim(conn, worker='a', now=2, lease_s=1)[0]['state'] == 'running'
     assert S.claim(conn, worker='b', now=4)[0]['attempts'] == 2
     assert S.transition(conn, child_id=child['id'], state='terminated', now=5)['state'] == 'terminated'
-    assert S.finish(conn, child_id=child['id'], worker='b', result={}, now=6)['state'] == 'lease_lost'
+    assert S.finish(conn, child_id=child['id'], worker='b', result=None, now=6)['state'] == 'lease_lost'
+
+
+def test_result_requires_findings_and_receipt_before_brain_acceptance():
+    conn = db()
+    child = S.create(conn, parent='omo:i', objective='compare two sources', now=1)
+    S.claim(conn, worker='host', now=2)
+    with pytest.raises(ValueError, match='finding'):
+        S.finish(conn, child_id=child['id'], worker='host', result={'observations': []}, now=3)
+    result = {'observations':['a'], 'verified_facts':[], 'source_claims':['claim'], 'inferences':[],
+              'speculation':[], 'contradictions':['b'], 'unknowns':['c'], 'evidence_refs':['https://x']}
+    assert S.finish(conn, child_id=child['id'], worker='host', result=result, now=3)['state'] == 'completed'
+    assert S.accept(conn, child_id=child['id'], parent='omo:i', decision='accepted', now=4)['state'] == 'accepted'
+    assert S.accept(conn, child_id=child['id'], parent='omo:i', decision='accepted', now=5)['state'] == 'already_reviewed'
+
+
+def test_reconcile_never_retries_unknown_execution():
+    conn = db()
+    child = S.create(conn, parent='omo:i', objective='survive crash', now=1)
+    S.claim(conn, worker='host', now=2)
+    assert S.reconcile(conn, now=3, live_ids=set(), completed_ids=set()) == [{'id': child['id'], 'state': 'unknown'}]
+    assert S.claim(conn, worker='host-2', now=4) == []
+
+
+def test_launch_persists_scoped_request_and_never_completes_transport_failure(tmp_path):
+    conn = db()
+    child = S.create(conn, parent='omo:i', objective='inspect protocol', context=[{'kind':'thesis','ref':'t1'}], now=1)
+    seen = {}
+    def runner(argv, input_bytes):
+        seen.update(json.loads(input_bytes))
+        return {'outcome': 'timeout', 'stdout': ''}
+    result = S.launch_claimed(conn, worker='host', now=2, state_dir=tmp_path, argv=['fixture'], run=runner)
+    assert result['state'] == 'failed'
+    assert seen['child_id'] == child['id'] and seen['tool_groups'] == ['research', 'browser']
+    assert S.read(conn, child['id'])['state'] == 'failed'
