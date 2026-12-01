@@ -184,3 +184,57 @@ def test_financial_page_actions_are_denied(tmp_path, site):
             host.act('x', 'evaluate', text="window.signTransaction()")
     finally:
         host.close()
+
+
+def test_diagnose_classifies_challenge_captures_state_and_resumes(tmp_path):
+    pages = {
+        '/auth': b'<html><title>Sign in</title><body><h1>Session expired</h1><p>Please sign in again</p></body></html>',
+        '/captcha': b'<html><title>Security check</title><body><div>Verify you are human</div><div>CAPTCHA</div></body></html>',
+        '/clear': b'<html><title>Research</title><body><main>Market report</main></body></html>',
+    }
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = pages.get(self.path, pages['/clear'])
+            self.send_response(200); self.send_header('Content-Type', 'text/html'); self.end_headers(); self.wfile.write(body)
+        def log_message(self, *a): pass
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f'http://127.0.0.1:{srv.server_address[1]}'
+    host = BrowserHost(tmp_path / 'b', proxy=None, allow_local=True)
+    try:
+        host.open_or_reuse('task', purpose='original research', task_id='research-7')
+        host.navigate('task', base + '/auth')
+        auth = host.diagnose('task')
+        assert auth['diagnosis']['kind'] == 'expired_session'
+        assert auth['diagnosis']['retryable'] and not auth['diagnosis']['human_intervention_required']
+        assert auth['diagnosis']['screenshot'].endswith('.png')
+        host.navigate('task', base + '/captcha')
+        captcha = host.diagnose('task')
+        assert captcha['diagnosis']['kind'] == 'captcha'
+        assert captcha['diagnosis']['human_intervention_required'] and not captcha['diagnosis']['retryable']
+        assert host.recover('task')['recovery']['state'] == 'intervention_required'
+        assert host.status('task')['task_id'] == 'research-7'
+        host.navigate('task', base + '/clear')
+        assert host.diagnose('task')['diagnosis']['state'] == 'clear'
+    finally:
+        host.close(); srv.shutdown()
+
+
+def test_diagnosis_survives_restart_without_credentials(tmp_path, site):
+    state = tmp_path / 'b'
+    host = BrowserHost(state, proxy=None, allow_local=True)
+    try:
+        host.open_or_reuse('task', purpose='resume me', task_id='r-1')
+        host.navigate('task', site)
+        host._call(lambda: host.tabs['task']['page'].set_content('<body>Too many requests, try again later</body>'))
+        assert host.diagnose('task')['diagnosis']['kind'] == 'rate_limit'
+    finally:
+        host.close()
+    host = BrowserHost(state, proxy=None, allow_local=True)
+    try:
+        restored = host.restore()
+        tab = next(row for row in restored['tabs'] if row['tab'] == 'task')
+        assert tab['task_id'] == 'r-1' and tab['interruption']['kind'] == 'rate_limit'
+        assert 'cookie' not in json.dumps(restored).lower()
+    finally:
+        host.close()

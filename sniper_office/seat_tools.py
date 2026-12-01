@@ -258,7 +258,7 @@ class SeatTools:
         if op in ('auth_start','auth_status'):
             if context not in ('fomo-auth', 'j7-auth'):raise ValueError('context_invalid')
             return _browser_call(dict(op=op, provider=context.removesuffix('-auth')))
-        if op not in ('open','navigate','screenshot','click','type','press','scroll','hover','back','forward','reload','text','list','evaluate','dom','accessibility','links','find'):raise ValueError('bad_arguments')
+        if op not in ('open','navigate','screenshot','click','type','press','scroll','hover','back','forward','reload','text','list','evaluate','dom','accessibility','links','find','diagnose','recover'):raise ValueError('bad_arguments')
         name=None
         if op!='list':
             if not isinstance(tab,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}',tab):raise ValueError('tab_name_invalid')
@@ -268,11 +268,13 @@ class SeatTools:
             if op!='navigate':raise ValueError('bad_arguments')
             self._event('browser_visit',str(url)[:200],refs=dict(url=str(url)[:200]),web_tainted=1)
         if context not in ('omo-research', 'fomo-auth', 'j7-auth'):raise ValueError('context_invalid')
-        body=dict(op=({'open':'open','list':'list'}.get(op,op)),context=context,tab=name,purpose=purpose or '',url=url,selector=selector,text=text,key=key,x=x,y=y,dy=dy,max_chars=24000)
+        body=dict(op=({'open':'open','list':'list'}.get(op,op)),context=context,tab=name,purpose=purpose or '',task_id=getattr(self, '_browser_task_id', None),url=url,selector=selector,text=text,key=key,x=x,y=y,dy=dy,max_chars=24000)
         body={k:v for k,v in body.items() if v is not None}
         reply=_browser_call(body,state=getattr(self,'browser_state',BROWSER_STATE))
         out=dict(reply)
         if 'screenshot' in out:out['screenshot']=os.path.basename(out['screenshot'])   # host path stays on the host
+        if isinstance(out.get('diagnosis'), dict) and 'screenshot' in out['diagnosis']:
+            out['diagnosis']=dict(out['diagnosis']);out['diagnosis']['screenshot']=os.path.basename(out['diagnosis']['screenshot'])
         return out
 
     def _browse(self,url,offset=0,backend='playwright'):

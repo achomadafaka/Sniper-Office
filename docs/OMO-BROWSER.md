@@ -1,5 +1,7 @@
 # OMO browser workstation
 
+Interruption recovery: `diagnose` classifies authentication, expired-session, rate-limit, CAPTCHA, verification, or clear states. CAPTCHA and identity verification remain human-required; `recover` only performs bounded reload/re-diagnosis for retryable states. Tab purpose, task ID, interruption and retry count persist in host state. Credentials, cookies and page bodies never enter OMO state.
+
 `office-browser-host.service` owns OMO's persistent Chromium profile under
 `run/browser/profile`. The seat never receives the profile, cookies, CDP pipe,
 or provider credentials. It receives only stable named tab handles through
@@ -21,6 +23,8 @@ JSON POST requests with `X-Browser-Token`:
 | `health` | return host, context, and tab health |
 | `reconnect` | reattach recorded tabs after browser/process loss |
 | `restore` | return durable context and tab state without secrets |
+| `diagnose` | classify a rendered interruption and capture a host-side screenshot receipt |
+| `recover` | bounded reload/re-diagnosis for retryable interruptions; human challenges are preserved |
 
 `contexts.json` contains only non-secret metadata. `fomo-auth` and `j7-auth`
 are separate host-owned profiles, but remain `unconfigured` until their

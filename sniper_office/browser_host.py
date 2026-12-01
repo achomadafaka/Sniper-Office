@@ -432,6 +432,26 @@ class BrowserHost:
     def diagnose(self, name):
         return self._call(self._diagnose, name)
 
+    def recover(self, name, max_attempts=2):
+        def do_recover():
+            meta = self.tabs.get(name)
+            if not meta: raise BrowserError('tab_unknown')
+            current = meta.get('interruption') or self._diagnose(name).get('diagnosis', {})
+            if current.get('human_intervention_required'):
+                return dict(self._status(name), recovery={'state': 'intervention_required', 'kind': current.get('kind')})
+            if not current.get('retryable'):
+                return dict(self._status(name), recovery={'state': 'not_retryable', 'kind': current.get('kind', 'none')})
+            try: limit = max(0, min(int(max_attempts), 3))
+            except (TypeError, ValueError): raise BrowserError('recovery_attempts_invalid')
+            if meta.get('recovery_attempts', 0) >= limit:
+                return dict(self._status(name), recovery={'state': 'retry_exhausted', 'attempts': meta.get('recovery_attempts', 0)})
+            meta['recovery_attempts'] = meta.get('recovery_attempts', 0) + 1
+            self._save_tabs_plain(); self._act(name, 'reload')
+            result = self._diagnose(name)
+            result['recovery'] = {'state': 'cleared' if result['diagnosis']['state'] == 'clear' else 'still_blocked', 'attempts': meta['recovery_attempts']}
+            return result
+        return self._call(do_recover)
+
     def list_tabs(self):
         return self._call(self._list)
 
@@ -591,6 +611,8 @@ def serve(host, token_path, port=0):
                     out = host.auth_status(req.get('provider'))
                 elif op == 'diagnose':
                     out = host.diagnose(name, context) if multi else host.diagnose(name)
+                elif op == 'recover':
+                    out = host.recover(name, req.get('max_attempts', 2), context) if multi else host.recover(name, req.get('max_attempts', 2))
                 elif op == 'browser_reconnect':
                     out = host.browser_reconnect()
                 elif op == 'browser_lifecycle':
