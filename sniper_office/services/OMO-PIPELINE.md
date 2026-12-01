@@ -1,18 +1,13 @@
 # Omo paper cycle
 
-The host uses Omo's DexScreener boosts, profiles, and rotating searches across chains. It adds J7 candidates and recent scanner PASS tickets after the discovery board. The model gets current exact-pool market and flow data, available Fomo theses, story matches, budgeted web results, J7 signal and trader stats, paper positions and fills, and journal context. Deeper provider reads are bounded to the research shortlist. A single sandboxed Claude Opus 5.5 query writes the original JSON decision. Duplicate tickers receive distinct labels in the package. The journal stores decisions before attempting orders and records each response separately. The existing paper filler manages exits.
 
-Only buying verdicts bound to a current PASS ticket can be considered for entry. For discovery and J7 candidates the collector evaluates the exact pair and writes the real verdict. The pipeline calls the same sealed paper order path as the Omo seat. Thesis facts describe the bounded FOMO sample and are research evidence. The upstream audit defaults missing entry-rule inputs to zero or an empty collection. The host order path records those defaults and treats danger rails separately. An unknown EVM round trip is recorded under the current paper policy. The filler still owns fill prices and exit checks.
 
-Use `config/omo_pipeline.example.json` with the installed service. Keep the Omo paper identity unsealed in the Office roster after stopping its interactive service. Give the model sandbox its own actor and workspace. Select an existing Claude account alias, credential projection source, and matching pinned SDK version. The pipeline polls account usage at startup and every 240 seconds by default. Set `model_seat.account_poller` to false if another service owns polling for the same account. Keep the poll interval below `account_max_age_s`. The reported cost is the Claude CLI's cost estimate. A missing estimate stays null.
 
 The host polls every 30 seconds by default for a new armed/watch J7 buy, accepted story match, or token from DexScreener's latest boosts/profiles that passes the upstream screen. It establishes a baseline on first startup and batches new events for 60 seconds. Events and cycle claims survive restarts. `interval_s` is an optional heartbeat and defaults off. Cycles never overlap. The filler continues managing exits independently. On startup the journal marks any interrupted cycle `aborted` with reason `service_restarted`. The journal does not replay old model decisions after restart.
 
 Sources are the vendored `pipeline.server.ts` and `omo-brain.server.ts` at `48a86f9`. The MIT notice is in `omo_prompt.py`.
 
-The review journals passes, interrupted cycles, and order refusals. It records exact-pool USD observations at +15m, +1h, and +4h, within 120 seconds after each target. Missing observations stay unknown. A marked gain above 50% enters the next cycle's memory for up to 24 hours with its recorded decision reason.
 
-The Opus input package is capped at 24 KiB of UTF-8 JSON. The cycle row records the input byte count and the provider quota receipt, including on an absolute-ceiling refusal.
 
 A parse failure allows one additional format-only model attempt using the same evidence and normal quota admission. The cycle records both attempts and their cost. Parse diagnostics retain a bounded punctuation-only sample and an error offset where available.
 

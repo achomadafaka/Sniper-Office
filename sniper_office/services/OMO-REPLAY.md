@@ -9,17 +9,11 @@ policy. The historical sources do not support a measured 2×2 comparison.
 - OMO evaluators at `c85c92f` (base `ab3e44c`), [entry and exit rules](../desk/omo.py). The reduced
   entry comparison uses the liquidity floor, one-hour USD volume, one-hour buy
   versus sell count, and age/change check. It excludes public presence and
-  any runtime wallet/account gates. The exit profile is the port's test-bounded
   profile, an overlay on Office paper exits. The four rows below are
-  factorial study arms. The runtime gate adds OMO checks after Office rails.
-- Office [rug rails](../desk/rugrails.py) retain decision-time USD liquidity and
   24-hour USD volume divided by market cap in the reduced gate. Holder,
   concentration, bundle and blacklist evidence is outside this comparison.
-  The baseline exits are the [paper filler rails](../desk/filler.py).
 - Match both gates on the same decision-time episode before evaluating exits.
   Mark missing gate inputs as unavailable. Mark a path without a credible
-  executable exit as censored. Require independent drain or rug evidence to
-  label rug losses. Neither a price decline nor a tape gap provides that label.
 
 ## Coverage
 
@@ -51,7 +45,6 @@ python3 -m sniper_office.services.omo_coverage \
 
 The paired cohort fails admission for missing entry evidence, principally
 the Office 24-hour USD volume-to-cap input. Zero is a count of comparable
-settled trades. There are no measured returns or rug losses. No orders reached
 an execution replay. The shipped strategy engine is perps-only, so a later
 coin comparison also needs a tape adapter using shared Office coin fill and
 exit accounting.
@@ -60,5 +53,4 @@ For a prospective study, capture immutable decision timestamps, both windows
 of USD volume, the contemporaneous market cap and age, buy/sell flow, the
 actual pool and quote currency, and next-observation executable quotes and
 depth. Freeze both policies and report missing evidence and censored exits
-alongside settled statistics. Use independent rug labels and keep a single
 token episode from being counted multiple times.

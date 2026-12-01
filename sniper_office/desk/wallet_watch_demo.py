@@ -1,6 +1,6 @@
 """End-to-end demo: OMO discovers a wallet, evaluates it, arms it, gets a J7 event, researches it, removes it.
 
-    python3 scripts/wallet_watch_demo.py [workdir]
+    python3 sniper_office/desk/wallet_watch_demo.py [workdir]
 
 Uses a scratch directory and fixture J7 rows (real j7 schema). No FOMO or J7 call, no trade, no signing.
 """
@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from sniper_office.desk import j7  # noqa: E402
 from sniper_office.services import wallet_watch as W  # noqa: E402

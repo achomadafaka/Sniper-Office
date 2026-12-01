@@ -7,7 +7,7 @@ Scope: OMO's own wallet monitoring over J7 signals. Library, tests and demo only
 - `tests/services/test_wallet_watch.py`: 7 tests, all pass.
 - `tests/services/test_wallet_watch_recovery.py`: kill mid-ingest (os._exit inside the transaction) → restart recovers exactly 50 events, no partial state, no dupes. `profile()` concentration test.
 - `profile(j7_conn, trader_id)`: read-only history (buys/sells, median buy, top chain and token share). Checked on live `run/data/j7.db` in read-only mode; not written anywhere.
-- `scripts/wallet_watch_demo.py`: end-to-end run (discover → evaluate → add → arm → J7 event → ingest → research → remove → audit). Passes; chain verifies.
+- `sniper_office/desk/wallet_watch_demo.py`: end-to-end run (discover → evaluate → add → arm → J7 event → ingest → research → remove → audit). Passes; chain verifies.
 - This file.
 
 ## Design
@@ -31,7 +31,7 @@ Scope: OMO's own wallet monitoring over J7 signals. Library, tests and demo only
 
 ## How to run
 ```bash
-cd ~/Desktop/Sniper-Office && python3 scripts/wallet_watch_demo.py
+cd ~/Desktop/Sniper-Office && python3 sniper_office/desk/wallet_watch_demo.py
 cd ~/Desktop/Sniper-Office && python3 -m pytest -q tests/services/test_wallet_watch.py
 ```
 
