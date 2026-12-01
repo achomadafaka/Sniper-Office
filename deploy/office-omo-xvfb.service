@@ -1,0 +1,12 @@
+[Unit]
+Description=OMO private virtual display
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp -noreset
+Environment=DISPLAY=:99
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

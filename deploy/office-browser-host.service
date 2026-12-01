@@ -4,13 +4,16 @@
 Description=Sniper Office persistent browser host
 After=network-online.target
 Requires=office-omo-chrome-authenticated.service office-omo-chrome-research-v2.service
-After=office-omo-chrome-authenticated.service office-omo-chrome-research-v2.service
+After=office-omo-chrome-authenticated.service office-omo-chrome-research-v2.service network-online.target
 
 [Service]
 WorkingDirectory=%h/Desktop/Sniper-Office
-ExecStart=/usr/bin/env python3 -m sniper_office.browser_host run/browser
+ExecStart=/home/bigpapi/.pyenv/versions/3.13.0/bin/python3 -m sniper_office.browser_host run/browser
+Environment=OFFICE_BROWSER_PORT=8766
+Environment=OFFICE_BROWSER_CA=%h/Desktop/Sniper-Office/run/data/ca/omo_investor/ca.pem
 Environment=OFFICE_BROWSER_CDP_AUTH=http://127.0.0.1:9241
 Environment=OFFICE_BROWSER_CDP_RESEARCH=http://127.0.0.1:9242
+ExecStartPre=/bin/sh -c 'for p in 9241 9242; do for i in 1 2 3 4 5 6 7 8 9 10; do /usr/bin/curl -sf http://127.0.0.1:$p/json/version >/dev/null && break; sleep 1; done; /usr/bin/curl -sf http://127.0.0.1:$p/json/version >/dev/null || exit 1; done'
 Restart=on-failure
 RestartSec=5
 

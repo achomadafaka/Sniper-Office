@@ -1,9 +1,11 @@
 [Unit]
 Description=OMO real Chrome research workstation
-After=graphical-session.target network-online.target
+Requires=office-omo-xvfb.service
+After=office-omo-xvfb.service network-online.target
 
 [Service]
-ExecStart=/opt/google/chrome/chrome --disable-gpu --no-sandbox --disable-dev-shm-usage --remote-debugging-address=127.0.0.1 --remote-debugging-port=9242 --remote-allow-origins=* --user-data-dir=%h/Desktop/Sniper-Office/run/browser/omo-research-chrome --proxy-server=http://127.0.0.1:3128 --ozone-platform=wayland --new-window about:blank
+Environment=DISPLAY=:99
+ExecStart=/opt/google/chrome/chrome --disable-gpu --no-sandbox --disable-dev-shm-usage --remote-debugging-address=127.0.0.1 --remote-debugging-port=9242 --remote-allow-origins=http://127.0.0.1:8766 --user-data-dir=%h/Desktop/Sniper-Office/run/browser/omo-research-chrome --proxy-server=http://127.0.0.1:3128 --ozone-platform=x11 --no-first-run --no-default-browser-check about:blank
 Restart=on-failure
 RestartSec=5
 
