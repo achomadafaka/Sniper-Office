@@ -58,7 +58,7 @@ class BrowserError(Exception):
 
 
 class BrowserHost:
-    def __init__(self, state_dir, *, proxy=DEFAULT_PROXY, headless=True, stale_s=STALE_S, clock=time.time, ca_pem=None, allow_local=False):
+    def __init__(self, state_dir, *, proxy=DEFAULT_PROXY, headless=True, executable_path=None, stale_s=STALE_S, clock=time.time, ca_pem=None, allow_local=False):
         self.dir = Path(state_dir)
         self.allow_local = allow_local
         self.ca_pem = Path(ca_pem) if ca_pem else None
@@ -69,6 +69,7 @@ class BrowserHost:
         self.receipts_path = self.dir / 'receipts.jsonl'
         self.proxy = proxy
         self.headless = headless
+        self.executable_path = executable_path
         self.stale_s = stale_s
         self.clock = clock
         self.tabs = {}
@@ -92,6 +93,8 @@ class BrowserHost:
         try:
             self._pw = sync_playwright().start()
             kw = dict(headless=self.headless, args=CHROME_ARGS, accept_downloads=True)  # TLS validation stays on
+            if self.executable_path:
+                kw['executable_path'] = self.executable_path
             if self.ca_pem:
                 kw['env'] = dict(os.environ, HOME=str(self._trust_home()))  # Chrome on Linux reads $HOME/.pki/nssdb
             if self.proxy:
@@ -551,7 +554,8 @@ def serve(host, token_path, port=0):
 def main(argv=None):
     import sys
     state = Path((argv or sys.argv[1:] or ['run/browser'])[0])
-    host = BrowserWorkstation(state, ca_pem=os.environ.get('OFFICE_BROWSER_CA'))
+    host = BrowserWorkstation(state, ca_pem=os.environ.get('OFFICE_BROWSER_CA'), headless=False,
+                              executable_path=os.environ.get('OFFICE_BROWSER_CHROME', '/opt/google/chrome/chrome'))
     srv = serve(host, state / 'token', port=int(os.environ.get('OFFICE_BROWSER_PORT', '8766')))
     print(json.dumps(dict(event='browser_host_up', port=srv.server_address[1],
                           contexts=len(host.contexts))), flush=True)
