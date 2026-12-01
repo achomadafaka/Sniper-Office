@@ -832,7 +832,7 @@ class Seat:
         if absent:self._event('lifecycle','rotate_count_absent',state='unknown',refs=dict(cache_read=read))
         after=self.cfg.get('rotate_after_wakes',ROTATE_AFTER_WAKES)
         by_count=type(after) is int and after>0 and self.state.get('session_wakes',0)>=after
-        if not invest and (grown or by_count) and wake_type!='swap' and self.clock()>=self.state.get('rotate_not_before',0):
+        if (not invest or self.cfg.get('persistent_session', False)) and (grown or by_count) and wake_type!='swap' and self.clock()>=self.state.get('rotate_not_before',0):
             if by_count and not self.state.get('rotate_due'):self._event('lifecycle','rotate_after_wakes',refs=dict(wakes=self.state['session_wakes'],after=after))
             self.state['rotate_due']=True
         if auth_failed:self._claude_auth_failed('claude_auth_failed',credential_mark)
@@ -962,7 +962,7 @@ class Seat:
 
     def rotate(self):
         """A new session once the old one has had rotate_after_wakes wakes or (safety net) a wake's cache read passes the size knob, between wakes only. The seat writes its note first; with no fresh note the old session stays, and the next large wake asks again. Mail, notebook and label state live outside the session and are untouched."""
-        if self._invest_admission():
+        if self._invest_admission() and not self.cfg.get('persistent_session', False):
             raise ValueError('swap_disabled:invest_admission')
         self.state['rotate_due']=False
         before=self._read_note()
@@ -989,7 +989,7 @@ class Seat:
 
     def force_swap(self):
         """Handover on request: note, new session, new incarnation, note passed in as data."""
-        if self._invest_admission():
+        if self._invest_admission() and not self.cfg.get('persistent_session', False):
             raise ValueError('swap_disabled:invest_admission')
         reason=self.gate()
         if reason:raise ValueError('swap_parked:'+reason)
@@ -1029,7 +1029,7 @@ class Seat:
             return self._park(reason)
         if self.state.get('parked_reason'):   # say so when the park clears, even with no wake due: state means now
             was=self.state['parked_reason'];self.state['parked_reason']=None;self._save();self._event('lifecycle','unparked',refs=dict(was=was,sleep_until=self.state.get('sleep_until')))
-        if not self._invest_admission() and self.state.get('rotate_due') and self.clock()>=self.state.get('not_before',0):
+        if self.state.get('rotate_due') and self.clock()>=self.state.get('not_before',0) and (not self._invest_admission() or self.cfg.get('persistent_session', False)):
             with lifecycle(self.bridge,shared=True):return 'rotate:'+self.rotate()
         for hook in self.plugins.tick_hooks:
             try:hook(self)
