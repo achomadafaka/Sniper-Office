@@ -92,6 +92,13 @@ def test_stale_pins_reports_behind_and_unknown(monkeypatch):
     assert behind['claude-agent-sdk']['latest']=='9.9.9' and behind['playwright']['latest']=='unknown'
 
 
+def test_browser_runtime_pins_share_playwright_protocol_line():
+    assert P.SEAT_PINS['playwright']=='1.64.4'
+    assert P.SEAT_PINS['patchright']=='1.64.4'
+    assert P.SEAT_PINS['playwright-stealth']=='2.0.3'
+    assert P.SEAT_PINS['crawl4ai']=='0.9.6'
+
+
 def test_cli_checks_pins_before_trying_to_lock_the_release(monkeypatch,tmp_path):
     from contextlib import contextmanager
     from sniper_office import seat_host

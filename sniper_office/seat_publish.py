@@ -21,8 +21,33 @@ ALLOWED=re.compile(r'(^|/)(\.env\.example|certifi/cacert\.pem|.*/test[^/]*\.pem)
 # Header plus key body: source that only names the marker (log redaction, this file) is not a key.
 PRIVATE=re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/]{32}')
 # Latest at 2026-10-30. A new SDK resets usage scope, so a bump restarts calibration: move these with the seat configs' sdk_version.
-SEAT_PINS={'claude-agent-sdk':'0.2.189','playwright':'1.65.2'}
+# Browser packages share the Playwright 1.64 protocol/browser line.  Keep the
+# fork and the upstream client aligned; crawl4ai imports both clients.
+SEAT_PINS={'claude-agent-sdk':'0.2.189','playwright':'1.64.4','playwright-stealth':'2.0.3','patchright':'1.64.4','crawl4ai':'0.9.6'}
 SEAT_CLI_SHA256='a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026'   # the CLI 2.1.332 in that wheel
+
+
+def _verify_browser_runtime(env, browsers):
+    """Check the staged clients and Chromium, not merely pip resolution."""
+    code = """
+import asyncio
+import crawl4ai, patchright, playwright, playwright_stealth
+from patchright.async_api import async_playwright as patchright_playwright
+from playwright.async_api import async_playwright
+
+async def check():
+    async with async_playwright() as upstream:
+        browser = await upstream.chromium.launch(headless=True)
+        await browser.close()
+    async with patchright_playwright() as fork:
+        browser = await fork.chromium.launch(headless=True)
+        await browser.close()
+
+asyncio.run(check())
+"""
+    subprocess.run([sys.executable,'-c',code],check=True,capture_output=True,timeout=120,env=env)
+    if not any(p.is_file() and os.access(p,os.X_OK) for p in Path(browsers).rglob('*')):
+        raise ValueError('publish_chromium_missing')
 
 
 def _has_key(path):
@@ -168,6 +193,7 @@ def publish_runtime(bridge,*,running=seats_running):
         if hashlib.sha256(cli.read_bytes()).hexdigest()!=SEAT_CLI_SHA256:raise ValueError('publish_cli_hash')
         env=dict(os.environ,PYTHONPATH=str(site),PLAYWRIGHT_BROWSERS_PATH=str(new/'browsers'))
         subprocess.run([sys.executable,'-m','playwright','install','chromium-headless-shell'],check=True,capture_output=True,timeout=600,env=env)
+        _verify_browser_runtime(env,new/'browsers')
     except (OSError,subprocess.SubprocessError,ValueError):
         shutil.rmtree(new);raise
     _swap(new,bridge/'runtime')
