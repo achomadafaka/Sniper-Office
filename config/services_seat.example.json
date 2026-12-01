@@ -6,6 +6,7 @@
     "wallets",
     "creator",
     "narrative"
+    ,"historical"
   ],
   "wallet_db": "%h/.local/share/sniper-office/wallets.db",
   "wallet_cache_s": 21600,

@@ -34,3 +34,22 @@ def test_audit_is_read_only_and_reports_missing_sources(tmp_path):
     report = H.audit_sources({"source": source, "missing": tmp_path / "no.db"})
     assert report["source"]["events"] == 2
     assert report["missing"] == {"missing": 1}
+
+
+def test_refresh_adapts_j7_and_omo_with_exact_refs_and_unavailable_fomo(tmp_path):
+    j7 = tmp_path / "j7.db"
+    with sqlite3.connect(j7) as conn:
+        conn.execute("CREATE TABLE j7_signals(chain,token,symbol,trader_id,handle,mcap_usd,trade_at,tx_ref)")
+        conn.execute("INSERT INTO j7_signals VALUES('solana','MINT','X','trader','handle',12000,10,'SIG')")
+    omo = tmp_path / "omo.db"
+    with sqlite3.connect(omo) as conn:
+        conn.execute("CREATE TABLE omo_dossiers(network,mint,cycle_id,at,payload)")
+        conn.execute("INSERT INTO omo_dossiers VALUES('solana','MINT',7,11,'{}')")
+    conn = db()
+    report = H.refresh(conn, {"j7": j7, "omo": omo}, 20)
+    assert report["unavailable"] == 1
+    row = conn.execute("SELECT identity,priority FROM historical_queue").fetchone()
+    assert row[0] == "solana:MINT" and row[1] >= 7
+    refs = [r[0] for r in conn.execute("SELECT ref FROM historical_evidence ORDER BY id")]
+    assert any("j7.db:j7_signals:SIG" in ref for ref in refs)
+    assert any("omo.db:omo_dossiers:solana:MINT:7" in ref for ref in refs)
