@@ -483,9 +483,13 @@ class BrowserWorkstation:
     def __init__(self, state_dir, **kwargs):
         self.dir = Path(state_dir)
         cdp_urls = kwargs.pop('cdp_urls', {})
-        self.contexts = {name: BrowserHost(self.dir / 'contexts' / name,
-                                           cdp_url=cdp_urls.get(name), **kwargs)
-                         for name in self.CONTEXTS}
+        # One real Chrome profile owns all authenticated platform tabs. OMO's
+        # untrusted research has a separate profile and CDP connection.
+        auth = BrowserHost(self.dir / 'omo-authenticated-chrome',
+                           cdp_url=cdp_urls.get('omo-authenticated-chrome'), **kwargs)
+        research = BrowserHost(self.dir / 'omo-research-chrome',
+                               cdp_url=cdp_urls.get('omo-research-chrome'), **kwargs)
+        self.contexts = {'fomo-auth': auth, 'j7-auth': auth, 'omo-research': research}
 
     def _host(self, context='omo-research'):
         if context not in self.contexts:
@@ -648,9 +652,8 @@ def main(argv=None):
     state = Path((argv or sys.argv[1:] or ['run/browser'])[0])
     host = BrowserWorkstation(state, ca_pem=os.environ.get('OFFICE_BROWSER_CA'), headless=False,
                               executable_path=os.environ.get('OFFICE_BROWSER_CHROME', '/opt/google/chrome/chrome'),
-                              cdp_urls={'fomo-auth': os.environ.get('OFFICE_BROWSER_CDP_FOMO'),
-                                        'j7-auth': os.environ.get('OFFICE_BROWSER_CDP_J7'),
-                                        'omo-research': os.environ.get('OFFICE_BROWSER_CDP_RESEARCH')})
+                              cdp_urls={'omo-authenticated-chrome': os.environ.get('OFFICE_BROWSER_CDP_AUTH'),
+                                        'omo-research-chrome': os.environ.get('OFFICE_BROWSER_CDP_RESEARCH')})
     srv = serve(host, state / 'token', port=int(os.environ.get('OFFICE_BROWSER_PORT', '8766')))
     print(json.dumps(dict(event='browser_host_up', port=srv.server_address[1],
                           contexts=len(host.contexts))), flush=True)
