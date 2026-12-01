@@ -283,7 +283,8 @@ class Seat:
         if rostered is not None and rostered!=self.state['incarnation']:
             self.state.update(incarnation=rostered,session_id=None,note_pending=True,post_swap=True)   # a swap died between roster and host state; the session it left is not this incarnation's
         self.guard=HeartbeatGuard(cfg.get('heartbeat'),ok_key=cfg.get('heartbeat_ok_key','ok'))
-        self.checkpoint_dir=Path(cfg.get('state_dir',Path(cfg['host_state']).parent))/'wake-checkpoints'
+        # Host-owned, beside host_state. state_dir belongs to the sandbox user, which the host cannot read.
+        self.checkpoint_dir=Path(cfg['host_state']).parent/'wake-checkpoints'/self.actor
         self._reconcile_checkpoints()
         self.parked=None;self.undrained=None;self.extra_park=extra_park;self.cap_state=None;self.cap_checked=float('-inf')
 
@@ -656,7 +657,7 @@ class Seat:
         if self.state.pop('note_pending',None) and note is None:note=self._read_note()
         calibration=self.state.get('per_wake_max') is None and not self.cfg.get('uncapped')
         wake_id=uuid.uuid4().hex;started=self.clock();unit=T.UNIT_PREFIX+'%s-%s'%(self.actor,wake_id[:12])
-        checkpoint_dir=getattr(self,'checkpoint_dir',Path(self.cfg.get('state_dir',self.seat))/'wake-checkpoints')
+        checkpoint_dir=getattr(self,'checkpoint_dir',self.seat/'wake-checkpoints'/self.actor)   # __init__ sets it in production
         checkpoint=WakeCheckpoint(checkpoint_dir/(wake_id+'.json'),wake_id=wake_id,session_id=self.state.get('session_id'),incarnation=str(self.state['incarnation']),clock=self.clock)
         checkpoint._save()
         tools=T.SeatTools(max_sleep_s=self.cfg.get('max_sleep_s'),actor=self.actor,epoch=self.cfg['epoch'],generation=self.cfg['generation'],incarnation=self.state['incarnation'],
