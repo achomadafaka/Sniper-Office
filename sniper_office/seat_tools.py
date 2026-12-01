@@ -247,9 +247,9 @@ class SeatTools:
         if op!='list':
             if not isinstance(tab,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}',tab):raise ValueError('tab_name_invalid')
             name='omo-'+tab
+        if op!='list':self._taint()   # every op but list can read or return web content
         if url is not None:
             if op!='navigate':raise ValueError('bad_arguments')
-            self._taint()
             self._event('browser_visit',str(url)[:200],refs=dict(url=str(url)[:200]),web_tainted=1)
         body=dict(op=({'open':'open','list':'list'}.get(op,op)),tab=name,purpose=purpose or '',url=url,selector=selector,text=text,key=key,x=x,y=y,dy=dy)
         body={k:v for k,v in body.items() if v is not None}

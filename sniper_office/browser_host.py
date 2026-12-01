@@ -30,14 +30,25 @@ CHROME_ARGS = ['--disable-dev-shm-usage', '--disable-quic', '--no-first-run',
                '--disable-background-networking', '--proxy-bypass-list=<-loopback>']
 
 
-def _local_literal(url):
+def _local_target(url):
+    """True when any address the host resolves to is loopback, private, link-local or reserved.
+    getaddrinfo applies the platform's own parsing, so inet_aton forms like 2130706433 are caught too."""
     import ipaddress
+    import socket
     from urllib.parse import urlsplit
-    host=(urlsplit(url).hostname or '').rstrip('.').lower()
-    if host in ('localhost','') or host.endswith('.localhost'):return True
-    try:ip=ipaddress.ip_address(host)
-    except ValueError:return False
-    return ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved
+    parts = urlsplit(url)
+    host = (parts.hostname or '').rstrip('.').lower()
+    if not host:
+        return True
+    try:
+        infos = socket.getaddrinfo(host, parts.port or 443, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        return False   # unresolvable: the browser fails on its own
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split('%')[0])
+        if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+            return True
+    return False
 
 
 class BrowserError(Exception):
@@ -45,9 +56,8 @@ class BrowserError(Exception):
 
 
 class BrowserHost:
-    def __init__(self, state_dir, *, proxy=DEFAULT_PROXY, headless=True, stale_s=STALE_S, clock=time.time, ca_pem=None, allow_http=False, allow_local=False):
+    def __init__(self, state_dir, *, proxy=DEFAULT_PROXY, headless=True, stale_s=STALE_S, clock=time.time, ca_pem=None, allow_local=False):
         self.dir = Path(state_dir)
-        self.allow_http = allow_http
         self.allow_local = allow_local
         self.ca_pem = Path(ca_pem) if ca_pem else None
         (self.dir / 'shots').mkdir(parents=True, exist_ok=True)
@@ -85,6 +95,8 @@ class BrowserHost:
             self._start_error = f'browser_launch_failed:{type(exc).__name__}'
             self._ready.set()
             return
+        if not self.allow_local:
+            self._ctx.route('**/*', self._guard_route)
         self._reattach()
         self._ready.set()
         while True:
@@ -117,6 +129,13 @@ class BrowserHost:
             except (OSError, subprocess.SubprocessError) as exc:
                 raise BrowserError(f'proxy_ca_trust_failed:{type(exc).__name__}')
         return home
+
+    def _guard_route(self, route):
+        # Every request, including redirects and subresources, is checked against the address policy.
+        if _local_target(route.request.url):
+            route.abort('blockedbyclient')
+        else:
+            route.continue_()
 
     def _call(self, fn, *args):
         box = {'done': threading.Event()}
@@ -184,8 +203,8 @@ class BrowserHost:
     def _navigate(self, name, url):
         if not url.startswith(('https://', 'http://')):
             raise BrowserError('url_scheme_denied')  # file:// and chrome:// would read host files; web schemes only
-        if not self.allow_local and _local_literal(url):
-            raise BrowserError('address_denied')  # literal loopback/private hosts; names resolve through the egress proxy
+        if not self.allow_local and _local_target(url):
+            raise BrowserError('address_denied')  # checked on every request too (route below)
         page = self._page(name)
         resp = page.goto(url, wait_until='domcontentloaded', timeout=30000)
         meta = self.tabs[name]

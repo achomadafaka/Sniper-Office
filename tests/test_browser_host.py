@@ -45,7 +45,7 @@ def site():
 
 def test_dynamic_interaction_screenshot_and_restart(tmp_path, site):
     state = tmp_path / 'browser'
-    host = BrowserHost(state, proxy=None, stale_s=600, allow_http=True, allow_local=True)
+    host = BrowserHost(state, proxy=None, stale_s=600, allow_local=True)
     try:
         st = host.open_or_reuse('research', purpose='fixture')
         assert st['state'] == 'fresh'
@@ -66,7 +66,7 @@ def test_dynamic_interaction_screenshot_and_restart(tmp_path, site):
         host.close()
 
     # restart: same profile, tab reattached at its recorded URL, cookie survived
-    host2 = BrowserHost(state, proxy=None, stale_s=600, allow_http=True, allow_local=True)
+    host2 = BrowserHost(state, proxy=None, stale_s=600, allow_local=True)
     try:
         tabs = {t['tab']: t for t in host2.list_tabs()}
         assert tabs['research']['state'] == 'fresh'
@@ -133,7 +133,7 @@ def test_literal_local_hosts_refused_by_default(tmp_path):
     host = BrowserHost(tmp_path / 'c', proxy=None)
     try:
         host.open_or_reuse('x')
-        for bad in ('http://127.0.0.1:8766/', 'https://localhost/', 'http://10.0.0.5/', 'http://[::1]/', 'https://169.254.169.254/'):
+        for bad in ('http://127.0.0.1:8766/', 'https://localhost/', 'http://10.0.0.5/', 'http://[::1]/', 'https://169.254.169.254/', 'http://2130706433/'):
             with pytest.raises(BrowserError):
                 host.navigate('x', bad)
     finally:
